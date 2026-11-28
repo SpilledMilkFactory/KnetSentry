@@ -578,6 +578,16 @@ if(KNETSENTRY_BUILD_DESKTOP AND NOT KNETSENTRY_ENABLE_SANITIZERS)
         LABELS "qt;desktop;qml;integration;ipc;security;regression;privacy" TIMEOUT 75)
 endif()
 
+# M8.9: full development-capacity evidence, bounded GUI work and render timing.
+if(KNETSENTRY_BUILD_DESKTOP AND NOT KNETSENTRY_ENABLE_SANITIZERS)
+    add_test(NAME knetsentry_gui_performance_runtime COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/gui_performance_m89.py" $<TARGET_FILE:knetsentryd>
+        $<TARGET_FILE:knetsentry_event_explorer_test> $<TARGET_FILE:knetsentry>)
+    set_tests_properties(knetsentry_gui_performance_runtime PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_QUICK_CONTROLS_STYLE=Basic;QSG_RENDER_LOOP=basic"
+        LABELS "qt;desktop;qml;integration;ipc;security;regression;privacy;performance" TIMEOUT 150)
+endif()
+
 # M6.9: actual SQLite recovery and authenticated test-only receipt composition.
 add_executable(knetsentry_storage_recovery_test storage_recovery_m69.cpp)
 target_link_libraries(knetsentry_storage_recovery_test PRIVATE KnetSentry::SqliteStorage SQLite::SQLite3)

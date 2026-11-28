@@ -120,5 +120,5 @@ gates, all 584 configured CTests, strict QML, installed systemd confinement
 and the disposable visual fixture. Nine hosted checks, manual keyboard
 operation and merge were reported. Unselected investigation rows were unreadable
 in light appearance during visual review; this remains a known limitation of
-M8.7 and is corrected in the [M8.8 candidate](NOTIFICATIONS_M88.md), pending
-light/dark review. Broader assistive-technology qualification remains open.
+M8.7 and is corrected in the [accepted M8.8 foundation](NOTIFICATIONS_M88.md);
+maintainer reported successful light/dark review. Broader assistive-technology qualification remains open.

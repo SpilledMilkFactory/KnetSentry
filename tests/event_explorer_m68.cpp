@@ -31,16 +31,16 @@ public:
     Fixture& operator=(const Fixture&) = delete;
     std::string directory;
 };
-void populate(EventStore& store) {
+void populate(EventStore& store, std::uint64_t count = 21, bool leave_pending = true) {
     const std::string binding(96, 'a');
-    for (std::uint64_t i = 1; i <= 21; ++i) {
+    for (std::uint64_t i = 1; i <= count; ++i) {
         const bool success = i % 2 == 1;
         const std::string unit = success ? "sshd.service" : "ssh.service";
         const auto wire = "fixture-cursor-" + std::to_string(i) + '\t' + std::to_string(1795000000000000ULL + i * 1000U) + "\t42\t" +
             std::string(32, 'c') + '\t' + std::string(32, 'd') + '\t' + unit + (success ? "\tssh-accepted\n" : "\tssh-failed\n");
         const auto result = store.append({binding, unit, wire, JournalMode::Authentication, 1795000000000ULL + i});
         require(result.status == StoreStatus::Ok && result.id == i, "admission");
-        if (i != 21) { require(store.index(i).status == StoreStatus::Ok, "index"); }
+        if (!leave_pending || i != count) { require(store.index(i).status == StoreStatus::Ok, "index"); }
     }
 }
 EventPage fetch(const EventStore& store, const EventQuery& q) {
@@ -110,6 +110,13 @@ int main(int argc, char** argv) try {
         require(std::filesystem::is_empty(argv[2]), "fixture requires a new empty private directory");
         SqliteEventStore store(argv[2]); populate(store);
         std::cout << "M6.8 synthetic persistent fixture: PASS\n"; return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--seed-performance") {
+        // Full current development capacity, not the future W-05 production store.
+        static_assert(StoragePolicy::record_ceiling == 128);
+        require(std::filesystem::is_empty(argv[2]), "performance fixture requires an empty private directory");
+        SqliteEventStore store(argv[2]); populate(store, 128, false);
+        std::cout << "M8.9 full-capacity indexed fixture: PASS\n"; return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "--client") { client_check(argv[2]); return 0; }
     require(argc == 1, "arguments");

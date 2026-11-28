@@ -97,6 +97,7 @@ qualification targets, not measured results.
 - [M8.6 — Advanced search and filtering controls](development/SEARCH_FILTERING_M86.md)
 - [M8.7 — Keyboard navigation and accessibility](development/ACCESSIBILITY_M87.md)
 - [M8.8 — Configurable notifications and alert presentation](development/NOTIFICATIONS_M88.md)
+- [M8.9 — GUI performance and interaction regression tests](development/GUI_PERFORMANCE_M89.md)
 - [Benchmark Methodology and Acceptance Plan](development/BENCHMARK_PLAN.md)
 - [Benchmark Evidence Template](development/BENCHMARK_RESULT_TEMPLATE.md)
 - [M1.1 — Build and Source Architecture](development/BUILD_FOUNDATION.md)
