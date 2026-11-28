@@ -411,11 +411,17 @@ int main(int argc, char *argv[]) {
         QObject *root = engine.rootObjects().constFirst();
         if (root->property("visualSystemVersion").toString() != QStringLiteral("M1.5") ||
             !root->property("visualTokensValid").toBool() ||
+            !root->property("coverageBandVisible").toBool() ||
+            root->property("dashboardPageHighCritical").toInt() != -1 ||
             root->property("currentPageVisualSystem").toString() != QStringLiteral("M1.5")) {
             std::cerr << "KnetSentry: visual token contract failed.\n";
             return 1;
         }
-        if (!root->setProperty("navigationRequest", QStringLiteral("settings"))) {
+        window->resize(1600, 900);
+        QCoreApplication::processEvents();
+        auto* wideSettings = root->property("wideSettingsNavigationControl").value<QObject*>();
+        if (!root->property("wideNavigationVisible").toBool() || !wideSettings ||
+            !QMetaObject::invokeMethod(wideSettings, "clicked")) {
             std::cerr << "KnetSentry: settings page could not be selected.\n";
             return 1;
         }
@@ -467,7 +473,10 @@ int main(int argc, char *argv[]) {
         QTimer::singleShot(200, &scaleLayout, &QEventLoop::quit);
         scaleLayout.exec();
         if (!root->property("currentPageCompact").toBool() ||
+            root->property("wideNavigationVisible").toBool() ||
+            !root->property("coverageBandVisible").toBool() ||
             !apply_search_preset(*root, "textScaleControl", 0)) { return 1; }
+        std::cout << "UX1 persistent coverage and responsive navigation: PASS\n";
         std::cout << "M8.7 rendered text scale and focus targets: PASS\n";
         std::cout << "M8.5 motion opt-in, bounded navigation and immediate cancellation: PASS\n";
         std::cout << "KnetSentry M1.5 visual system: PASS (platform palette; no telemetry)\n";
@@ -603,7 +612,8 @@ int main(int argc, char *argv[]) {
                     !detectionText.startsWith(QStringLiteral("Unavailable")) ||
                     !root->property("currentDashboardHistogramCounts").toString().isEmpty() ||
                     !root->property("currentDashboardActivityCounts").toString().isEmpty() ||
-                    !root->property("currentDashboardSeverityCounts").toString().isEmpty()) { loop.exit(1); return; }
+                    !root->property("currentDashboardSeverityCounts").toString().isEmpty() ||
+                    root->property("dashboardPageHighCritical").toInt() != -1) { loop.exit(1); return; }
                 std::cout << "M8.1 rendered denied summaries: PASS\n";
                 loop.exit(0); return;
             }
@@ -616,6 +626,7 @@ int main(int argc, char *argv[]) {
                 !chartMatches("currentDashboardHistogramCounts", "0,0,8") ||
                 !chartMatches("currentDashboardActivityCounts", "0,0,0,8") ||
                 !chartMatches("currentDashboardSeverityCounts", "0,0,0,8,0,0") ||
+                root->property("dashboardPageHighCritical").toInt() != 0 ||
                 !QMetaObject::invokeMethod(outcomeFilter, "activated", Q_ARG(int, 2)) ||
                 !chartMatches("currentDashboardActivityCounts", "0,0,0,0") ||
                 !chartMatches("currentDashboardHistogramCounts", "0,0,8") ||
@@ -644,7 +655,8 @@ int main(int argc, char *argv[]) {
                 !dashboard.eventSummary().startsWith(QStringLiteral("Unavailable")) ||
                 !dashboard.alertSummary().startsWith(QStringLiteral("Unavailable")) ||
                 !dashboard.eventHistogram().isEmpty() || !dashboard.activityCounts().isEmpty() ||
-                !dashboard.severityCounts().isEmpty() || dashboard.activityFilter() != 0 || dashboard.severityFilter() != 0) { loop.exit(1); return; }
+                !dashboard.severityCounts().isEmpty() || root->property("dashboardPageHighCritical").toInt() != -1 ||
+                dashboard.activityFilter() != 0 || dashboard.severityFilter() != 0) { loop.exit(1); return; }
             std::cout << "M8.1 rendered stored summaries and navigation clearing: PASS\n";
             std::cout << "M8.2 rendered chart values, local filters and clearing: PASS\n";
             loop.exit(0);

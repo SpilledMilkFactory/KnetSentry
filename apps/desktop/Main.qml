@@ -72,6 +72,13 @@ Kirigami.ApplicationWindow {
     readonly property bool navigationAnimationRunning: navigationMotion.running
     readonly property bool loadingAnimationRunning: loadingMotion.running
     readonly property bool displayedHealthPulse: heartbeat.activePulse
+    readonly property bool coverageBandVisible: coverageBand.visible
+    readonly property bool wideNavigationVisible: wideNavigation.visible
+    readonly property alias wideSettingsNavigationControl: wideSettingsButton
+    readonly property list<int> dashboardSeveritySnapshot: dashboardModel.severityCounts
+    readonly property int dashboardPageHighCritical: activeSection === "dashboard"
+        && !dashboardModel.busy && dashboardSeveritySnapshot.length === 6
+        ? dashboardSeveritySnapshot[4] + dashboardSeveritySnapshot[5] : -1
     readonly property bool operationFeedbackVisible: requestFeedback.visible
     readonly property string operationFeedbackText: requestLabel.text
     readonly property alias reduceMotionControl: motionToggle
@@ -329,168 +336,284 @@ Kirigami.ApplicationWindow {
     }
 
     header: Controls.ToolBar {
-        implicitHeight: Math.max(44, toolbarRow.implicitHeight + 8)
-        RowLayout {
-            id: toolbarRow
+        implicitHeight: Math.max(44, headerContent.implicitHeight + 8)
+        ColumnLayout {
+            id: headerContent
             anchors.fill: parent
             anchors.leftMargin: Kirigami.Units.smallSpacing
             anchors.rightMargin: Kirigami.Units.smallSpacing
             spacing: Kirigami.Units.smallSpacing
-            Controls.ToolButton {
-                id: navigationButton
-                text: qsTr("Navigation")
-                Layout.preferredWidth: designTokens.touchTarget
-                Layout.preferredHeight: designTokens.touchTarget
-                display: Controls.AbstractButton.IconOnly
-                icon.name: "application-menu"
-                icon.source: "icons/menu.svg"
-                Accessible.name: text
-                onClicked: window.globalDrawer.drawerOpen = !window.globalDrawer.drawerOpen
-                Controls.ToolTip.visible: hovered
-                Controls.ToolTip.text: text
-                Rectangle {
-                    anchors.bottom: parent.bottom
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: parent.width / 2
-                    height: 2
-                    color: Kirigami.Theme.highlightColor
-                    visible: navigationButton.hovered || navigationButton.activeFocus
-                    Accessible.ignored: true
-                }
-            }
-            ColumnLayout {
+            RowLayout {
+                id: toolbarRow
                 Layout.fillWidth: true
-                spacing: 2
-                Controls.Label {
-                    text: window.activeSectionTitle
-                    font.pixelSize: designTokens.sectionSize
-                    Layout.fillWidth: true
-                    elide: Text.ElideRight
-                }
-                // Reserve the same space in both motion modes.
-                Item {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 2
+                spacing: Kirigami.Units.smallSpacing
+                Controls.ToolButton {
+                    id: navigationButton
+                    text: qsTr("Navigation")
+                    Layout.preferredWidth: designTokens.touchTarget
+                    Layout.preferredHeight: designTokens.touchTarget
+                    display: Controls.AbstractButton.IconOnly
+                    icon.name: "application-menu"
+                    icon.source: "icons/menu.svg"
+                    Accessible.name: text
+                    onClicked: window.globalDrawer.drawerOpen = !window.globalDrawer.drawerOpen
+                    Controls.ToolTip.visible: hovered
+                    Controls.ToolTip.text: text
                     Rectangle {
-                        id: navigationAccent
-                        width: Math.min(parent.width, 64)
-                        height: parent.height
+                        anchors.bottom: parent.bottom
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: parent.width / 2
+                        height: 2
                         color: Kirigami.Theme.highlightColor
-                        opacity: 0
-                        visible: window.motionAllowed && navigationMotion.running
+                        visible: navigationButton.hovered || navigationButton.activeFocus
                         Accessible.ignored: true
                     }
                 }
-            }
-            Controls.CheckBox {
-                id: motionToggle
-                text: qsTr("Reduce motion")
-                Accessible.name: text
-                checked: window.reduceMotion
-                onToggled: window.reduceMotion = checked
-                Controls.ToolTip.visible: hovered
-                Controls.ToolTip.text: qsTr("Session only. Platform-disabled motion stays disabled.")
-            }
-            Item {
-                id: indicator
-                Layout.preferredWidth: 120
-                Layout.preferredHeight: 32
-                readonly property color stateColor: window.toolbarTone === 2 ? Kirigami.Theme.positiveTextColor
-                    : window.toolbarTone === 1 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.negativeTextColor
-                Accessible.role: Accessible.StaticText
-                Accessible.name: window.daemonControl.status
-                HoverHandler { id: indicatorHover }
-                Controls.ToolTip.visible: indicatorHover.hovered
-                Controls.ToolTip.text: window.daemonControl.status + qsTr(" — optional pulse: successful health exchange, not monitoring activity")
-                Rectangle {
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 10; height: 10; radius: width / 2
-                    color: indicator.stateColor
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Controls.Label {
+                        text: window.activeSectionTitle
+                        font.pixelSize: designTokens.sectionSize
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                    }
+                    // Reserve the same space in both motion modes.
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 2
+                        Rectangle {
+                            id: navigationAccent
+                            width: Math.min(parent.width, 64)
+                            height: parent.height
+                            color: Kirigami.Theme.highlightColor
+                            opacity: 0
+                            visible: window.motionAllowed && navigationMotion.running
+                            Accessible.ignored: true
+                        }
+                    }
+                }
+                Controls.CheckBox {
+                    id: motionToggle
+                    text: qsTr("Reduce motion")
+                    Accessible.name: text
+                    checked: window.reduceMotion
+                    onToggled: window.reduceMotion = checked
+                    Controls.ToolTip.visible: hovered
+                    Controls.ToolTip.text: qsTr("Session only. Platform-disabled motion stays disabled.")
                 }
                 Item {
-                    id: heartbeat
-                    x: 18
-                    width: 98
-                    height: 24
-                    anchors.verticalCenter: parent.verticalCenter
-                    readonly property color lineColor: indicator.stateColor
-                    readonly property bool activePulse: window.toolbarPulse && window.motionAllowed
-                    // Fixed scene geometry: no raster-backed Canvas or paint context.
+                    id: indicator
+                    Layout.preferredWidth: 120
+                    Layout.preferredHeight: 32
+                    readonly property color stateColor: window.toolbarTone === 2 ? Kirigami.Theme.positiveTextColor
+                        : window.toolbarTone === 1 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.negativeTextColor
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: window.daemonControl.status
+                    HoverHandler { id: indicatorHover }
+                    Controls.ToolTip.visible: indicatorHover.hovered
+                    Controls.ToolTip.text: window.daemonControl.status + qsTr(" — optional pulse: successful health exchange, not monitoring activity")
                     Rectangle {
-                        x: 1; y: 11; width: 96; height: 2
-                        color: heartbeat.lineColor
-                        visible: !heartbeat.activePulse
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 10; height: 10; radius: width / 2
+                        color: indicator.stateColor
                     }
                     Item {
-                        anchors.fill: parent
-                        visible: heartbeat.activePulse
+                        id: heartbeat
+                        x: 18
+                        width: 98
+                        height: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        readonly property color lineColor: indicator.stateColor
+                        readonly property bool activePulse: window.toolbarPulse && window.motionAllowed
+                        // Fixed scene geometry: no raster-backed Canvas or paint context.
                         Rectangle {
-                            x: 0.60; y: 11.00
-                            width: 31.80; height: 2; rotation: 0.00
+                            x: 1; y: 11; width: 96; height: 2
                             color: heartbeat.lineColor
-                            antialiasing: true
+                            visible: !heartbeat.activePulse
                         }
-                        Rectangle {
-                            x: 30.28; y: 7.50
-                            width: 11.43; height: 2; rotation: -41.19
-                            color: heartbeat.lineColor
-                            antialiasing: true
-                        }
-                        Rectangle {
-                            x: 35.35; y: 11.50
-                            width: 18.29; height: 2; rotation: 59.04
-                            color: heartbeat.lineColor
-                            antialiasing: true
-                        }
-                        Rectangle {
-                            x: 42.75; y: 10.00
-                            width: 20.50; height: 2; rotation: -66.04
-                            color: heartbeat.lineColor
-                            antialiasing: true
-                        }
-                        Rectangle {
-                            x: 54.20; y: 6.00
-                            width: 13.61; height: 2; rotation: 51.34
-                            color: heartbeat.lineColor
-                            antialiasing: true
-                        }
-                        Rectangle {
-                            x: 64.60; y: 11.00
-                            width: 32.80; height: 2; rotation: 0.00
-                            color: heartbeat.lineColor
-                            antialiasing: true
+                        Item {
+                            anchors.fill: parent
+                            visible: heartbeat.activePulse
+                            Rectangle {
+                                x: 0.60; y: 11.00
+                                width: 31.80; height: 2; rotation: 0.00
+                                color: heartbeat.lineColor
+                                antialiasing: true
+                            }
+                            Rectangle {
+                                x: 30.28; y: 7.50
+                                width: 11.43; height: 2; rotation: -41.19
+                                color: heartbeat.lineColor
+                                antialiasing: true
+                            }
+                            Rectangle {
+                                x: 35.35; y: 11.50
+                                width: 18.29; height: 2; rotation: 59.04
+                                color: heartbeat.lineColor
+                                antialiasing: true
+                            }
+                            Rectangle {
+                                x: 42.75; y: 10.00
+                                width: 20.50; height: 2; rotation: -66.04
+                                color: heartbeat.lineColor
+                                antialiasing: true
+                            }
+                            Rectangle {
+                                x: 54.20; y: 6.00
+                                width: 13.61; height: 2; rotation: 51.34
+                                color: heartbeat.lineColor
+                                antialiasing: true
+                            }
+                            Rectangle {
+                                x: 64.60; y: 11.00
+                                width: 32.80; height: 2; rotation: 0.00
+                                color: heartbeat.lineColor
+                                antialiasing: true
+                            }
                         }
                     }
                 }
+                Controls.ToolButton {
+                    id: startButton
+                    text: qsTr("Start desktop-owned daemon")
+                    Layout.preferredWidth: designTokens.touchTarget
+                    Layout.preferredHeight: designTokens.touchTarget
+                    display: Controls.AbstractButton.IconOnly
+                    icon.name: "media-playback-start"
+                    icon.source: "icons/play.svg"
+                    enabled: window.daemonControl.canStart
+                    Accessible.name: text
+                    onClicked: window.daemonControl.startManager()
+                    Controls.ToolTip.visible: hovered
+                    Controls.ToolTip.text: enabled ? text : window.daemonControl.status
+                }
+                Controls.ToolButton {
+                    id: stopButton
+                    text: qsTr("Stop desktop-owned daemon")
+                    Layout.preferredWidth: designTokens.touchTarget
+                    Layout.preferredHeight: designTokens.touchTarget
+                    display: Controls.AbstractButton.IconOnly
+                    icon.name: "media-playback-stop"
+                    icon.source: "icons/stop.svg"
+                    enabled: window.daemonControl.canStop
+                    Accessible.name: text
+                    onClicked: window.daemonControl.stopManager()
+                    Controls.ToolTip.visible: hovered
+                    Controls.ToolTip.text: enabled ? text : window.daemonControl.status
+                }
             }
-            Controls.ToolButton {
-                id: startButton
-                text: qsTr("Start desktop-owned daemon")
-                Layout.preferredWidth: designTokens.touchTarget
-                Layout.preferredHeight: designTokens.touchTarget
-                display: Controls.AbstractButton.IconOnly
-                icon.name: "media-playback-start"
-                icon.source: "icons/play.svg"
-                enabled: window.daemonControl.canStart
-                Accessible.name: text
-                onClicked: window.daemonControl.startManager()
-                Controls.ToolTip.visible: hovered
-                Controls.ToolTip.text: enabled ? text : window.daemonControl.status
+            RowLayout {
+                id: wideNavigation
+                objectName: "widePrimaryNavigation"
+                visible: window.width >= 1280 * Math.max(1, window.textScalePercent / 100.0)
+                Layout.fillWidth: true
+                spacing: designTokens.spaceXs
+                Controls.Button {
+                    text: qsTr("Dashboard")
+                    Layout.fillWidth: true
+                    highlighted: window.activeSection === "dashboard"
+                    flat: !highlighted
+                    onClicked: window.navigateTo("dashboard")
+                }
+                Controls.Button {
+                    text: qsTr("Assets")
+                    Layout.fillWidth: true
+                    highlighted: window.activeSection === "assets"
+                    flat: !highlighted
+                    onClicked: window.navigateTo("assets")
+                }
+                Controls.Button {
+                    text: qsTr("Events")
+                    Layout.fillWidth: true
+                    highlighted: window.activeSection === "events"
+                    flat: !highlighted
+                    onClicked: window.navigateTo("events")
+                }
+                Controls.Button {
+                    text: qsTr("Detections")
+                    Layout.fillWidth: true
+                    highlighted: window.activeSection === "detections"
+                    flat: !highlighted
+                    onClicked: window.navigateTo("detections")
+                }
+                Controls.Button {
+                    text: qsTr("Alerts")
+                    Layout.fillWidth: true
+                    highlighted: window.activeSection === "alerts"
+                    flat: !highlighted
+                    onClicked: window.navigateTo("alerts")
+                }
+                Controls.Button {
+                    text: qsTr("Investigations")
+                    Layout.fillWidth: true
+                    highlighted: window.activeSection === "investigations"
+                    flat: !highlighted
+                    onClicked: window.navigateTo("investigations")
+                }
+                Controls.Button {
+                    id: wideSettingsButton
+                    objectName: "wideSettingsNavigation"
+                    text: qsTr("Settings")
+                    Layout.fillWidth: true
+                    highlighted: window.activeSection === "settings"
+                    flat: !highlighted
+                    onClicked: window.navigateTo("settings")
+                }
             }
-            Controls.ToolButton {
-                id: stopButton
-                text: qsTr("Stop desktop-owned daemon")
-                Layout.preferredWidth: designTokens.touchTarget
-                Layout.preferredHeight: designTokens.touchTarget
-                display: Controls.AbstractButton.IconOnly
-                icon.name: "media-playback-stop"
-                icon.source: "icons/stop.svg"
-                enabled: window.daemonControl.canStop
-                Accessible.name: text
-                onClicked: window.daemonControl.stopManager()
-                Controls.ToolTip.visible: hovered
-                Controls.ToolTip.text: enabled ? text : window.daemonControl.status
+            GridLayout {
+                Layout.fillWidth: true
+                columns: window.width >= 1250 * Math.max(1, window.textScalePercent / 100.0) ? 2 : 1
+                columnSpacing: designTokens.spaceS
+                rowSpacing: designTokens.spaceXs
+                Rectangle {
+                    id: coverageBand
+                    objectName: "persistentCoverageBand"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    implicitHeight: coverageText.implicitHeight + 16
+                    radius: designTokens.radiusS
+                    color: "#65400c"
+                    Controls.Label {
+                        id: coverageText
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.margins: designTokens.spaceS
+                        color: "#ffffff"
+                        font.weight: Font.DemiBold
+                        text: qsTr("MONITORING UNAVAILABLE  ·  Security posture unknown  ·  Stored evidence is not live coverage")
+                        wrapMode: Text.WordWrap
+                        Accessible.name: text
+                    }
+                }
+                Rectangle {
+                    id: storedAttentionBand
+                    objectName: "storedAttentionBand"
+                    visible: window.activeSection === "dashboard"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    implicitHeight: storedAttentionText.implicitHeight + 16
+                    radius: designTokens.radiusS
+                    color: window.dashboardPageHighCritical > 0 ? "#991b2b" : Kirigami.Theme.backgroundColor
+                    border.color: window.dashboardPageHighCritical > 0 ? "#991b2b" : Kirigami.Theme.textColor
+                    Controls.Label {
+                        id: storedAttentionText
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.margins: designTokens.spaceS
+                        color: window.dashboardPageHighCritical > 0 ? "#ffffff" : Kirigami.Theme.textColor
+                        font.weight: Font.DemiBold
+                        text: window.dashboardPageHighCritical < 0
+                            ? qsTr("High / critical stored alerts: unavailable — refresh Dashboard")
+                            : qsTr("High / critical on returned alert page: %1 (%2; not live)").arg(window.dashboardPageHighCritical).arg(window.dashboardModel.severityFilter === 1 ? qsTr("active only") : qsTr("all lifecycles"))
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        Accessible.name: text
+                    }
+                }
             }
         }
     }
@@ -512,7 +635,7 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                 }
-                Controls.Label { text: qsTr("M8.10 development") }
+                Controls.Label { text: qsTr("M8 · UI refinement 1") }
             }
             Controls.Label {
                 Layout.fillWidth: true

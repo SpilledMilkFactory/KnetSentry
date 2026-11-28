@@ -609,3 +609,14 @@ requires separate representative media/share qualification. Only visual
 inspection of the
 Settings storage browser and unsubmitted administrator-review draft is manual.
 Do not modify real evidence or installed manager configuration.
+
+### UX1 inter-milestone presentation refinement
+
+See [UX1](UI_REFINEMENT_UX1.md). Run the maintained untracked acceptance
+runner with `--full --gui-review`; no separate terminal tests are needed.
+The expected full gate count remains 182, with 597 configured CTests and 81
+source verifiers. Inspect the synthetic Dashboard, section shortcuts, record
+inspectors, light/dark palette, compact/enlarged layouts and storage draft.
+The visual fixture contains medium alerts only; no live security coverage or
+high/critical alert is simulated by the application. Review actual performance
+metrics against the existing M8.9 budgets, without relaxing thresholds.

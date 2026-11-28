@@ -167,3 +167,12 @@ keyboard focus under light/dark appearance. Do not select or modify actual
 security evidence. Actual operational storage health, service-authorized
 preflight/change submission, stable cross-boot approval, production relocation,
 capacity forecasting and SMART/device diagnostics remain outstanding.
+
+### Maintainer acceptance
+
+The cumulative three-commit candidate passed 182 consolidated local gates and
+all 597 configured CTests on 2026-11-28 UTC. Three repeated rendered storage
+integrations each passed positive eligible local-volume capacity inspection,
+filesystem identity/refusal, sequential completion and fixture invariance.
+Nine hosted checks and merge were reported successful. This does not qualify
+additional physical/network filesystems or any operational writer authority.
