@@ -179,6 +179,18 @@ need('UX2 exclusive Dashboard tabs and local navigation: PASS' in cpp and
      'UX2 distribution totals and tab snapshot preservation: PASS' in cpp,
      'UX2 rendered assertions missing')
 need('UI_REFINEMENT_UX2.md' in read('docs/README.md'), 'UX2 documentation missing')
+# Startup visibility must be qualified inside a running event loop, including
+# the actual Health and Telemetry integrations and the return to Dashboard.
+for marker in ('bool select_initial_dashboard_tab(', 'check.start(20);', 'deadline.start(1500);',
+               'select_initial_dashboard_tab(*root, "dashboardHealthTab", 1)',
+               'select_initial_dashboard_tab(*root, "dashboardTelemetryTab", 2)',
+               'UX2 rendered Health tab startup and return: PASS',
+               'UX2 rendered Telemetry tab startup: PASS'):
+    need(marker in cpp, 'UX2 startup integration missing: ' + marker)
+need('UX2 rendered Health tab startup and return: PASS' in read('scripts/check_m26_gui_runtime.py') and
+     'UX2 rendered Telemetry tab startup: PASS' in read('tests/telemetry_gui_m59.py'),
+     'UX2 startup runtime evidence must be required by fixture harnesses')
+
 
 if args.build_dir:
     binary = (ROOT / args.build_dir / "apps/desktop/knetsentry").resolve()

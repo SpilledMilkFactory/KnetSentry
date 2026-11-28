@@ -554,4 +554,6 @@ exact distribution totals, local tab switching and unchanged request authority.
 The existing authorized/denied fixture checks evidence invariance and exactly
 one event and one alert authorization. All 597 configured CTests, 81 source
 verifiers and 182 full gates remain required; no performance budget is relaxed.
+The UX2 follow-up requires rendered Health and Telemetry startup markers and
+Health tab reselection on return to Dashboard, with unchanged existing deadlines.
 See [UX2](UI_REFINEMENT_UX2.md).

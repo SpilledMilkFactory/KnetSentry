@@ -128,6 +128,39 @@ bool select_dashboard_tab(const QObject& root, const char* name, int expected) {
     return click_search_control(root, name) && dashboard_tab_matches(root, expected);
 }
 
+// Startup of the embedded page stack and effective QQuickItem visibility can
+// lag engine.loadFromModule(). Drive the event loop before exercising the
+// rendered tabs, rather than treating pre-show visibility as a test failure.
+// This is test-only; no requests, preferences or production startup change.
+bool select_initial_dashboard_tab(const QObject& root, const char* name, int expected) {
+    QEventLoop loop;
+    QTimer check;
+    QTimer deadline;
+    deadline.setSingleShot(true);
+    bool selected = false;
+    QObject::connect(&deadline, &QTimer::timeout, &loop, [&] {
+        std::cerr << "UX2 tab startup failure: "
+                  << (selected ? "selected-panel-not-visible" : "overview-not-visible") << '\n';
+        loop.exit(1);
+    });
+    QObject::connect(&check, &QTimer::timeout, &loop, [&] {
+        if (root.property("currentPageSection").toString() != QStringLiteral("dashboard")) { return; }
+        if (!selected) {
+            if (!dashboard_tab_matches(root, 0)) { return; }
+            const auto* tab = search_control(root, name);
+            if (!tab || !tab->property("visible").toBool() || !click_search_control(root, name)) {
+                std::cerr << "UX2 tab startup failure: control-unavailable\n";
+                loop.exit(1); return;
+            }
+            selected = true;
+        }
+        if (dashboard_tab_matches(root, expected)) { loop.exit(0); }
+    });
+    check.start(20);
+    deadline.start(1500);
+    return loop.exec() == 0;
+}
+
 // Exercise the focused Qt Quick item's real key path. No model mutation here.
 void send_key(QQuickWindow& window, int key) {
     QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
@@ -1226,7 +1259,7 @@ int main(int argc, char *argv[]) {
     if (parser.isSet(telemetry_smoke_test)) {
         if (!parser.isSet(QStringLiteral("agent-status-stdin"))) { return 1; }
         QObject* root = engine.rootObjects().constFirst();
-        if (!select_dashboard_tab(*root, "dashboardTelemetryTab", 2)) { return 1; }
+        if (!select_initial_dashboard_tab(*root, "dashboardTelemetryTab", 2)) { return 1; }
         QEventLoop loop;
         QTimer check;
         QTimer deadline;
@@ -1243,6 +1276,7 @@ int main(int argc, char *argv[]) {
                 }
                 if (stage == 0) {
                     if (root->property("currentPageSection").toString() != QStringLiteral("dashboard") ||
+                        !dashboard_tab_matches(*root, 2) ||
                         !root->setProperty("navigationRequest", QStringLiteral("assets"))) { loop.exit(1); return; }
                     stage = 1;
                 } else {
@@ -1256,7 +1290,8 @@ int main(int argc, char *argv[]) {
                     root->property("currentPageTelemetryQueue").toString() != QStringLiteral("Unavailable")) {
                     loop.exit(1); return;
                 }
-                std::cout << "M5.9 rendered disconnect clears measurements: PASS\n" << std::flush;
+                std::cout << "M5.9 rendered disconnect clears measurements: PASS\n";
+                std::cout << "UX2 rendered Telemetry tab startup: PASS\n" << std::flush;
                 loop.exit(0);
             }
         });
@@ -1322,7 +1357,7 @@ int main(int argc, char *argv[]) {
         deadline.setSingleShot(true);
         QObject::connect(&deadline, &QTimer::timeout, &loop, [&loop] { loop.exit(1); });
         QObject* root = engine.rootObjects().constFirst();
-        if (!select_dashboard_tab(*root, "dashboardHealthTab", 1)) { return 1; }
+        if (!select_initial_dashboard_tab(*root, "dashboardHealthTab", 1)) { return 1; }
         QObject* play = root->property("toolbarStartButton").value<QObject*>();
         QObject* stop = root->property("toolbarStopButton").value<QObject*>();
         if (play == nullptr || stop == nullptr || play->property("enabled").toBool() ||
@@ -1337,7 +1372,8 @@ int main(int argc, char *argv[]) {
                 root->property("currentPageHealthComponents").toString() == health.components();
             if (!matches) { loop.exit(1); return; }
             if (stage == 0 && health.available()) {
-                if (!health.resources().contains(QStringLiteral("KiB")) ||
+                if (!dashboard_tab_matches(*root, 1) ||
+                    !health.resources().contains(QStringLiteral("KiB")) ||
                     !root->setProperty("navigationRequest", QStringLiteral("settings"))) {
                     loop.exit(1); return;
                 }
@@ -1394,7 +1430,18 @@ int main(int argc, char *argv[]) {
                 stage = 7;
                 return;
             } else if (stage == 7 && health.available()) {
-                if (root->property("currentPageSection").toString() != QStringLiteral("dashboard") ||
+                // Returning to Dashboard creates a fresh page on Overview.
+                // Select the actual Health tab before checking its rendered cards.
+                if (!dashboard_tab_matches(*root, 0) ||
+                    !select_dashboard_tab(*root, "dashboardHealthTab", 1)) {
+                    std::cerr << "UX2 tab startup failure: health-return-selection\n";
+                    loop.exit(1); return;
+                }
+                stage = 8;
+                return;
+            } else if (stage == 8 && health.available()) {
+                if (!dashboard_tab_matches(*root, 1) ||
+                    root->property("currentPageSection").toString() != QStringLiteral("dashboard") ||
                     root->property("currentPageScopeVisible").toBool() ||
                     root->property("currentPageAgentRosterVisible").toBool() ||
                     root->property("currentPageHealthStatus").toString() != health.status()) {
@@ -1402,6 +1449,7 @@ int main(int argc, char *argv[]) {
                 }
                 std::cout << "M4.7 GUI registry cleared on disconnect and unconfigured restart: PASS\n";
                 std::cout << "M3.8 scope connected, denied IPC, disconnected and reconnected: PASS\n";
+                std::cout << "UX2 rendered Health tab startup and return: PASS\n";
                 std::cout << "M2.6 GUI reconnected: PASS\n" << std::flush;
                 loop.exit(0);
                 return;

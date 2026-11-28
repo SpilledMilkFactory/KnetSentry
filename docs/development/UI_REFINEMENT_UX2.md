@@ -63,3 +63,21 @@ The current fixture is medium-only; it does not qualify positive red attention.
 Target Qt compilation, actual rendering, accessibility and performance remain
 required. An always-on wallboard and live operational alert delivery remain
 future work; an expired snapshot must not imply safety.
+
+## Corrective follow-up — rendered startup qualification
+
+Initial Ubuntu 26.04 Analysis compilation passed without unexpected compiler
+diagnostics; 91 of 93 CTests passed. The existing GUI telemetry and health
+integrations exited at startup before their expected markers (approximately
+0.33 and 0.34 seconds). The new startup tab selection was performed immediately
+after QML loading, before the other successful tab tests' event-loop settling.
+The correction waits in a bounded test-only event loop for the actual default
+Overview to become visible, activates the requested tab once, and verifies
+exclusive visible content. The Health test also selects Health on the fresh
+Dashboard after reconnecting. The original health, registry, scope and
+telemetry assertions and deadlines remain required. Fixed startup failure
+stages may be reported by the fixture harnesses without dumping private data.
+Both harnesses require new successful rendered tab markers; the local runner
+requires those markers in its existing focused Release desktop gate.
+Full corrected target qualification is pending. No production QML or model
+changes, new test registrations, or relaxed performance budgets are included.
