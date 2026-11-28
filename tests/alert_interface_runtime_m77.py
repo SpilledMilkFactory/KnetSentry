@@ -4,6 +4,7 @@
 """Actual manager and optional rendered desktop against disposable persistent alerts."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +16,16 @@ from check_m23_ipc_runtime import frame, query, unprivileged
 
 ID = b'0123456789abcdef'
 LIST = b'KSIPC/1 ALERTS ' + ID + b' L 0 0 0 0 0 0 -\n'
+
+
+def require_notifications(result, scenario):
+    marker = b'M8.8 notification privacy, bounded history and current-page indicator: PASS'
+    # Emit only fixed self-test stage tokens, never raw subprocess diagnostics.
+    stages = re.findall(rb'^M8[.]8 notification self-test: FAIL ([a-z-]{1,40})$',
+                        result.stderr, re.M)
+    if result.returncode != 0 or result.stdout.splitlines().count(marker) != 1:
+        stage = stages[-1].decode('ascii') if stages else 'no-stage-marker'
+        raise ValueError(f'M8.8 {scenario} notifications: exit={result.returncode}; stage={stage}')
 
 
 def main():
@@ -47,12 +58,27 @@ def main():
             proc.terminate()
             proc.communicate(timeout=8)
             require(proc.returncode == 0, 'manager stop')
-        inactive = start(manager, ['--ipc-dir', str(ipc)])
+        denied_audit = private(base/'audit-denied') if desktop else None
+        inactive_args = ['--ipc-dir', str(ipc)]
+        if denied_audit is not None:
+            inactive_args.extend(['--audit-dir', str(denied_audit)])
+        inactive = start(manager, inactive_args)
         try:
             ready(inactive)
             require(exchange(LIST) == b'', 'default access')
+            if desktop:
+                denied = invoke(desktop, '--ipc-dir', ipc, '--self-test-notifications', 'denied')
+                require_notifications(denied, 'default-denied')
         finally:
             stop(inactive)
+        if denied_audit is not None:
+            denied_records = [json.loads(line)['event'] for line in (denied_audit/'service-audit.jsonl').read_text().splitlines()]
+            require(denied_records.count('request_rejected') == 4, 'M8.8 expected one native and three GUI denials')
+            require(not {'alerts_authorized', 'alert_acknowledge_authorized', 'alert_acknowledged'} & set(denied_records),
+                    'M8.8 unexpected authorization during denial')
+            require(ledger.read_bytes() == initial and (store/'events-m64.sqlite3').read_bytes() == original,
+                    'M8.8 denied evidence/ledger invariance')
+            print('M8.8 exact default-denied requests and invariance: PASS')
         proc = launch('read', private(base/'audit-read'))
         try:
             ready(proc)
@@ -89,6 +115,8 @@ def main():
                 require(result.returncode == 0 and b'M7.7 rendered alert interface: PASS' in result.stdout, 'rendered alert test')
                 require(b'M8.7 alert keyboard inspection: PASS' in result.stdout, 'M8.7 keyboard inspection')
                 print('M8.7 alert keyboard inspection: PASS')
+                require(b'M8.8 alert record palette pairing: PASS' in result.stdout, 'M8.8 record palette')
+                print('M8.8 alert record palette pairing: PASS')
                 require(b'M8.6 rendered alert presets, saved views and cross-view clearing: PASS' in result.stdout, 'M8.6 rendered controls')
                 require(query_count() - before == 5, 'M8.6 unexpected authorized query count')
                 print('M8.6 rendered alert presets, saved views and cross-view clearing: PASS')
@@ -98,10 +126,24 @@ def main():
         entries = [json.loads(line) for line in (audit/'service-audit.jsonl').read_text().splitlines()]
         require(any(row['event'] == 'alert_acknowledge_authorized' for row in entries) and any(row['event'] == 'alert_acknowledged' for row in entries), 'audit')
         require('ssh.service' not in (audit/'service-audit.jsonl').read_text(), 'audit telemetry leak')
-        proc = launch('read', private(base/'audit-restart'))
+        restart_audit = private(base/'audit-restart')
+        proc = launch('read', restart_audit)
         try:
             ready(proc)
             require(exchange(LIST).splitlines()[1].split()[2:5] == [b'2', b'3', b'1'], 'restart persistence')
+            if desktop:
+                saved_ledger = ledger.read_bytes()
+                def counts():
+                    records = [json.loads(line)['event'] for line in (restart_audit/'service-audit.jsonl').read_text().splitlines()]
+                    return records.count('alerts_authorized'), records.count('alert_acknowledge_authorized')
+                before = counts()
+                result = invoke(desktop, '--ipc-dir', ipc, '--self-test-notifications', 'read')
+                require_notifications(result, 'read-only')
+                after = counts()
+                require(after == (before[0] + 11, before[1]), 'M8.8 explicit read count or unexpected acknowledgement')
+                require(ledger.read_bytes() == saved_ledger and (store/'events-m64.sqlite3').read_bytes() == original,
+                        'M8.8 evidence/ledger invariance')
+                print('M8.8 notification privacy, bounded history and current-page indicator: PASS')
         finally:
             stop(proc)
         print('M7.7 manager IPC, default denial, read-only policy, audit, revision and restart: PASS')
