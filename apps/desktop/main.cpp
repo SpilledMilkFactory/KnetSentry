@@ -672,8 +672,8 @@ int main(int argc, char *argv[]) {
         };
         // Await real completion, not a sleep or an automatic retry. No model
         // mutation from the completion callback; next request starts outside it.
-        const auto request = [&](const char* control, int first, int stride) {
-            auto* button = root.property(control).value<QObject*>();
+        const auto request = [&](const char* buttonProperty, int first, int stride) {
+            auto* button = root.property(buttonProperty).value<QObject*>();
             if (!button || !button->property("enabled").toBool()) { return false; }
             QEventLoop exchange;
             QTimer deadline;

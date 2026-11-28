@@ -585,3 +585,9 @@ Do not run the individual benchmark manually or copy terminal output; return
 review (179 without). Only inspect actual visual smoothness, resizing, text
 scaling, focus, themes and workspace presentation manually. Existing early
 systemd and strict QML gates, all security checks and hosted CI remain required.
+
+Following the initial M8.9 compiler-shadowing failure, the local runner also
+finalizes an unsuccessful report immediately after a failed Analysis or
+Release configuration, build or CTest prerequisite. Remaining presets and
+privileged fixtures are not executed on that path. All seven configurations
+and existing checks remain mandatory for successful full qualification.

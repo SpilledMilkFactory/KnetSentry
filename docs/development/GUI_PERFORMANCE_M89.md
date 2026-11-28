@@ -73,8 +73,28 @@ Expected full runner: 180 successful gates with GUI review, 179 without;
 The maintainer's remaining GUI review is visual: ordinary KDE rendering while
 switching pages, resizing, selecting evidence, changing text scale, restoring
 workspace preferences, and examining light/dark record contrast. The automated
-fixture verifies evidence invariance, not human visual usability. No benchmark
-results are asserted until execution on the target environment.
+fixture verifies evidence invariance, not human visual usability.
+
+### Initial target qualification and corrective follow-up
+
+The initial Ubuntu 26.04 run recorded 104 successful gates, four failures and
+seven skips. Analysis, Release, Debug and sanitized desktop builds failed on
+the same GCC `-Werror=shadow` diagnostic: the performance request lambda's
+`control` parameter hid the enclosing daemon-control object. Clazy completed
+all 91 tests, including the new performance integration (17.98 seconds for
+both scale-factor runs and fixture management combined); the two core-only
+suites completed 72 and 73 tests respectively. The Clazy result is a passing
+bounded workload, not individual timing measurements or a completed Release
+benchmark. The log did not expose the successful Clazy numeric samples.
+
+The corrective follow-up renames the request parameter to `buttonProperty`
+and guards that source contract in the existing verifier. It changes neither
+production behavior nor the workload, thresholds, warnings-as-errors or
+security policy. The local runner stops after a failed Analysis or Release
+configuration, build or CTest prerequisite rather than repeating an already
+unsuccessful early qualification across the remaining presets. Successful
+path inventories remain unchanged. The complete corrected qualification,
+including the repeated Release numeric measurements, remains required.
 
 ## Production qualification remains open
 

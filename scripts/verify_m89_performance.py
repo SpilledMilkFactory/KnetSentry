@@ -67,6 +67,9 @@ def main():
         require(marker in seed, marker)
     for marker in ('--self-test-performance',):
         require(marker in harness, marker)
+    # GCC -Wshadow rejects the original parameter name, which hid DaemonControl control.
+    require('const auto request = [&](const char* buttonProperty, int first, int stride)' in desktop and
+            'root.property(buttonProperty).value<QObject*>()' in desktop, 'non-shadowing request parameter')
     for marker in ('self-test-performance', 'navigationP95 > 200.0', 'filterP95 > 200.0',
                    'frameP95 > 50.0', 'usage.ru_maxrss > 1048576L', 'QQuickWindow::afterRendering',
                    'intervals.size() < 60U', 'ticks == 100', 'cycle < 12', 'deadline.start(3000)',
