@@ -143,6 +143,24 @@ for phrase in ("light", "dark", "spacing", "accessibility", "contrast",
 need("VISUAL_DESIGN_SYSTEM.md" in read("docs/README.md"),
      "README must link to visual design system guidance")
 
+# UX1 preserves the same visual-system runtime registration and all authority.
+for marker in ('persistentCoverageBand', 'widePrimaryNavigation', 'storedAttentionBand',
+               'dashboardSeveritySnapshot.length === 6', 'dashboardPageHighCritical < 0',
+               'dashboardSeveritySnapshot[4] + dashboardSeveritySnapshot[5]',
+               'window.dashboardModel.severityFilter === 1'):
+    need(marker in qml["Main.qml"], 'UX1 missing header contract: ' + marker)
+need(contrast('#65400c', '#ffffff') >= 4.5 and contrast('#991b2b', '#ffffff') >= 4.5,
+     'UX1 attention banner contrast')
+for marker in ('workspaceSectionLinks', 'jumpToSection(target: Item)', 'timelineListWorkspace',
+               'alertListWorkspace', 'eventListWorkspace', 'verticalBars: !page.compactLayout',
+               'outcomePalette: true', 'severityPalette: true'):
+    need(marker in qml["SectionPage.qml"], 'UX1 missing workspace contract: ' + marker)
+need(qml["SectionPage.qml"].index('id: workspaceGrid') < qml["SectionPage.qml"].index('id: workspaceControls'),
+     'UX1 dashboard evidence must precede customization')
+need('UX1 persistent coverage and responsive navigation: PASS' in cpp,
+     'UX1 runtime assertion missing')
+need('UI_REFINEMENT_UX1.md' in read('docs/README.md'), 'UX1 documentation missing')
+
 if args.build_dir:
     binary = (ROOT / args.build_dir / "apps/desktop/knetsentry").resolve()
     need(binary.is_file(), f"missing real Qt/Kirigami executable: {binary}")

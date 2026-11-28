@@ -116,6 +116,9 @@ Kirigami.Page {
     readonly property real workspaceOverviewWidth: overviewPanel.width
     readonly property real workspaceChartWidth: chartPanel.width
     required property DashboardModel dashboardModel
+    readonly property list<int> eventSnapshotCounts: dashboardModel.eventHistogram
+    readonly property int storedPageEventCount: !dashboardModel.busy && eventSnapshotCounts.length === 3
+        ? eventSnapshotCounts[0] + eventSnapshotCounts[1] + eventSnapshotCounts[2] : -1
     required property ServiceHealthModel healthModel
     readonly property string dashboardEvents: dashboardEventCard.description
     readonly property string dashboardAlerts: dashboardAlertCard.description
@@ -197,10 +200,86 @@ Kirigami.Page {
         }
     }
 
+    // Section shortcuts never fetch evidence or change any model authority.
+    function jumpToSection(target: Item): void {
+        if (!target.visible)
+            return
+        const position = target.mapToItem(scroller.contentItem, 0, 0)
+        scroller.contentY = Math.min(Math.max(0, scroller.contentHeight - scroller.height),
+                                     Math.max(0, position.y - tokens.spaceS))
+    }
+    GridLayout {
+        id: sectionLinks
+        objectName: "workspaceSectionLinks"
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: tokens.spaceL
+        anchors.rightMargin: tokens.spaceL
+        visible: page.sectionId === "dashboard" || page.sectionId === "assets" || page.sectionId === "settings"
+        height: visible ? implicitHeight : 0
+        columns: page.compactLayout ? 2 : 4
+        columnSpacing: tokens.spaceS
+        rowSpacing: tokens.spaceXs
+        Controls.Button {
+            text: qsTr("Overview")
+            Layout.fillWidth: true
+            visible: page.sectionId === "dashboard"
+            onClicked: page.jumpToSection(workspaceGrid)
+        }
+        Controls.Button {
+            text: qsTr("Daemon health")
+            Layout.fillWidth: true
+            visible: page.sectionId === "dashboard"
+            enabled: page.workspaceModel.health
+            onClicked: page.jumpToSection(healthPanel)
+        }
+        Controls.Button {
+            text: qsTr("Local telemetry")
+            Layout.fillWidth: true
+            visible: page.sectionId === "dashboard" || page.sectionId === "assets"
+            enabled: telemetryPanel.visible
+            onClicked: page.jumpToSection(telemetryPanel)
+        }
+        Controls.Button {
+            text: qsTr("Customize workspace")
+            Layout.fillWidth: true
+            visible: page.sectionId === "dashboard"
+            onClicked: page.jumpToSection(workspaceControls)
+        }
+        Controls.Button {
+            text: qsTr("Enrollment registry")
+            Layout.fillWidth: true
+            visible: page.sectionId === "assets"
+            onClicked: page.jumpToSection(agentPanel)
+        }
+        Controls.Button {
+            text: qsTr("Storage")
+            Layout.fillWidth: true
+            visible: page.sectionId === "settings"
+            onClicked: page.jumpToSection(storagePanelLoader)
+        }
+        Controls.Button {
+            text: qsTr("Network scope")
+            Layout.fillWidth: true
+            visible: page.sectionId === "settings"
+            onClicked: page.jumpToSection(scopePanel)
+        }
+        Controls.Button {
+            text: qsTr("Preferences")
+            Layout.fillWidth: true
+            visible: page.sectionId === "settings"
+            onClicked: page.jumpToSection(preferencesPanel)
+        }
+    }
+
     // Scroll rather than truncate or overlap at smaller GNOME/KDE window sizes.
     Flickable {
         id: scroller
-        anchors.fill: parent
+        anchors.top: sectionLinks.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
         contentWidth: width
         contentHeight: content.implicitHeight + tokens.spaceL * 2
         clip: true
@@ -226,12 +305,6 @@ Kirigami.Page {
             spacing: tokens.spaceM
 
             Controls.Label {
-                text: qsTr("Keyboard: Tab / Shift+Tab moves focus; F6 moves to page content; Shift+F6 moves to navigation. Ctrl+1–7 opens sections. On record lists, Up / Down moves the cursor; Enter inspects the highlighted row. Page Up / Page Down scrolls page content.")
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-            }
-
-            Controls.Label {
                 text: page.sectionTitle
                 font.pixelSize: tokens.titleSize
                 font.weight: Font.Bold
@@ -240,70 +313,13 @@ Kirigami.Page {
                 wrapMode: Text.WordWrap
                 Accessible.role: Accessible.Heading
             }
-            Controls.Label {
-                text: qsTr("Local Network Security Intelligence")
-                wrapMode: Text.WordWrap
-                font.pixelSize: tokens.bodySize
-                color: Kirigami.Theme.textColor
-                Layout.fillWidth: true
-            }
-            StatusBadge {
-                textScale: page.textScale
-                label: qsTr("Monitoring unavailable")
-            }
-            Kirigami.InlineMessage {
-                type: Kirigami.MessageType.Information
-                visible: true
-                text: qsTr("Not operational — local aggregate status and approved stored events and alerts may be shown; live remote telemetry is unavailable.")
-                Layout.fillWidth: true
-            }
+
             Controls.Label {
                 text: page.sectionDescription
                 font.pixelSize: tokens.bodySize
                 color: Kirigami.Theme.textColor
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
-            }
-            Controls.Label {
-                text: qsTr("No devices, alerts, detections, or incidents are simulated. Service health is not evidence of network protection.")
-                font.pixelSize: tokens.captionSize
-                color: Kirigami.Theme.textColor
-                wrapMode: Text.WordWrap
-                Layout.fillWidth: true
-            }
-
-            ColumnLayout {
-                visible: page.sectionId === "dashboard" || page.sectionId === "events"
-                         || page.sectionId === "alerts" || page.sectionId === "investigations"
-                Layout.fillWidth: true
-                spacing: tokens.spaceS
-                Controls.Label {
-                    text: qsTr("Evidence views — open a destination, then explicitly request its data. No record or authority is transferred.")
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                }
-                GridLayout {
-                    columns: page.compactLayout ? 1 : 3
-                    Layout.fillWidth: true
-                    Controls.Button {
-                        id: openEventsView
-                        text: qsTr("Open Events")
-                        enabled: page.sectionId !== "events"
-                        onClicked: page.searchDestinationRequested("events")
-                    }
-                    Controls.Button {
-                        id: openAlertsView
-                        text: qsTr("Open Alerts")
-                        enabled: page.sectionId !== "alerts"
-                        onClicked: page.searchDestinationRequested("alerts")
-                    }
-                    Controls.Button {
-                        id: openTimelineView
-                        text: qsTr("Open Investigations")
-                        enabled: page.sectionId !== "investigations"
-                        onClicked: page.searchDestinationRequested("investigations")
-                    }
-                }
             }
 
             ColumnLayout {
@@ -333,119 +349,144 @@ Kirigami.Page {
                     textFormat: Text.PlainText
                     wrapMode: Text.WordWrap
                 }
-                ListView {
-                    id: timelineList
-                    enabled: !page.timelineModel.busy && count > 0
-                    activeFocusOnTab: enabled
-                    keyNavigationEnabled: true
-                    keyNavigationWraps: false
-                    Accessible.role: Accessible.List
-                    Accessible.name: qsTr("Investigation records")
-                    Accessible.description: qsTr("Up and Down move the cursor. Enter or Space inspects the current record.")
-                    function inspectCurrent(): void {
-                        if (enabled && currentIndex >= 0 && currentIndex < count)
-                            page.timelineModel.select(currentIndex)
-                    }
-                    Keys.onReturnPressed: inspectCurrent()
-                    Keys.onEnterPressed: inspectCurrent()
-                    Keys.onSpacePressed: inspectCurrent()
-                    Keys.onUpPressed: decrementCurrentIndex()
-                    Keys.onDownPressed: incrementCurrentIndex()
-                    Rectangle {
-                        anchors.fill: parent
-                        color: "transparent"
-                        border.width: 2
-                        border.color: Kirigami.Theme.textColor
-                        visible: timelineList.activeFocus
-                        parent: timelineList
-                        z: 2
-                        Accessible.ignored: true
-                    }
+                GridLayout {
+                    objectName: "timelineListWorkspace"
+                    columns: page.compactLayout ? 1 : 2
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 300
-                    clip: true
-                    model: page.timelineModel.entries
-                    Controls.ScrollBar.vertical: Controls.ScrollBar {}
-                    delegate: Controls.ItemDelegate {
-                        id: timelineRow
-                        readonly property color recordForeground: page.readableRecordText(highlighted ? palette.highlightedText : palette.windowText, recordBackground)
-                        readonly property color recordBackground: page.opaqueRecordSurface(highlighted ? palette.highlight : palette.window)
-                        required property int index
-                        required property string modelData
-                        width: timelineList.width
-                        activeFocusOnTab: false
-                        Accessible.name: timelineRow.modelData
-                        highlighted: timelineList.currentIndex === timelineRow.index && timelineList.activeFocus
-                        enabled: !page.timelineModel.busy
-                        // Use a matched palette pair, independent of the style's delegate background.
-                        background: Rectangle {
-                            color: timelineRow.recordBackground
-                            border.width: timelineRow.hovered ? 1 : 0
-                            border.color: timelineRow.palette.highlight
+                    columnSpacing: tokens.spaceL
+                    rowSpacing: tokens.spaceS
+                    ListView {
+                        id: timelineList
+                        enabled: !page.timelineModel.busy && count > 0
+                        activeFocusOnTab: enabled
+                        keyNavigationEnabled: true
+                        keyNavigationWraps: false
+                        Accessible.role: Accessible.List
+                        Accessible.name: qsTr("Investigation records")
+                        Accessible.description: qsTr("Up and Down move the cursor. Enter or Space inspects the current record.")
+                        function inspectCurrent(): void {
+                            if (enabled && currentIndex >= 0 && currentIndex < count)
+                                page.timelineModel.select(currentIndex)
                         }
-                        contentItem: Controls.Label {
-                            color: timelineRow.recordForeground
-                            text: timelineRow.modelData
+                        Keys.onReturnPressed: inspectCurrent()
+                        Keys.onEnterPressed: inspectCurrent()
+                        Keys.onSpacePressed: inspectCurrent()
+                        Keys.onUpPressed: decrementCurrentIndex()
+                        Keys.onDownPressed: incrementCurrentIndex()
+                        Rectangle {
+                            anchors.fill: parent
+                            color: "transparent"
+                            border.width: 2
+                            border.color: Kirigami.Theme.textColor
+                            visible: timelineList.activeFocus
+                            parent: timelineList
+                            z: 2
+                            Accessible.ignored: true
+                        }
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 520
+                        Layout.alignment: Qt.AlignTop
+                        Layout.preferredHeight: page.compactLayout ? 300 : 360
+                        clip: true
+                        model: page.timelineModel.entries
+                        Controls.ScrollBar.vertical: Controls.ScrollBar {}
+                        delegate: Controls.ItemDelegate {
+                            id: timelineRow
+                            readonly property color recordForeground: page.readableRecordText(highlighted ? palette.highlightedText : palette.windowText, recordBackground)
+                            readonly property color recordBackground: page.opaqueRecordSurface(highlighted ? palette.highlight : palette.window)
+                            required property int index
+                            required property string modelData
+                            width: timelineList.width
+                            activeFocusOnTab: false
+                            Accessible.name: timelineRow.modelData
+                            highlighted: timelineList.currentIndex === timelineRow.index && timelineList.activeFocus
+                            enabled: !page.timelineModel.busy
+                            // Use a matched palette pair, independent of the style's delegate background.
+                            background: Rectangle {
+                                color: timelineRow.recordBackground
+                                border.width: timelineRow.hovered ? 1 : 0
+                                border.color: timelineRow.palette.highlight
+                            }
+                            contentItem: Controls.Label {
+                                color: timelineRow.recordForeground
+                                text: timelineRow.modelData
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                            }
+                            onClicked: {
+                                timelineList.currentIndex = timelineRow.index
+                                timelineList.forceActiveFocus(Qt.MouseFocusReason)
+                                timelineList.inspectCurrent()
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 480
+                        Layout.alignment: Qt.AlignTop
+                        spacing: tokens.spaceS
+                        Controls.Label {
+                            text: qsTr("Record inspector")
+                            font.pixelSize: tokens.sectionSize
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                        }
+                        Controls.Label {
+                            id: timelineDetailLabel
+                            Layout.fillWidth: true
+                            text: page.timelineModel.detail
                             textFormat: Text.PlainText
                             wrapMode: Text.WrapAnywhere
                         }
-                        onClicked: {
-                            timelineList.currentIndex = timelineRow.index
-                            timelineList.forceActiveFocus(Qt.MouseFocusReason)
-                            timelineList.inspectCurrent()
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Related records on these pages (stored ID, authentication collector and source unit; not a verified asset link)")
+                            wrapMode: Text.WordWrap
+                        }
+                        GridLayout {
+                            columns: page.width >= 1500 * Math.max(1, page.textScalePercent / 100.0) ? 2 : 1
+                            Layout.fillWidth: true
+                            Controls.ComboBox {
+                                id: timelineRelated
+                                Layout.fillWidth: true
+                                model: page.timelineModel.related
+                                Accessible.name: qsTr("Related timeline record")
+                                enabled: !page.timelineModel.busy && count > 0
+                            }
+                            Controls.Button {
+                                text: qsTr("Open related record")
+                                enabled: !page.timelineModel.busy && timelineRelated.currentIndex >= 0
+                                onClicked: page.timelineModel.follow(timelineRelated.currentIndex)
+                            }
+                        }
+                        GridLayout {
+                            columns: page.width >= 1500 * Math.max(1, page.textScalePercent / 100.0) ? 2 : 1
+                            Layout.fillWidth: true
+                            Controls.ComboBox {
+                                id: timelineEvidence
+                                Layout.fillWidth: true
+                                model: page.timelineModel.evidence
+                                Accessible.name: qsTr("Selected alert evidence identifier")
+                                enabled: !page.timelineModel.busy && count > 0
+                            }
+                            Controls.Button {
+                                text: qsTr("Verify linked evidence")
+                                enabled: !page.timelineModel.busy && timelineEvidence.currentIndex >= 0
+                                onClicked: page.timelineModel.verifyEvidence(timelineEvidence.currentIndex)
+                            }
+                        }
+                        Controls.Label {
+                            id: timelineEvidenceLabel
+                            Layout.fillWidth: true
+                            text: page.timelineModel.evidenceDetail
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WrapAnywhere
                         }
                     }
-                }
-                Controls.Label {
-                    id: timelineDetailLabel
-                    Layout.fillWidth: true
-                    text: page.timelineModel.detail
-                    textFormat: Text.PlainText
-                    wrapMode: Text.WrapAnywhere
-                }
-                Controls.Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Related records on these pages (stored ID, authentication collector and source unit; not a verified asset link)")
-                    wrapMode: Text.WordWrap
-                }
-                GridLayout {
-                    columns: page.compactLayout ? 1 : 2
-                    Layout.fillWidth: true
-                    Controls.ComboBox {
-                        id: timelineRelated
-                        Layout.fillWidth: true
-                        model: page.timelineModel.related
-                        Accessible.name: qsTr("Related timeline record")
-                        enabled: !page.timelineModel.busy && count > 0
-                    }
-                    Controls.Button {
-                        text: qsTr("Open related record")
-                        enabled: !page.timelineModel.busy && timelineRelated.currentIndex >= 0
-                        onClicked: page.timelineModel.follow(timelineRelated.currentIndex)
-                    }
-                }
-                GridLayout {
-                    columns: page.compactLayout ? 1 : 2
-                    Layout.fillWidth: true
-                    Controls.ComboBox {
-                        id: timelineEvidence
-                        Layout.fillWidth: true
-                        model: page.timelineModel.evidence
-                        Accessible.name: qsTr("Selected alert evidence identifier")
-                        enabled: !page.timelineModel.busy && count > 0
-                    }
-                    Controls.Button {
-                        text: qsTr("Verify linked evidence")
-                        enabled: !page.timelineModel.busy && timelineEvidence.currentIndex >= 0
-                        onClicked: page.timelineModel.verifyEvidence(timelineEvidence.currentIndex)
-                    }
-                }
-                Controls.Label {
-                    id: timelineEvidenceLabel
-                    Layout.fillWidth: true
-                    text: page.timelineModel.evidenceDetail
-                    textFormat: Text.PlainText
-                    wrapMode: Text.WrapAnywhere
                 }
                 Controls.Label {
                     Layout.fillWidth: true
@@ -549,105 +590,130 @@ Kirigami.Page {
                         : qsTr("Active stored alerts on current page: %1 (not a global total or live monitoring)").arg(page.alertModel.activePageCount)
                     Accessible.name: text
                 }
-                ListView {
-                    id: alertList
-                    enabled: !page.alertModel.busy && count > 0
-                    activeFocusOnTab: enabled
-                    keyNavigationEnabled: true
-                    keyNavigationWraps: false
-                    Accessible.role: Accessible.List
-                    Accessible.name: qsTr("Stored alert records")
-                    Accessible.description: qsTr("Up and Down move the cursor. Enter or Space inspects the current record.")
-                    function inspectCurrent(): void {
-                        if (enabled && currentIndex >= 0 && currentIndex < count)
-                            page.alertModel.select(currentIndex)
-                    }
-                    Keys.onReturnPressed: inspectCurrent()
-                    Keys.onEnterPressed: inspectCurrent()
-                    Keys.onSpacePressed: inspectCurrent()
-                    Keys.onUpPressed: decrementCurrentIndex()
-                    Keys.onDownPressed: incrementCurrentIndex()
-                    Rectangle {
-                        anchors.fill: parent
-                        color: "transparent"
-                        border.width: 2
-                        border.color: Kirigami.Theme.textColor
-                        visible: alertList.activeFocus
-                        parent: alertList
-                        z: 2
-                        Accessible.ignored: true
-                    }
+                GridLayout {
+                    objectName: "alertListWorkspace"
+                    columns: page.compactLayout ? 1 : 2
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 220
-                    clip: true
-                    reuseItems: true
-                    model: page.alertModel
-                    Controls.ScrollBar.vertical: Controls.ScrollBar {}
-                    delegate: Controls.ItemDelegate {
-                        id: alertRow
-                        readonly property color recordForeground: page.readableRecordText(highlighted ? palette.highlightedText : palette.windowText, recordBackground)
-                        readonly property color recordBackground: page.opaqueRecordSurface(highlighted ? palette.highlight : palette.window)
-                        required property int index
-                        required property string alertLabel
-                        width: alertList.width
-                        activeFocusOnTab: false
-                        Accessible.name: alertRow.alertLabel
-                        highlighted: alertList.currentIndex === alertRow.index && alertList.activeFocus
-                        enabled: !page.alertModel.busy
-                        // Use a matched palette pair, independent of the style's delegate background.
-                        background: Rectangle {
-                            color: alertRow.recordBackground
-                            border.width: alertRow.hovered ? 1 : 0
-                            border.color: alertRow.palette.highlight
+                    columnSpacing: tokens.spaceL
+                    rowSpacing: tokens.spaceS
+                    ListView {
+                        id: alertList
+                        enabled: !page.alertModel.busy && count > 0
+                        activeFocusOnTab: enabled
+                        keyNavigationEnabled: true
+                        keyNavigationWraps: false
+                        Accessible.role: Accessible.List
+                        Accessible.name: qsTr("Stored alert records")
+                        Accessible.description: qsTr("Up and Down move the cursor. Enter or Space inspects the current record.")
+                        function inspectCurrent(): void {
+                            if (enabled && currentIndex >= 0 && currentIndex < count)
+                                page.alertModel.select(currentIndex)
                         }
-                        contentItem: Controls.Label {
-                            color: alertRow.recordForeground
-                            text: alertRow.alertLabel
+                        Keys.onReturnPressed: inspectCurrent()
+                        Keys.onEnterPressed: inspectCurrent()
+                        Keys.onSpacePressed: inspectCurrent()
+                        Keys.onUpPressed: decrementCurrentIndex()
+                        Keys.onDownPressed: incrementCurrentIndex()
+                        Rectangle {
+                            anchors.fill: parent
+                            color: "transparent"
+                            border.width: 2
+                            border.color: Kirigami.Theme.textColor
+                            visible: alertList.activeFocus
+                            parent: alertList
+                            z: 2
+                            Accessible.ignored: true
+                        }
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 520
+                        Layout.alignment: Qt.AlignTop
+                        Layout.preferredHeight: page.compactLayout ? 220 : 300
+                        clip: true
+                        reuseItems: true
+                        model: page.alertModel
+                        Controls.ScrollBar.vertical: Controls.ScrollBar {}
+                        delegate: Controls.ItemDelegate {
+                            id: alertRow
+                            readonly property color recordForeground: page.readableRecordText(highlighted ? palette.highlightedText : palette.windowText, recordBackground)
+                            readonly property color recordBackground: page.opaqueRecordSurface(highlighted ? palette.highlight : palette.window)
+                            required property int index
+                            required property string alertLabel
+                            width: alertList.width
+                            activeFocusOnTab: false
+                            Accessible.name: alertRow.alertLabel
+                            highlighted: alertList.currentIndex === alertRow.index && alertList.activeFocus
+                            enabled: !page.alertModel.busy
+                            // Use a matched palette pair, independent of the style's delegate background.
+                            background: Rectangle {
+                                color: alertRow.recordBackground
+                                border.width: alertRow.hovered ? 1 : 0
+                                border.color: alertRow.palette.highlight
+                            }
+                            contentItem: Controls.Label {
+                                color: alertRow.recordForeground
+                                text: alertRow.alertLabel
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                            }
+                            onClicked: {
+                                alertList.currentIndex = alertRow.index
+                                alertList.forceActiveFocus(Qt.MouseFocusReason)
+                                alertList.inspectCurrent()
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 480
+                        Layout.alignment: Qt.AlignTop
+                        spacing: tokens.spaceS
+                        Controls.Label {
+                            text: qsTr("Record inspector")
+                            font.pixelSize: tokens.sectionSize
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            id: alertDetailLabel
+                            text: page.alertModel.detail.length > 0 ? page.alertModel.detail : qsTr("Select an alert to inspect its metadata and evidence links.")
                             textFormat: Text.PlainText
                             wrapMode: Text.WrapAnywhere
                         }
-                        onClicked: {
-                            alertList.currentIndex = alertRow.index
-                            alertList.forceActiveFocus(Qt.MouseFocusReason)
-                            alertList.inspectCurrent()
+                        Controls.Button {
+                            id: ackAlertButton
+                            text: qsTr("Acknowledge selected alert")
+                            enabled: page.alertModel.canAcknowledge
+                            onClicked: page.alertModel.acknowledge()
+                        }
+                        GridLayout {
+                            columns: page.width >= 1500 * Math.max(1, page.textScalePercent / 100.0) ? 2 : 1
+                            Layout.fillWidth: true
+                            Controls.ComboBox {
+                                id: linkedEvidence
+                                Layout.fillWidth: true
+                                model: page.alertModel.evidence
+                                Accessible.name: qsTr("Linked evidence identifier")
+                                enabled: !page.alertModel.busy && count > 0
+                            }
+                            Controls.Button {
+                                text: qsTr("Inspect linked evidence")
+                                enabled: !page.alertModel.busy && linkedEvidence.currentIndex >= 0
+                                onClicked: page.alertModel.inspectEvidence(linkedEvidence.currentIndex)
+                            }
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            id: alertEvidenceLabel
+                            text: page.alertModel.evidenceDetail
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WrapAnywhere
                         }
                     }
-                }
-                Controls.Label {
-                    Layout.fillWidth: true
-                    id: alertDetailLabel
-                    text: page.alertModel.detail.length > 0 ? page.alertModel.detail : qsTr("Select an alert to inspect its metadata and evidence links.")
-                    textFormat: Text.PlainText
-                    wrapMode: Text.WrapAnywhere
-                }
-                Controls.Button {
-                    id: ackAlertButton
-                    text: qsTr("Acknowledge selected alert")
-                    enabled: page.alertModel.canAcknowledge
-                    onClicked: page.alertModel.acknowledge()
-                }
-                GridLayout {
-                    columns: page.compactLayout ? 1 : 2
-                    Layout.fillWidth: true
-                    Controls.ComboBox {
-                        id: linkedEvidence
-                        Layout.fillWidth: true
-                        model: page.alertModel.evidence
-                        Accessible.name: qsTr("Linked evidence identifier")
-                        enabled: !page.alertModel.busy && count > 0
-                    }
-                    Controls.Button {
-                        text: qsTr("Inspect linked evidence")
-                        enabled: !page.alertModel.busy && linkedEvidence.currentIndex >= 0
-                        onClicked: page.alertModel.inspectEvidence(linkedEvidence.currentIndex)
-                    }
-                }
-                Controls.Label {
-                    Layout.fillWidth: true
-                    id: alertEvidenceLabel
-                    text: page.alertModel.evidenceDetail
-                    textFormat: Text.PlainText
-                    wrapMode: Text.WrapAnywhere
                 }
                 Controls.Label {
                     Layout.fillWidth: true
@@ -775,77 +841,102 @@ Kirigami.Page {
                     id: eventStatusLabel
                     text: page.eventModel.status
                 }
-                ListView {
-                    id: eventList
-                    enabled: !page.eventModel.busy && count > 0
-                    activeFocusOnTab: enabled
-                    keyNavigationEnabled: true
-                    keyNavigationWraps: false
-                    Accessible.role: Accessible.List
-                    Accessible.name: qsTr("Stored event records")
-                    Accessible.description: qsTr("Up and Down move the cursor. Enter or Space inspects the current record.")
-                    function inspectCurrent(): void {
-                        if (enabled && currentIndex >= 0 && currentIndex < count)
-                            page.eventModel.select(currentIndex)
-                    }
-                    Keys.onReturnPressed: inspectCurrent()
-                    Keys.onEnterPressed: inspectCurrent()
-                    Keys.onSpacePressed: inspectCurrent()
-                    Keys.onUpPressed: decrementCurrentIndex()
-                    Keys.onDownPressed: incrementCurrentIndex()
-                    Rectangle {
-                        anchors.fill: parent
-                        color: "transparent"
-                        border.width: 2
-                        border.color: Kirigami.Theme.textColor
-                        visible: eventList.activeFocus
-                        parent: eventList
-                        z: 2
-                        Accessible.ignored: true
-                    }
+                GridLayout {
+                    objectName: "eventListWorkspace"
+                    columns: page.compactLayout ? 1 : 2
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 220
-                    clip: true
-                    reuseItems: true
-                    model: page.eventModel
-                    Controls.ScrollBar.vertical: Controls.ScrollBar {}
-                    delegate: Controls.ItemDelegate {
-                        id: eventRow
-                        readonly property color recordForeground: page.readableRecordText(highlighted ? palette.highlightedText : palette.windowText, recordBackground)
-                        readonly property color recordBackground: page.opaqueRecordSurface(highlighted ? palette.highlight : palette.window)
-                        required property int index
-                        required property string eventLabel
-                        width: eventList.width
-                        activeFocusOnTab: false
-                        Accessible.name: eventRow.eventLabel
-                        highlighted: eventList.currentIndex === eventRow.index && eventList.activeFocus
-                        text: eventRow.eventLabel
-                        // Use a matched palette pair, independent of the style's delegate background.
-                        background: Rectangle {
-                            color: eventRow.recordBackground
-                            border.width: eventRow.hovered ? 1 : 0
-                            border.color: eventRow.palette.highlight
+                    columnSpacing: tokens.spaceL
+                    rowSpacing: tokens.spaceS
+                    ListView {
+                        id: eventList
+                        enabled: !page.eventModel.busy && count > 0
+                        activeFocusOnTab: enabled
+                        keyNavigationEnabled: true
+                        keyNavigationWraps: false
+                        Accessible.role: Accessible.List
+                        Accessible.name: qsTr("Stored event records")
+                        Accessible.description: qsTr("Up and Down move the cursor. Enter or Space inspects the current record.")
+                        function inspectCurrent(): void {
+                            if (enabled && currentIndex >= 0 && currentIndex < count)
+                                page.eventModel.select(currentIndex)
                         }
-                        contentItem: Controls.Label {
-                            color: eventRow.recordForeground
+                        Keys.onReturnPressed: inspectCurrent()
+                        Keys.onEnterPressed: inspectCurrent()
+                        Keys.onSpacePressed: inspectCurrent()
+                        Keys.onUpPressed: decrementCurrentIndex()
+                        Keys.onDownPressed: incrementCurrentIndex()
+                        Rectangle {
+                            anchors.fill: parent
+                            color: "transparent"
+                            border.width: 2
+                            border.color: Kirigami.Theme.textColor
+                            visible: eventList.activeFocus
+                            parent: eventList
+                            z: 2
+                            Accessible.ignored: true
+                        }
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 520
+                        Layout.alignment: Qt.AlignTop
+                        Layout.preferredHeight: page.compactLayout ? 220 : 300
+                        clip: true
+                        reuseItems: true
+                        model: page.eventModel
+                        Controls.ScrollBar.vertical: Controls.ScrollBar {}
+                        delegate: Controls.ItemDelegate {
+                            id: eventRow
+                            readonly property color recordForeground: page.readableRecordText(highlighted ? palette.highlightedText : palette.windowText, recordBackground)
+                            readonly property color recordBackground: page.opaqueRecordSurface(highlighted ? palette.highlight : palette.window)
+                            required property int index
+                            required property string eventLabel
+                            width: eventList.width
+                            activeFocusOnTab: false
+                            Accessible.name: eventRow.eventLabel
+                            highlighted: eventList.currentIndex === eventRow.index && eventList.activeFocus
                             text: eventRow.eventLabel
+                            // Use a matched palette pair, independent of the style's delegate background.
+                            background: Rectangle {
+                                color: eventRow.recordBackground
+                                border.width: eventRow.hovered ? 1 : 0
+                                border.color: eventRow.palette.highlight
+                            }
+                            contentItem: Controls.Label {
+                                color: eventRow.recordForeground
+                                text: eventRow.eventLabel
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            onClicked: {
+                                eventList.currentIndex = eventRow.index
+                                eventList.forceActiveFocus(Qt.MouseFocusReason)
+                                eventList.inspectCurrent()
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 480
+                        Layout.alignment: Qt.AlignTop
+                        spacing: tokens.spaceS
+                        Controls.Label {
+                            text: qsTr("Record inspector")
+                            font.pixelSize: tokens.sectionSize
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            id: eventDetailLabel
+                            text: page.eventModel.detail.length > 0 ? page.eventModel.detail : qsTr("Select a record to inspect its normalized metadata. No raw messages are exposed.")
                             textFormat: Text.PlainText
                             wrapMode: Text.WrapAnywhere
-                            verticalAlignment: Text.AlignVCenter
-                        }
-                        onClicked: {
-                            eventList.currentIndex = eventRow.index
-                            eventList.forceActiveFocus(Qt.MouseFocusReason)
-                            eventList.inspectCurrent()
                         }
                     }
-                }
-                Controls.Label {
-                    Layout.fillWidth: true
-                    id: eventDetailLabel
-                    text: page.eventModel.detail.length > 0 ? page.eventModel.detail : qsTr("Select a record to inspect its normalized metadata. No raw messages are exposed.")
-                    textFormat: Text.PlainText
-                    wrapMode: Text.WrapAnywhere
                 }
                 Controls.Label {
                     Layout.fillWidth: true
@@ -854,7 +945,440 @@ Kirigami.Page {
                 }
             }
 
+            GridLayout {
+                id: workspaceGrid
+                visible: page.sectionId === "dashboard"
+                Layout.fillWidth: true
+                columns: content.width >= 1000 * Math.max(1, page.textScalePercent / 100.0) && page.workspaceModel.charts ? 2 : 1
+                columnSpacing: tokens.spaceM
+                rowSpacing: tokens.spaceM
+                ColumnLayout {
+                    id: overviewPanel
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.alignment: Qt.AlignTop
+                    Layout.preferredWidth: workspaceGrid.columns === 2 ? (content.width - tokens.spaceM) * page.workspaceModel.ratio / 100 : content.width
+                    spacing: tokens.spaceM
+                    Controls.Label {
+                        text: qsTr("SOC overview")
+                        font.pixelSize: tokens.sectionSize
+                        font.weight: Font.DemiBold
+                        Layout.fillWidth: true
+                        Accessible.role: Accessible.Heading
+                    }
+                    Controls.Button {
+                        id: dashboardRefresh
+                        text: qsTr("Refresh stored summaries")
+                        enabled: page.sectionId === "dashboard" && page.dashboardModel.configured && !page.dashboardModel.busy
+                        onClicked: page.dashboardModel.refresh()
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: page.compactLayout || workspaceGrid.columns === 2 ? 1 : 2
+                        columnSpacing: tokens.spaceM
+                        rowSpacing: tokens.spaceM
+                        SurfaceCard {
+                            textScale: page.textScale
+                            Layout.fillWidth: true
+                            heading: qsTr("Security status")
+                            description: qsTr("Monitoring unavailable — security posture unknown. No safety verdict.")
+                        }
+                        SurfaceCard {
+                            textScale: page.textScale
+                            Layout.fillWidth: true
+                            heading: qsTr("Asset coverage and registry")
+                            description: page.healthModel.dashboardRegistry
+                        }
+                        SurfaceCard {
+                            textScale: page.textScale
+                            id: dashboardEventCard
+                            metric: page.storedPageEventCount < 0 ? "—" : String(page.storedPageEventCount)
+                            metricCaption: qsTr("Stored events on returned page")
+                            Layout.fillWidth: true
+                            heading: qsTr("Stored event activity — latest admission page")
+                            description: page.dashboardModel.eventSummary
+                        }
+                        SurfaceCard {
+                            textScale: page.textScale
+                            id: dashboardAlertCard
+                            Layout.fillWidth: true
+                            heading: qsTr("Active stored alerts — first page")
+                            description: page.dashboardModel.alertSummary
+                        }
+                        SurfaceCard {
+                            textScale: page.textScale
+                            id: dashboardDetectionCard
+                            Layout.fillWidth: true
+                            Layout.columnSpan: page.compactLayout || workspaceGrid.columns === 2 ? 1 : 2
+                            heading: qsTr("Stored detection summary — first alert page")
+                            description: page.dashboardModel.detectionSummary
+                        }
+                    }
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: qsTr("Stored summaries require explicit manager authorization and a manual refresh. Each page holds at most eight records; counts are not global totals, incident counts or live rates. Snapshots expire within 30 seconds and are cleared when leaving Dashboard.")
+                    }
+                }
+                ColumnLayout {
+                    id: chartPanel
+                    visible: page.workspaceModel.charts
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.alignment: Qt.AlignTop
+                    Layout.preferredWidth: workspaceGrid.columns === 2 ? (content.width - tokens.spaceM) * (100 - page.workspaceModel.ratio) / 100 : content.width
+                    spacing: tokens.spaceM
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Stored security visualizations")
+                        font.pixelSize: tokens.sectionSize
+                        font.weight: Font.DemiBold
+                        Accessible.role: Accessible.Heading
+                    }
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: qsTr("Counts from the same returned pages only; each bar has a fixed scale of 0–8 records. Filters affect only these charts, not the stores or other views.")
+                    }
+                    SnapshotBars {
+                        id: eventHistogram
+                        outcomePalette: true
+                        Layout.fillWidth: true
+                        heading: qsTr("Event histogram — outcome")
+                        labels: [qsTr("Unknown"), qsTr("Success"), qsTr("Failure")]
+                        values: page.dashboardModel.eventHistogram
+                    }
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: qsTr("Activity by receiver age relative to the newest receiver timestamp on this page. Oldest bin is open-ended; these are counts, not rates or a continuous timeline.")
+                    }
+                    Controls.ComboBox {
+                        id: activityFilterControl
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Activity outcome filter")
+                        enabled: activityChart.available
+                        model: [qsTr("All outcomes"), qsTr("Unknown"), qsTr("Success"), qsTr("Failure")]
+                        currentIndex: page.dashboardModel.activityFilter
+                        onActivated: function(index) { page.dashboardModel.activityFilter = index }
+                    }
+                    SnapshotBars {
+                        id: activityChart
+                        verticalBars: !page.compactLayout
+                        Layout.fillWidth: true
+                        heading: qsTr("Receiver activity trend — older to newer")
+                        labels: [qsTr("3 s or more earlier"), qsTr("2 to <3 s earlier"), qsTr("1 to <2 s earlier"), qsTr("Less than 1 s earlier")]
+                        values: page.dashboardModel.activityCounts
+                    }
+                    Controls.ComboBox {
+                        id: severityFilterControl
+                        Layout.fillWidth: true
+                        Accessible.name: qsTr("Alert lifecycle filter")
+                        enabled: severityChart.available
+                        model: [qsTr("All stored alerts"), qsTr("Active only (open and acknowledged)")]
+                        currentIndex: page.dashboardModel.severityFilter
+                        onActivated: function(index) { page.dashboardModel.severityFilter = index }
+                    }
+                    SnapshotBars {
+                        id: severityChart
+                        severityPalette: true
+                        Layout.fillWidth: true
+                        heading: qsTr("Stored alert severity distribution")
+                        labels: [qsTr("Unspecified"), qsTr("Informational"), qsTr("Low"), qsTr("Medium"), qsTr("High"), qsTr("Critical")]
+                        values: page.dashboardModel.severityCounts
+                    }
+                }
+            }
+
             ColumnLayout {
+                id: healthPanel
+                visible: page.sectionId === "dashboard" && page.workspaceModel.health
+                Layout.fillWidth: true
+                spacing: tokens.spaceM
+                Controls.Label {
+                    text: qsTr("Management daemon health")
+                    font.pixelSize: tokens.sectionSize
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                    Accessible.role: Accessible.Heading
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: page.compactLayout ? 1 : 2
+                    columnSpacing: tokens.spaceM
+                    rowSpacing: tokens.spaceS
+                    SurfaceCard {
+                        textScale: page.textScale
+                        id: managerCard
+                        objectName: "managerHealthCard"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: implicitHeight
+                        heading: qsTr("Daemon status")
+                        description: page.healthModel.status
+                    }
+                    Controls.Label {
+                        Layout.columnSpan: page.compactLayout ? 1 : 2
+                        text: qsTr("Read-only snapshot; refreshed every 30 seconds when configured. A disconnected service has no current health values.")
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: implicitHeight
+                        id: componentCard
+                        heading: qsTr("Component health")
+                        description: page.healthModel.components
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: implicitHeight
+                        id: resourceCard
+                        heading: qsTr("Process resources")
+                        description: page.healthModel.resources
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: implicitHeight
+                        id: errorCard
+                        heading: qsTr("Operational counters — not incidents")
+                        description: page.healthModel.errors
+                    }
+                }
+            }
+
+            ColumnLayout {
+                id: agentPanel
+                visible: page.sectionId === "assets"
+                Layout.fillWidth: true
+                spacing: tokens.spaceM
+                Controls.Label {
+                    text: qsTr("Enrollment & Agent Management")
+                    font.pixelSize: tokens.sectionSize
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Heading
+                }
+                Kirigami.InlineMessage {
+                    visible: true
+                    type: Kirigami.MessageType.Information
+                    text: qsTr("Read-only inspection of the explicitly selected manager registry. Approval is not certificate validity, connection health or monitoring authorization.")
+                    Layout.fillWidth: true
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: page.compactLayout ? 1 : 2
+                    columnSpacing: tokens.spaceM
+                    rowSpacing: tokens.spaceS
+                    SurfaceCard {
+                        textScale: page.textScale
+                        id: agentRegistryCard
+                        Layout.fillWidth: true
+                        heading: qsTr("Enrollment registry")
+                        description: page.healthModel.agentRegistryStatus
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        Layout.fillWidth: true
+                        heading: qsTr("Pending enrollments")
+                        description: qsTr("Unavailable — no enrollment request collection is active. Unknown agents are not automatically enrolled.")
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        id: approvedAgentsCard
+                        Layout.fillWidth: true
+                        heading: qsTr("Approved endpoint identities")
+                        description: page.healthModel.approvedAgents
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        id: revokedAgentsCard
+                        Layout.fillWidth: true
+                        heading: qsTr("Revoked endpoint identities")
+                        description: page.healthModel.revokedAgents
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        Layout.fillWidth: true
+                        heading: qsTr("Certificate status")
+                        description: qsTr("Unavailable — registry approval does not establish current certificate validity. No live certificate observations are published.")
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        Layout.fillWidth: true
+                        heading: qsTr("Agent connection health")
+                        description: qsTr("Unavailable — the manager does not host operational agent sessions. The global daemon heartbeat is local service health only.")
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        Layout.fillWidth: true
+                        heading: qsTr("Administrative actions")
+                        description: qsTr("Approval, rotation and revocation require the authorized offline enrollment tool. This desktop connection has read-only authority; no administrative actions are available here.")
+                    }
+                }
+            }
+
+            ColumnLayout {
+                id: telemetryPanel
+                visible: page.sectionId === "assets" || (page.sectionId === "dashboard" && page.workspaceModel.telemetry)
+                Layout.fillWidth: true
+                spacing: tokens.spaceM
+                Controls.Label {
+                    text: qsTr("Local Endpoint Telemetry Status")
+                    font.pixelSize: tokens.sectionSize
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Heading
+                }
+                Kirigami.InlineMessage {
+                    visible: true
+                    type: Kirigami.MessageType.Information
+                    text: qsTr("One explicitly attached local agent report stream. Not tied to enrolled identities; no operational delivery or network coverage is established.")
+                    Layout.fillWidth: true
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: page.compactLayout ? 1 : 2
+                    columnSpacing: tokens.spaceM
+                    rowSpacing: tokens.spaceS
+                    SurfaceCard {
+                        textScale: page.textScale
+                        id: telemetryStatusCard
+                        Layout.fillWidth: true
+                        heading: qsTr("Local report stream")
+                        description: page.healthModel.telemetryStatus
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        id: telemetryCollectorCard
+                        Layout.fillWidth: true
+                        heading: qsTr("Selected collector")
+                        description: page.healthModel.telemetryCollector
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        id: telemetryHealthCard
+                        Layout.fillWidth: true
+                        heading: qsTr("Collection health")
+                        description: page.healthModel.telemetryHealth
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        id: telemetryRateCard
+                        Layout.fillWidth: true
+                        heading: qsTr("Local observation rate — not incidents")
+                        description: page.healthModel.telemetryRate
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        id: telemetryQueueCard
+                        Layout.fillWidth: true
+                        heading: qsTr("Offline telemetry buffer")
+                        description: page.healthModel.telemetryQueue
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        id: telemetryFailureCard
+                        Layout.fillWidth: true
+                        heading: qsTr("Collection failure status")
+                        description: page.healthModel.telemetryFailure
+                    }
+                }
+            }
+
+            Loader {
+                id: storagePanelLoader
+                active: page.sectionId === "settings"
+                visible: active
+                Layout.fillWidth: true
+                sourceComponent: Component {
+                    StoragePanel { storageModel: page.storageModel; textScale: page.textScale }
+                }
+            }
+
+            ColumnLayout {
+                id: scopePanel
+                visible: page.sectionId === "settings"
+                Layout.fillWidth: true
+                spacing: tokens.spaceM
+                Controls.Label {
+                    text: qsTr("LAN Scope & Network Authorization")
+                    font.pixelSize: tokens.sectionSize
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Heading
+                }
+                Kirigami.InlineMessage {
+                    visible: true
+                    type: Kirigami.MessageType.Information
+                    text: qsTr("Read-only inspection. Default-deny policy is implemented; no operational network scope can be activated here.")
+                    Layout.fillWidth: true
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: page.compactLayout ? 1 : 2
+                    columnSpacing: tokens.spaceM
+                    rowSpacing: tokens.spaceS
+                    SurfaceCard {
+                        textScale: page.textScale
+                        id: scopeStateCard
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: implicitHeight
+                        heading: qsTr("Policy state")
+                        description: page.healthModel.scopeState
+                        iconName: "security-high"
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        id: scopeNetworksCard
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: implicitHeight
+                        heading: qsTr("Approved networks and endpoints")
+                        description: page.healthModel.scopeNetworks
+                        iconName: "network-wired"
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        id: scopeInterfacesCard
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: implicitHeight
+                        heading: qsTr("Approved interfaces")
+                        description: page.healthModel.scopeInterfaces
+                        iconName: "network-wired"
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        id: scopeDenialsCard
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: implicitHeight
+                        heading: qsTr("Denied-connection diagnostics")
+                        description: page.healthModel.scopeDenials
+                        iconName: "dialog-information"
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: implicitHeight
+                        heading: qsTr("Policy requirements — not active approvals")
+                        description: qsTr("Agent transport requires explicit numeric IPv4/IPv6 scope, identity, TCP port, approved interface and current verified direct-route evidence. Passive monitoring and public intelligence have separate authorization requirements. A healthy daemon is not proof of firewall enforcement or monitoring coverage.")
+                        iconName: "dialog-information"
+                    }
+                    Controls.Label {
+                        Layout.columnSpan: page.compactLayout ? 1 : 2
+                        text: qsTr("Runtime information uses the existing verified health snapshot (refreshed every 30 seconds). No configuration writes, network discovery or firewall changes are available from this page.")
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+
+            ColumnLayout {
+                id: workspaceControls
                 visible: page.sectionId === "dashboard"
                 Layout.fillWidth: true
                 spacing: tokens.spaceS
@@ -928,404 +1452,52 @@ Kirigami.Page {
                 }
             }
 
-            GridLayout {
-                id: workspaceGrid
-                visible: page.sectionId === "dashboard"
+            ColumnLayout {
+                visible: page.sectionId === "dashboard" || page.sectionId === "events"
+                         || page.sectionId === "alerts" || page.sectionId === "investigations" || page.sectionId === "detections"
                 Layout.fillWidth: true
-                columns: content.width >= 1000 * Math.max(1, page.textScalePercent / 100.0) && page.workspaceModel.charts ? 2 : 1
-                columnSpacing: tokens.spaceM
-                rowSpacing: tokens.spaceM
-                ColumnLayout {
-                    id: overviewPanel
+                spacing: tokens.spaceS
+                Controls.Label {
+                    text: qsTr("Evidence views — open a destination, then explicitly request its data. No record or authority is transferred.")
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    Layout.alignment: Qt.AlignTop
-                    Layout.preferredWidth: workspaceGrid.columns === 2 ? (content.width - tokens.spaceM) * page.workspaceModel.ratio / 100 : content.width
-                    spacing: tokens.spaceM
-                    Controls.Label {
-                        text: qsTr("SOC overview")
-                        font.pixelSize: tokens.sectionSize
-                        font.weight: Font.DemiBold
-                        Layout.fillWidth: true
-                        Accessible.role: Accessible.Heading
-                    }
-                    GridLayout {
-                        Layout.fillWidth: true
-                        columns: page.compactLayout || workspaceGrid.columns === 2 ? 1 : 2
-                        columnSpacing: tokens.spaceM
-                        rowSpacing: tokens.spaceM
-                        SurfaceCard {
-                            textScale: page.textScale
-                            Layout.fillWidth: true
-                            heading: qsTr("Security status")
-                            description: qsTr("Monitoring unavailable — security posture unknown. No safety verdict.")
-                        }
-                        SurfaceCard {
-                            textScale: page.textScale
-                            Layout.fillWidth: true
-                            heading: qsTr("Asset coverage and registry")
-                            description: page.healthModel.dashboardRegistry
-                        }
-                        SurfaceCard {
-                            textScale: page.textScale
-                            id: dashboardEventCard
-                            Layout.fillWidth: true
-                            heading: qsTr("Stored event activity — latest admission page")
-                            description: page.dashboardModel.eventSummary
-                        }
-                        SurfaceCard {
-                            textScale: page.textScale
-                            id: dashboardAlertCard
-                            Layout.fillWidth: true
-                            heading: qsTr("Active stored alerts — first page")
-                            description: page.dashboardModel.alertSummary
-                        }
-                        SurfaceCard {
-                            textScale: page.textScale
-                            id: dashboardDetectionCard
-                            Layout.fillWidth: true
-                            Layout.columnSpan: page.compactLayout || workspaceGrid.columns === 2 ? 1 : 2
-                            heading: qsTr("Stored detection summary — first alert page")
-                            description: page.dashboardModel.detectionSummary
-                        }
-                    }
-                    Controls.Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: qsTr("Stored summaries require explicit manager authorization and a manual refresh. Each page holds at most eight records; counts are not global totals, incident counts or live rates. Snapshots expire within 30 seconds and are cleared when leaving Dashboard.")
+                    wrapMode: Text.WordWrap
+                }
+                GridLayout {
+                    columns: page.compactLayout ? 1 : 3
+                    Layout.fillWidth: true
+                    Controls.Button {
+                        id: openEventsView
+                        text: qsTr("Open Events")
+                        enabled: page.sectionId !== "events"
+                        onClicked: page.searchDestinationRequested("events")
                     }
                     Controls.Button {
-                        id: dashboardRefresh
-                        text: qsTr("Refresh stored summaries")
-                        enabled: page.sectionId === "dashboard" && page.dashboardModel.configured && !page.dashboardModel.busy
-                        onClicked: page.dashboardModel.refresh()
+                        id: openAlertsView
+                        text: qsTr("Open Alerts")
+                        enabled: page.sectionId !== "alerts"
+                        onClicked: page.searchDestinationRequested("alerts")
                     }
-                }
-                ColumnLayout {
-                    id: chartPanel
-                    visible: page.workspaceModel.charts
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    Layout.alignment: Qt.AlignTop
-                    Layout.preferredWidth: workspaceGrid.columns === 2 ? (content.width - tokens.spaceM) * (100 - page.workspaceModel.ratio) / 100 : content.width
-                    spacing: tokens.spaceM
-                    Controls.Label {
-                        Layout.fillWidth: true
-                        text: qsTr("Stored security visualizations")
-                        font.pixelSize: tokens.sectionSize
-                        font.weight: Font.DemiBold
-                        Accessible.role: Accessible.Heading
-                    }
-                    Controls.Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: qsTr("Counts from the same returned pages only; each bar has a fixed scale of 0–8 records. Filters affect only these charts, not the stores or other views.")
-                    }
-                    SnapshotBars {
-                        id: eventHistogram
-                        Layout.fillWidth: true
-                        heading: qsTr("Event histogram — outcome")
-                        labels: [qsTr("Unknown"), qsTr("Success"), qsTr("Failure")]
-                        values: page.dashboardModel.eventHistogram
-                    }
-                    Controls.Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: qsTr("Activity by receiver age relative to the newest receiver timestamp on this page. Oldest bin is open-ended; these are counts, not rates or a continuous timeline.")
-                    }
-                    Controls.ComboBox {
-                        id: activityFilterControl
-                        Layout.fillWidth: true
-                        Accessible.name: qsTr("Activity outcome filter")
-                        enabled: activityChart.available
-                        model: [qsTr("All outcomes"), qsTr("Unknown"), qsTr("Success"), qsTr("Failure")]
-                        currentIndex: page.dashboardModel.activityFilter
-                        onActivated: function(index) { page.dashboardModel.activityFilter = index }
-                    }
-                    SnapshotBars {
-                        id: activityChart
-                        Layout.fillWidth: true
-                        heading: qsTr("Receiver activity trend — older to newer")
-                        labels: [qsTr("3 s or more earlier"), qsTr("2 to <3 s earlier"), qsTr("1 to <2 s earlier"), qsTr("Less than 1 s earlier")]
-                        values: page.dashboardModel.activityCounts
-                    }
-                    Controls.ComboBox {
-                        id: severityFilterControl
-                        Layout.fillWidth: true
-                        Accessible.name: qsTr("Alert lifecycle filter")
-                        enabled: severityChart.available
-                        model: [qsTr("All stored alerts"), qsTr("Active only (open and acknowledged)")]
-                        currentIndex: page.dashboardModel.severityFilter
-                        onActivated: function(index) { page.dashboardModel.severityFilter = index }
-                    }
-                    SnapshotBars {
-                        id: severityChart
-                        Layout.fillWidth: true
-                        heading: qsTr("Stored alert severity distribution")
-                        labels: [qsTr("Unspecified"), qsTr("Informational"), qsTr("Low"), qsTr("Medium"), qsTr("High"), qsTr("Critical")]
-                        values: page.dashboardModel.severityCounts
+                    Controls.Button {
+                        id: openTimelineView
+                        text: qsTr("Open Investigations")
+                        enabled: page.sectionId !== "investigations"
+                        onClicked: page.searchDestinationRequested("investigations")
                     }
                 }
             }
 
-            ColumnLayout {
-                id: healthPanel
-                visible: page.sectionId === "dashboard" && page.workspaceModel.health
+            Kirigami.InlineMessage {
+                type: Kirigami.MessageType.Information
+                visible: true
+                text: qsTr("Not operational — local aggregate status and approved stored events and alerts may be shown; live remote telemetry is unavailable.")
                 Layout.fillWidth: true
-                spacing: tokens.spaceM
-                Controls.Label {
-                    text: qsTr("Management daemon health")
-                    font.pixelSize: tokens.sectionSize
-                    font.weight: Font.DemiBold
-                    Layout.fillWidth: true
-                    Accessible.role: Accessible.Heading
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    id: managerCard
-                    objectName: "managerHealthCard"
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: implicitHeight
-                    heading: qsTr("Daemon status")
-                    description: page.healthModel.status
-                }
-                Controls.Label {
-                    text: qsTr("Read-only snapshot; refreshed every 30 seconds when configured. A disconnected service has no current health values.")
-                    wrapMode: Text.WordWrap
-                    Layout.fillWidth: true
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: implicitHeight
-                    id: componentCard
-                    heading: qsTr("Component health")
-                    description: page.healthModel.components
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: implicitHeight
-                    id: resourceCard
-                    heading: qsTr("Process resources")
-                    description: page.healthModel.resources
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: implicitHeight
-                    id: errorCard
-                    heading: qsTr("Operational counters — not incidents")
-                    description: page.healthModel.errors
-                }
             }
-
-            ColumnLayout {
-                id: telemetryPanel
-                visible: page.sectionId === "assets" || (page.sectionId === "dashboard" && page.workspaceModel.telemetry)
+            Controls.Label {
+                text: qsTr("No devices, alerts, detections, or incidents are simulated. Service health is not evidence of network protection.")
+                font.pixelSize: tokens.captionSize
+                color: Kirigami.Theme.textColor
+                wrapMode: Text.WordWrap
                 Layout.fillWidth: true
-                spacing: tokens.spaceM
-                Controls.Label {
-                    text: qsTr("Local Endpoint Telemetry Status")
-                    font.pixelSize: tokens.sectionSize
-                    font.weight: Font.DemiBold
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    Accessible.role: Accessible.Heading
-                }
-                Kirigami.InlineMessage {
-                    visible: true
-                    type: Kirigami.MessageType.Information
-                    text: qsTr("One explicitly attached local agent report stream. Not tied to enrolled identities; no operational delivery or network coverage is established.")
-                    Layout.fillWidth: true
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    id: telemetryStatusCard
-                    Layout.fillWidth: true
-                    heading: qsTr("Local report stream")
-                    description: page.healthModel.telemetryStatus
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    id: telemetryCollectorCard
-                    Layout.fillWidth: true
-                    heading: qsTr("Selected collector")
-                    description: page.healthModel.telemetryCollector
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    id: telemetryHealthCard
-                    Layout.fillWidth: true
-                    heading: qsTr("Collection health")
-                    description: page.healthModel.telemetryHealth
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    id: telemetryRateCard
-                    Layout.fillWidth: true
-                    heading: qsTr("Local observation rate — not incidents")
-                    description: page.healthModel.telemetryRate
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    id: telemetryQueueCard
-                    Layout.fillWidth: true
-                    heading: qsTr("Offline telemetry buffer")
-                    description: page.healthModel.telemetryQueue
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    id: telemetryFailureCard
-                    Layout.fillWidth: true
-                    heading: qsTr("Collection failure status")
-                    description: page.healthModel.telemetryFailure
-                }
-            }
-
-            ColumnLayout {
-                id: agentPanel
-                visible: page.sectionId === "assets"
-                Layout.fillWidth: true
-                spacing: tokens.spaceM
-                Controls.Label {
-                    text: qsTr("Enrollment & Agent Management")
-                    font.pixelSize: tokens.sectionSize
-                    font.weight: Font.DemiBold
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    Accessible.role: Accessible.Heading
-                }
-                Kirigami.InlineMessage {
-                    visible: true
-                    type: Kirigami.MessageType.Information
-                    text: qsTr("Read-only inspection of the explicitly selected manager registry. Approval is not certificate validity, connection health or monitoring authorization.")
-                    Layout.fillWidth: true
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    id: agentRegistryCard
-                    Layout.fillWidth: true
-                    heading: qsTr("Enrollment registry")
-                    description: page.healthModel.agentRegistryStatus
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    Layout.fillWidth: true
-                    heading: qsTr("Pending enrollments")
-                    description: qsTr("Unavailable — no enrollment request collection is active. Unknown agents are not automatically enrolled.")
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    id: approvedAgentsCard
-                    Layout.fillWidth: true
-                    heading: qsTr("Approved endpoint identities")
-                    description: page.healthModel.approvedAgents
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    id: revokedAgentsCard
-                    Layout.fillWidth: true
-                    heading: qsTr("Revoked endpoint identities")
-                    description: page.healthModel.revokedAgents
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    Layout.fillWidth: true
-                    heading: qsTr("Certificate status")
-                    description: qsTr("Unavailable — registry approval does not establish current certificate validity. No live certificate observations are published.")
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    Layout.fillWidth: true
-                    heading: qsTr("Agent connection health")
-                    description: qsTr("Unavailable — the manager does not host operational agent sessions. The global daemon heartbeat is local service health only.")
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    Layout.fillWidth: true
-                    heading: qsTr("Administrative actions")
-                    description: qsTr("Approval, rotation and revocation require the authorized offline enrollment tool. This desktop connection has read-only authority; no administrative actions are available here.")
-                }
-            }
-
-            Loader {
-                active: page.sectionId === "settings"
-                visible: active
-                Layout.fillWidth: true
-                sourceComponent: Component {
-                    StoragePanel { storageModel: page.storageModel; textScale: page.textScale }
-                }
-            }
-
-            ColumnLayout {
-                id: scopePanel
-                visible: page.sectionId === "settings"
-                Layout.fillWidth: true
-                spacing: tokens.spaceM
-                Controls.Label {
-                    text: qsTr("LAN Scope & Network Authorization")
-                    font.pixelSize: tokens.sectionSize
-                    font.weight: Font.DemiBold
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    Accessible.role: Accessible.Heading
-                }
-                Kirigami.InlineMessage {
-                    visible: true
-                    type: Kirigami.MessageType.Information
-                    text: qsTr("Read-only inspection. Default-deny policy is implemented; no operational network scope can be activated here.")
-                    Layout.fillWidth: true
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    id: scopeStateCard
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: implicitHeight
-                    heading: qsTr("Policy state")
-                    description: page.healthModel.scopeState
-                    iconName: "security-high"
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    id: scopeNetworksCard
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: implicitHeight
-                    heading: qsTr("Approved networks and endpoints")
-                    description: page.healthModel.scopeNetworks
-                    iconName: "network-wired"
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    id: scopeInterfacesCard
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: implicitHeight
-                    heading: qsTr("Approved interfaces")
-                    description: page.healthModel.scopeInterfaces
-                    iconName: "network-wired"
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    id: scopeDenialsCard
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: implicitHeight
-                    heading: qsTr("Denied-connection diagnostics")
-                    description: page.healthModel.scopeDenials
-                    iconName: "dialog-information"
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: implicitHeight
-                    heading: qsTr("Policy requirements — not active approvals")
-                    description: qsTr("Agent transport requires explicit numeric IPv4/IPv6 scope, identity, TCP port, approved interface and current verified direct-route evidence. Passive monitoring and public intelligence have separate authorization requirements. A healthy daemon is not proof of firewall enforcement or monitoring coverage.")
-                    iconName: "dialog-information"
-                }
-                Controls.Label {
-                    text: qsTr("Runtime information uses the existing verified health snapshot (refreshed every 30 seconds). No configuration writes, network discovery or firewall changes are available from this page.")
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                }
             }
 
             Flow {
@@ -1352,6 +1524,7 @@ Kirigami.Page {
             }
 
             ColumnLayout {
+                id: preferencesPanel
                 visible: page.sectionId === "settings"
                 Layout.fillWidth: true
                 spacing: tokens.spaceS
@@ -1419,6 +1592,12 @@ Kirigami.Page {
                     onActivated: function(index) { page.textScaleRequested(index === 2 ? 150 : index === 1 ? 125 : 100) }
                 }
                 Controls.Label {
+                    text: qsTr("Keyboard: Tab / Shift+Tab moves focus; F6 moves to page content; Shift+F6 moves to navigation. Ctrl+1–7 opens sections. On record lists, Up / Down moves the cursor; Enter inspects the highlighted row. Page Up / Page Down scrolls page content.")
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                }
+
+                Controls.Label {
                     text: qsTr("Visual system reference — examples only")
                     font.pixelSize: tokens.sectionSize
                     font.weight: Font.DemiBold
@@ -1448,7 +1627,7 @@ Kirigami.Page {
             }
 
             Controls.Label {
-                text: qsTr("M1.5 · Visual design system foundation")
+                text: qsTr("KnetSentry · Analyst workspace")
                 font.pixelSize: tokens.captionSize
                 color: Kirigami.Theme.textColor
                 Layout.fillWidth: true
