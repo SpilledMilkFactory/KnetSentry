@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Chris Sutton
+# SPDX-License-Identifier: MIT
+"""Disposable desktop storage preview; no operational store or host mutation."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
+from check_m25_audit_runtime import DROP, UID, GID
+from check_m23_ipc_runtime import unprivileged
+
+
+def require(value, stage):
+    if not value:
+        raise ValueError('M8.10 ' + stage)
+
+
+def run():
+    executable = str(Path(sys.argv[1]).resolve())
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix='ks810-', dir='/var/tmp') as directory:
+        root = Path(directory)
+        if DROP:
+            os.chown(root, UID, GID)
+        for name in ('raw', 'index', 'ipc', 'config'):
+            (root / name).mkdir(mode=0o700)
+            if DROP:
+                os.chown(root / name, UID, GID)
+        (root / 'link').symlink_to(root / 'raw', target_is_directory=True)
+        env = dict(os.environ, XDG_CONFIG_HOME=str(root / 'config'), XDG_CACHE_HOME=str(root / 'cache'),
+                   XDG_DATA_HOME=str(root / 'data'), XDG_STATE_HOME=str(root / 'state'))
+
+        def worker(operation, path=None):
+            return subprocess.run([executable, '--storage-preview-worker', operation],
+                                  input=os.fsencode(path) if path is not None else b'',
+                                  env=env, capture_output=True, timeout=5, check=False,
+                                  preexec_fn=unprivileged if DROP else None)
+
+        def verify_denial(path):
+            result = worker('inspect', path)
+            require(result.returncode == 1 and not result.stdout and not result.stderr, 'refusal without path disclosure')
+
+        raw = worker('inspect', root / 'raw')
+        # On unsupported overlay/tmpfs the preview must fail closed. The
+        # maintainer ext4/XFS/etc. host also exercises positive inspection.
+        mounts = Path('/proc/self/mountinfo').read_text().splitlines()
+        matching = []
+        for line in mounts:
+            left, right = line.split(' - ', 1)
+            mount = left.split()[4].replace('\\040', ' ')
+            if str(root) == mount or str(root).startswith(mount.rstrip('/') + '/'):
+                matching.append((mount, right.split()[0]))
+        require(bool(matching), 'mount inventory')
+        longest = max(len(mount) for mount, _ in matching)
+        selected = [kind for mount, kind in matching if len(mount) == longest]
+        allowed = ('ext4', 'xfs', 'btrfs', 'f2fs')
+        expected = len(selected) == 1 and selected[0] in allowed and all(
+            kind in allowed or (mount == '/' and kind == 'overlay')
+            for mount, kind in matching if len(mount) < longest)
+        if expected:
+            require(raw.returncode == 0 and not raw.stderr, 'eligible actual filesystem preview')
+            lines = raw.stdout.splitlines()
+            require(len(lines) == 6 and lines[0] == b'OK', 'numeric preview shape')
+            space = os.statvfs(root / 'raw')
+            require(int(lines[1]) == space.f_blocks * space.f_frsize and 0 <= int(lines[2]) <= int(lines[1]), 'capacity')
+            require(lines[3] == (b'0' if space.f_flag & os.ST_RDONLY else b'1') and lines[4] == b'1' and
+                    lines[5] in (b'0', b'1'), 'permission and inode hints')
+            browse = worker('browse', root)
+            require(browse.returncode == 0 and os.fsencode(root / 'raw') in browse.stdout.splitlines() and
+                    os.fsencode(root / 'link') not in browse.stdout.splitlines(), 'directory browsing')
+            print('M8.10 actual eligible local-volume capacity: PASS')
+        else:
+            require(raw.returncode == 1 and not raw.stdout and not raw.stderr, 'unsupported filesystem refusal')
+            print('M8.10 unsupported fixture filesystem: PASS (positive capacity not exercised)')
+        for path in (root / 'link', root / 'missing', '/tmp/../raw', '/', '/proc/self', 'relative', 'a' * 4096):
+            verify_denial(path)
+        result = subprocess.run([executable, '--ipc-dir', str(root / 'ipc'), '--self-test-storage-preview',
+                                 'available' if expected else 'unavailable'], env=env,
+                                capture_output=True, timeout=50, check=False, preexec_fn=unprivileged if DROP else None)
+        marker = b'M8.10 rendered storage selection, draft and clearing: PASS'
+        if result.returncode != 0 or result.stdout.splitlines().count(marker) != 1:
+            stages = [line for line in result.stderr.splitlines() if line.startswith(b'M8.10 storage preview self-test: FAIL ')]
+            allowed = {b'mount-list', b'browse', b'children', b'unsupported-children', b'raw-preview', b'index-preview',
+                       b'draft', b'overlap', b'symlink', b'traversal', b'clear', b'navigation-clear'}
+            stage = stages[0].rsplit(b' ', 1)[-1] if len(stages) == 1 else b'unknown'
+            raise ValueError('M8.10 rendered fixture exit=' + str(result.returncode) + ' stage=' +
+                             (stage.decode('ascii') if stage in allowed else 'unknown'))
+        for name in ('raw', 'index', 'ipc'):
+            require(not any((root / name).iterdir()), 'fixture invariance')
+        require(not (root / 'config' / 'knetsentry-workspace').exists(), 'workspace invariance')
+        require((root / 'link').is_symlink(), 'symlink invariance')
+        print(marker.decode('ascii'))
+        print('M8.10 read-only fixture and configuration invariance: PASS')
+
+
+if __name__ == '__main__':
+    run()

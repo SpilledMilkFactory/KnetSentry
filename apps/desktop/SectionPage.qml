@@ -100,6 +100,7 @@ Kirigami.Page {
         page.alertModel.clear()
         alertSeverity.currentIndex = severity
     }
+    required property StoragePreviewModel storageModel
     required property TimelineModel timelineModel
     readonly property alias timelineRefreshButton: timelineRefresh
     readonly property int timelineCount: timelineList.count
@@ -1245,6 +1246,15 @@ Kirigami.Page {
                     Layout.fillWidth: true
                     heading: qsTr("Administrative actions")
                     description: qsTr("Approval, rotation and revocation require the authorized offline enrollment tool. This desktop connection has read-only authority; no administrative actions are available here.")
+                }
+            }
+
+            Loader {
+                active: page.sectionId === "settings"
+                visible: active
+                Layout.fillWidth: true
+                sourceComponent: Component {
+                    StoragePanel { storageModel: page.storageModel; textScale: page.textScale }
                 }
             }
 

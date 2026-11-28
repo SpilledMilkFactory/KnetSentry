@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: 2026 Chris Sutton
+// SPDX-License-Identifier: MIT
+#include "storage_preview_model.hpp"
+#include "storage_preview.hpp"
+#include <QCoreApplication>
+#include <QLocale>
+
+namespace knetsentry::desktop {
+namespace {
+constexpr qsizetype max_output = 64 * 4096 + 64;
+}
+StoragePreviewModel::StoragePreviewModel(QObject* parent) : QObject(parent) {
+    deadline_.setSingleShot(true);
+    rawExpiry_.setSingleShot(true);
+    indexExpiry_.setSingleShot(true);
+    connect(&rawExpiry_, &QTimer::timeout, this, [this] { raw_.clear(); Q_EMIT changed(); });
+    connect(&indexExpiry_, &QTimer::timeout, this, [this] { index_.clear(); Q_EMIT changed(); });
+    process_.setStandardErrorFile(QProcess::nullDevice());
+    connect(&process_, &QProcess::readyReadStandardOutput, this, [this] {
+        const auto chunk = process_.readAllStandardOutput();
+        if (operation_ == Operation::None) { return; }
+        output_ += chunk;
+        if (output_.size() > max_output) { finish(false); process_.kill(); }
+    });
+    connect(&process_, &QProcess::started, this, [this] {
+        if (operation_ == Operation::None || (!pendingPath_.isEmpty() && process_.write(pendingPath_) != pendingPath_.size())) {
+            finish(false); process_.kill();
+        }
+        pendingPath_.clear();
+        process_.closeWriteChannel();
+    });
+    connect(&process_, &QProcess::stateChanged, this, [this] { Q_EMIT changed(); });
+    connect(&process_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exitStatus) {
+        output_ += process_.readAllStandardOutput();
+        finish(code == 0 && exitStatus == QProcess::NormalExit && output_.size() <= max_output);
+    });
+    connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) { finish(false); }
+    });
+    connect(&deadline_, &QTimer::timeout, this, [this] { finish(false); process_.kill(); });
+}
+StoragePreviewModel::~StoragePreviewModel() {
+    disconnect(&process_, nullptr, this, nullptr);
+    deadline_.stop();
+    if (busy()) { process_.kill(); }
+}
+void StoragePreviewModel::start(Operation operation, const QString& path) {
+    if (busy() || operation_ != Operation::None) { return; }
+    draft_.clear();
+    if (operation == Operation::List || operation == Operation::Browse) { choices_.clear(); }
+    if (operation == Operation::Raw) { rawExpiry_.stop(); raw_.clear(); }
+    if (operation == Operation::Index) { indexExpiry_.stop(); index_.clear(); }
+    if (operation != Operation::List && !storage_preview::valid_path(path.toStdString(), operation == Operation::Browse)) {
+        status_ = tr("Rejected directory syntax. Use an absolute local directory without traversal.");
+        Q_EMIT changed(); return;
+    }
+    operation_ = operation;
+    output_.clear(); pendingPath_.clear();
+    status_ = tr("Inspecting local desktop-visible metadata...");
+    QStringList arguments{QStringLiteral("--storage-preview-worker")};
+    if (operation == Operation::List) { arguments.append(QStringLiteral("list")); }
+    else { arguments.append(operation == Operation::Browse ? QStringLiteral("browse") : QStringLiteral("inspect")); pendingPath_ = path.toUtf8(); }
+    process_.setProgram(QCoreApplication::applicationFilePath());
+    process_.setArguments(arguments);
+    deadline_.start(3000);
+    process_.start();
+    Q_EMIT changed();
+}
+void StoragePreviewModel::refresh() { start(Operation::List); }
+void StoragePreviewModel::browse(const QString& path) { start(Operation::Browse, path); }
+void StoragePreviewModel::inspect(const QString& path, bool rawRole) { start(rawRole ? Operation::Raw : Operation::Index, path); }
+void StoragePreviewModel::finish(bool success) {
+    deadline_.stop(); pendingPath_.clear();
+    const auto operation = operation_;
+    operation_ = Operation::None;
+    if (operation == Operation::None) { output_.clear(); return; }
+    const auto fields = QString::fromUtf8(output_).split(QLatin1Char('\n'));
+    output_.clear();
+    success = success && fields.size() >= 2 && fields.constFirst() == QStringLiteral("OK") && fields.constLast().isEmpty();
+    if (success && (operation == Operation::List || operation == Operation::Browse)) {
+        success = fields.size() <= 66;
+        QStringList paths;
+        for (qsizetype i = 1; success && i + 1 < fields.size(); ++i) {
+            success = storage_preview::valid_path(fields.at(i).toStdString(), true);
+            paths.append(fields.at(i));
+        }
+        if (success) { choices_ = paths; }
+        status_ = choices_.isEmpty() ? tr("No eligible visible choices in this bounded result.") : tr("Choose a path; selection is not approval.");
+    } else if (success && fields.size() == 7) {
+        bool totalOk = false, availableOk = false;
+        const auto total = fields.at(1).toULongLong(&totalOk);
+        const auto available = fields.at(2).toULongLong(&availableOk);
+        success = totalOk && availableOk && available <= total;
+        for (qsizetype i = 3; i <= 5; ++i) { success = success && (fields.at(i) == QStringLiteral("0") || fields.at(i) == QStringLiteral("1")); }
+        if (success) {
+            const QLocale locale;
+            const auto summary = tr("Desktop snapshot: %1 available / %2 total bytes. Mount: %3. Private to desktop UID: %4. Free inode: %5. 1 MiB reserve: %6. Manager health and approval: unavailable.")
+                .arg(locale.toString(available), locale.toString(total), fields.at(3) == QStringLiteral("1") ? tr("not read-only") : tr("read-only"),
+                     fields.at(4) == QStringLiteral("1") ? tr("yes") : tr("no"), fields.at(5) == QStringLiteral("1") ? tr("yes") : tr("no"),
+                     available >= 1048576ULL ? tr("currently available") : tr("insufficient"));
+            if (operation == Operation::Raw) { raw_ = summary; rawExpiry_.start(30000); }
+            else { index_ = summary; indexExpiry_.start(30000); }
+            status_ = tr("Snapshot complete; no manager authorization or storage integrity check was performed.");
+        }
+    } else { success = false; }
+    if (!success) { status_ = tr("Preview unavailable — unsupported, inaccessible, changed, over limit or timed out. No fallback."); }
+    Q_EMIT changed();
+}
+void StoragePreviewModel::prepare(const QString& rawPath, const QString& indexPath) {
+    if (busy()) { return; }
+    draft_.clear();
+    if (storage_preview::independent(rawPath.toStdString(), indexPath.toStdString())) {
+        draft_ = tr("UNSUBMITTED STORAGE LOCATION REQUEST — administrator review required\nRaw: %1\nIndex: %2\nNo approval, activation, migration or manager submission has occurred.").arg(rawPath, indexPath);
+        status_ = tr("Draft prepared locally. Only an authorized administrator can review and approve a future change.");
+    } else { status_ = tr("Draft refused: choose distinct, non-nested absolute directories."); }
+    Q_EMIT changed();
+}
+void StoragePreviewModel::invalidate(bool rawRole) {
+    draft_.clear();
+    if (rawRole) { rawExpiry_.stop(); raw_.clear(); } else { indexExpiry_.stop(); index_.clear(); }
+    if (operation_ == (rawRole ? Operation::Raw : Operation::Index)) { operation_ = Operation::None; deadline_.stop(); process_.kill(); }
+    Q_EMIT changed();
+}
+void StoragePreviewModel::clear() {
+    operation_ = Operation::None;
+    deadline_.stop(); rawExpiry_.stop(); indexExpiry_.stop();
+    if (busy()) { process_.kill(); }
+    output_.clear(); pendingPath_.clear(); choices_.clear(); status_.clear(); raw_.clear(); index_.clear(); draft_.clear();
+    Q_EMIT changed();
+}
+} // namespace knetsentry::desktop

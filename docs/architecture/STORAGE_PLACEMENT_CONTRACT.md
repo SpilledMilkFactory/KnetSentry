@@ -6,7 +6,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 # KnetSentry — Storage Placement and Raw-First Event Contract
 
 **Issue:** M0.5. **Status:** architecture and future acceptance requirements;
-M6.3 supplies a volatile reference interface and M6.4 supplies a development SQLite backend; M6.10 adds a bounded independent raw/index library foundation, not an operational storage selector or Qt configuration UI.
+M6.3 supplies a volatile reference interface and M6.4 supplies a development SQLite backend; M6.10 adds a bounded independent raw/index library foundation, not an operational storage selector. M8.10 adds a bounded desktop preview and unsubmitted administrator-review draft, not service authorization.
 
 ## Configuration model
 
@@ -127,3 +127,12 @@ M6.8 permits explicitly selected existing schema-v4 development stores to be que
 ## M6.10 split-storage foundation
 
 See [M6.10](../development/SPLIT_STORAGE_M610.md). Separate approved directories, descriptor-relative immutable raw segments and a paired bounded SQLite projection implement an opt-in library foundation. Current approvals are boot/mount scoped; actual private mount detachment and distinct-filesystem persistence/restart qualification passed. Persistent UUID validation, operational integration, retention and relocation remain outstanding.
+
+## M8.10 desktop preview boundary
+
+See [M8.10](../development/STORAGE_GUI_M810.md). The desktop shares the M6.10
+filesystem-class allowlist but does not link the storage writer. It exposes
+explicit, bounded local mount/directory browsing and desktop-UID capacity
+hints, with short-lived snapshots and an unsubmitted request draft. Actual
+manager authorization, service-namespace health, persistent approvals and
+controlled relocation remain outstanding.
