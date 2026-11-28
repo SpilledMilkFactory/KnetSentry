@@ -41,7 +41,16 @@ def main():
     require('record_palette_matches(list, true)' in main_cpp and 'record_palette_matches(list, false)' in main_cpp, 'rendered pairs')
     require('self-test-notifications' in main_cpp and
             'M8.8 notification privacy, bounded history and current-page indicator: PASS' in main_cpp, 'rendered notice contract')
-    require('before[0] + 11' in (ROOT / 'tests/alert_interface_runtime_m77.py').read_text(), 'exact explicit read count')
+    test = (ROOT / 'tests/alert_interface_runtime_m77.py').read_text()
+    require('before[0] + 11' in test, 'exact explicit read count')
+    require("denied_records.count('request_rejected') == 4" in test and
+            'M8.8 denied evidence/ledger invariance' in test, 'exact denied requests and invariance')
+    notification_test = main_cpp.split('if (parser.isSet(notifications_test)) {', 1)[1].split('if (parser.isSet(alerts_smoke_test))', 1)[0]
+    require('Qt::QueuedConnection' in notification_test and 'requestPending' in notification_test and
+            'deadline.stop()' in notification_test and 'check.start(' not in notification_test,
+            'single queued completion path and terminal verdict')
+    require('notification self-test: FAIL' in notification_test and 'no-stage-marker' in test,
+            'bounded fixed-stage failure diagnostics')
     require({'knetsentry_gui_alert_interface_runtime', 'knetsentry_gui_event_explorer_runtime',
              'knetsentry_gui_investigation_runtime'} <= NONSAN_DESKTOP_TESTS, 'mandatory desktop tests')
     require('NOTIFICATIONS_M88.md' in (ROOT / 'docs/README.md').read_text(), 'documentation index')

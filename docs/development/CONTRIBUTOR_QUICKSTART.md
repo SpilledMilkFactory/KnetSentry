@@ -567,3 +567,10 @@ focused rows under the system's light and dark appearances. The fixture keeps
 a private writable XDG configuration and adds the ordinary user configuration
 to fallback lookup for theme discovery without copying private files. Never
 force a theme or modify the host configuration automatically.
+
+The M8.8 follow-up runs the existing 60-execution repeated rendered group
+immediately after the Release suite, before the remaining build configurations.
+A failure finalizes the report early. Notification self-test failures include
+fixed stage tokens and the subprocess exit status; no captured evidence or raw
+subprocess diagnostics are printed. The normal successful gate inventory is
+unchanged.

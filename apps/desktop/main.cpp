@@ -724,62 +724,103 @@ int main(int argc, char *argv[]) {
             return item && item->setProperty("checked", checked) && QMetaObject::invokeMethod(item, "toggled");
         };
         auto refresh = [&] { return click_search_control(*root, "alertRefreshButton"); };
-        if (alerts.notificationsEnabled() || alerts.attentionEnabled() || alerts.notificationCount() != 0 ||
-            !navigate(QStringLiteral("settings")) || !toggle("attentionToggle", true) || !alerts.attentionEnabled() ||
-            !toggle("attentionToggle", false) || alerts.attentionEnabled() ||
-            !navigate(QStringLiteral("alerts")) || alerts.activePageCount() != -1 || !refresh()) { return 1; }
+        // Drive the test by actual list completion, never by polling busy().
+        // Queue transitions out of AlertModel::advance() and use a single
+        // terminal verdict even if another event is already queued.
         QEventLoop loop;
-        QTimer check, deadline;
-        int completed = 0;
-        const int retainedRequests = authorized ? 9 : 1;
+        QTimer deadline;
         deadline.setSingleShot(true);
-        QObject::connect(&deadline, &QTimer::timeout, &loop, [&loop] { loop.exit(1); });
-        QObject::connect(&check, &QTimer::timeout, &loop, [&] {
-            if (alerts.busy()) { return; }
+        int completed = 0;
+        bool requestPending = false;
+        bool finished = false;
+        const int retainedRequests = authorized ? 9 : 1;
+        const int totalRequests = retainedRequests + 2;
+        auto fail = [&](const char* stage) {
+            if (finished) { return; }
+            finished = true;
+            deadline.stop();
+            std::cerr << "M8.8 notification self-test: FAIL " << stage << '\n';
+            loop.exit(1);
+        };
+        auto submit = [&] {
+            if (requestPending || alerts.busy() || !refresh() || !alerts.busy()) {
+                fail("submit-not-pending"); return;
+            }
+            requestPending = true;
+        };
+        QObject::connect(&deadline, &QTimer::timeout, &loop, [&] { fail("deadline"); });
+        QObject::connect(&alerts, &knetsentry::desktop::AlertModel::pageRequestFinished, &loop, [&] {
+            if (finished) { return; }
+            if (!requestPending || alerts.busy() || completed >= totalRequests) {
+                fail("unexpected-completion"); return;
+            }
+            requestPending = false;
+            ++completed;
             const auto* indicator = search_control(*root, "alertPageIndicator");
             const int expected = authorized ? 8 : -1;
             const auto prefix = authorized ? QStringLiteral("Active stored alerts on current page: 8")
                                            : QStringLiteral("Active stored alerts on current page: unavailable");
             if (!indicator || alerts.activePageCount() != expected ||
-                !indicator->property("text").toString().startsWith(prefix)) { loop.exit(1); return; }
-            if (completed == 0) {
-                if (alerts.notificationCount() != 0 || !navigate(QStringLiteral("settings")) ||
-                    !toggle("notificationToggle", true) || !alerts.notificationsEnabled() ||
-                    !navigate(QStringLiteral("alerts")) || alerts.activePageCount() != -1 || !refresh()) { loop.exit(1); return; }
-                ++completed; return;
+                !indicator->property("text").toString().startsWith(prefix)) {
+                fail("page-indicator"); return;
             }
-            const auto count = completed < 8 ? completed : 8;
+            if (completed == 1) {
+                if (alerts.notificationCount() != 0 || !alerts.notificationHistoryText().isEmpty()) {
+                    fail("default-history"); return;
+                }
+                if (!navigate(QStringLiteral("settings")) || !toggle("notificationToggle", true) ||
+                    !alerts.notificationsEnabled() || !navigate(QStringLiteral("alerts")) ||
+                    alerts.activePageCount() != -1) { fail("enable-history"); return; }
+                submit(); return;
+            }
+            const int count = completed == totalRequests ? 1 : std::min(completed - 1, 8);
             const auto notices = alerts.notificationHistoryText().split(QLatin1Char('\n'));
-            if (alerts.notificationCount() != count || notices.size() != count) { loop.exit(1); return; }
+            if (alerts.notificationCount() != count || notices.size() != count) {
+                fail("history-count"); return;
+            }
             for (const auto& notice : notices) {
-                if (notice != QStringLiteral("Stored alert page request ended. Consult Alerts for current status.")) { loop.exit(1); return; }
+                if (notice != QStringLiteral("Stored alert page request ended. Consult Alerts for current status.")) {
+                    fail("history-content"); return;
+                }
             }
-            if (completed < retainedRequests) {
-                if (!refresh()) { loop.exit(1); return; }
-                ++completed; return;
-            }
-            if (completed == retainedRequests) {
-                if (!navigate(QStringLiteral("settings")) || alerts.activePageCount() != -1 ||
-                    !root->property("currentSectionPage").value<QObject*>() ||
-                    root->property("currentSectionPage").value<QObject*>()->property("notificationHistoryText").toString() != alerts.notificationHistoryText() ||
+            if (completed < retainedRequests + 1) { submit(); return; }
+            if (completed == retainedRequests + 1) {
+                if (!navigate(QStringLiteral("settings")) || alerts.activePageCount() != -1) {
+                    fail("clear-navigation"); return;
+                }
+                const auto* page = root->property("currentSectionPage").value<QObject*>();
+                if (!page || page->property("notificationHistoryText").toString() != alerts.notificationHistoryText() ||
                     !click_search_control(*root, "clearHistoryControl") || alerts.notificationCount() != 0 ||
-                    !navigate(QStringLiteral("alerts")) || !refresh()) { loop.exit(1); return; }
-                // After clearing, the next request should produce exactly one notice.
-                completed = -1; return;
+                    !alerts.notificationHistoryText().isEmpty()) { fail("clear-history"); return; }
+                if (!navigate(QStringLiteral("alerts")) || alerts.activePageCount() != -1) {
+                    fail("refresh-navigation"); return;
+                }
+                submit(); return;
             }
-            loop.exit(1);
-        });
-        // Finish separately after the clear-and-refresh phase, before the
-        // repeating check can interpret it as a normal accumulated entry.
-        QObject::connect(&alerts, &knetsentry::desktop::AlertModel::pageRequestFinished, &loop, [&] {
-            if (completed != -1) { return; }
-            if (alerts.notificationCount() != 1 || !navigate(QStringLiteral("settings")) ||
-                !toggle("notificationToggle", false) || alerts.notificationsEnabled() ||
-                alerts.notificationCount() != 0 || alerts.activePageCount() != -1) { loop.exit(1); return; }
+            if (!navigate(QStringLiteral("settings")) || !toggle("notificationToggle", false) ||
+                alerts.notificationsEnabled() || alerts.notificationCount() != 0 ||
+                !alerts.notificationHistoryText().isEmpty() || alerts.activePageCount() != -1) {
+                fail("disable-history"); return;
+            }
+            finished = true;
+            deadline.stop();
             std::cout << "M8.8 notification privacy, bounded history and current-page indicator: PASS\n";
             loop.exit(0);
+        }, Qt::QueuedConnection);
+        // Start with an active dispatcher; no socket is opened during startup
+        // page construction before the test's event loop is running.
+        QTimer::singleShot(0, &loop, [&] {
+            if (finished) { return; }
+            if (alerts.notificationsEnabled() || alerts.attentionEnabled() || alerts.notificationCount() != 0 ||
+                !navigate(QStringLiteral("settings")) || !toggle("attentionToggle", true) || !alerts.attentionEnabled() ||
+                !toggle("attentionToggle", false) || alerts.attentionEnabled() ||
+                !navigate(QStringLiteral("alerts")) || alerts.activePageCount() != -1) {
+                fail("initial-controls"); return;
+            }
+            submit();
         });
-        check.start(25); deadline.start(12000); return loop.exec();
+        deadline.start(12000);
+        return loop.exec();
     }
     if (parser.isSet(alerts_smoke_test)) {
         if (!parser.isSet(QStringLiteral("ipc-dir"))) { return 1; }

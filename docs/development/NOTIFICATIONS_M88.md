@@ -73,3 +73,22 @@ successful gates with GUI review (177 without). Actual Qt build, strict QML,
 rendered integration, all previous security gates, manual contrast and desktop
 attention qualification and hosted CI remain required. No production-scale
 notification throughput or cross-theme accessibility conformance is claimed.
+
+## Follow-up qualification correction
+
+The initial Ubuntu 26.04 candidate passed all seven build configurations,
+584 configured CTests and strict QML analysis. Repeated rendered GUI and
+supplementary GUI/IPC qualification failed intermittently in the default-denied
+notification scenario (171 successful gates, two failed, five skipped).
+The captured subprocess output did not establish the failing internal assertion.
+The original test polled busy state and separately finalized on a completion
+signal, allowing competing callbacks at the final transition. The follow-up
+uses one queued completion path, explicit pending and terminal state, a bounded
+deadline and fixed stage diagnostics, without automatic retries or changing
+production notification, transport or authorization semantics. The denied
+fixture additionally requires exactly one native and three GUI request rejections,
+zero alert authorizations or acknowledgements, and unchanged evidence and ledger.
+The eleven authorized reads and all prior regressions remain required. The
+local runner moves the existing repeated rendered group immediately after the
+Release suite; the successful gate count remains 178 with graphical review.
+Actual target execution of the corrected test and manual review remain pending.
