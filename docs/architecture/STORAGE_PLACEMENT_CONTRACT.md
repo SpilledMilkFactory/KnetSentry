@@ -131,8 +131,16 @@ See [M6.10](../development/SPLIT_STORAGE_M610.md). Separate approved directories
 ## M8.10 desktop preview boundary
 
 See [M8.10](../development/STORAGE_GUI_M810.md). The desktop shares the M6.10
-filesystem-class allowlist but does not link the storage writer. It exposes
-explicit, bounded local mount/directory browsing and desktop-UID capacity
-hints, with short-lived snapshots and an unsubmitted request draft. Actual
-manager authorization, service-namespace health, persistent approvals and
-controlled relocation remain outstanding.
+filesystem-class allowlist but does not link the storage writer. The desktop
+preview additionally recognizes mounted NTFS, generic FUSE block volumes,
+FAT/exFAT, NFS and SMB/CIFS without extending writer eligibility. It exposes
+explicit, bounded mount/directory browsing and desktop-UID capacity hints,
+with short-lived snapshots and an unsubmitted request draft. Remote preview
+may cause OS-mediated metadata I/O; no dormant automount is deliberately
+activated. Actual manager authorization, service-namespace health,
+persistent approvals and controlled relocation remain outstanding.
+Additional operational filesystem support requires separate raw/index
+qualification of permissions, locking, atomicity, durability, capacity,
+identity and disconnect/recovery behavior. A local authoritative index with
+verified remote archival/export is a possible future alternative; neither
+it nor direct network evidence writes are implemented in M8.10.

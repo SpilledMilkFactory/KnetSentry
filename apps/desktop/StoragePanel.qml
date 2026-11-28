@@ -20,13 +20,13 @@ ColumnLayout {
         wrapMode: Text.WordWrap
     }
     Controls.Label {
-        text: qsTr("Active raw/index locations, evidence integrity, manager access and operational storage health are unavailable. Preview is read-only and is not an approval. Only mounted local ext4, XFS, Btrfs and F2FS paths are eligible for inspection.")
+        text: qsTr("Active raw/index locations, evidence integrity, manager access and operational storage health are unavailable. Preview is read-only and is not an approval. Mounted ext4, XFS, Btrfs, F2FS, NTFS, FUSE block volumes, FAT, exFAT, NFS and SMB/CIFS are eligible for preview. Browsing or inspecting a network mount may contact its server using existing OS credentials. No dormant automount is deliberately activated. Additional filesystems are not approved evidence stores.")
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
     }
     Controls.Button {
         objectName: "storageRefreshButton"
-        text: qsTr("Refresh visible local mounts")
+        text: qsTr("Refresh visible mounts")
         enabled: !panel.storageModel.busy
         onClicked: panel.storageModel.refresh()
     }
@@ -97,6 +97,7 @@ ColumnLayout {
         onTextChanged: panel.storageModel.invalidate(false)
     }
     Controls.Button {
+        objectName: "storageInspectIndex"
         text: qsTr("Inspect index candidate")
         enabled: !panel.storageModel.busy && indexPath.text.length > 0
         onClicked: panel.storageModel.inspect(indexPath.text, false)
@@ -108,7 +109,7 @@ ColumnLayout {
         wrapMode: Text.Wrap
     }
     Controls.Label {
-        text: qsTr("Capacity and permission hints expire after 30 seconds and apply to the desktop UID, not the service UID. No disk diagnostics, reserved capacity, mount approval or evidence integrity is asserted.")
+        text: qsTr("Capacity and permission hints expire after 30 seconds and apply to the desktop UID, not the service UID. Some filesystems synthesize UID, mode and inode information. No disk diagnostics, reserved capacity, mount approval or evidence integrity is asserted.")
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
     }

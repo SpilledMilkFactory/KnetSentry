@@ -600,7 +600,12 @@ full inventory: 597 configured CTests, 81 source verifiers, 182 gates with
 visual review (181 without). The new rendered storage fixture repeats three
 times early, after the M8.9 performance gate. The follow-up requires the
 sequential worker completion and cancellation recovery marker and reports
-fixed stage/outcome codes for failures without disclosing paths. Only visual
+fixed stage/outcome codes for failures without disclosing paths. The second
+follow-up fixes the index button test identifier and requires the filesystem-
+identified preview or explicit refusal marker. Native tests check expanded
+preview eligibility without changing the writer policy. No new host mounts
+or network shares are created. Actual additional-filesystem interoperability
+requires separate representative media/share qualification. Only visual
 inspection of the
 Settings storage browser and unsubmitted administrator-review draft is manual.
 Do not modify real evidence or installed manager configuration.

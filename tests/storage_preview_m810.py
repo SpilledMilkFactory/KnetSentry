@@ -78,19 +78,23 @@ def run():
         require(bool(matching), 'mount inventory')
         longest = max(len(mount) for mount, _ in matching)
         selected = [kind for mount, kind in matching if len(mount) == longest]
-        allowed = ('ext4', 'xfs', 'btrfs', 'f2fs')
+        writer = ('ext4', 'xfs', 'btrfs', 'f2fs')
+        allowed = writer + ('ntfs', 'ntfs3', 'fuseblk', 'vfat', 'msdos', 'exfat', 'nfs', 'nfs4', 'cifs', 'smb3', 'smbfs')
         expected = len(selected) == 1 and selected[0] in allowed and all(
-            kind in allowed or (mount == '/' and kind == 'overlay')
+            kind in writer or kind == 'tmpfs' or (mount == '/' and kind == 'overlay')
             for mount, kind in matching if len(mount) < longest)
         if expected:
             for result, role in ((raw, 'raw'), (index, 'index')):
                 require(result.returncode == 0 and not result.stderr, 'eligible actual filesystem preview: ' + role)
                 lines = result.stdout.splitlines()
-                require(len(lines) == 6 and lines[0] == b'OK', 'numeric preview shape')
+                require(len(lines) == 7 and lines[0] == b'OK' and lines[6] == selected[0].encode('ascii'),
+                        'numeric preview shape and filesystem identity')
                 space = os.statvfs(root / role)
                 require(int(lines[1]) == space.f_blocks * space.f_frsize and 0 <= int(lines[2]) <= int(lines[1]), 'capacity')
-                require(lines[3] == (b'0' if space.f_flag & os.ST_RDONLY else b'1') and lines[4] == b'1' and
-                        lines[5] in (b'0', b'1'), 'permission and inode hints')
+                candidate = (root / role).stat()
+                private = candidate.st_uid == (UID if DROP else os.geteuid()) and candidate.st_mode & 0o7777 == 0o700
+                require(lines[3] == (b'0' if space.f_flag & os.ST_RDONLY else b'1') and
+                        lines[4] == (b'1' if private else b'0') and lines[5] in (b'0', b'1'), 'permission and inode hints')
             browse = worker('browse', root)
             require(browse.returncode == 0 and os.fsencode(root / 'raw') in browse.stdout.splitlines() and
                     os.fsencode(root / 'link') not in browse.stdout.splitlines(), 'directory browsing')
@@ -109,6 +113,7 @@ def run():
             require(not any((root / name).iterdir()), 'fixture invariance')
         require(not (root / 'config' / 'knetsentry-workspace').exists(), 'workspace invariance')
         require((root / 'link').is_symlink(), 'symlink invariance')
+        print('M8.10 filesystem-identified preview or explicit refusal: PASS')
         print(LIFECYCLE.decode('ascii'))
         print(MARKER.decode('ascii'))
         print('M8.10 read-only fixture and configuration invariance: PASS')

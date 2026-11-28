@@ -65,7 +65,9 @@ std::vector<Mount> read_mounts() {
     data.resize(static_cast<std::size_t>(input.gcount()));
     return parse_mounts(data);
 }
-Mount choose(const std::vector<Mount>& mounts, const std::string& path) {
+} // namespace
+Mount select_mount(const std::vector<Mount>& mounts, const std::string& path) {
+    require(valid_path(path, true));
     const Mount* found = nullptr;
     bool ambiguous = false;
     for (const auto& mount : mounts) {
@@ -74,15 +76,18 @@ Mount choose(const std::vector<Mount>& mounts, const std::string& path) {
         else if (mount.path.size() == found->path.size()) { ambiguous = true; }
     }
     require(found && !ambiguous && supported(found->filesystem));
-    // Avoid traversing known remote/automount ancestors. Root overlay is
-    // common in CI but is never itself a supported candidate volume.
+    // Refuse known automount and remote ancestors. A local removable mount
+    // under /run/media may have a tmpfs ancestor; this does not make tmpfs
+    // a candidate. Root overlay is allowed only as a traversal ancestor.
     for (const auto& mount : mounts) {
         if (mount.path != found->path && below(mount.path, found->path)) {
-            require(supported(mount.filesystem) || (mount.path == "/" && mount.filesystem == "overlay"));
+            require(knetsentry::storage::allowed_storage_filesystem(mount.filesystem) ||
+                mount.filesystem == "tmpfs" || (mount.path == "/" && mount.filesystem == "overlay"));
         }
     }
     return *found;
 }
+namespace {
 int open_directory(int parent, const std::string& path, bool same_mount) {
     struct open_how how{};
     how.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NONBLOCK;
@@ -95,11 +100,7 @@ void verify_mount(int fd, const Mount& expected) {
     struct statfs fs{};
     require(statx(fd, "", AT_EMPTY_PATH | AT_STATX_DONT_SYNC, STATX_MNT_ID, &sx) == 0 &&
         (sx.stx_mask & STATX_MNT_ID) != 0 && sx.stx_mnt_id == expected.id && fstatfs(fd, &fs) == 0);
-    const auto type = fs.f_type;
-    require((expected.filesystem == "ext4" && type == EXT4_SUPER_MAGIC) ||
-        (expected.filesystem == "xfs" && type == XFS_SUPER_MAGIC) ||
-        (expected.filesystem == "btrfs" && type == BTRFS_SUPER_MAGIC) ||
-        (expected.filesystem == "f2fs" && type == F2FS_SUPER_MAGIC));
+    require(matches_filesystem(expected.filesystem, fs.f_type));
 }
 int open_selected(int root, const Mount& mount, const std::string& path) {
     verify_mount(root, mount);
@@ -108,14 +109,15 @@ int open_selected(int root, const Mount& mount, const std::string& path) {
 }
 class Selected final {
 public:
-    explicit Selected(const std::string& path) : mount_(choose(read_mounts(), path)),
+    explicit Selected(const std::string& path) : mount_(select_mount(read_mounts(), path)),
         root_(open_directory(AT_FDCWD, mount_.path, false)),
         dir_(open_selected(root_.get(), mount_, path)) {
         verify(path);
     }
     [[nodiscard]] int fd() const { return dir_.get(); }
+    [[nodiscard]] const std::string& filesystem() const { return mount_.filesystem; }
     void verify(const std::string& path) const {
-        require(choose(read_mounts(), path) == mount_);
+        require(select_mount(read_mounts(), path) == mount_);
         verify_mount(dir_.get(), mount_);
         const Descriptor current(open_directory(AT_FDCWD, path, false));
         verify_mount(current.get(), mount_);
@@ -150,7 +152,31 @@ bool independent(std::string_view raw, std::string_view index) {
     return valid_path(raw) && valid_path(index) && !below(raw, index) && !below(index, raw);
 }
 bool supported(std::string_view filesystem) {
-    return knetsentry::storage::allowed_storage_filesystem(filesystem);
+    // Preview eligibility only. Never extend the production writer policy here.
+    return knetsentry::storage::allowed_storage_filesystem(filesystem) ||
+        filesystem == "ntfs" || filesystem == "ntfs3" || filesystem == "fuseblk" ||
+        filesystem == "vfat" || filesystem == "msdos" || filesystem == "exfat" ||
+        filesystem == "nfs" || filesystem == "nfs4" || filesystem == "cifs" ||
+        filesystem == "smb3" || filesystem == "smbfs";
+}
+bool matches_filesystem(std::string_view name, long type) {
+    // The two NTFS kernel drivers have different magic values; older Linux
+    // userspace headers do not expose either constant. fuseblk is generic,
+    // not proof of NTFS-3G or any specific underlying filesystem.
+    constexpr long ntfs_magic = 0x5346544eL;
+    constexpr long ntfs3_magic = 0x7366746eL;
+    return (name == "ext4" && type == EXT4_SUPER_MAGIC) ||
+        (name == "xfs" && type == XFS_SUPER_MAGIC) ||
+        (name == "btrfs" && type == BTRFS_SUPER_MAGIC) ||
+        (name == "f2fs" && type == F2FS_SUPER_MAGIC) ||
+        (name == "ntfs" && type == ntfs_magic) ||
+        (name == "ntfs3" && type == ntfs3_magic) ||
+        (name == "fuseblk" && type == FUSE_SUPER_MAGIC) ||
+        ((name == "vfat" || name == "msdos") && type == MSDOS_SUPER_MAGIC) ||
+        (name == "exfat" && type == EXFAT_SUPER_MAGIC) ||
+        ((name == "nfs" || name == "nfs4") && type == NFS_SUPER_MAGIC) ||
+        ((name == "cifs" || name == "smb3") && (type == CIFS_SUPER_MAGIC || type == SMB2_SUPER_MAGIC)) ||
+        (name == "smbfs" && type == SMB_SUPER_MAGIC);
 }
 std::vector<Mount> parse_mounts(std::string_view data) {
     require(!data.empty() && data.size() <= max_mount_bytes && data.back() == '\n');
@@ -179,7 +205,7 @@ std::vector<std::string> locations() {
     for (const auto& mount : mounts) {
         if (!supported(mount.filesystem) || !valid_path(mount.path, true)) { continue; }
         try {
-            if (choose(mounts, mount.path) != mount) { continue; }
+            if (select_mount(mounts, mount.path) != mount) { continue; }
         } catch (const std::runtime_error&) { continue; }
         require(result.size() < max_choices);
         result.push_back(mount.path);
@@ -205,9 +231,16 @@ std::vector<std::string> children(const std::string& path) {
         if (!entry) { require(errno == 0); break; }
         require(++scanned <= max_scan);
         const std::string_view name(entry->d_name);
-        if (entry->d_type != DT_DIR || name == "." || name == "..") { continue; }
+        if ((entry->d_type != DT_DIR && entry->d_type != DT_UNKNOWN) || name == "." || name == "..") { continue; }
         const auto child = (path == "/" ? path : path + '/') + std::string(name);
         if (!valid_path(child) || std::ranges::any_of(mounts, [&](const Mount& mount) { return mount.path == child; })) { continue; }
+        // Some network/removable filesystems do not supply d_type. Inspect
+        // metadata only, without following links or activating automounts.
+        if (entry->d_type == DT_UNKNOWN) {
+            struct stat child_stat{};
+            require(fstatat(selected.fd(), entry->d_name, &child_stat, AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT) == 0);
+            if (!S_ISDIR(child_stat.st_mode)) { continue; }
+        }
         require(result.size() < max_choices);
         result.push_back(child);
     }
@@ -222,7 +255,7 @@ Preview inspect(const std::string& path) {
     struct statvfs space{};
     require(fstat(selected.fd(), &st) == 0 && fstatvfs(selected.fd(), &space) == 0 && space.f_bavail <= space.f_blocks);
     const Preview result{bytes(space.f_blocks, space.f_frsize), bytes(space.f_bavail, space.f_frsize),
-        (space.f_flag & ST_RDONLY) == 0, st.st_uid == geteuid() && (st.st_mode & 07777U) == 0700U, space.f_favail > 0};
+        (space.f_flag & ST_RDONLY) == 0, st.st_uid == geteuid() && (st.st_mode & 07777U) == 0700U, space.f_favail > 0, selected.filesystem()};
     selected.verify(path);
     return result;
 }
@@ -247,7 +280,8 @@ int worker(int argc, char* argv[]) try {
     if (operation == "inspect") {
         const auto preview = inspect(path);
         std::cout << "OK\n" << preview.total << '\n' << preview.available << '\n'
-            << preview.writable << '\n' << preview.private_owner << '\n' << preview.free_inode << '\n';
+            << preview.writable << '\n' << preview.private_owner << '\n' << preview.free_inode << '\n'
+            << preview.filesystem << '\n';
         return 0;
     }
     return 2;

@@ -527,3 +527,12 @@ desktop presets. Expected 93/93/80/93/93/72/73 configured tests (597 total);
 81 structural verifiers and 182 consolidated gates with visual review. The
 three additional rendered repetitions do not replace earlier M8.9 performance
 or M6.10 native split-storage and mount qualification.
+
+The second follow-up adds native name/magic pairs for the additional mounted
+filesystem classes, mismatch and original writer-policy denial tests, and
+synthetic removable, network, automount and ambiguous mount-selection cases.
+The rendered fixture checks the worker-reported filesystem identity against
+mount metadata or requires explicit refusal. No new CTest or acceptance gate
+is added. Per-driver positive interoperability on real additional volumes and
+shares, and all operational writer qualifications for those classes, remain
+outstanding.

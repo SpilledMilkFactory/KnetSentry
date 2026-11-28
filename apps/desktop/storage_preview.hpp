@@ -17,11 +17,14 @@ struct Mount {
 [[nodiscard]] bool independent(std::string_view raw, std::string_view index);
 [[nodiscard]] std::vector<Mount> parse_mounts(std::string_view data);
 [[nodiscard]] bool supported(std::string_view filesystem);
+[[nodiscard]] bool matches_filesystem(std::string_view name, long type);
+[[nodiscard]] Mount select_mount(const std::vector<Mount>& mounts, const std::string& path);
 [[nodiscard]] std::vector<std::string> locations();
 [[nodiscard]] std::vector<std::string> children(const std::string& path);
 struct Preview {
     std::uint64_t total{}, available{};
     bool writable{}, private_owner{}, free_inode{};
+    std::string filesystem;
 };
 [[nodiscard]] Preview inspect(const std::string& path);
 int worker(int argc, char* argv[]);

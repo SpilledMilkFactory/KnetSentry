@@ -64,14 +64,14 @@ void StoragePreviewModel::start(Operation operation, const QString& path) {
     if (operation == Operation::Index) { indexExpiry_.stop(); index_.clear(); }
     if (operation != Operation::List && !storage_preview::valid_path(path.toStdString(), operation == Operation::Browse)) {
         completionCode_ = "invalid-path";
-        status_ = tr("Rejected directory syntax. Use an absolute local directory without traversal.");
+        status_ = tr("Rejected directory syntax. Use an absolute mounted directory without traversal.");
         Q_EMIT changed(); return;
     }
     operation_ = operation;
     workerActive_ = true;
     completionCode_ = "pending";
     output_.clear(); pendingPath_.clear();
-    status_ = tr("Inspecting local desktop-visible metadata...");
+    status_ = tr("Inspecting desktop-visible mount metadata...");
     QStringList arguments{QStringLiteral("--storage-preview-worker")};
     if (operation == Operation::List) { arguments.append(QStringLiteral("list")); }
     else { arguments.append(operation == Operation::Browse ? QStringLiteral("browse") : QStringLiteral("inspect")); pendingPath_ = path.toUtf8(); }
@@ -102,18 +102,19 @@ void StoragePreviewModel::finish(bool success, const char* failureCode) {
         }
         if (success) { choices_ = paths; }
         status_ = choices_.isEmpty() ? tr("No eligible visible choices in this bounded result.") : tr("Choose a path; selection is not approval.");
-    } else if (success && fields.size() == 7) {
+    } else if (success && fields.size() == 8) {
         bool totalOk = false, availableOk = false;
         const auto total = fields.at(1).toULongLong(&totalOk);
         const auto available = fields.at(2).toULongLong(&availableOk);
-        success = totalOk && availableOk && available <= total;
+        success = totalOk && availableOk && available <= total && storage_preview::supported(fields.at(6).toStdString());
         for (qsizetype i = 3; i <= 5; ++i) { success = success && (fields.at(i) == QStringLiteral("0") || fields.at(i) == QStringLiteral("1")); }
         if (success) {
             const QLocale locale;
-            const auto summary = tr("Desktop snapshot: %1 available / %2 total bytes. Mount: %3. Private to desktop UID: %4. Free inode: %5. 1 MiB reserve: %6. Manager health and approval: unavailable.")
+            const auto summary = tr("Desktop snapshot (%7): %1 available / %2 total bytes. Mount: %3. Mode/UID hint: %4. Reported free inode: %5. 1 MiB reserve: %6. Manager health and approval: unavailable.")
                 .arg(locale.toString(available), locale.toString(total), fields.at(3) == QStringLiteral("1") ? tr("not read-only") : tr("read-only"),
                      fields.at(4) == QStringLiteral("1") ? tr("yes") : tr("no"), fields.at(5) == QStringLiteral("1") ? tr("yes") : tr("no"),
-                     available >= 1048576ULL ? tr("currently available") : tr("insufficient"));
+                     available >= 1048576ULL ? tr("currently available") : tr("insufficient"),
+                     fields.at(6));
             if (operation == Operation::Raw) { raw_ = summary; rawExpiry_.start(30000); }
             else { index_ = summary; indexExpiry_.start(30000); }
             status_ = tr("Snapshot complete; no manager authorization or storage integrity check was performed.");

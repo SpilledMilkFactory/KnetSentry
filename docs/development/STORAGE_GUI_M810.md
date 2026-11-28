@@ -17,15 +17,34 @@ refresh visible local mounts, choose a mount or enter an absolute directory,
 and browse immediate child directories. Select the browsed path independently
 for raw evidence and indexed evidence, or type each candidate directly. The
 root mount can be browsed but cannot be selected as a storage directory.
-Only ext4, XFS, Btrfs and F2FS are eligible for desktop preview; these match the
-shared production filesystem-class policy in [M6.10](SPLIT_STORAGE_M610.md).
-Overlay, network filesystems, tmpfs and automounts are not eligible. This is
-mounted filesystem metadata, not a physical-drive inventory or SMART health.
-Unmounted drives are not enumerated or mounted.
+The desktop preview includes ext4, XFS, Btrfs and F2FS plus already-mounted
+NTFS (kernel `ntfs` / `ntfs3`), generic `fuseblk` (commonly NTFS-3G),
+FAT (`vfat` / `msdos`), exFAT, NFS (`nfs` / `nfs4`) and SMB/CIFS
+(`cifs` / `smb3` / legacy `smbfs`, including Samba servers). Generic FUSE
+mounts are not accepted and `fuseblk` is not proof of underlying NTFS.
+Only the original four local filesystem classes remain eligible for the
+[M6.10](SPLIT_STORAGE_M610.md) production writer. Additional formats are
+preview-only; no write, durability or storage approval is implied.
+Overlay and tmpfs are not candidate volumes. A tmpfs ancestor (e.g. /run)
+is allowed for an already-mounted removable filesystem; the root overlay
+ancestor remains a development traversal exception. Known autofs ancestors,
+ambiguous stacked mounts and remote ancestors of nested mounts are refused.
+An automount is a mount trigger, not a storage format. Mount discovery
+reads metadata only; it never deliberately activates an unresolved autofs
+path, mounts a device, initiates a share connection or requests credentials.
+A previously mounted volume can be previewed if its mount is unambiguous
+and its ancestors satisfy the traversal policy. Explicit browsing/inspection
+of a network mount can send filesystem metadata requests to its server
+using the OS's existing credentials. The mount table does not establish
+that the server is within the LAN; use only trusted authorized shares.
+This is mounted filesystem metadata, not a physical-drive inventory or
+SMART health. Unmounted drives are not enumerated or mounted.
 
-Inspect each candidate explicitly for total and available bytes, a read-only
+Inspect each candidate explicitly for the observed mount filesystem type, total and available bytes, a read-only
 mount flag, whether the directory is mode 0700 and owned by the desktop UID,
-free-inode availability and a 1 MiB reserve hint. The available-byte snapshot
+reported free-inode availability and a 1 MiB reserve hint. UID, mode and inode
+hints may be synthesized or unavailable on some filesystems, not proof of
+actual privacy or durability. The available-byte snapshot
 is not a reservation; the manager's actual permissions, mount namespace,
 quota, selected locations, integrity and health remain unavailable. No claim
 of storage suitability or approved mount identity follows from the preview.
@@ -54,15 +73,17 @@ QProcess with a three-second deadline; one operation at a time. Private paths
 are transferred over stdin, not process arguments, diagnostics or external
 notifications. The worker refuses UID 0. The worker reads at most 1 MiB of
 mountinfo (4096 mount records), exposes at most 64 choices and scans at most
-4096 immediate directory entries. Unknown entry types, symlinks and nested
-mount points are not offered as child choices. Excessive inventories refuse
+4096 immediate directory entries. Unknown directory-entry types receive a bounded descriptor-relative metadata
+check without following symlinks or deliberately triggering automounts.
+Symlinks and known nested mount points are not offered as child choices. Excessive inventories refuse
 rather than silently truncate. The GUI bounds worker output and discards
 canceled results. The model stays busy until the worker terminal callback
 has drained output and published or discarded the response, including after
 cancellation. Process state alone is not a completion signal. A kernel I/O stall can delay child termination; no further
-operation is allowed while the child is active. There is no shell, network
-connection, mount action, privilege elevation, file creation or evidence
-access. Known unsupported mount ancestors are refused before probing;
+operation is allowed while the child is active. There is no shell, application-initiated network session, mount action,
+privilege elevation, file creation or evidence access. Explicit filesystem
+operations on an existing network mount can cause kernel-mediated network I/O
+and may stall; the same worker deadline and output bounds apply. Known unsupported mount ancestors are refused before probing;
 filesystem/mount changes during resolution may cause failure or delayed I/O,
 not evidence writes. This preview is not the M6.10 unique-mount approval
 or a race-proof sandbox for arbitrary filesystem reads.
@@ -74,15 +95,16 @@ the selected mount root. It rechecks mount selection and directory identity
 before returning metadata. It never opens evidence files, instantiates the
 split writer or grants authority. Existing M6.10 unique mount ID, boot ID,
 private service ownership, descriptor-relative writes, locking, raw-first
-commitment, reserve, durability and failure rules remain unchanged; only the
-production filesystem-class allowlist is shared.
+commitment, reserve, durability and failure rules remain unchanged. The preview includes the
+production filesystem-class allowlist but uses a separate additional
+preview-only policy and exact filesystem-name/magic matching.
 
 ## Qualification
 
 `knetsentry_storage_preview_contract` is a native parser and policy regression
 in all five desktop-enabled presets. `knetsentry_gui_storage_preview_runtime`
 uses a disposable ordinary-user fixture and actual offscreen rendered controls
-in the four non-sanitized desktop presets. It tests actual eligible capacity
+in the four non-sanitized desktop presets. It tests actual eligible capacity and filesystem identity
 where available, or fail-closed unsupported filesystem behavior (not a positive
 capacity pass), bounded browsing, independent candidate inspection, refusal of
 symlinks/traversal/missing paths, overlap refusal, draft creation/invalidation,
@@ -111,9 +133,31 @@ keeps canceled workers busy until terminal handling, waits for actual model
 completion, checks both native candidates independently and separates field,
 control, submission, completion and preview assertions. Fixed diagnostic
 outcome codes identify transport, validation and cancellation states without
-including paths or raw worker output. No retry, timeout extension, filesystem
-policy change or new authority is introduced. Target Qt execution of the
-corrected revision remains required.
+including paths or raw worker output. No retry, timeout extension or new authority was introduced in that first
+correction. Target Qt execution of the corrected revision remains required.
+
+### Second follow-up — additional mounted filesystems
+
+The index inspection button lacked the `storageInspectIndex` object name
+required by the rendered test. This follow-up adds that identifier, extends
+preview-only name/magic matching and tests the original writer-policy denial
+for every added filesystem class. It exercises synthetic mount selection,
+including removable mounts under tmpfs, remote mount selection and refusal of
+known autofs/ambiguous/remote ancestors. The rendered worker protocol now
+includes the observed filesystem name and the fixture verifies it against
+mount metadata. Actual NTFS, FAT/exFAT and network-share positive operations
+require representative mounted devices/shares; a native local fixture pass
+plus policy-matrix tests do not establish actual per-driver interoperability.
+No host mounts or network shares are created by the acceptance runner.
+
+Operational support for these additional filesystem classes remains a
+requirement for #148/#149: qualify ownership/permissions, atomicity, locking,
+fsync/directory durability, capacity and limits, disconnection/reconnection,
+identity and recovery separately for raw and indexed storage. Network SQLite
+locking and synchronization vary by implementation; consider a local active
+index and separately verified remote archival/export rather than direct
+network database placement. See the [SQLite network cautions](https://www.sqlite.org/useovernet.html)
+and [Linux autofs documentation](https://www.kernel.org/doc/html/latest/filesystems/autofs.html).
 
 For visual review the local runner prints two empty disposable candidate
 directories and checks that they remain empty. Use those paths; do not modify
