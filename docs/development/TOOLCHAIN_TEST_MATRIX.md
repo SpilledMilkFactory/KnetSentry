@@ -5,9 +5,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # KnetSentry — Toolchain, Build Presets and Test Strategy
 
-**State:** M6.10 split-storage foundation accepted (including actual mount and distinct-filesystem tests); M7.1 detection accepted; M7.2 rule schema accepted; M7.3 authentication patterns accepted; M7.4 Audit detection foundation accepted (#63 remains open); M7.5 scheduling foundation accepted (#64 remains open); M7.6 alert ledger accepted (#65 remains open); M7.7 alert interface foundation accepted (#66 remains open); M7.8 regression accepted; M7.9 mapping accepted (#68); M8.1 dashboard foundation accepted (#69 remaining scope); M8.2 visualizations accepted (#70 remaining scope); M8.3 workspace accepted (#71 remaining scope); M8.4 timeline accepted (#72 remaining scope); M8.5 motion and feedback accepted (#73 remaining scope); M8.6 search and filtering accepted (#74 remaining scope); M8.7 keyboard accessibility accepted (#75 remaining scope); M8.8 notifications candidate (#76); issues #40/#46/#50/#51/#148 remaining capabilities open; Ubuntu 26.04 AMD64.
+**State:** M6.10 split-storage foundation accepted (including actual mount and distinct-filesystem tests); M7.1 detection accepted; M7.2 rule schema accepted; M7.3 authentication patterns accepted; M7.4 Audit detection foundation accepted (#63 remains open); M7.5 scheduling foundation accepted (#64 remains open); M7.6 alert ledger accepted (#65 remains open); M7.7 alert interface foundation accepted (#66 remains open); M7.8 regression accepted; M7.9 mapping accepted (#68); M8.1 dashboard foundation accepted (#69 remaining scope); M8.2 visualizations accepted (#70 remaining scope); M8.3 workspace accepted (#71 remaining scope); M8.4 timeline accepted (#72 remaining scope); M8.5 motion and feedback accepted (#73 remaining scope); M8.6 search and filtering accepted (#74 remaining scope); M8.7 keyboard accessibility accepted (#75 remaining scope); M8.8 notification foundation accepted (#76 remaining scope); M8.9 bounded GUI performance candidate (#77); issues #40/#46/#50/#51/#148 remaining capabilities open; Ubuntu 26.04 AMD64.
 Seven mandatory build/test presets and nine hosted CI checks are active. Current
-CTest inventories are 90 Release/Debug/Clazy/analysis, 79 full ASan/UBSan,
+CTest inventories are 91 Release/Debug/Clazy/analysis, 79 full ASan/UBSan,
 72 core-only and 73 sanitized core-only. See [project status](../PROJECT_STATUS.md) for recorded
 acceptance and the [build guide](BUILD_FOUNDATION.md). Historical milestone
 sections below describe earlier inventories, not today's totals.
@@ -506,3 +506,15 @@ paired row colors, generic bounded history, default denial and authorization
 audit counts. The full local runner expects 178 gates with graphical review,
 79 structural verifiers and the unchanged 584 configured CTests. Actual light
 and dark appearance and optional desktop attention remain manual checks.
+
+### M8.9 GUI performance and interaction regressions
+
+The [M8.9 development contract](GUI_PERFORMANCE_M89.md) adds a mandatory
+non-sanitized desktop CTest using the full 128-record development store. Each
+of two isolated desktop launches (device pixel ratios 1.0 and 1.5) executes 24
+explicit bounded page exchanges, 37 local navigation and 12 filter initiation
+samples, 100 selection updates, actual render-completion samples and peak RSS.
+All 60 earlier repeated rendered executions and persistence tests are retained.
+Four configured suites increase from 90 to 91 tests; total 588. The full local
+runner additionally repeats the performance scenario three times on Release.
+Full production W-05 and hardware/compositor qualification remain outstanding.

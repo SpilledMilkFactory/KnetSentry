@@ -51,7 +51,7 @@ cmake --build --preset linux-release --parallel 2
 ctest --preset linux-release --output-on-failure
 ```
 
-The Release desktop suite currently contains **90 CTest tests**, including
+The Release desktop suite currently contains **91 CTest tests**, including
 real Qt Test, QML startup, navigation, diagnostics and binary-hardening checks.
 Do not claim qualification on a failing command or because CTest merely lists
 names. Run a version-independent command for the actual Qt Test subset:
@@ -574,3 +574,14 @@ A failure finalizes the report early. Notification self-test failures include
 fixed stage tokens and the subprocess exit status; no captured evidence or raw
 subprocess diagnostics are printed. The normal successful gate inventory is
 unchanged.
+
+### M8.9 GUI performance and interaction regressions
+
+See [M8.9](GUI_PERFORMANCE_M89.md). The maintained `--full --gui-review` local
+runner retains the previous 60 rendered repetitions, runs the new capacity
+scenario three additional times on Release, and captures its aggregate metrics.
+Do not run the individual benchmark manually or copy terminal output; return
+`local_acceptance_results.log`. Expected full gate count: 180 with graphical
+review (179 without). Only inspect actual visual smoothness, resizing, text
+scaling, focus, themes and workspace presentation manually. Existing early
+systemd and strict QML gates, all security checks and hosted CI remain required.

@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # M8.8 — Configurable notifications and alert presentation
 
-Issue #76. Candidate pending target-host and manual qualification. This is a
+Issue #76. Accepted and merged for implemented scope; broader delivery remains open. This is a
 presentation-only foundation for explicitly requested stored alerts, not a
 live alert notification service or evidence of monitoring coverage.
 
@@ -91,4 +91,4 @@ zero alert authorizations or acknowledgements, and unchanged evidence and ledger
 The eleven authorized reads and all prior regressions remain required. The
 local runner moves the existing repeated rendered group immediately after the
 Release suite; the successful gate count remains 178 with graphical review.
-Actual target execution of the corrected test and manual review remain pending.
+Final target qualification on the corrected working tree based on `39d529e` passed all 178 consolidated gates, all 584 configured CTests, strict QML, 60 repeated rendered executions and synthetic fixture invariance. Nine hosted checks, manual graphical qualification and merge were reported successful on 2026-11-28 UTC. Platform-dependent desktop attention remains subject to window-manager behavior.

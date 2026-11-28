@@ -507,7 +507,7 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                 }
-                Controls.Label { text: qsTr("M8.8 development") }
+                Controls.Label { text: qsTr("M8.9 development") }
             }
             Controls.Label {
                 Layout.fillWidth: true

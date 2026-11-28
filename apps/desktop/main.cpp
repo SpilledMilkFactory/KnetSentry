@@ -22,6 +22,7 @@
 #include <QKeyEvent>
 #include <QQuickItem>
 #include <QEventLoop>
+#include <QElapsedTimer>
 #include <QQmlEngine>
 #include <QTimer>
 #include <QQmlApplicationEngine>
@@ -32,6 +33,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <memory>
+#include <mutex>
+#include <vector>
+#include <sys/resource.h>
 #include <iostream>
 #include <string_view>
 
@@ -240,6 +246,9 @@ int main(int argc, char *argv[]) {
     const QCommandLineOption events_smoke_test(QStringLiteral("self-test-events"),
         QStringLiteral("Verify rendered event explorer against the private M6.8 synthetic store."));
     parser.addOption(events_smoke_test);
+    const QCommandLineOption performance_test(QStringLiteral("self-test-performance"),
+        QStringLiteral("Measure bounded GUI interactions against the disposable M8.9 fixture."));
+    parser.addOption(performance_test);
     const QCommandLineOption alerts_smoke_test(QStringLiteral("self-test-alerts"),
         QStringLiteral("Verify rendered alert interface against a disposable M7.7 synthetic ledger."));
     parser.addOption(alerts_smoke_test);
@@ -631,6 +640,159 @@ int main(int argc, char *argv[]) {
         });
         check.start(25); deadline.start(10000);
         return loop.exec();
+    }
+    if (parser.isSet(performance_test)) {
+        // Test-only; never target an ordinary installed manager or operator layout.
+        const auto directory = parser.value(QStringLiteral("ipc-dir"));
+        if (!directory.startsWith(QStringLiteral("/var/tmp/ks89-")) ||
+            !directory.endsWith(QStringLiteral("/ipc")) || QDir::cleanPath(directory) != directory ||
+            directory.count(QLatin1Char('/')) != 4) { return 2; }
+        QObject& root = *window;
+        const auto fail = [](const char* stage) {
+            std::cerr << "M8.9 performance self-test: FAIL " << stage << '\n';
+            return 1;
+        };
+        const auto p95 = [](std::vector<double> values) {
+            std::sort(values.begin(), values.end());
+            return values[(values.size() * 95U + 99U) / 100U - 1U];
+        };
+        const auto milliseconds = [](const QElapsedTimer& timer) {
+            return static_cast<double>(timer.nsecsElapsed()) / 1000000.0;
+        };
+        std::vector<double> navigation, filters, queries;
+        const auto navigate = [&](const QString& section) {
+            QElapsedTimer elapsed;
+            elapsed.start();
+            const bool changed = root.setProperty("navigationRequest", section);
+            QCoreApplication::processEvents();
+            navigation.push_back(milliseconds(elapsed));
+            return changed && root.property("activeSection").toString() == section &&
+                root.property("navigationDepth").toInt() == 1 && !events.busy() && events.rowCount() == 0 &&
+                events.detail().isEmpty();
+        };
+        // Await real completion, not a sleep or an automatic retry. No model
+        // mutation from the completion callback; next request starts outside it.
+        const auto request = [&](const char* control, int first, int stride) {
+            auto* button = root.property(control).value<QObject*>();
+            if (!button || !button->property("enabled").toBool()) { return false; }
+            QEventLoop exchange;
+            QTimer deadline;
+            deadline.setSingleShot(true);
+            bool expired = false;
+            QObject::connect(&deadline, &QTimer::timeout, &exchange, [&] { expired = true; exchange.quit(); });
+            QObject::connect(&events, &knetsentry::desktop::EventExplorerModel::changed, &exchange, [&] {
+                if (!events.busy()) { exchange.quit(); }
+            });
+            QElapsedTimer elapsed;
+            elapsed.start();
+            if (!QMetaObject::invokeMethod(button, "clicked") || !events.busy()) { return false; }
+            deadline.start(3000);
+            exchange.exec();
+            deadline.stop();
+            queries.push_back(milliseconds(elapsed));
+            QCoreApplication::processEvents();
+            if (expired || queries.back() > 3000.0 || events.busy() || events.rowCount() != 8 || !events.more() ||
+                root.property("currentEventCount").toInt() != 8 || !events.detail().isEmpty()) { return false; }
+            for (int row = 0; row < 8; ++row) {
+                const auto prefix = QStringLiteral("#%1 ·").arg(first + row * stride);
+                if (!events.data(events.index(row, 0), Qt::DisplayRole).toString().startsWith(prefix)) { return false; }
+            }
+            return keyboard_inspect(*window, root, "eventKeyboardList", 0) &&
+                root.property("currentEventDetail").toString().startsWith(QStringLiteral("Event ID: %1\n").arg(first));
+        };
+        const QStringList routes = {QStringLiteral("dashboard"), QStringLiteral("assets"),
+            QStringLiteral("detections"), QStringLiteral("alerts"), QStringLiteral("investigations")};
+        const int scales[] = {100, 125, 150};
+        for (int cycle = 0; cycle < 12; ++cycle) {
+            if (!navigate(routes.at(cycle % routes.size())) || !navigate(QStringLiteral("settings"))) { return fail("navigation"); }
+            if (!apply_search_preset(root, "textScaleControl", cycle % 3) ||
+                root.property("textScalePercent").toInt() != scales[cycle % 3]) { return fail("scale"); }
+            const bool compact = cycle % 2 == 1;
+            window->resize(compact ? 700 : 1600, compact ? 600 : 900);
+            QEventLoop layout;
+            QTimer::singleShot(100, &layout, &QEventLoop::quit);
+            layout.exec();
+            if (!navigate(QStringLiteral("events")) ||
+                root.property("textScalePercent").toInt() != scales[cycle % 3] ||
+                (compact && !root.property("currentPageCompact").toBool())) { return fail("layout"); }
+            QElapsedTimer filter;
+            filter.start();
+            const int preset = compact ? 1 : 0;
+            if (!apply_search_preset(root, "eventPresetControl", preset)) { return fail("filter"); }
+            QCoreApplication::processEvents();
+            filters.push_back(milliseconds(filter));
+            if (!search_index_matches(root, "eventOutcomeControl", compact ? 3 : 0) ||
+                !search_index_matches(root, "eventOrderControl", compact ? 1 : 0) ||
+                events.busy() || events.rowCount() != 0) { return fail("filter-authority"); }
+            const int first = compact ? 128 : 1;
+            const int stride = compact ? -2 : 1;
+            if (!request("currentEventSearchButton", first, stride) ||
+                !request("currentEventNextButton", first + 8 * stride, stride)) { return fail("page"); }
+        }
+        // Actual Qt Quick render-completion intervals (not compositor/vsync
+        // presentation). The software offscreen workload is deliberately bounded.
+        struct FrameSamples {
+            std::mutex lock;
+            std::vector<double> intervals;
+            std::chrono::steady_clock::time_point last{};
+            bool overflow{};
+        };
+        auto samples = std::make_shared<FrameSamples>();
+        samples->intervals.reserve(512);
+        QEventLoop rendering;
+        QTimer updates, renderDeadline;
+        updates.setTimerType(Qt::PreciseTimer);
+        renderDeadline.setSingleShot(true);
+        const auto frameConnection = QObject::connect(window, &QQuickWindow::afterRendering, &rendering, [samples] {
+            const auto now = std::chrono::steady_clock::now();
+            const std::lock_guard guard(samples->lock);
+            if (samples->last != std::chrono::steady_clock::time_point{}) {
+                if (samples->intervals.size() < 512U) {
+                    samples->intervals.push_back(std::chrono::duration<double, std::milli>(now - samples->last).count());
+                } else { samples->overflow = true; }
+            }
+            samples->last = now;
+        }, Qt::DirectConnection);
+        int ticks = 0;
+        bool renderFailed = false;
+        QObject::connect(&renderDeadline, &QTimer::timeout, &rendering, [&] { renderFailed = true; rendering.quit(); });
+        QObject::connect(&updates, &QTimer::timeout, &rendering, [&] {
+            const int row = ticks % 8;
+            events.select(row);
+            if (events.rowCount() != 8 || events.busy() ||
+                !root.property("currentEventDetail").toString().startsWith(QStringLiteral("Event ID: %1\n").arg(112 - row * 2))) {
+                renderFailed = true; rendering.quit(); return;
+            }
+            window->update();
+            if (++ticks == 100) { updates.stop(); QTimer::singleShot(40, &rendering, &QEventLoop::quit); }
+        });
+        updates.start(20);
+        renderDeadline.start(8000);
+        rendering.exec();
+        updates.stop(); renderDeadline.stop();
+        QObject::disconnect(frameConnection);
+        std::vector<double> intervals;
+        {
+            const std::lock_guard guard(samples->lock);
+            if (samples->overflow) { return fail("frame-overflow"); }
+            intervals = samples->intervals;
+        }
+        if (renderFailed || ticks != 100 || intervals.size() < 60U) { return fail("frame-samples"); }
+        if (!navigate(QStringLiteral("dashboard"))) { return fail("final-clear"); }
+        struct rusage usage {};
+        if (getrusage(RUSAGE_SELF, &usage) != 0 || usage.ru_maxrss <= 0) { return fail("rss"); }
+        const double navigationP95 = p95(navigation), filterP95 = p95(filters), frameP95 = p95(intervals);
+        std::cout << "M8.9 metrics: navigation_samples=" << navigation.size() << " navigation_p95_ms=" << navigationP95
+                  << " filter_samples=" << filters.size() << " filter_p95_ms=" << filterP95
+                  << " query_samples=" << queries.size() << " query_p95_ms=" << p95(queries)
+                  << " frame_samples=" << intervals.size() << " frame_p95_ms=" << frameP95
+                  << " peak_rss_kib=" << usage.ru_maxrss << " device_pixel_ratio=" << window->devicePixelRatio() << '\n';
+        if (navigation.size() != 37U || filters.size() != 12U || queries.size() != 24U ||
+            navigationP95 > 200.0 || filterP95 > 200.0 || frameP95 > 50.0 || usage.ru_maxrss > 1048576L) {
+            return fail("budget");
+        }
+        std::cout << "M8.9 bounded GUI workload and responsiveness: PASS\n";
+        return 0;
     }
     if (parser.isSet(events_smoke_test)) {
         if (!parser.isSet(QStringLiteral("ipc-dir"))) { return 1; }

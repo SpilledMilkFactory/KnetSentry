@@ -1,0 +1,89 @@
+<!--
+SPDX-FileCopyrightText: 2026 Chris Sutton
+SPDX-License-Identifier: CC-BY-SA-4.0
+-->
+
+# M8.9 — GUI performance and interaction regression tests
+
+Issue #77. Candidate pending Ubuntu 26.04 AMD64 qualification. This is a
+repeatable **development-capacity** workload for the existing desktop, not a
+production SIEM benchmark or proof of monitoring coverage.
+
+## Workload and bounds
+
+The current SQLite storage policy deliberately caps each development store at
+128 records; the IPC event page is capped at eight records. The test-only
+native Explorer fixture seeds exactly 128 canonical synthetic authentication
+records using the existing append/index and integrity commitment path. It
+refuses a nonempty target directory and does not raise storage limits. Half
+are failures and half successes. The Python integration independently checks
+all 128 indexed rows and integrity commitments using a read-only connection.
+A private ordinary-user manager serves the immutable store through existing
+opt-in, audited IPC. Two separate desktop processes use an isolated configuration
+root, software Qt Quick rendering, offscreen QPA and Basic controls. They run
+with Qt scale factors 1.0 and 1.5; the actual window device pixel ratio must
+match each requested factor. No host configuration is changed. No real LAN or
+operator data, privileged action, background ingestion or alert access is used.
+
+Per process, twelve cycles navigate through all seven destinations, exercise each of 100%,
+125% and 150% text scale, alternate 1600x900 and 700x600 logical-pixel windows,
+apply a local categorical preset, submit a search and request the next page.
+The test checks all eight returned IDs against the known ascending unfiltered
+or descending failure-only order, QML list counts, keyboard inspection and
+clearing on navigation. The 24 page requests must each complete within the
+3-second test deadline (transport policy unchanged). Exactly 48 authorized
+event requests across the two processes, no rejections, alert authorization or acknowledgement, unchanged
+SQLite bytes, no saved workspace preferences, clean manager stop and socket
+cleanup are required. Local presets and repeated record selection must not
+create extra requests. Each final compact page receives 100 explicit selection
+updates at a requested 20 ms cadence; actual detail bindings and Qt Quick
+render-completion signals are checked. Frame sampling is bounded to 512 intervals.
+
+## Quantitative gates (per desktop process)
+
+| Metric | Samples | Development gate |
+| --- | --- | --- |
+| Local navigation including pending GUI event processing | 37 | p95 <= 200 ms |
+| Local filter initiation including pending GUI event processing | 12 | p95 <= 200 ms |
+| Explicit page exchange including dispatcher wait | 24 | Each within 3 s test deadline; p95 reported separately |
+| Actual Qt Quick render completion intervals during local update phase | 60–512 | p95 <= 50 ms |
+| Desktop process peak resident set (Linux getrusage, KiB) | One process | <= 1048576 KiB |
+
+Timing uses monotonic clocks; p95 is nearest rank, not interpolation. Rendering
+uses the actual afterRendering signal and not a timer interval as a substitute;
+software offscreen completion is not GPU presentation or compositor latency.
+The harness validates the numeric summary, finite nonnegative timings, sample
+inventory, actual device pixel ratio, budget and exactly one success marker. Failure diagnostics are
+fixed stage identifiers and aggregate metrics, not private subprocess output.
+No retries or relaxed compiler, sanitizer, authorization or storage policy.
+
+## Integration and acceptance
+
+`knetsentry_gui_performance_runtime` is mandatory in the four existing
+non-sanitized desktop presets (Release, Debug, Clazy and Analysis), with a
+150-second CTest ceiling. The existing core and sanitizer inventories are
+unchanged. Existing GUI workspace persistence/recovery, navigation, alert,
+notification, investigation, chart and accessibility tests remain mandatory.
+The maintained local runner also repeats the new test three times on Release
+with numeric output in its private acceptance report, after the existing 60
+rendered repetitions and before the remaining builds. Failure stops early.
+Expected full runner: 180 successful gates with GUI review, 179 without;
+80 structural verifiers and 588 configured CTest executions.
+
+The maintainer's remaining GUI review is visual: ordinary KDE rendering while
+switching pages, resizing, selecting evidence, changing text scale, restoring
+workspace preferences, and examining light/dark record contrast. The automated
+fixture verifies evidence invariance, not human visual usability. No benchmark
+results are asserted until execution on the target environment.
+
+## Production qualification remains open
+
+The numerical gates are a bounded development subset of KS-PERF-012, 013 and
+019, not acceptance of the full W-05 contract. W-05 requires seven-day-equivalent
+storage, concurrent W-01 ingestion, five query clients, a live subscribed Qt
+GUI for 30 minutes, and reference-desktop measurements (BT-08/BT-09). Live
+telemetry, production-scale storage and subscriptions remain unavailable.
+No GPU/compositor presentation rate, long-duration memory stability, remote
+agent performance, full concurrent query throughput or operational-scale
+security coverage is claimed. See [performance requirements](PERFORMANCE_REQUIREMENTS.md),
+[workload profiles](WORKLOAD_PROFILES.md) and [benchmark plan](BENCHMARK_PLAN.md).
