@@ -22,12 +22,14 @@ class StoragePreviewModel : public QObject {
 public:
     explicit StoragePreviewModel(QObject* parent = nullptr);
     ~StoragePreviewModel() override;
-    [[nodiscard]] bool busy() const { return process_.state() != QProcess::NotRunning; }
+    [[nodiscard]] bool busy() const { return workerActive_; }
     [[nodiscard]] QStringList choices() const { return choices_; }
     [[nodiscard]] QString status() const { return status_; }
     [[nodiscard]] QString rawPreview() const { return raw_; }
     [[nodiscard]] QString indexPreview() const { return index_; }
     [[nodiscard]] QString draft() const { return draft_; }
+    // Fixed, non-sensitive outcome for the explicit integration self-test.
+    [[nodiscard]] const char* completionCode() const { return completionCode_; }
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void browse(const QString& path);
     Q_INVOKABLE void inspect(const QString& path, bool rawRole);
@@ -39,10 +41,12 @@ Q_SIGNALS:
 private:
     enum class Operation { None, List, Browse, Raw, Index };
     void start(Operation operation, const QString& path = {});
-    void finish(bool success);
+    void finish(bool success, const char* failureCode);
     QProcess process_;
     QTimer deadline_, rawExpiry_, indexExpiry_;
     Operation operation_{Operation::None};
+    bool workerActive_{false};
+    const char* completionCode_{"none"};
     QStringList choices_;
     QString status_, raw_, index_, draft_;
     QByteArray output_, pendingPath_;

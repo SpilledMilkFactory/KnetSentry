@@ -57,7 +57,9 @@ mountinfo (4096 mount records), exposes at most 64 choices and scans at most
 4096 immediate directory entries. Unknown entry types, symlinks and nested
 mount points are not offered as child choices. Excessive inventories refuse
 rather than silently truncate. The GUI bounds worker output and discards
-canceled results. A kernel I/O stall can delay child termination; no further
+canceled results. The model stays busy until the worker terminal callback
+has drained output and published or discarded the response, including after
+cancellation. Process state alone is not a completion signal. A kernel I/O stall can delay child termination; no further
 operation is allowed while the child is active. There is no shell, network
 connection, mount action, privilege elevation, file creation or evidence
 access. Known unsupported mount ancestors are refused before probing;
@@ -85,11 +87,33 @@ where available, or fail-closed unsupported filesystem behavior (not a positive
 capacity pass), bounded browsing, independent candidate inspection, refusal of
 symlinks/traversal/missing paths, overlap refusal, draft creation/invalidation,
 explicit clear, navigation and canceled-result clearing, and no changes to
-fixture storage or workspace preferences. The local runner repeats the rendered
+fixture storage or workspace preferences. Both native candidates are checked
+independently, and rendered raw/index requests are alternated to verify that
+one role does not overwrite the other. A new inspection after cancellation
+must work without stale results. The local runner repeats the rendered
 integration three times early. The prior M8.9 performance and all other gates
 remain mandatory. Expected: 597 configured CTests, 81 structural verifiers,
 182 consolidated gates with GUI review (181 without). Actual Qt compilation,
 strict QML analysis, target tests and human visual qualification remain required.
+
+### Initial qualification and corrective follow-up
+
+The initial Ubuntu 26.04 Analysis build completed with zero unexpected
+compiler diagnostics. 92 of 93 configured CTests passed, including the native
+preview contract, M6.10 split-storage and M8.9 GUI performance integration.
+Native eligible-filesystem capacity inspection passed, but the rendered
+fixture failed at `index-preview`. The report ended with four passed gates,
+one failed gate and one skipped remaining-qualification gate. The original
+composite assertion does not establish the exact failing internal condition.
+
+The correction removes the process-state/result-publication readiness gap,
+keeps canceled workers busy until terminal handling, waits for actual model
+completion, checks both native candidates independently and separates field,
+control, submission, completion and preview assertions. Fixed diagnostic
+outcome codes identify transport, validation and cancellation states without
+including paths or raw worker output. No retry, timeout extension, filesystem
+policy change or new authority is introduced. Target Qt execution of the
+corrected revision remains required.
 
 For visual review the local runner prints two empty disposable candidate
 directories and checks that they remain empty. Use those paths; do not modify

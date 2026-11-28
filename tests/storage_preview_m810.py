@@ -18,6 +18,27 @@ def require(value, stage):
         raise ValueError('M8.10 ' + stage)
 
 
+MARKER = b'M8.10 rendered storage selection, draft and clearing: PASS'
+LIFECYCLE = b'M8.10 sequential worker completion and cancellation recovery: PASS'
+
+
+def verify_rendered_result(result):
+    if result.returncode != 0 or any(result.stdout.splitlines().count(value) != 1 for value in (MARKER, LIFECYCLE)):
+        stages = [line for line in result.stderr.splitlines() if line.startswith(b'M8.10 storage preview self-test: FAIL ')]
+        allowed = {b'mount-list', b'browse', b'children', b'unsupported-children', b'raw-preview', b'index-preview',
+                   b'draft', b'overlap', b'symlink', b'traversal', b'clear', b'navigation-clear',
+                   b'raw-field', b'raw-control', b'raw-submit', b'raw-completion', b'index-field', b'index-control',
+                   b'index-submit', b'index-completion', b'raw-reinspection', b'post-cancel-inspection', b'final-clear'}
+        stage = stages[0].rsplit(b' ', 1)[-1] if len(stages) == 1 else b'unknown'
+        outcomes = [line for line in result.stderr.splitlines() if line.startswith(b'M8.10 storage preview outcome: ')]
+        codes = {b'none', b'pending', b'success', b'worker-refused', b'invalid-response', b'invalid-path',
+                 b'output-limit', b'pipe-write', b'pipe-error', b'start-failed', b'deadline', b'canceled'}
+        outcome = outcomes[0].rsplit(b' ', 1)[-1] if len(outcomes) == 1 else b'unknown'
+        raise ValueError('M8.10 rendered fixture exit=' + str(result.returncode) + ' stage=' +
+                         (stage.decode('ascii') if stage in allowed else 'unknown') + ' outcome=' +
+                         (outcome.decode('ascii') if outcome in codes else 'unknown'))
+
+
 def run():
     executable = str(Path(sys.argv[1]).resolve())
     os.umask(0o077)
@@ -44,6 +65,7 @@ def run():
             require(result.returncode == 1 and not result.stdout and not result.stderr, 'refusal without path disclosure')
 
         raw = worker('inspect', root / 'raw')
+        index = worker('inspect', root / 'index')
         # On unsupported overlay/tmpfs the preview must fail closed. The
         # maintainer ext4/XFS/etc. host also exercises positive inspection.
         mounts = Path('/proc/self/mountinfo').read_text().splitlines()
@@ -61,38 +83,34 @@ def run():
             kind in allowed or (mount == '/' and kind == 'overlay')
             for mount, kind in matching if len(mount) < longest)
         if expected:
-            require(raw.returncode == 0 and not raw.stderr, 'eligible actual filesystem preview')
-            lines = raw.stdout.splitlines()
-            require(len(lines) == 6 and lines[0] == b'OK', 'numeric preview shape')
-            space = os.statvfs(root / 'raw')
-            require(int(lines[1]) == space.f_blocks * space.f_frsize and 0 <= int(lines[2]) <= int(lines[1]), 'capacity')
-            require(lines[3] == (b'0' if space.f_flag & os.ST_RDONLY else b'1') and lines[4] == b'1' and
-                    lines[5] in (b'0', b'1'), 'permission and inode hints')
+            for result, role in ((raw, 'raw'), (index, 'index')):
+                require(result.returncode == 0 and not result.stderr, 'eligible actual filesystem preview: ' + role)
+                lines = result.stdout.splitlines()
+                require(len(lines) == 6 and lines[0] == b'OK', 'numeric preview shape')
+                space = os.statvfs(root / role)
+                require(int(lines[1]) == space.f_blocks * space.f_frsize and 0 <= int(lines[2]) <= int(lines[1]), 'capacity')
+                require(lines[3] == (b'0' if space.f_flag & os.ST_RDONLY else b'1') and lines[4] == b'1' and
+                        lines[5] in (b'0', b'1'), 'permission and inode hints')
             browse = worker('browse', root)
             require(browse.returncode == 0 and os.fsencode(root / 'raw') in browse.stdout.splitlines() and
                     os.fsencode(root / 'link') not in browse.stdout.splitlines(), 'directory browsing')
             print('M8.10 actual eligible local-volume capacity: PASS')
         else:
-            require(raw.returncode == 1 and not raw.stdout and not raw.stderr, 'unsupported filesystem refusal')
+            for result in (raw, index):
+                require(result.returncode == 1 and not result.stdout and not result.stderr, 'unsupported filesystem refusal')
             print('M8.10 unsupported fixture filesystem: PASS (positive capacity not exercised)')
         for path in (root / 'link', root / 'missing', '/tmp/../raw', '/', '/proc/self', 'relative', 'a' * 4096):
             verify_denial(path)
         result = subprocess.run([executable, '--ipc-dir', str(root / 'ipc'), '--self-test-storage-preview',
                                  'available' if expected else 'unavailable'], env=env,
                                 capture_output=True, timeout=50, check=False, preexec_fn=unprivileged if DROP else None)
-        marker = b'M8.10 rendered storage selection, draft and clearing: PASS'
-        if result.returncode != 0 or result.stdout.splitlines().count(marker) != 1:
-            stages = [line for line in result.stderr.splitlines() if line.startswith(b'M8.10 storage preview self-test: FAIL ')]
-            allowed = {b'mount-list', b'browse', b'children', b'unsupported-children', b'raw-preview', b'index-preview',
-                       b'draft', b'overlap', b'symlink', b'traversal', b'clear', b'navigation-clear'}
-            stage = stages[0].rsplit(b' ', 1)[-1] if len(stages) == 1 else b'unknown'
-            raise ValueError('M8.10 rendered fixture exit=' + str(result.returncode) + ' stage=' +
-                             (stage.decode('ascii') if stage in allowed else 'unknown'))
+        verify_rendered_result(result)
         for name in ('raw', 'index', 'ipc'):
             require(not any((root / name).iterdir()), 'fixture invariance')
         require(not (root / 'config' / 'knetsentry-workspace').exists(), 'workspace invariance')
         require((root / 'link').is_symlink(), 'symlink invariance')
-        print(marker.decode('ascii'))
+        print(LIFECYCLE.decode('ascii'))
+        print(MARKER.decode('ascii'))
         print('M8.10 read-only fixture and configuration invariance: PASS')
 
 

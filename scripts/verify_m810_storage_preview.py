@@ -22,7 +22,11 @@ def main():
         'apps/desktop/storage_preview_model.cpp': ('QCoreApplication::applicationFilePath()', 'process_.write(pendingPath_)',
             'process_.closeWriteChannel()', 'deadline_.start(3000)', 'rawExpiry_.start(30000)',
             'indexExpiry_.start(30000)', 'UNSUBMITTED STORAGE LOCATION REQUEST', 'operation_ = Operation::None',
-            'storage_preview::independent', 'QProcess::nullDevice()'),
+            'storage_preview::independent', 'QProcess::nullDevice()', 'workerActive_ = true',
+            'workerActive_ = false', 'completionCode_ = success', 'Q_EMIT changed(); return;'),
+        'apps/desktop/storage_preview_model.hpp': ('return workerActive_', 'completionCode() const'),
+        'apps/desktop/main.cpp': ('index-submit', 'index-completion', 'raw-reinspection',
+            'post-cancel-inspection', 'M8.10 sequential worker completion and cancellation recovery: PASS'),
         'apps/desktop/StoragePanel.qml': ('Refresh visible local mounts', 'Browse immediate child directories',
             'Inspect raw candidate', 'Inspect index candidate', 'Prepare administrator review draft (not submitted)',
             'readOnly: true', 'TextEdit.PlainText', 'maximumLength: 4095', 'manager access', 'expire after 30 seconds'),
@@ -34,7 +38,9 @@ def main():
         'src/agent/split_event_store.cpp': ('allowed_storage_filesystem(fs.f_type)', 'STATX_MNT_ID_UNIQUE', 'O_TMPFILE'),
         'tests/CMakeLists.txt': ('NAME knetsentry_storage_preview_contract', 'NAME knetsentry_gui_storage_preview_runtime'),
         'tests/storage_preview_m810.py': ('refusal without path disclosure', 'os.statvfs', 'fixture invariance',
-            'M8.10 rendered storage selection, draft and clearing: PASS', 'workspace invariance'),
+            'M8.10 rendered storage selection, draft and clearing: PASS', 'workspace invariance',
+            "worker('inspect', root / 'index')", 'sequential worker completion and cancellation recovery',
+            'outcome in codes'),
         'docs/README.md': ('STORAGE_GUI_M810.md',),
     }
     for path, markers in checks.items():
@@ -48,6 +54,7 @@ def main():
     for prohibited in ('O_WRONLY', 'O_RDWR', 'O_CREAT', 'O_TMPFILE', 'sqlite3_', 'SplitEventStore'):
         require(prohibited not in native, 'write/activation boundary: ' + prohibited)
     require(not re.search(r'\b(?:system|mount|umount|mkdir|rename|unlink)\s*\(', native), 'mutation syscall boundary')
+    require('&QProcess::stateChanged' not in model, 'process state must not publish premature readiness')
     for prohibited in ('arguments.append(path)', 'QSettings', 'QFile(', 'QClipboard', 'startDetached', 'sudo', 'pkexec'):
         require(prohibited not in model, 'path/privacy boundary: ' + prohibited)
     desktop = (ROOT / 'apps/desktop/CMakeLists.txt').read_text()

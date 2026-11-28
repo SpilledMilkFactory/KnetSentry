@@ -661,8 +661,10 @@ int main(int argc, char *argv[]) {
             (mode != QStringLiteral("available") && mode != QStringLiteral("unavailable"))) { return 2; }
         const auto fixture = directory.chopped(4);
         QObject& root = *window;
-        const auto fail = [](const char* stage) {
-            std::cerr << "M8.10 storage preview self-test: FAIL " << stage << '\n'; return 1;
+        const auto fail = [&](const char* stage) {
+            std::cerr << "M8.10 storage preview self-test: FAIL " << stage << '\n'
+                      << "M8.10 storage preview outcome: " << storagePreview.completionCode() << '\n';
+            return 1;
         };
         const auto navigate = [&](const QString& destination) {
             const bool changed = root.setProperty("navigationRequest", destination);
@@ -675,22 +677,31 @@ int main(int argc, char *argv[]) {
         };
         const auto text = [&](const char* name, const QString& value) {
             auto* field = item(name);
-            return field && field->setProperty("text", value);
+            if (!field || !field->setProperty("text", value)) { return false; }
+            QCoreApplication::processEvents();
+            field = item(name);
+            return field && field->property("text").toString() == value;
         };
         const auto click = [&](const char* name) {
             auto* button = item(name);
             return button && button->property("enabled").toBool() && QMetaObject::invokeMethod(button, "clicked");
         };
         const auto complete = [&] {
-            QElapsedTimer elapsed;
-            elapsed.start();
-            while (storagePreview.busy() && elapsed.elapsed() < 5000) {
-                QEventLoop wait;
-                QTimer::singleShot(20, &wait, &QEventLoop::quit);
-                wait.exec();
+            QEventLoop exchange;
+            QTimer deadline;
+            deadline.setSingleShot(true);
+            bool expired = false;
+            QObject::connect(&deadline, &QTimer::timeout, &exchange, [&] { expired = true; exchange.quit(); });
+            QObject::connect(&storagePreview, &knetsentry::desktop::StoragePreviewModel::changed, &exchange, [&] {
+                if (!storagePreview.busy()) { exchange.quit(); }
+            }, Qt::QueuedConnection);
+            if (storagePreview.busy()) {
+                deadline.start(5000);
+                exchange.exec();
+                deadline.stop();
             }
             QCoreApplication::processEvents();
-            return !storagePreview.busy();
+            return !expired && !storagePreview.busy() && std::string_view(storagePreview.completionCode()) != "pending";
         };
         if (!navigate(QStringLiteral("settings")) || !item("storageRefreshButton") || !storagePreview.draft().isEmpty() ||
             !click("storageRefreshButton") || !complete() || storagePreview.status().isEmpty()) { return fail("mount-list"); }
@@ -699,10 +710,23 @@ int main(int argc, char *argv[]) {
         if (available && (!storagePreview.choices().contains(fixture + QStringLiteral("/raw")) ||
             !storagePreview.choices().contains(fixture + QStringLiteral("/index")))) { return fail("children"); }
         if (!available && !storagePreview.choices().isEmpty()) { return fail("unsupported-children"); }
-        if (!text("storageRawPath", fixture + QStringLiteral("/raw")) || !click("storageInspectRaw") || !complete() ||
-            storagePreview.rawPreview().isEmpty() == available) { return fail("raw-preview"); }
-        if (!text("storageIndexPath", fixture + QStringLiteral("/index")) || !click("storageInspectIndex") || !complete() ||
-            storagePreview.indexPreview().isEmpty() == available) { return fail("index-preview"); }
+        if (!text("storageRawPath", fixture + QStringLiteral("/raw"))) { return fail("raw-field"); }
+        if (!click("storageInspectRaw")) { return fail("raw-control"); }
+        if (!storagePreview.busy()) { return fail("raw-submit"); }
+        if (!complete()) { return fail("raw-completion"); }
+        if (storagePreview.rawPreview().isEmpty() == available || !storagePreview.indexPreview().isEmpty() ||
+            std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("raw-preview"); }
+        const auto rawSnapshot = storagePreview.rawPreview();
+        if (!text("storageIndexPath", fixture + QStringLiteral("/index"))) { return fail("index-field"); }
+        if (!click("storageInspectIndex")) { return fail("index-control"); }
+        if (!storagePreview.busy()) { return fail("index-submit"); }
+        if (!complete()) { return fail("index-completion"); }
+        if (storagePreview.indexPreview().isEmpty() == available || storagePreview.rawPreview() != rawSnapshot ||
+            std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("index-preview"); }
+        const auto indexSnapshot = storagePreview.indexPreview();
+        if (!click("storageInspectRaw") || !storagePreview.busy() || !complete() ||
+            storagePreview.rawPreview().isEmpty() == available || storagePreview.indexPreview() != indexSnapshot ||
+            std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("raw-reinspection"); }
         if (!click("storagePrepareButton") || storagePreview.draft().isEmpty() ||
             !storagePreview.draft().contains(fixture + QStringLiteral("/raw")) ||
             !storagePreview.draft().contains(fixture + QStringLiteral("/index")) ||
@@ -720,8 +744,14 @@ int main(int argc, char *argv[]) {
             !click("storagePrepareButton") || storagePreview.draft().isEmpty() || !navigate(QStringLiteral("dashboard")) ||
             !storagePreview.draft().isEmpty() || !storagePreview.choices().isEmpty() || !navigate(QStringLiteral("settings")) ||
             !item("storageRawPath") || !item("storageRawPath")->property("text").toString().isEmpty() ||
-            !click("storageRefreshButton") || !navigate(QStringLiteral("dashboard")) || !complete() ||
+            !click("storageRefreshButton") || !storagePreview.busy() || !navigate(QStringLiteral("dashboard")) || !complete() ||
             !storagePreview.choices().isEmpty() || !storagePreview.status().isEmpty()) { return fail("navigation-clear"); }
+        if (!navigate(QStringLiteral("settings")) || !text("storageIndexPath", fixture + QStringLiteral("/index")) ||
+            !click("storageInspectIndex") || !storagePreview.busy() || !complete() ||
+            storagePreview.indexPreview().isEmpty() == available || !storagePreview.rawPreview().isEmpty() ||
+            std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("post-cancel-inspection"); }
+        if (!click("storageClearButton") || !storagePreview.indexPreview().isEmpty()) { return fail("final-clear"); }
+        std::cout << "M8.10 sequential worker completion and cancellation recovery: PASS\n";
         std::cout << "M8.10 rendered storage selection, draft and clearing: PASS\n";
         return 0;
     }

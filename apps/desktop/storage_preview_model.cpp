@@ -20,24 +20,36 @@ StoragePreviewModel::StoragePreviewModel(QObject* parent) : QObject(parent) {
         const auto chunk = process_.readAllStandardOutput();
         if (operation_ == Operation::None) { return; }
         output_ += chunk;
-        if (output_.size() > max_output) { finish(false); process_.kill(); }
+        if (output_.size() > max_output) { finish(false, "output-limit"); process_.kill(); }
     });
     connect(&process_, &QProcess::started, this, [this] {
-        if (operation_ == Operation::None || (!pendingPath_.isEmpty() && process_.write(pendingPath_) != pendingPath_.size())) {
-            finish(false); process_.kill();
+        if (operation_ == Operation::None) {
+            process_.kill();
+        } else if (!pendingPath_.isEmpty() && process_.write(pendingPath_) != pendingPath_.size()) {
+            finish(false, "pipe-write"); process_.kill();
         }
         pendingPath_.clear();
         process_.closeWriteChannel();
     });
-    connect(&process_, &QProcess::stateChanged, this, [this] { Q_EMIT changed(); });
+    // NotRunning precedes finished; do not advertise readiness until the
+    // terminal callback has drained output and committed or discarded the result.
     connect(&process_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exitStatus) {
-        output_ += process_.readAllStandardOutput();
-        finish(code == 0 && exitStatus == QProcess::NormalExit && output_.size() <= max_output);
+        const auto remaining = process_.readAllStandardOutput();
+        if (operation_ != Operation::None) { output_ += remaining; }
+        workerActive_ = false;
+        const bool normal = code == 0 && exitStatus == QProcess::NormalExit;
+        finish(normal && output_.size() <= max_output,
+               normal ? "output-limit" : "worker-refused");
     });
     connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) { finish(false); }
+        if (error == QProcess::FailedToStart) {
+            workerActive_ = false;
+            finish(false, "start-failed");
+        } else if (operation_ != Operation::None && (error == QProcess::WriteError || error == QProcess::ReadError)) {
+            finish(false, "pipe-error"); process_.kill();
+        }
     });
-    connect(&deadline_, &QTimer::timeout, this, [this] { finish(false); process_.kill(); });
+    connect(&deadline_, &QTimer::timeout, this, [this] { finish(false, "deadline"); process_.kill(); });
 }
 StoragePreviewModel::~StoragePreviewModel() {
     disconnect(&process_, nullptr, this, nullptr);
@@ -51,10 +63,13 @@ void StoragePreviewModel::start(Operation operation, const QString& path) {
     if (operation == Operation::Raw) { rawExpiry_.stop(); raw_.clear(); }
     if (operation == Operation::Index) { indexExpiry_.stop(); index_.clear(); }
     if (operation != Operation::List && !storage_preview::valid_path(path.toStdString(), operation == Operation::Browse)) {
+        completionCode_ = "invalid-path";
         status_ = tr("Rejected directory syntax. Use an absolute local directory without traversal.");
         Q_EMIT changed(); return;
     }
     operation_ = operation;
+    workerActive_ = true;
+    completionCode_ = "pending";
     output_.clear(); pendingPath_.clear();
     status_ = tr("Inspecting local desktop-visible metadata...");
     QStringList arguments{QStringLiteral("--storage-preview-worker")};
@@ -69,11 +84,12 @@ void StoragePreviewModel::start(Operation operation, const QString& path) {
 void StoragePreviewModel::refresh() { start(Operation::List); }
 void StoragePreviewModel::browse(const QString& path) { start(Operation::Browse, path); }
 void StoragePreviewModel::inspect(const QString& path, bool rawRole) { start(rawRole ? Operation::Raw : Operation::Index, path); }
-void StoragePreviewModel::finish(bool success) {
+void StoragePreviewModel::finish(bool success, const char* failureCode) {
     deadline_.stop(); pendingPath_.clear();
     const auto operation = operation_;
     operation_ = Operation::None;
-    if (operation == Operation::None) { output_.clear(); return; }
+    if (operation == Operation::None) { output_.clear(); Q_EMIT changed(); return; }
+    const bool transportSuccess = success;
     const auto fields = QString::fromUtf8(output_).split(QLatin1Char('\n'));
     output_.clear();
     success = success && fields.size() >= 2 && fields.constFirst() == QStringLiteral("OK") && fields.constLast().isEmpty();
@@ -103,6 +119,7 @@ void StoragePreviewModel::finish(bool success) {
             status_ = tr("Snapshot complete; no manager authorization or storage integrity check was performed.");
         }
     } else { success = false; }
+    completionCode_ = success ? "success" : (transportSuccess ? "invalid-response" : failureCode);
     if (!success) { status_ = tr("Preview unavailable — unsupported, inaccessible, changed, over limit or timed out. No fallback."); }
     Q_EMIT changed();
 }
@@ -118,11 +135,16 @@ void StoragePreviewModel::prepare(const QString& rawPath, const QString& indexPa
 void StoragePreviewModel::invalidate(bool rawRole) {
     draft_.clear();
     if (rawRole) { rawExpiry_.stop(); raw_.clear(); } else { indexExpiry_.stop(); index_.clear(); }
-    if (operation_ == (rawRole ? Operation::Raw : Operation::Index)) { operation_ = Operation::None; deadline_.stop(); process_.kill(); }
+    if (operation_ == (rawRole ? Operation::Raw : Operation::Index)) {
+        operation_ = Operation::None;
+        completionCode_ = "canceled";
+        deadline_.stop(); pendingPath_.clear(); output_.clear(); process_.kill();
+    }
     Q_EMIT changed();
 }
 void StoragePreviewModel::clear() {
     operation_ = Operation::None;
+    completionCode_ = "none";
     deadline_.stop(); rawExpiry_.stop(); indexExpiry_.stop();
     if (busy()) { process_.kill(); }
     output_.clear(); pendingPath_.clear(); choices_.clear(); status_.clear(); raw_.clear(); index_.clear(); draft_.clear();
