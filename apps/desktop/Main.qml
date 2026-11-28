@@ -36,6 +36,7 @@ Kirigami.ApplicationWindow {
         sequence: "Shift+F6"
         onActivated: navigationButton.forceActiveFocus(Qt.BacktabFocusReason)
     }
+    required property StoragePreviewModel storageModel
     required property TimelineModel timelineModel
     SearchViews { id: savedSearchViews }
     readonly property Controls.Button timelineRefreshButton: currentSectionPage ? currentSectionPage.timelineRefreshButton : null
@@ -107,6 +108,8 @@ Kirigami.ApplicationWindow {
     // integration test to exercise exactly the same routing as drawer actions.
     property string activeSection: "dashboard"
     onActiveSectionChanged: {
+        if (window.storageModel && activeSection !== "settings")
+            window.storageModel.clear()
         if (window.timelineModel && activeSection !== "investigations")
             window.timelineModel.clear()
         if (window.dashboardModel && activeSection !== "dashboard")
@@ -275,6 +278,7 @@ Kirigami.ApplicationWindow {
     Component {
         id: sectionPageComponent
         SectionPage {
+            storageModel: window.storageModel
             timelineModel: window.timelineModel
             workspaceModel: window.workspaceModel
             dashboardModel: window.dashboardModel
@@ -296,6 +300,7 @@ Kirigami.ApplicationWindow {
         textScalePercent: window.textScalePercent
         onTextScaleRequested: function(percent) { window.applyTextScale(percent) }
         onSearchDestinationRequested: function(destination) { window.navigateTo(destination) }
+        storageModel: window.storageModel
         timelineModel: window.timelineModel
         workspaceModel: window.workspaceModel
         dashboardModel: window.dashboardModel
@@ -507,7 +512,7 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                 }
-                Controls.Label { text: qsTr("M8.9 development") }
+                Controls.Label { text: qsTr("M8.10 development") }
             }
             Controls.Label {
                 Layout.fillWidth: true

@@ -578,6 +578,22 @@ if(KNETSENTRY_BUILD_DESKTOP AND NOT KNETSENTRY_ENABLE_SANITIZERS)
         LABELS "qt;desktop;qml;integration;ipc;security;regression;privacy" TIMEOUT 75)
 endif()
 
+# M8.10: native preview policy in all desktop configurations; rendered fixture in non-sanitized lanes.
+if(KNETSENTRY_BUILD_DESKTOP)
+    add_executable(knetsentry_storage_preview_test storage_preview_m810.cpp ../apps/desktop/storage_preview.cpp)
+    target_include_directories(knetsentry_storage_preview_test PRIVATE "${PROJECT_SOURCE_DIR}/apps/desktop" "${PROJECT_SOURCE_DIR}/include")
+    knetsentry_apply_project_options(knetsentry_storage_preview_test)
+    add_test(NAME knetsentry_storage_preview_contract COMMAND $<TARGET_FILE:knetsentry_storage_preview_test>)
+    set_tests_properties(knetsentry_storage_preview_contract PROPERTIES LABELS "unit;security;regression;privacy" TIMEOUT 15)
+endif()
+if(KNETSENTRY_BUILD_DESKTOP AND NOT KNETSENTRY_ENABLE_SANITIZERS)
+    add_test(NAME knetsentry_gui_storage_preview_runtime COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/storage_preview_m810.py" $<TARGET_FILE:knetsentry>)
+    set_tests_properties(knetsentry_gui_storage_preview_runtime PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_QUICK_CONTROLS_STYLE=Basic"
+        LABELS "qt;desktop;qml;integration;security;regression;privacy" TIMEOUT 90)
+endif()
+
 # M8.9: full development-capacity evidence, bounded GUI work and render timing.
 if(KNETSENTRY_BUILD_DESKTOP AND NOT KNETSENTRY_ENABLE_SANITIZERS)
     add_test(NAME knetsentry_gui_performance_runtime COMMAND "${Python3_EXECUTABLE}" -B

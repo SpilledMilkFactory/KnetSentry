@@ -8,6 +8,8 @@
 #include "workspace_model.hpp"
 #include "timeline_model.hpp"
 #include "daemon_control.hpp"
+#include "storage_preview.hpp"
+#include "storage_preview_model.hpp"
 #include "knetsentry/core/diagnostics.hpp"
 
 #include <QColor>
@@ -188,6 +190,9 @@ bool requests_text_only(int argc, char *argv[]) {
 } // namespace
 
 int main(int argc, char *argv[]) {
+    if (argc >= 2 && std::string_view(argv[1]) == "--storage-preview-worker") {
+        return knetsentry::desktop::storage_preview::worker(argc, argv);
+    }
     // Informational commands must work in headless consoles and on hosts
     // without a working Wayland/X11 display. Do not construct QGuiApplication.
     if (requests_text_only(argc, argv)) {
@@ -246,6 +251,9 @@ int main(int argc, char *argv[]) {
     const QCommandLineOption events_smoke_test(QStringLiteral("self-test-events"),
         QStringLiteral("Verify rendered event explorer against the private M6.8 synthetic store."));
     parser.addOption(events_smoke_test);
+    const QCommandLineOption storage_preview_test(QStringLiteral("self-test-storage-preview"),
+        QStringLiteral("Verify storage preview against a disposable local directory."), QStringLiteral("mode"));
+    parser.addOption(storage_preview_test);
     const QCommandLineOption performance_test(QStringLiteral("self-test-performance"),
         QStringLiteral("Measure bounded GUI interactions against the disposable M8.9 fixture."));
     parser.addOption(performance_test);
@@ -281,6 +289,7 @@ int main(int argc, char *argv[]) {
         persistent = true;
     }
     knetsentry::desktop::WorkspaceModel workspace(persistent);
+    knetsentry::desktop::StoragePreviewModel storagePreview;
 
     // The model outlives QML and is not a management authority.
     knetsentry::desktop::ServiceHealthModel health(parser.value(QStringLiteral("ipc-dir")));
@@ -305,6 +314,7 @@ int main(int argc, char *argv[]) {
         if (state == knetsentry::service::HealthQueryState::Unavailable || state == knetsentry::service::HealthQueryState::Invalid) { timeline.clear(); }
     });
     QQmlApplicationEngine engine;
+    QQmlEngine::setObjectOwnership(&storagePreview, QQmlEngine::CppOwnership);
     QQmlEngine::setObjectOwnership(&timeline, QQmlEngine::CppOwnership);
     QQmlEngine::setObjectOwnership(&workspace, QQmlEngine::CppOwnership);
     QQmlEngine::setObjectOwnership(&dashboard, QQmlEngine::CppOwnership);
@@ -314,6 +324,7 @@ int main(int argc, char *argv[]) {
     QQmlEngine::setObjectOwnership(&control, QQmlEngine::CppOwnership);
     const int platformFontPixels = QFontInfo(app.font()).pixelSize();
     engine.setInitialProperties({{QStringLiteral("platformFontPixels"), platformFontPixels > 0 ? platformFontPixels : 14},
+                                 {QStringLiteral("storageModel"), QVariant::fromValue(&storagePreview)},
                                  {QStringLiteral("timelineModel"), QVariant::fromValue(&timeline)},
                                  {QStringLiteral("workspaceModel"), QVariant::fromValue(&workspace)},
                                  {QStringLiteral("dashboardModel"), QVariant::fromValue(&dashboard)},
@@ -640,6 +651,109 @@ int main(int argc, char *argv[]) {
         });
         check.start(25); deadline.start(10000);
         return loop.exec();
+    }
+    if (parser.isSet(storage_preview_test)) {
+        const auto directory = parser.value(QStringLiteral("ipc-dir"));
+        const auto mode = parser.value(storage_preview_test);
+        if (!directory.startsWith(QStringLiteral("/var/tmp/ks810-")) ||
+            !directory.endsWith(QStringLiteral("/ipc")) || QDir::cleanPath(directory) != directory ||
+            directory.count(QLatin1Char('/')) != 4 ||
+            (mode != QStringLiteral("available") && mode != QStringLiteral("unavailable"))) { return 2; }
+        const auto fixture = directory.chopped(4);
+        QObject& root = *window;
+        const auto fail = [&](const char* stage) {
+            std::cerr << "M8.10 storage preview self-test: FAIL " << stage << '\n'
+                      << "M8.10 storage preview outcome: " << storagePreview.completionCode() << '\n';
+            return 1;
+        };
+        const auto navigate = [&](const QString& destination) {
+            const bool changed = root.setProperty("navigationRequest", destination);
+            QCoreApplication::processEvents();
+            return changed && root.property("activeSection").toString() == destination;
+        };
+        const auto item = [&](const char* name) -> QObject* {
+            auto* current = root.property("currentSectionPage").value<QObject*>();
+            return current ? current->findChild<QObject*>(QString::fromLatin1(name)) : nullptr;
+        };
+        const auto text = [&](const char* name, const QString& value) {
+            auto* field = item(name);
+            if (!field || !field->setProperty("text", value)) { return false; }
+            QCoreApplication::processEvents();
+            field = item(name);
+            return field && field->property("text").toString() == value;
+        };
+        const auto click = [&](const char* name) {
+            auto* button = item(name);
+            return button && button->property("enabled").toBool() && QMetaObject::invokeMethod(button, "clicked");
+        };
+        const auto complete = [&] {
+            QEventLoop exchange;
+            QTimer deadline;
+            deadline.setSingleShot(true);
+            bool expired = false;
+            QObject::connect(&deadline, &QTimer::timeout, &exchange, [&] { expired = true; exchange.quit(); });
+            QObject::connect(&storagePreview, &knetsentry::desktop::StoragePreviewModel::changed, &exchange, [&] {
+                if (!storagePreview.busy()) { exchange.quit(); }
+            }, Qt::QueuedConnection);
+            if (storagePreview.busy()) {
+                deadline.start(5000);
+                exchange.exec();
+                deadline.stop();
+            }
+            QCoreApplication::processEvents();
+            return !expired && !storagePreview.busy() && std::string_view(storagePreview.completionCode()) != "pending";
+        };
+        if (!navigate(QStringLiteral("settings")) || !item("storageRefreshButton") || !storagePreview.draft().isEmpty() ||
+            !click("storageRefreshButton") || !complete() || storagePreview.status().isEmpty()) { return fail("mount-list"); }
+        if (!text("storageBrowsePath", fixture) || !click("storageBrowseButton") || !complete()) { return fail("browse"); }
+        const bool available = mode == QStringLiteral("available");
+        if (available && (!storagePreview.choices().contains(fixture + QStringLiteral("/raw")) ||
+            !storagePreview.choices().contains(fixture + QStringLiteral("/index")))) { return fail("children"); }
+        if (!available && !storagePreview.choices().isEmpty()) { return fail("unsupported-children"); }
+        if (!text("storageRawPath", fixture + QStringLiteral("/raw"))) { return fail("raw-field"); }
+        if (!click("storageInspectRaw")) { return fail("raw-control"); }
+        if (!storagePreview.busy()) { return fail("raw-submit"); }
+        if (!complete()) { return fail("raw-completion"); }
+        if (storagePreview.rawPreview().isEmpty() == available || !storagePreview.indexPreview().isEmpty() ||
+            std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("raw-preview"); }
+        const auto rawSnapshot = storagePreview.rawPreview();
+        if (!text("storageIndexPath", fixture + QStringLiteral("/index"))) { return fail("index-field"); }
+        if (!click("storageInspectIndex")) { return fail("index-control"); }
+        if (!storagePreview.busy()) { return fail("index-submit"); }
+        if (!complete()) { return fail("index-completion"); }
+        if (storagePreview.indexPreview().isEmpty() == available || storagePreview.rawPreview() != rawSnapshot ||
+            std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("index-preview"); }
+        const auto indexSnapshot = storagePreview.indexPreview();
+        if (!click("storageInspectRaw") || !storagePreview.busy() || !complete() ||
+            storagePreview.rawPreview().isEmpty() == available || storagePreview.indexPreview() != indexSnapshot ||
+            std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("raw-reinspection"); }
+        if (!click("storagePrepareButton") || storagePreview.draft().isEmpty() ||
+            !storagePreview.draft().contains(fixture + QStringLiteral("/raw")) ||
+            !storagePreview.draft().contains(fixture + QStringLiteral("/index")) ||
+            !item("storageDraftText") || !item("storageDraftText")->property("readOnly").toBool()) { return fail("draft"); }
+        if (!text("storageIndexPath", fixture + QStringLiteral("/raw")) || !storagePreview.draft().isEmpty() ||
+            !storagePreview.indexPreview().isEmpty() || !click("storagePrepareButton") || !storagePreview.draft().isEmpty()) { return fail("overlap"); }
+        if (!text("storageRawPath", fixture + QStringLiteral("/link")) || !click("storageInspectRaw") || !complete() ||
+            !storagePreview.rawPreview().isEmpty()) { return fail("symlink"); }
+        if (!text("storageRawPath", QStringLiteral("/tmp/../unsafe")) || !click("storageInspectRaw") ||
+            storagePreview.busy() || !storagePreview.rawPreview().isEmpty()) { return fail("traversal"); }
+        if (!text("storageRawPath", fixture + QStringLiteral("/raw")) || !text("storageIndexPath", fixture + QStringLiteral("/index")) ||
+            !click("storagePrepareButton") || storagePreview.draft().isEmpty() || !click("storageClearButton") ||
+            !storagePreview.draft().isEmpty() || !storagePreview.rawPreview().isEmpty()) { return fail("clear"); }
+        if (!text("storageRawPath", fixture + QStringLiteral("/raw")) || !text("storageIndexPath", fixture + QStringLiteral("/index")) ||
+            !click("storagePrepareButton") || storagePreview.draft().isEmpty() || !navigate(QStringLiteral("dashboard")) ||
+            !storagePreview.draft().isEmpty() || !storagePreview.choices().isEmpty() || !navigate(QStringLiteral("settings")) ||
+            !item("storageRawPath") || !item("storageRawPath")->property("text").toString().isEmpty() ||
+            !click("storageRefreshButton") || !storagePreview.busy() || !navigate(QStringLiteral("dashboard")) || !complete() ||
+            !storagePreview.choices().isEmpty() || !storagePreview.status().isEmpty()) { return fail("navigation-clear"); }
+        if (!navigate(QStringLiteral("settings")) || !text("storageIndexPath", fixture + QStringLiteral("/index")) ||
+            !click("storageInspectIndex") || !storagePreview.busy() || !complete() ||
+            storagePreview.indexPreview().isEmpty() == available || !storagePreview.rawPreview().isEmpty() ||
+            std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("post-cancel-inspection"); }
+        if (!click("storageClearButton") || !storagePreview.indexPreview().isEmpty()) { return fail("final-clear"); }
+        std::cout << "M8.10 sequential worker completion and cancellation recovery: PASS\n";
+        std::cout << "M8.10 rendered storage selection, draft and clearing: PASS\n";
+        return 0;
     }
     if (parser.isSet(performance_test)) {
         // Test-only; never target an ordinary installed manager or operator layout.

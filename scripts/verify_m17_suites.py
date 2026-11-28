@@ -50,6 +50,7 @@ CORE_TESTS = {
     "knetsentry_systemd_policy_contract", "knetsentry_service_lifecycle_ipc_integration",
 }
 DESKTOP_TESTS = {
+    "knetsentry_storage_preview_contract",
     "knetsentry_desktop_version", "knetsentry_kirigami_qml_startup",
     "knetsentry_primary_navigation", "knetsentry_qt_model_contract",
     "knetsentry_qt_health_model", "knetsentry_qt_daemon_control",
@@ -59,7 +60,7 @@ NONSAN_DESKTOP_TESTS = {
     "knetsentry_desktop_diagnostic_lifecycle", "knetsentry_qt_application_lifecycle",
     "knetsentry_gui_health_runtime", "knetsentry_gui_daemon_toolbar",
     "knetsentry_gui_telemetry_runtime", "knetsentry_gui_event_explorer_runtime", "knetsentry_gui_alert_interface_runtime", "knetsentry_gui_dashboard_runtime", "knetsentry_gui_workspace_runtime", "knetsentry_gui_investigation_runtime",
-    "knetsentry_gui_performance_runtime",
+    "knetsentry_gui_performance_runtime", "knetsentry_gui_storage_preview_runtime",
 }
 SANITIZER_TEST = "knetsentry_lsan_negative_control"
 

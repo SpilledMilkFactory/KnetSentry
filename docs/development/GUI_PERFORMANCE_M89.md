@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # M8.9 — GUI performance and interaction regression tests
 
-Issue #77. Candidate pending Ubuntu 26.04 AMD64 qualification. This is a
+Issue #77. Ubuntu 26.04 AMD64 development workload accepted and merged; full W-05 remains open. This is a
 repeatable **development-capacity** workload for the existing desktop, not a
 production SIEM benchmark or proof of monitoring coverage.
 
@@ -107,3 +107,12 @@ No GPU/compositor presentation rate, long-duration memory stability, remote
 agent performance, full concurrent query throughput or operational-scale
 security coverage is claimed. See [performance requirements](PERFORMANCE_REQUIREMENTS.md),
 [workload profiles](WORKLOAD_PROFILES.md) and [benchmark plan](BENCHMARK_PLAN.md).
+
+## Final maintainer evidence
+
+Corrected revision: 180 consolidated gates, 588 configured CTests, 80 structural
+verifiers, nine hosted checks, manual review and merge reported successful.
+Three repeated Release integrations yielded six desktop measurements at actual
+DPR 1.0/1.5: navigation p95 70.28–75.33 ms, filter p95 0.18–2.47 ms, query
+p95 64.22–66.85 ms, render p95 20.44–20.64 ms, 104 intervals each, peak RSS
+119108–130840 KiB. These are development workload results, not full W-05.

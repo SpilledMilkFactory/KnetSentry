@@ -51,7 +51,7 @@ cmake --build --preset linux-release --parallel 2
 ctest --preset linux-release --output-on-failure
 ```
 
-The Release desktop suite currently contains **91 CTest tests**, including
+The Release desktop suite currently contains **93 CTest tests**, including
 real Qt Test, QML startup, navigation, diagnostics and binary-hardening checks.
 Do not claim qualification on a failing command or because CTest merely lists
 names. Run a version-independent command for the actual Qt Test subset:
@@ -90,7 +90,7 @@ reuse lint
 git diff --check
 ```
 
-The full sanitizer suite currently contains **79 CTests**, including the
+The full sanitizer suite currently contains **80 CTests**, including the
 first-party deliberate-leak negative control. Source-only verifiers are not
 proof of executable results; official REUSE lint is the licensing gate. The
 CI workflow additionally runs Debug, Clazy, clang-tidy, and separate QML lint.
@@ -591,3 +591,21 @@ finalizes an unsuccessful report immediately after a failed Analysis or
 Release configuration, build or CTest prerequisite. Remaining presets and
 privileged fixtures are not executed on that path. All seven configurations
 and existing checks remain mandatory for successful full qualification.
+
+### M8.10 storage preview
+
+See [M8.10](STORAGE_GUI_M810.md). Use the maintained local-only
+`run_local_acceptance.sh --full --gui-review` workflow. Expected successful
+full inventory: 597 configured CTests, 81 source verifiers, 182 gates with
+visual review (181 without). The new rendered storage fixture repeats three
+times early, after the M8.9 performance gate. The follow-up requires the
+sequential worker completion and cancellation recovery marker and reports
+fixed stage/outcome codes for failures without disclosing paths. The second
+follow-up fixes the index button test identifier and requires the filesystem-
+identified preview or explicit refusal marker. Native tests check expanded
+preview eligibility without changing the writer policy. No new host mounts
+or network shares are created. Actual additional-filesystem interoperability
+requires separate representative media/share qualification. Only visual
+inspection of the
+Settings storage browser and unsubmitted administrator-review draft is manual.
+Do not modify real evidence or installed manager configuration.

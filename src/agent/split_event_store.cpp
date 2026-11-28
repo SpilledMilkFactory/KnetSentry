@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include <knetsentry/storage/split_event_store.hpp>
+#include <knetsentry/storage/location_policy.hpp>
 #include <sqlite3.h>
 #include <openssl/evp.h>
 #include <linux/openat2.h>
@@ -58,8 +59,7 @@ LocationApproval identify(int fd, const std::string& path, bool overlay) {
         (st.st_mode & 07777) == 0700 && fstatfs(fd, &fs) == 0 &&
         statx(fd, "", AT_EMPTY_PATH, STATX_MNT_ID_UNIQUE, &sx) == 0 &&
         (sx.stx_mask & STATX_MNT_ID_UNIQUE) != 0 && sx.stx_mnt_id != 0, StoreStatus::Unavailable);
-    require(fs.f_type == EXT4_SUPER_MAGIC || fs.f_type == XFS_SUPER_MAGIC ||
-        fs.f_type == BTRFS_SUPER_MAGIC || fs.f_type == F2FS_SUPER_MAGIC ||
+    require(allowed_storage_filesystem(fs.f_type) ||
         (overlay && fs.f_type == OVERLAYFS_SUPER_MAGIC), StoreStatus::Unavailable);
     return {path, boot_identity(), sx.stx_mnt_id, static_cast<std::uint64_t>(st.st_dev),
         static_cast<std::uint64_t>(st.st_ino), static_cast<std::uint64_t>(fs.f_type),
