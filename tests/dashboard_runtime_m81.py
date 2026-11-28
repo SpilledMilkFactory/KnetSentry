@@ -41,6 +41,8 @@ def main():
                     'rendered dashboard test')
             require(b'M8.2 rendered chart values, local filters and clearing: PASS' in result.stdout,
                     'rendered chart and filter test')
+            require(b'UX2 distribution totals and tab snapshot preservation: PASS' in result.stdout,
+                    'UX2 exact ring totals and tab snapshot preservation')
             require(b'M8.5 actual request feedback and completion: PASS' in result.stdout, 'authorized request feedback')
             require(database.read_bytes() == original and ledger.read_bytes() == initial, 'read-only evidence and ledger')
         finally:
@@ -64,6 +66,7 @@ def main():
         print('M8.1 rendered dashboard, default denial and evidence invariance: PASS')
         print('M8.2 rendered chart values, filters and clearing: PASS')
         print('M8.5 authorized and denied request feedback: PASS')
+        print('UX2 distributions, tab navigation and unchanged query authority: PASS')
 
 
 if __name__ == '__main__':

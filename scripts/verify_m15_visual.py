@@ -161,6 +161,25 @@ need('UX1 persistent coverage and responsive navigation: PASS' in cpp,
      'UX1 runtime assertion missing')
 need('UI_REFINEMENT_UX1.md' in read('docs/README.md'), 'UX1 documentation missing')
 
+# UX2 preserves local-only tab navigation and bounded chart counts.
+section = qml["SectionPage.qml"]
+chart = read("apps/desktop/SnapshotBars.qml")
+for marker in ('Controls.TabBar {', 'dashboardTabIndex === 0', 'dashboardTabIndex === 1',
+               'dashboardTabIndex === 2', 'dashboardTabIndex === 3', 'dashboardKpiStrip',
+               'distributionRing: true', 'dashboardSeverityTotal < 0', 'enabled: page.workspaceModel.health',
+               'enabled: page.workspaceModel.telemetry'):
+    need(marker in section, 'UX2 missing Dashboard contract: ' + marker)
+need(section.count('distributionRing: true') == 2, 'UX2 expected two proportional distributions')
+need(section.count('page.dashboardModel.refresh()') == 1, 'UX2 only explicit refresh may request summaries')
+for marker in ('Canvas {', 'chart.total > 0', 'chart.total <= 0', 'chart.available ? chart.values.join(",") : ""',
+               'total: available ? first + second + third + fourth + fifth + sixth : -1',
+               'onCountsTextChanged()', 'Math.min(8, Math.max(0, barRow.count)) / 8'):
+    need(marker in chart, 'UX2 missing distribution contract: ' + marker)
+need('UX2 exclusive Dashboard tabs and local navigation: PASS' in cpp and
+     'UX2 distribution totals and tab snapshot preservation: PASS' in cpp,
+     'UX2 rendered assertions missing')
+need('UI_REFINEMENT_UX2.md' in read('docs/README.md'), 'UX2 documentation missing')
+
 if args.build_dir:
     binary = (ROOT / args.build_dir / "apps/desktop/knetsentry").resolve()
     need(binary.is_file(), f"missing real Qt/Kirigami executable: {binary}")

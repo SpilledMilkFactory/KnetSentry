@@ -5,9 +5,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # Project status
 
-**Accepted baseline: M8.10 — storage preview and administrative review drafts.**
+**Accepted baseline: UX1 — desktop presentation refinement after M8.10.**
 
-**Current candidate: UX1 — first inter-milestone UI refinement (before M9).**
+**Current candidate: UX2 — tabbed Dashboard and visual analytics (before M9).**
 Milestones 0–3 are complete. M4.7's implemented read-only scope is qualified and
 merged; issue #40's remaining operational GUI capabilities remain outstanding.
 M4.8 and M5.1–M5.8 are merged (M5.5 offline foundation only). M5.9 local aggregate agent status in Dashboard and Assets is qualified and merged. Multi-endpoint authenticated status integration remains outstanding (#50).
@@ -16,6 +16,8 @@ M6.1 bounded offline authenticated event ingestion is qualified and merged; oper
 M6.2 typed OCSF-aligned normalization of the KSTD subset is qualified and merged.
 M6.3–M6.8 storage, integrity, search, quotas, explicit cleanup and opt-in manager-mediated stored event exploration foundations are qualified and merged. M6.9 composed failure-recovery regressions are qualified and merged. M6.10 independently approved split-storage foundation is qualified and merged, including actual mount replacement and distinct local filesystem tests. Persistent cross-boot approval and operational integration remain outstanding (#148).
 M7.1 bounded offline deterministic rule evaluation is qualified and merged. M7.2 versioned rule schema and validation are qualified and merged. M7.3 bounded offline authentication-pattern detection is qualified and merged. M7.4 offline Audit record-type detection foundation is qualified and merged; remaining #63 scope open. M7.5 caller-driven persistent scheduling foundation is qualified and merged; remaining #64 scope open. M7.6 persistent alert lifecycle foundation is qualified and merged; remaining #65 scope open. M7.7 opt-in same-user stored alert interface, exact linked evidence inspection and explicitly authorized acknowledgement are qualified and merged; remaining #66 scope open. M7.8 composed offline detection and alert regressions are qualified and merged. M7.9 versioned context-only technique mappings qualified and merged (#68). M8.1 read-only SOC dashboard foundation qualified and merged (#69 remains open for operational coverage). M8.2 bounded interactive stored visualizations qualified and merged (#70 remains open for operational scale). M8.3 configurable workspace qualified and merged (#71 remaining scope); M8.4 read-only investigation timeline qualified and merged (#72 remaining asset attribution); M8.5 motion and feedback qualified and merged (#73 remaining scope); M8.6 bounded search presets and session-saved views qualified and merged (#74 remaining scope); M8.7 keyboard accessibility qualified and merged (#75 remaining scope; light-theme row defect addressed in accepted M8.8); M8.8 configurable notifications and alert presentation qualified and merged (#76 remaining scope); M8.9 bounded GUI performance and interaction regression qualified and merged (#77 remaining W-05 scope); M8.10 storage location preview and administrator-review drafts qualified and merged (#149 remaining operational scope). No operational detection or response authority is enabled.
+UX1 maintainer acceptance (2026-11-28 UTC, applied working tree based on `4d44182`; hosted checks on `ecf7b0f`): 182 consolidated gates, 597 configured CTests, 81 structural verifiers, six performance measurements across two pixel ratios, nine hosted checks and reported manual review/merge. Navigation p95 84.51–92.04 ms; filter initiation 0.41–2.36 ms; query 64.54–68.57 ms; render interval 20.65–20.78 ms; peak RSS 123144–134672 KiB. Existing drawer and portal warnings remain; the previous Breeze TextArea diagnostic was absent from the visual run.
+
 This is an unreleased development baseline, not a v1.0.0 security qualification.
 
 M8.3 maintainer acceptance (2026-11-28 UTC, applied working tree based on `4eef955`): 159 consolidated gates, 573 configured CTests, 74 structural verifiers, 190 repeated Release and 95 repeated sanitized executions, 20 repeated rendered workspace/dashboard executions, 12 focused desktop and eight GUI/IPC regressions. Strict QML and compiler diagnostic review passed. Manual GUI qualification and merge reported; nine hosted checks on `81b6a57`. Remaining #71 customization scope stays open.
@@ -331,7 +333,7 @@ and [evidence guide](development/VERIFICATION_EVIDENCE.md).
 | M3 — LAN scope policy, firewall, isolated tests and GUI inspection | Complete through M3.8 |
 | M4 — identity, PKI and secure agent enrollment | M4.8 accepted; issue #40 remaining capabilities open |
 | M5–M7 — functional SIEM foundations | M7.9 mapping accepted; #63/#64/#65/#66 remaining scope open; persistent volume approval and operational integration outstanding |
-| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1 presentation refinement candidate; later scope planned |
+| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1 accepted; UX2 presentation refinement candidate; later scope planned |
 | M13–M15 — qualification, packaging and v1.0.0 | Planned |
 | M16 — possible KDE community adoption | Post-v1.0 aspiration |
 

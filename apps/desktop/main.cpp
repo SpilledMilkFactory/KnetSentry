@@ -115,6 +115,19 @@ bool search_index_matches(const QObject& root, const char* name, int expected) {
     return control && control->property("currentIndex").toInt() == expected;
 }
 
+// Check actual tab visibility, not just the persisted visibility preference.
+bool dashboard_tab_matches(const QObject& root, int expected) {
+    const auto* page = root.property("currentSectionPage").value<QObject*>();
+    return page && page->property("dashboardTabIndex").toInt() == expected &&
+        page->property("dashboardOverviewVisible").toBool() == (expected == 0) &&
+        page->property("workspaceHealthVisible").toBool() == (expected == 1) &&
+        page->property("telemetryVisible").toBool() == (expected == 2) &&
+        page->property("dashboardWorkspaceVisible").toBool() == (expected == 3);
+}
+bool select_dashboard_tab(const QObject& root, const char* name, int expected) {
+    return click_search_control(root, name) && dashboard_tab_matches(root, expected);
+}
+
 // Exercise the focused Qt Quick item's real key path. No model mutation here.
 void send_key(QQuickWindow& window, int key) {
     QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
@@ -366,6 +379,7 @@ int main(int argc, char *argv[]) {
         }
         std::cout << "M8.3 default windowed geometry: PASS\n";
         if (mode == QStringLiteral("write")) {
+            if (!select_dashboard_tab(*window, "dashboardWorkspaceTab", 3)) { return 1; }
             auto* button = window->property("workspaceEvidenceButton").value<QObject*>();
             if (!button || !QMetaObject::invokeMethod(button, "clicked")) { return 1; }
             auto* resize = window->property("workspaceResizeControl").value<QObject*>();
@@ -376,10 +390,19 @@ int main(int argc, char *argv[]) {
         } else if (mode != QStringLiteral("restore") && mode != QStringLiteral("default")) { return 2; }
         QCoreApplication::processEvents();
         const bool defaults = mode == QStringLiteral("default");
+        if (!select_dashboard_tab(*window, "dashboardOverviewTab", 0)) { return 1; }
+        const auto* healthTabControl = search_control(*window, "dashboardHealthTab");
+        const auto* telemetryTabControl = search_control(*window, "dashboardTelemetryTab");
+        if (!healthTabControl || !telemetryTabControl ||
+            healthTabControl->property("enabled").toBool() != defaults ||
+            telemetryTabControl->property("enabled").toBool() != defaults) { return 1; }
+        if (defaults && (!select_dashboard_tab(*window, "dashboardHealthTab", 1) ||
+                         !select_dashboard_tab(*window, "dashboardTelemetryTab", 2) ||
+                         !select_dashboard_tab(*window, "dashboardOverviewTab", 0))) { return 1; }
         if (workspace.ratio() != (defaults ? 50 : 65) || !workspace.charts() ||
             workspace.health() != defaults || workspace.telemetry() != defaults ||
-            window->property("workspaceHealthVisible").toBool() != defaults ||
-            window->property("workspaceTelemetryVisible").toBool() != defaults ||
+            window->property("workspaceHealthVisible").toBool() ||
+            window->property("workspaceTelemetryVisible").toBool() ||
             !window->property("workspaceChartsVisible").toBool() ||
             !window->property("currentDashboardHistogramCounts").toString().isEmpty()) { return 1; }
         auto settle = [] {
@@ -419,6 +442,12 @@ int main(int argc, char *argv[]) {
         }
         window->resize(1600, 900);
         QCoreApplication::processEvents();
+        if (!dashboard_tab_matches(*root, 0) ||
+            !select_dashboard_tab(*root, "dashboardHealthTab", 1) ||
+            !select_dashboard_tab(*root, "dashboardTelemetryTab", 2) ||
+            !select_dashboard_tab(*root, "dashboardWorkspaceTab", 3) ||
+            !select_dashboard_tab(*root, "dashboardOverviewTab", 0) || dashboard.busy()) { return 1; }
+        std::cout << "UX2 exclusive Dashboard tabs and local navigation: PASS\n";
         auto* wideSettings = root->property("wideSettingsNavigationControl").value<QObject*>();
         if (!root->property("wideNavigationVisible").toBool() || !wideSettings ||
             !QMetaObject::invokeMethod(wideSettings, "clicked")) {
@@ -507,7 +536,7 @@ int main(int argc, char *argv[]) {
                       !root->property("currentPageApprovedAgents").toString().startsWith(QStringLiteral("Unavailable")) ||
                       !root->property("currentPageRevokedAgents").toString().startsWith(QStringLiteral("Unavailable")))) ||
                     root->property("currentPageTelemetryVisible").toBool() !=
-                        (section == QStringLiteral("assets") || section == QStringLiteral("dashboard")) ||
+                        (section == QStringLiteral("assets")) ||
                     ((section == QStringLiteral("assets") || section == QStringLiteral("dashboard")) &&
                      (!root->property("currentPageTelemetryStatus").toString().startsWith(QStringLiteral("Unavailable")) ||
                       root->property("currentPageTelemetryRate").toString() != QStringLiteral("Unavailable"))) ||
@@ -516,6 +545,10 @@ int main(int argc, char *argv[]) {
                     std::cerr << "KnetSentry: failed navigation or unbounded page stack.\n";
                     return 1;
                 }
+                if (section == QStringLiteral("dashboard") &&
+                    (!dashboard_tab_matches(*root, 0) || !select_dashboard_tab(*root, "dashboardTelemetryTab", 2) ||
+                     !root->property("currentPageTelemetryVisible").toBool() ||
+                     !select_dashboard_tab(*root, "dashboardOverviewTab", 0))) { return 1; }
             }
         }
         // Invalid destinations must never change the displayed page.
@@ -583,6 +616,9 @@ int main(int argc, char *argv[]) {
         if (!dashboard.configured()) { return 1; }
         QObject* root = engine.rootObjects().constFirst();
         QObject* refresh = root->property("dashboardRefreshButton").value<QObject*>();
+        const auto* dashboardPage = root->property("currentSectionPage").value<QObject*>();
+        if (!dashboardPage || dashboardPage->property("dashboardOutcomeTotal").toInt() != -1 ||
+            dashboardPage->property("dashboardSeverityTotal").toInt() != -1 || !dashboard_tab_matches(*root, 0)) { return 1; }
         if (refresh == nullptr || !root->property("currentDashboardEvents").toString().startsWith(QStringLiteral("Unavailable")) ||
             !QMetaObject::invokeMethod(refresh, "clicked")) { return 1; }
         // The real pending request must remain visible even with reduced motion.
@@ -613,7 +649,9 @@ int main(int argc, char *argv[]) {
                     !root->property("currentDashboardHistogramCounts").toString().isEmpty() ||
                     !root->property("currentDashboardActivityCounts").toString().isEmpty() ||
                     !root->property("currentDashboardSeverityCounts").toString().isEmpty() ||
-                    root->property("dashboardPageHighCritical").toInt() != -1) { loop.exit(1); return; }
+                    root->property("dashboardPageHighCritical").toInt() != -1 ||
+                    dashboardPage->property("dashboardOutcomeTotal").toInt() != -1 ||
+                    dashboardPage->property("dashboardSeverityTotal").toInt() != -1) { loop.exit(1); return; }
                 std::cout << "M8.1 rendered denied summaries: PASS\n";
                 loop.exit(0); return;
             }
@@ -636,6 +674,17 @@ int main(int argc, char *argv[]) {
                 dashboard.severityFilter() != 1 || !chartMatches("currentDashboardSeverityCounts", "0,0,0,8,0,0")) {
                 loop.exit(1); return;
             }
+            if (dashboardPage->property("dashboardOutcomeTotal").toInt() != 8 ||
+                dashboardPage->property("dashboardSeverityTotal").toInt() != 8 ||
+                !select_dashboard_tab(*root, "dashboardHealthTab", 1) ||
+                !select_dashboard_tab(*root, "dashboardTelemetryTab", 2) ||
+                !select_dashboard_tab(*root, "dashboardWorkspaceTab", 3) ||
+                !select_dashboard_tab(*root, "dashboardOverviewTab", 0) || dashboard.busy() ||
+                !chartMatches("currentDashboardHistogramCounts", "0,0,8") ||
+                !chartMatches("currentDashboardSeverityCounts", "0,0,0,8,0,0") ||
+                dashboardPage->property("dashboardOutcomeTotal").toInt() != 8 ||
+                dashboardPage->property("dashboardSeverityTotal").toInt() != 8) { loop.exit(1); return; }
+            std::cout << "UX2 distribution totals and tab snapshot preservation: PASS\n";
             // Exercise repeated local selections without refreshing or widening the evidence query.
             for (int iteration = 0; iteration < 64; ++iteration) {
                 const int filter = iteration % 2 == 0 ? 2 : 3;
@@ -1177,6 +1226,7 @@ int main(int argc, char *argv[]) {
     if (parser.isSet(telemetry_smoke_test)) {
         if (!parser.isSet(QStringLiteral("agent-status-stdin"))) { return 1; }
         QObject* root = engine.rootObjects().constFirst();
+        if (!select_dashboard_tab(*root, "dashboardTelemetryTab", 2)) { return 1; }
         QEventLoop loop;
         QTimer check;
         QTimer deadline;
@@ -1272,6 +1322,7 @@ int main(int argc, char *argv[]) {
         deadline.setSingleShot(true);
         QObject::connect(&deadline, &QTimer::timeout, &loop, [&loop] { loop.exit(1); });
         QObject* root = engine.rootObjects().constFirst();
+        if (!select_dashboard_tab(*root, "dashboardHealthTab", 1)) { return 1; }
         QObject* play = root->property("toolbarStartButton").value<QObject*>();
         QObject* stop = root->property("toolbarStopButton").value<QObject*>();
         if (play == nullptr || stop == nullptr || play->property("enabled").toBool() ||
