@@ -68,3 +68,9 @@ add_library(knetsentry_passive_sensor STATIC passive_sensor.cpp)
 add_library(KnetSentry::PassiveSensor ALIAS knetsentry_passive_sensor)
 target_include_directories(knetsentry_passive_sensor PUBLIC "${PROJECT_SOURCE_DIR}/include")
 knetsentry_apply_project_options(knetsentry_passive_sensor)
+
+# M9.7: bounded offline detection; no operational collector or alert integration.
+add_library(knetsentry_network_activity STATIC network_activity.cpp)
+add_library(KnetSentry::NetworkActivity ALIAS knetsentry_network_activity)
+target_link_libraries(knetsentry_network_activity PUBLIC KnetSentry::PassiveSensor)
+knetsentry_apply_project_options(knetsentry_network_activity)

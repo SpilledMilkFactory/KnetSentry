@@ -198,4 +198,38 @@ Result collect(Source& source, const Policy& policy, std::uint64_t expected_gene
     return {Status::Accepted, event};
 }
 
+bool valid_policy(const Policy& policy) noexcept {
+    Prefix prefix;
+    return policy.approved_sensor_integration && policy.collection_enabled &&
+        valid_binding(policy.binding) && parse_prefix(policy.approved_segment, prefix);
+}
+
+bool valid_event(const Event& event, const Policy& policy) noexcept {
+    Prefix prefix;
+    if (!valid_policy(policy) || !parse_prefix(policy.approved_segment, prefix) ||
+        event.binding != policy.binding || event.observed_unix_ms == 0 ||
+        event.trust != Trust::UnauthenticatedObservation || event.family != prefix.family ||
+        !unicast(event.source.address, event.family) || !unicast(event.destination.address, event.family) ||
+        subnet_boundary(prefix, event.source.address) || subnet_boundary(prefix, event.destination.address)) {
+        return false;
+    }
+    const bool ipv4 = event.family == Family::IPv4;
+    const auto zero_tail = [](const Address& address) {
+        return std::all_of(address.begin() + 4, address.end(), [](std::uint8_t value) { return value == 0; });
+    };
+    if (ipv4 && (!zero_tail(event.source.address) || !zero_tail(event.destination.address))) { return false; }
+    const bool ports = event.protocol == Protocol::Tcp || event.protocol == Protocol::Udp;
+    if (!ports && event.protocol != (ipv4 ? Protocol::Icmp : Protocol::Icmpv6)) { return false; }
+    if (event.source.port.has_value() != ports || event.destination.port.has_value() != ports) { return false; }
+    const unsigned minimum = (ipv4 ? 20U : 40U) + (event.protocol == Protocol::Tcp ? 20U : 8U);
+    if (event.ip_packet_size < minimum || event.ip_packet_size > (ipv4 ? 65535U : 65575U)) { return false; }
+    const bool local_source = contains(prefix, event.source.address);
+    const bool local_destination = contains(prefix, event.destination.address);
+    if ((!local_source && !local_destination) ||
+        (local_source != local_destination && !policy.external_peer_metadata_allowed)) { return false; }
+    const auto expected = local_source && local_destination ? Scope::BothLocal :
+        (local_source ? Scope::SourceLocal : Scope::DestinationLocal);
+    return event.scope == expected;
+}
+
 } // namespace knetsentry::agent::passive

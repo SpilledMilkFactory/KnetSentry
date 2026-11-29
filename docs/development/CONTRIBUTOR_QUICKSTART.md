@@ -51,7 +51,7 @@ cmake --build --preset linux-release --parallel 2
 ctest --preset linux-release --output-on-failure
 ```
 
-The Release desktop suite currently contains **99 CTest tests**, including
+The Release desktop suite currently contains **100 CTest tests**, including
 real Qt Test, QML startup, navigation, diagnostics and binary-hardening checks.
 Do not claim qualification on a failing command or because CTest merely lists
 names. Run a version-independent command for the actual Qt Test subset:
@@ -90,7 +90,7 @@ reuse lint
 git diff --check
 ```
 
-The full sanitizer suite currently contains **85 CTests**, including the
+The full sanitizer suite currently contains **86 CTests**, including the
 first-party deliberate-leak negative control. Source-only verifiers are not
 proof of executable results; official REUSE lint is the licensing gate. The
 CI workflow additionally runs Debug, Clazy, clang-tidy, and separate QML lint.
@@ -98,7 +98,7 @@ See [test-suite foundation](TEST_SUITE_FOUNDATION.md) and
 [CI implementation](CI_IMPLEMENTATION_M18.md).
 
 When working without Qt/KDE dependencies, use `linux-core-only` for a limited
-C++ test (currently **77 CTests**) and `linux-sanitize-core-only` for **78**.
+C++ test (currently **78 CTests**) and `linux-sanitize-core-only` for **79**.
 A core-only PASS **never** qualifies the desktop, network-monitoring, or
 release security requirements.
 
@@ -706,3 +706,11 @@ Inspect Assets → Relationships in the disposable visual fixture. Registry
 identities are not monitored assets; enable the isolated demonstration explicitly.
 Check all three relationship types, keyboard navigation, compact layout, themes,
 scaling, and reset after leaving Assets. See [M9.6](NETWORK_RELATIONSHIPS_M96.md).
+
+### M9.7 suspicious network activity detections
+
+Use the M9.7 local-only runner: `KNETSENTRY_BUILD_JOBS=8 bash run_local_acceptance.sh --full --gui-review`.
+Require 643 configured CTests, 88 structural verifiers and 203 successful gates
+with graphical review (202 without). The new native rule fixtures use synthetic
+metadata only; no live network traffic, capture privilege or GUI change is
+required. Existing optional graphical fixture remains available. See [M9.7](NETWORK_ACTIVITY_M97.md).

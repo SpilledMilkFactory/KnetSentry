@@ -665,7 +665,7 @@ markers, and 198 consolidated gates with graphical review (197 without).
 Synthetic source boundary only; no live capture qualification. Preserve all
 existing tests and compiler policies. See [M9.5](PASSIVE_SENSOR_M95.md).
 
-### M9.6 asset relationship and network visualizations (candidate)
+### M9.6 asset relationship and network visualizations (accepted)
 
 Require `knetsentry_gui_relationships_runtime` in four non-sanitized desktop
 lanes: 99 tests each; 85 desktop sanitizer, 77 core-only and 78 sanitized
@@ -674,3 +674,14 @@ additional Release relationship fixture executions, and 200 consolidated gates
 with graphical review (199 without). Existing sanitizer coverage, warning
 policies and performance gates remain unchanged. The rendered fixture is
 synthetic and not operational graph qualification. See [M9.6](NETWORK_RELATIONSHIPS_M96.md).
+
+### M9.7 suspicious network activity detections (candidate)
+
+Require `knetsentry_network_activity_contract` in all seven lanes: 100 tests
+in each non-sanitized desktop lane, 86 desktop sanitizer, 78 core-only and
+79 sanitized core-only (643 configured executions). Require 88 structural
+verifiers, five additional Release and five sanitized network detection runs
+with four completion markers, and 203 consolidated gates with graphical
+review (202 without). Extend native independence to the new executable.
+No new GUI, network acquisition or production alert publication is enabled.
+See [M9.7](NETWORK_ACTIVITY_M97.md).
