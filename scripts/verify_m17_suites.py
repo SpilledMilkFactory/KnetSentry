@@ -32,6 +32,7 @@ CORE_TESTS = {
     "knetsentry_split_storage_contract", "knetsentry_detection_contract", "knetsentry_rule_schema_contract", "knetsentry_authentication_patterns_contract", "knetsentry_system_integrity_contract", "knetsentry_scheduler_contract", "knetsentry_alerts_contract", "knetsentry_alert_interface_contract", "knetsentry_alert_interface_runtime", "knetsentry_detection_recovery_contract", "knetsentry_technique_mappings_contract", "knetsentry_dashboard_summary_contract", "knetsentry_workspace_preferences_contract", "knetsentry_investigation_timeline_contract",
     "knetsentry_identity_contract", "knetsentry_tls_contract",
     "knetsentry_enrollment_contract", "knetsentry_enrollment_admin",
+    "knetsentry_asset_inventory_contract",
     "knetsentry_credential_lifecycle",
     "knetsentry_agent_health_contract",
     "knetsentry_authentication_transport_regression",

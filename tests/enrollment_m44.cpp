@@ -3,6 +3,7 @@
 #include <knetsentry/core/tls_transport.hpp>
 #include <knetsentry/agent/delivery.hpp>
 #include <knetsentry/core/enrollment.hpp>
+#include <knetsentry/core/asset_inventory.hpp>
 #include <knetsentry/core/agent_health.hpp>
 #include <knetsentry/storage/sqlite_event_store.hpp>
 #include <filesystem>
@@ -13,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <cstdlib>
+#include <cerrno>
 #include <algorithm>
 #include <array>
 #include <iostream>
@@ -136,6 +138,141 @@ struct Store {
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
 };
+void asset_inventory(Fixture& fixture) {
+    namespace assets = knetsentry::assets;
+    using A = assets::Status;
+    Store store;
+    enroll::EndpointId id{}; id.at(0) = 1;
+    auto other = id; other.at(0) = 2;
+    require(enroll::initialize(store.fd) == E::Ok &&
+        enroll::approve(store.fd, id, fixture.agent_pin) == E::Ok &&
+        enroll::approve(store.fd, other, fixture.manager_pin) == E::Ok, "inventory registry");
+    assets::Metadata metadata{};
+    const auto set = [](auto& field, std::string_view value) {
+        std::copy(value.begin(), value.end(), field.begin());
+    };
+    set(metadata.hostname, "synthetic-host"); set(metadata.os_name, "Ubuntu Linux");
+    set(metadata.os_version, "26.04"); set(metadata.interfaces.at(0), "eth0");
+    metadata.capabilities = assets::journal | assets::authentication;
+    const std::array<std::string_view, 1> permitted{"eth0"};
+    const auto submit = [&](Session& peer, const assets::Metadata& value, std::uint64_t sequence) {
+        return assets::admit(store.fd, id, peer, value, sequence, 1000, permitted,
+            assets::journal | assets::authentication);
+    };
+    require(assets::inspect(store.fd, id).status == A::Missing &&
+        assets::inspect(store.fd, {}).status == A::Invalid &&
+        assets::inspect(store.fd, enroll::EndpointId{3}).status == A::Denied &&
+        assets::inspect(AT_FDCWD, id).status == A::Unsafe, "inventory empty/invalid");
+    auto a = Session::create(fixture.a()); auto m = Session::create(fixture.m());
+    require(a && m && submit(*m, metadata, 1) == A::Denied && m->state() == State::Failed,
+        "pre-handshake report admitted");
+    a = Session::create(fixture.a()); m = Session::create(fixture.m());
+    require(a && m && connect(*a, *m), "inventory mTLS");
+    require(assets::admit(store.fd, other, *m, metadata, 1, 1000, permitted,
+        assets::capability_mask) == A::Denied && m->state() == State::Failed,
+        "another enrolled identity impersonated");
+    a = Session::create(fixture.a()); m = Session::create(fixture.m());
+    require(a && m && connect(*a, *m), "inventory new mTLS");
+    require(submit(*a, metadata, 1) == A::Denied && a->state() == State::Failed,
+        "agent-side session admitted");
+    a = Session::create(fixture.a()); m = Session::create(fixture.m());
+    require(a && m && connect(*a, *m), "inventory authenticated peer");
+    auto invalid = metadata; invalid.hostname.at(0) = '\n';
+    require(submit(*m, invalid, 1) == A::Invalid, "control character admitted");
+    invalid = metadata; invalid.os_name.fill('x');
+    require(submit(*m, invalid, 1) == A::Invalid, "unterminated field admitted");
+    invalid = metadata; invalid.os_name.at(63) = 'x';
+    require(submit(*m, invalid, 1) == A::Invalid, "noncanonical field admitted");
+    invalid = metadata; invalid.interfaces.at(1) = invalid.interfaces.at(0);
+    require(submit(*m, invalid, 1) == A::Invalid, "duplicate interface admitted");
+    invalid = metadata; set(invalid.interfaces.at(1), "eth1");
+    require(submit(*m, invalid, 1) == A::Denied, "unapproved interface admitted");
+    invalid = metadata; invalid.capabilities = assets::integrity;
+    require(submit(*m, invalid, 1) == A::Denied, "unapproved capability admitted");
+    invalid.capabilities = 0x80;
+    require(submit(*m, invalid, 1) == A::Invalid && submit(*m, metadata, 0) == A::Invalid &&
+        assets::inspect(store.fd, id).status == A::Missing, "invalid reports persisted");
+    require(submit(*m, metadata, 1) == A::Ok, "first authenticated report");
+    const auto first = assets::inspect(store.fd, id);
+    require(first.status == A::Ok && first.record == assets::Record{id, metadata, 1, 1000}, "record roundtrip");
+    // Establish TLS before opening/closing the descriptor to avoid fixture reuse.
+    const auto reject_descriptor = [&](bool closed, bool ambient) {
+        auto client = Session::create(fixture.a());
+        auto manager = Session::create(fixture.m());
+        require(client && manager && connect(*client, *manager), "descriptor mTLS fixture");
+        const int fd = ambient ? AT_FDCWD : openat(store.fd, "endpoints.v1", O_RDONLY | O_CLOEXEC);
+        require(ambient || fd >= 0, "inventory non-directory fixture");
+        if (closed) { require(close(fd) == 0, "inventory descriptor close"); }
+        const auto rejected = assets::inspect(fd, id);
+        const auto admission = assets::admit(fd, id, *manager, metadata, 2, 1001, permitted,
+            assets::journal | assets::authentication);
+        if (!ambient && !closed) { require(close(fd) == 0, "inventory file close"); }
+        require(rejected.status == A::Unsafe && !rejected.record && admission == A::Unsafe &&
+            manager->state() == State::Failed && !manager->authenticated_agent(),
+            "invalid inventory descriptor retained authority");
+        require(assets::inspect(store.fd, id).record == first.record,
+            "invalid inventory descriptor changed record");
+        struct stat artifact{};
+        require(fstatat(store.fd, "assets.v1.pending", &artifact, AT_SYMLINK_NOFOLLOW) == -1 &&
+            errno == ENOENT &&
+            fstatat(store.fd, "assets.v1.new", &artifact, AT_SYMLINK_NOFOLLOW) == -1 &&
+            errno == ENOENT, "invalid inventory descriptor created transaction artifacts");
+    };
+    reject_descriptor(false, false);
+    reject_descriptor(true, false);
+    reject_descriptor(false, true);
+    std::cout << "M9.1 invalid directory descriptors rejected without publication: PASS\n";
+    const int reopened = open(store.path.data(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    require(reopened >= 0, "inventory reopen");
+    const auto persisted = assets::inspect(reopened, id);
+    (void)close(reopened);
+    require(persisted.status == A::Ok && persisted.record == first.record, "inventory persistence");
+    a = Session::create(fixture.a()); m = Session::create(fixture.m());
+    require(a && m && connect(*a, *m) && submit(*m, metadata, 1) == A::Stale &&
+        assets::inspect(store.fd, id).record == first.record, "cross-session replay changed record");
+    metadata.os_version = {}; set(metadata.os_version, "26.04.1");
+    require(submit(*m, metadata, 2) == A::Ok &&
+        assets::inspect(store.fd, id).record == assets::Record{id, metadata, 2, 1000}, "inventory update");
+    std::cout << "M9.1 authenticated inventory persistence, policy and replay rejection: PASS\n";
+    const int held = openat(store.fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    require(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0, "inventory lock fixture");
+    const auto busy = assets::inspect(store.fd, id);
+    (void)close(held);
+    require(busy.status == A::Busy && !busy.record, "inventory lock bypass");
+    const int marker = openat(store.fd, "assets.v1.pending", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    require(marker >= 0, "pending marker fixture"); (void)close(marker);
+    require(assets::inspect(store.fd, id).status == A::Corrupt &&
+        unlinkat(store.fd, "assets.v1.pending", 0) == 0, "interrupted transaction exposed record");
+    constexpr char name[] = "asset.v1.01000000000000000000000000000000";
+    require(fchmodat(store.fd, name, 0644, 0) == 0 && assets::inspect(store.fd, id).status == A::Unsafe &&
+        fchmodat(store.fd, name, 0600, 0) == 0, "unsafe record permissions accepted");
+    require(linkat(store.fd, name, store.fd, "alias", 0) == 0 && assets::inspect(store.fd, id).status == A::Unsafe &&
+        unlinkat(store.fd, "alias", 0) == 0, "hardlinked record accepted");
+    require(renameat(store.fd, name, store.fd, "saved") == 0 &&
+        symlinkat("saved", store.fd, name) == 0 && assets::inspect(store.fd, id).status == A::Unsafe &&
+        unlinkat(store.fd, name, 0) == 0 && renameat(store.fd, "saved", store.fd, name) == 0,
+        "symlink record accepted");
+    require(renameat(store.fd, name, store.fd, "saved") == 0, "corrupt record fixture rename");
+    const int corrupt = openat(store.fd, name, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    require(corrupt >= 0, "corrupt record fixture create"); (void)close(corrupt);
+    require(assets::inspect(store.fd, id).status == A::Corrupt &&
+        submit(*m, metadata, 3) == A::Corrupt && unlinkat(store.fd, name, 0) == 0 &&
+        renameat(store.fd, "saved", store.fd, name) == 0, "corrupt record overwritten or exposed");
+    require(enroll::rotate(store.fd, id, fixture.agent_pin, fixture.other_pin) == E::Ok &&
+        assets::inspect(store.fd, id).status == A::Missing && submit(*m, metadata, 3) == A::Denied &&
+        m->state() == State::Failed, "rotation retained old inventory authority");
+    auto renewed = certificate(fixture.other.get(), fixture.root.get(), fixture.ca.get(), "renewed", "clientAuth");
+    const auto renewed_der = der(renewed.get());
+    auto new_agent = fixture.a(); new_agent.key = fixture.other.get(); new_agent.certificate = renewed_der;
+    auto new_manager = fixture.m(); new_manager.peer_pin = fixture.other_pin;
+    a = Session::create(new_agent); m = Session::create(new_manager);
+    require(a && m && connect(*a, *m) && submit(*m, metadata, 1) == A::Ok &&
+        assets::inspect(store.fd, id).record == assets::Record{id, metadata, 1, 1000}, "new pin report");
+    require(enroll::revoke(store.fd, id, fixture.other_pin) == E::Ok &&
+        assets::inspect(store.fd, id).status == A::Denied && submit(*m, metadata, 2) == A::Denied &&
+        m->state() == State::Failed, "revoked inventory retained authority");
+    std::cout << "M9.1 private inventory, interrupted publication, rotation and revocation: PASS\n";
+}
 void storage(Fixture& fixture) {
     Store store;
     enroll::EndpointId id{}; id.at(0) = 1;
@@ -1248,7 +1385,9 @@ void ingestion_recovery(Fixture& f) {
 int main(int argc, char** argv) {
     try {
         Fixture fixture;
-        if (argc == 2 && std::string_view(argv[1]) == "--lifecycle") {
+        if (argc == 2 && std::string_view(argv[1]) == "--asset-inventory") {
+            asset_inventory(fixture);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--lifecycle") {
             lifecycle(fixture); manager_lifecycle(fixture); expiry(fixture);
         } else if (argc == 2 && std::string_view(argv[1]) == "--heartbeat") {
             heartbeat(fixture);

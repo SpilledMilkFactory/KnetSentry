@@ -51,7 +51,7 @@ cmake --build --preset linux-release --parallel 2
 ctest --preset linux-release --output-on-failure
 ```
 
-The Release desktop suite currently contains **93 CTest tests**, including
+The Release desktop suite currently contains **94 CTest tests**, including
 real Qt Test, QML startup, navigation, diagnostics and binary-hardening checks.
 Do not claim qualification on a failing command or because CTest merely lists
 names. Run a version-independent command for the actual Qt Test subset:
@@ -90,7 +90,7 @@ reuse lint
 git diff --check
 ```
 
-The full sanitizer suite currently contains **80 CTests**, including the
+The full sanitizer suite currently contains **81 CTests**, including the
 first-party deliberate-leak negative control. Source-only verifiers are not
 proof of executable results; official REUSE lint is the licensing gate. The
 CI workflow additionally runs Debug, Clazy, clang-tidy, and separate QML lint.
@@ -98,7 +98,7 @@ See [test-suite foundation](TEST_SUITE_FOUNDATION.md) and
 [CI implementation](CI_IMPLEMENTATION_M18.md).
 
 When working without Qt/KDE dependencies, use `linux-core-only` for a limited
-C++ test (currently **72 CTests**) and `linux-sanitize-core-only` for **73**.
+C++ test (currently **73 CTests**) and `linux-sanitize-core-only` for **74**.
 A core-only PASS **never** qualifies the desktop, network-monitoring, or
 release security requirements.
 
@@ -653,3 +653,14 @@ See [UX5](UI_REFINEMENT_UX5.md). Replace the local-only acceptance runner with
 the UX5 version and run `KNETSENTRY_BUILD_JOBS=8 bash run_local_acceptance.sh --full --gui-review`.
 The optional disposable fixture supports the visual review; no separate manual
 commands are required for automated qualification.
+
+### M9.1 authenticated asset inventory
+
+Use the M9.1 local-only runner and `KNETSENTRY_BUILD_JOBS=8 bash run_local_acceptance.sh --full --gui-review`.
+The registry implementation is linked into the installed development manager.
+If the freshly built binary differs, explicitly refresh the inactive development
+manager using the documented installation procedure (see [M2.7](SYSTEMD_SERVICE_M27.md)),
+or opt in to the runner's `--refresh-installed-manager` switch. The latter only
+refreshes the existing development binary after qualification of the build and
+read-only safety checks; it does not install units, enable services or change state.
+See [M9.1](ASSET_INVENTORY_M91.md).
