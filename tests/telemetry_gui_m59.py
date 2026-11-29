@@ -25,7 +25,7 @@ def expect(proc, expected):
 
 def main():
     with subprocess.Popen([sys.argv[1], '--agent-status-stdin', '--self-test-telemetry'],
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           bufsize=0) as proc:
         try:
             # Send recent reports until the actual application has completed
@@ -41,12 +41,24 @@ def main():
             expect(proc, b'M5.9 rendered current aggregate: PASS\n')
             proc.stdin.close()
             expect(proc, b'M5.9 rendered disconnect clears measurements: PASS\n')
+            expect(proc, b'UX2 rendered Telemetry tab startup: PASS\n')
             if proc.wait(timeout=5) != 0:
                 raise RuntimeError('desktop status test failed')
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=5)
+            assert proc.stderr is not None
+            errors = proc.stderr.read(16384)
+            for stage in (b'overview-not-visible', b'selected-panel-not-visible', b'control-unavailable'):
+                if b'UX2 tab startup failure: ' + stage + b'\n' in errors:
+                    print('UX2 telemetry tab startup failure: ' + stage.decode('ascii'), file=sys.stderr)
+            raise
         finally:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
+    print('UX2 rendered Telemetry tab startup: PASS')
     print('M5.9 actual Dashboard/Assets bindings and disconnected-state clearing: PASS')
 
 

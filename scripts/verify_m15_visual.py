@@ -161,6 +161,51 @@ need('UX1 persistent coverage and responsive navigation: PASS' in cpp,
      'UX1 runtime assertion missing')
 need('UI_REFINEMENT_UX1.md' in read('docs/README.md'), 'UX1 documentation missing')
 
+# UX2 preserves local-only tab navigation and bounded chart counts.
+section = qml["SectionPage.qml"]
+chart = read("apps/desktop/SnapshotBars.qml")
+for marker in ('Controls.TabBar {', 'dashboardTabIndex === 0', 'dashboardTabIndex === 1',
+               'dashboardTabIndex === 2', 'dashboardTabIndex === 3', 'dashboardKpiStrip',
+               'distributionRing: true', 'dashboardSeverityTotal < 0', 'enabled: page.workspaceModel.health',
+               'enabled: page.workspaceModel.telemetry'):
+    need(marker in section, 'UX2 missing Dashboard contract: ' + marker)
+need(section.count('distributionRing: true') == 2, 'UX2 expected two proportional distributions')
+need(section.count('page.dashboardModel.refresh()') == 1, 'UX2 only explicit refresh may request summaries')
+for marker in ('sourceComponent: DistributionRing {', 'active: chart.distributionRing && chart.available && chart.visible',
+               'counts: chart.values', 'chart.available ? chart.values.join(",") : ""',
+               'total: available ? first + second + third + fourth + fifth + sixth : -1',
+               'Math.min(8, Math.max(0, barRow.count)) / 8'):
+    need(marker in chart, 'UX2 missing distribution contract: ' + marker)
+need(all(marker not in chart for marker in ('Canvas {', 'getContext(', 'requestPaint()')),
+     'UX2 must not restore the leaking JavaScript Canvas rendering path')
+ring_header = read('apps/desktop/distribution_ring.hpp')
+ring_source = read('apps/desktop/distribution_ring.cpp')
+need('QQuickPaintedItem' in ring_header and 'QML_ELEMENT' in ring_header and
+     'distribution_ring.cpp distribution_ring.hpp' in cmake,
+     'UX2 native ring must be registered in the embedded QML module')
+for marker in ('counts_.size() != 3 && counts_.size() != 6', 'count < 0 || count > 8',
+               'total > 8', 'painter->drawEllipse(bounds)', 'painter->drawArc(bounds, top - start, start - finish)'):
+    need(marker in ring_source, 'UX2 missing bounded native ring contract: ' + marker)
+need('distribution_ring_matches(*window)' in cpp and 'ring.grabToImage(QSize(124, 124))' in cpp and
+     'UX2 native distribution ring raster and scene lifecycle: PASS' in cpp,
+     'UX2 sanitizer-covered native raster and scene qualification missing')
+need('UX2 exclusive Dashboard tabs and local navigation: PASS' in cpp and
+     'UX2 distribution totals and tab snapshot preservation: PASS' in cpp,
+     'UX2 rendered assertions missing')
+need('UI_REFINEMENT_UX2.md' in read('docs/README.md'), 'UX2 documentation missing')
+# Startup visibility must be qualified inside a running event loop, including
+# the actual Health and Telemetry integrations and the return to Dashboard.
+for marker in ('bool select_initial_dashboard_tab(', 'check.start(20);', 'deadline.start(1500);',
+               'select_initial_dashboard_tab(*root, "dashboardHealthTab", 1)',
+               'select_initial_dashboard_tab(*root, "dashboardTelemetryTab", 2)',
+               'UX2 rendered Health tab startup and return: PASS',
+               'UX2 rendered Telemetry tab startup: PASS'):
+    need(marker in cpp, 'UX2 startup integration missing: ' + marker)
+need('UX2 rendered Health tab startup and return: PASS' in read('scripts/check_m26_gui_runtime.py') and
+     'UX2 rendered Telemetry tab startup: PASS' in read('tests/telemetry_gui_m59.py'),
+     'UX2 startup runtime evidence must be required by fixture harnesses')
+
+
 if args.build_dir:
     binary = (ROOT / args.build_dir / "apps/desktop/knetsentry").resolve()
     need(binary.is_file(), f"missing real Qt/Kirigami executable: {binary}")

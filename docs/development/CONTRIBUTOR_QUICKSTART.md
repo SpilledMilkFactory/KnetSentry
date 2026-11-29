@@ -620,3 +620,11 @@ inspectors, light/dark palette, compact/enlarged layouts and storage draft.
 The visual fixture contains medium alerts only; no live security coverage or
 high/critical alert is simulated by the application. Review actual performance
 metrics against the existing M8.9 budgets, without relaxing thresholds.
+
+### UX2 tabbed Dashboard
+
+See [UX2](UI_REFINEMENT_UX2.md). Use the same maintained local-only runner
+with `--full --gui-review`. Inspect Overview, Health, Telemetry and Workspace
+tabs; refresh the synthetic summaries explicitly; compare exact chart totals,
+ring composition, local filters, workspace preferences and compact layouts.
+Tabs do not initiate requests. No separate automated commands are needed.

@@ -11,6 +11,7 @@ Controls.Control {
     required property string heading
     required property list<string> labels
     property bool verticalBars: false
+    property bool distributionRing: false
     property bool severityPalette: false
     property bool outcomePalette: false
     Kirigami.Theme.colorSet: Kirigami.Theme.View
@@ -48,6 +49,15 @@ Controls.Control {
     // Serialize the sequence without a JavaScript numeric indexing loop.
     // Qt's AOT generator otherwise introduces double/qsizetype conversions.
     readonly property string countsText: chart.available ? chart.values.join(",") : ""
+    // Explicit fixed-size access avoids generated floating-point sequence indices.
+    readonly property int first: available ? values[0] : 0
+    readonly property int second: available && labels.length >= 2 ? values[1] : 0
+    readonly property int third: available && labels.length >= 3 ? values[2] : 0
+    readonly property int fourth: available && labels.length >= 4 ? values[3] : 0
+    readonly property int fifth: available && labels.length >= 5 ? values[4] : 0
+    readonly property int sixth: available && labels.length >= 6 ? values[5] : 0
+    readonly property int total: available ? first + second + third + fourth + fifth + sixth : -1
+    readonly property color ringTrackColor: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.22)
     contentItem: ColumnLayout {
         id: chartContent
         spacing: 6
@@ -66,45 +76,96 @@ Controls.Control {
             text: qsTr("Unavailable — no authorized current snapshot.")
             wrapMode: Text.WordWrap
         }
-        Repeater {
-            model: chart.available && !chart.verticalBars ? chart.labels.length : 0
-            delegate: RowLayout {
-                id: barRow
-                required property int index
-                readonly property int count: index < chart.values.length ? chart.values[index] : 0
-                Layout.fillWidth: true
-                Controls.Label {
-                    color: Kirigami.Theme.textColor
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 150
-                    text: barRow.index < chart.labels.length ? chart.labels[barRow.index] : ""
-                    wrapMode: Text.WordWrap
-                }
-                Rectangle {
-                    id: track
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 180
-                    Layout.minimumWidth: 20
-                    Layout.preferredHeight: 12
-                    radius: 3
-                    color: Kirigami.Theme.backgroundColor
-                    border.color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.35)
-                    Accessible.ignored: true
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        height: Math.max(0, track.height - 4)
-                        width: Math.max(0, track.width - 2) * Math.min(8, Math.max(0, barRow.count)) / 8
-                        radius: 2
-                        color: chart.barColor(barRow.index)
-                        border.color: Kirigami.Theme.textColor
-                        border.width: width > 0 ? 1 : 0
+        GridLayout {
+            visible: chart.available && !chart.verticalBars
+            Layout.fillWidth: true
+            columns: chart.distributionRing && chart.width >= 470 ? 2 : 1
+            columnSpacing: 12
+            rowSpacing: 8
+            Item {
+                visible: chart.distributionRing
+                Layout.preferredWidth: 124
+                Layout.preferredHeight: 124
+                Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
+                Loader {
+                    anchors.fill: parent
+                    active: chart.distributionRing && chart.available && chart.visible
+                    sourceComponent: DistributionRing {
+                        Accessible.ignored: true
+                        counts: chart.values
+                        trackColor: chart.ringTrackColor
+                        color0: chart.barColor(0)
+                        color1: chart.barColor(1)
+                        color2: chart.barColor(2)
+                        color3: chart.barColor(3)
+                        color4: chart.barColor(4)
+                        color5: chart.barColor(5)
                     }
                 }
                 Controls.Label {
+                    anchors.centerIn: parent
+                    text: String(chart.total)
                     color: Kirigami.Theme.textColor
-                    text: String(barRow.count)
-                    Accessible.name: qsTr("%1: %2 records").arg(barRow.index < chart.labels.length ? chart.labels[barRow.index] : "").arg(barRow.count)
+                    font.pixelSize: Math.max(24, Math.round(chart.font.pixelSize * 1.8))
+                    font.bold: true
+                    Accessible.name: qsTr("%1 records in this distribution").arg(chart.total)
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 5
+                Repeater {
+                    model: chart.available && !chart.verticalBars ? chart.labels.length : 0
+                    delegate: RowLayout {
+                        id: barRow
+                        required property int index
+                        readonly property int count: index < chart.values.length ? chart.values[index] : 0
+                        Layout.fillWidth: true
+                        Rectangle {
+                            Layout.preferredWidth: 9
+                            Layout.preferredHeight: 9
+                            radius: 2
+                            color: chart.barColor(barRow.index)
+                            border.color: Kirigami.Theme.textColor
+                            border.width: 1
+                            Accessible.ignored: true
+                        }
+                        Controls.Label {
+                            color: Kirigami.Theme.textColor
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.preferredWidth: 150
+                            text: barRow.index < chart.labels.length ? chart.labels[barRow.index] : ""
+                            wrapMode: Text.WordWrap
+                        }
+                        Rectangle {
+                            id: track
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 180
+                            Layout.minimumWidth: 20
+                            Layout.preferredHeight: 12
+                            radius: 3
+                            color: Kirigami.Theme.backgroundColor
+                            border.color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.35)
+                            Accessible.ignored: true
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.verticalCenter: parent.verticalCenter
+                                height: Math.max(0, track.height - 4)
+                                width: Math.max(0, track.width - 2) * Math.min(8, Math.max(0, barRow.count)) / 8
+                                radius: 2
+                                color: chart.barColor(barRow.index)
+                                border.color: Kirigami.Theme.textColor
+                                border.width: width > 0 ? 1 : 0
+                            }
+                        }
+                        Controls.Label {
+                            color: Kirigami.Theme.textColor
+                            text: String(barRow.count)
+                            Accessible.name: qsTr("%1: %2 records").arg(barRow.index < chart.labels.length ? chart.labels[barRow.index] : "").arg(barRow.count)
+                        }
+                    }
                 }
             }
         }

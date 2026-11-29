@@ -537,7 +537,7 @@ is added. Per-driver positive interoperability on real additional volumes and
 shares, and all operational writer qualifications for those classes, remain
 outstanding.
 
-### UX1 presentation refinement (candidate)
+### UX1 presentation refinement (accepted)
 
 The existing visual-system integration adds persistent coverage, wide-navigation
 and compact fallback checks; the Dashboard integration adds the page-scoped
@@ -545,3 +545,20 @@ high/critical count and unavailable/clearing assertions. Existing 597 configured
 CTest executions, 81 source verifiers, and 182 full local gates (181 without
 visual review) remain unchanged. Keep all prior timing and memory budgets.
 See [UX1](UI_REFINEMENT_UX1.md) for manual layout qualification.
+
+### UX2 tabbed Dashboard (candidate)
+
+Extend existing rendered visual, workspace, navigation, telemetry, health and
+Dashboard tests for mutually exclusive panels, workspace preference gating,
+exact distribution totals, local tab switching and unchanged request authority.
+The existing authorized/denied fixture checks evidence invariance and exactly
+one event and one alert authorization. All 597 configured CTests, 81 source
+verifiers remain required; no performance budget is relaxed.
+The UX2 follow-up requires rendered Health and Telemetry startup markers and
+Health tab reselection on return to Dashboard, with unchanged existing deadlines.
+The second UX2 follow-up replaces the JavaScript Canvas with a bounded native
+painted item and exercises its raster and scene lifecycle in existing sanitized
+navigation. The local runner qualifies the sanitizer lane early and adds five
+repeated navigation executions (183 full gates, 182 without visual review).
+No additional LSan suppression or CTest registration is introduced.
+See [UX2](UI_REFINEMENT_UX2.md).

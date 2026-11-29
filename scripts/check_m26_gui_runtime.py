@@ -82,6 +82,8 @@ def main() -> None:
             manager = start(args.manager.resolve(), ['--ipc-dir', str(ipc), '--config', str(config)])
             ready(manager)
             output = wait_marker(gui, b'M2.6 GUI reconnected: PASS', output)
+            require(b'UX2 rendered Health tab startup and return: PASS' in output,
+                    'missing rendered Health tab startup and return evidence')
             require(b'M3.8 scope connected, denied IPC, disconnected and reconnected: PASS' in output,
                     'missing real Settings scope transition evidence')
             require(b'M4.7 GUI approved and revoked registry identities: PASS' in output and
@@ -91,10 +93,23 @@ def main() -> None:
             require(gui.returncode == 0, 'GUI health verification failed')
             require(b'ReferenceError' not in errors and b'TypeError' not in errors,
                     'QML binding failure')
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            if gui is not None:
+                if gui.poll() is None:
+                    gui.kill()
+                gui.wait(timeout=5)
+                errors = (gui.stderr.read(16384)
+                          if gui.stderr is not None and not gui.stderr.closed else b'')
+                for stage in (b'overview-not-visible', b'selected-panel-not-visible',
+                              b'control-unavailable', b'health-return-selection'):
+                    if b'UX2 tab startup failure: ' + stage + b'\n' in errors:
+                        print('UX2 health tab startup failure: ' + stage.decode('ascii'))
+            raise
         finally:
             if gui is not None:
                 stop(gui)
             stop(manager)
+    print('UX2 rendered Health tab startup and return: PASS')
     print('M2.6 actual GUI health, disconnection and reconnection: PASS')
     print('M3.8 actual Settings scope and local IPC counter separation: PASS')
     print('M4.7 actual Assets roster, disconnection and unconfigured restart: PASS')

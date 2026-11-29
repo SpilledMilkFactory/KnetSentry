@@ -111,6 +111,15 @@ Kirigami.Page {
     readonly property alias workspaceSaveButton: saveWorkspace
     readonly property alias workspaceResizeControl: workspaceRatio
     readonly property bool workspaceHealthVisible: healthPanel.visible
+    readonly property bool dashboardOverviewVisible: workspaceGrid.visible
+    readonly property bool dashboardWorkspaceVisible: workspaceControls.visible
+    readonly property int dashboardTabIndex: dashboardTabs.currentIndex
+    readonly property alias dashboardOverviewTab: overviewTab
+    readonly property alias dashboardHealthTab: healthTab
+    readonly property alias dashboardTelemetryTab: telemetryTab
+    readonly property alias dashboardWorkspaceTab: customizationTab
+    readonly property int dashboardSeverityTotal: severityChart.total
+    readonly property int dashboardOutcomeTotal: eventHistogram.total
     readonly property bool workspaceChartsVisible: chartPanel.visible
     readonly property int workspaceColumns: workspaceGrid.columns
     readonly property real workspaceOverviewWidth: overviewPanel.width
@@ -221,31 +230,52 @@ Kirigami.Page {
         columns: page.compactLayout ? 2 : 4
         columnSpacing: tokens.spaceS
         rowSpacing: tokens.spaceXs
-        Controls.Button {
-            text: qsTr("Overview")
+        Controls.TabBar {
+            id: dashboardTabs
+            objectName: "dashboardTabs"
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.columnSpan: sectionLinks.columns
             visible: page.sectionId === "dashboard"
-            onClicked: page.jumpToSection(workspaceGrid)
-        }
-        Controls.Button {
-            text: qsTr("Daemon health")
-            Layout.fillWidth: true
-            visible: page.sectionId === "dashboard"
-            enabled: page.workspaceModel.health
-            onClicked: page.jumpToSection(healthPanel)
+            currentIndex: 0
+            Accessible.name: qsTr("Dashboard workspace tabs")
+            onCurrentIndexChanged: {
+                if (scroller)
+                    scroller.contentY = 0
+            }
+            Controls.TabButton {
+                id: overviewTab
+                text: qsTr("Overview")
+                Accessible.name: qsTr("Dashboard overview")
+                onClicked: dashboardTabs.currentIndex = 0
+            }
+            Controls.TabButton {
+                id: healthTab
+                text: qsTr("Health")
+                Accessible.name: qsTr("Management daemon health")
+                enabled: page.workspaceModel.health
+                onClicked: dashboardTabs.currentIndex = 1
+            }
+            Controls.TabButton {
+                id: telemetryTab
+                text: qsTr("Telemetry")
+                Accessible.name: qsTr("Local endpoint telemetry")
+                enabled: page.workspaceModel.telemetry
+                onClicked: dashboardTabs.currentIndex = 2
+            }
+            Controls.TabButton {
+                id: customizationTab
+                text: qsTr("Workspace")
+                Accessible.name: qsTr("Customize dashboard workspace")
+                onClicked: dashboardTabs.currentIndex = 3
+            }
         }
         Controls.Button {
             text: qsTr("Local telemetry")
             Layout.fillWidth: true
-            visible: page.sectionId === "dashboard" || page.sectionId === "assets"
+            visible: page.sectionId === "assets"
             enabled: telemetryPanel.visible
             onClicked: page.jumpToSection(telemetryPanel)
-        }
-        Controls.Button {
-            text: qsTr("Customize workspace")
-            Layout.fillWidth: true
-            visible: page.sectionId === "dashboard"
-            onClicked: page.jumpToSection(workspaceControls)
         }
         Controls.Button {
             text: qsTr("Enrollment registry")
@@ -946,8 +976,86 @@ Kirigami.Page {
             }
 
             GridLayout {
+                visible: page.sectionId === "dashboard" && page.dashboardTabIndex === 0
+                Layout.fillWidth: true
+                columns: page.compactLayout ? 1 : 3
+                columnSpacing: tokens.spaceM
+                Controls.Button {
+                    id: dashboardRefresh
+                    text: qsTr("Refresh stored summaries")
+                    enabled: page.sectionId === "dashboard" && page.dashboardModel.configured && !page.dashboardModel.busy
+                    onClicked: page.dashboardModel.refresh()
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Authorized stored pages · 30-second expiry · not live")
+                    color: Kirigami.Theme.textColor
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: qsTr("Manager (not coverage): %1").arg(page.healthModel.status)
+                    color: Kirigami.Theme.textColor
+                }
+            }
+            GridLayout {
+                objectName: "dashboardKpiStrip"
+                visible: page.sectionId === "dashboard" && page.dashboardTabIndex === 0
+                Layout.fillWidth: true
+                columns: page.compactLayout ? 1 : 4
+                columnSpacing: tokens.spaceS
+                rowSpacing: tokens.spaceS
+                SurfaceCard {
+                    textScale: page.textScale
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.fillHeight: true
+                    heading: qsTr("Stored events")
+                    metric: page.storedPageEventCount < 0 ? "—" : String(page.storedPageEventCount)
+                    metricCaption: qsTr("Stored events on returned page")
+                    description: qsTr("Latest returned page · max 8")
+                    iconName: "view-list-details"
+                }
+                SurfaceCard {
+                    textScale: page.textScale
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.fillHeight: true
+                    heading: qsTr("Failed outcomes")
+                    metric: page.storedPageEventCount < 0 ? "—" : String(page.eventSnapshotCounts[2])
+                    metricCaption: qsTr("Failed outcomes on returned page")
+                    description: qsTr("Same event page · not incidents")
+                    iconName: "dialog-warning"
+                }
+                SurfaceCard {
+                    textScale: page.textScale
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.fillHeight: true
+                    heading: qsTr("Stored alerts")
+                    metric: page.dashboardSeverityTotal < 0 || page.dashboardModel.busy ? "—" : String(page.dashboardSeverityTotal)
+                    metricCaption: qsTr("Stored alerts in selected lifecycle distribution")
+                    description: page.dashboardModel.severityFilter === 1 ? qsTr("Returned page · active only") : qsTr("Returned page · all lifecycle states")
+                    iconName: "notifications"
+                }
+                SurfaceCard {
+                    textScale: page.textScale
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.fillHeight: true
+                    heading: qsTr("Monitoring coverage")
+                    metric: qsTr("Unknown")
+                    metricCaption: qsTr("Monitoring coverage")
+                    description: qsTr("Live coverage unavailable")
+                    iconName: "network-disconnect"
+                }
+            }
+
+            GridLayout {
                 id: workspaceGrid
-                visible: page.sectionId === "dashboard"
+                visible: page.sectionId === "dashboard" && page.dashboardTabIndex === 0
                 Layout.fillWidth: true
                 columns: content.width >= 1000 * Math.max(1, page.textScalePercent / 100.0) && page.workspaceModel.charts ? 2 : 1
                 columnSpacing: tokens.spaceM
@@ -965,12 +1073,6 @@ Kirigami.Page {
                         font.weight: Font.DemiBold
                         Layout.fillWidth: true
                         Accessible.role: Accessible.Heading
-                    }
-                    Controls.Button {
-                        id: dashboardRefresh
-                        text: qsTr("Refresh stored summaries")
-                        enabled: page.sectionId === "dashboard" && page.dashboardModel.configured && !page.dashboardModel.busy
-                        onClicked: page.dashboardModel.refresh()
                     }
                     GridLayout {
                         Layout.fillWidth: true
@@ -992,8 +1094,6 @@ Kirigami.Page {
                         SurfaceCard {
                             textScale: page.textScale
                             id: dashboardEventCard
-                            metric: page.storedPageEventCount < 0 ? "—" : String(page.storedPageEventCount)
-                            metricCaption: qsTr("Stored events on returned page")
                             Layout.fillWidth: true
                             heading: qsTr("Stored event activity — latest admission page")
                             description: page.dashboardModel.eventSummary
@@ -1038,11 +1138,12 @@ Kirigami.Page {
                     Controls.Label {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
-                        text: qsTr("Counts from the same returned pages only; each bar has a fixed scale of 0–8 records. Filters affect only these charts, not the stores or other views.")
+                        text: qsTr("Counts from the same returned pages only. Rings show composition; bars retain a fixed 0–8 record scale. Filters affect only local charts and their derived indicators, not the stores or other views.")
                     }
                     SnapshotBars {
                         id: eventHistogram
                         outcomePalette: true
+                        distributionRing: true
                         Layout.fillWidth: true
                         heading: qsTr("Event histogram — outcome")
                         labels: [qsTr("Unknown"), qsTr("Success"), qsTr("Failure")]
@@ -1082,6 +1183,7 @@ Kirigami.Page {
                     SnapshotBars {
                         id: severityChart
                         severityPalette: true
+                        distributionRing: true
                         Layout.fillWidth: true
                         heading: qsTr("Stored alert severity distribution")
                         labels: [qsTr("Unspecified"), qsTr("Informational"), qsTr("Low"), qsTr("Medium"), qsTr("High"), qsTr("Critical")]
@@ -1092,7 +1194,7 @@ Kirigami.Page {
 
             ColumnLayout {
                 id: healthPanel
-                visible: page.sectionId === "dashboard" && page.workspaceModel.health
+                visible: page.sectionId === "dashboard" && page.dashboardTabIndex === 1 && page.workspaceModel.health
                 Layout.fillWidth: true
                 spacing: tokens.spaceM
                 Controls.Label {
@@ -1223,7 +1325,7 @@ Kirigami.Page {
 
             ColumnLayout {
                 id: telemetryPanel
-                visible: page.sectionId === "assets" || (page.sectionId === "dashboard" && page.workspaceModel.telemetry)
+                visible: page.sectionId === "assets" || (page.sectionId === "dashboard" && page.dashboardTabIndex === 2 && page.workspaceModel.telemetry)
                 Layout.fillWidth: true
                 spacing: tokens.spaceM
                 Controls.Label {
@@ -1379,7 +1481,7 @@ Kirigami.Page {
 
             ColumnLayout {
                 id: workspaceControls
-                visible: page.sectionId === "dashboard"
+                visible: page.sectionId === "dashboard" && page.dashboardTabIndex === 3
                 Layout.fillWidth: true
                 spacing: tokens.spaceS
                 Controls.Label {
@@ -1453,7 +1555,7 @@ Kirigami.Page {
             }
 
             ColumnLayout {
-                visible: page.sectionId === "dashboard" || page.sectionId === "events"
+                visible: (page.sectionId === "dashboard" && page.dashboardTabIndex === 0) || page.sectionId === "events"
                          || page.sectionId === "alerts" || page.sectionId === "investigations" || page.sectionId === "detections"
                 Layout.fillWidth: true
                 spacing: tokens.spaceS
@@ -1488,11 +1590,12 @@ Kirigami.Page {
 
             Kirigami.InlineMessage {
                 type: Kirigami.MessageType.Information
-                visible: true
+                visible: page.sectionId !== "dashboard" || page.dashboardTabIndex === 0
                 text: qsTr("Not operational — local aggregate status and approved stored events and alerts may be shown; live remote telemetry is unavailable.")
                 Layout.fillWidth: true
             }
             Controls.Label {
+                visible: page.sectionId !== "dashboard" || page.dashboardTabIndex === 0
                 text: qsTr("No devices, alerts, detections, or incidents are simulated. Service health is not evidence of network protection.")
                 font.pixelSize: tokens.captionSize
                 color: Kirigami.Theme.textColor
@@ -1502,6 +1605,7 @@ Kirigami.Page {
 
             Flow {
                 id: cards
+                visible: page.sectionId !== "dashboard" || page.dashboardTabIndex === 0
                 spacing: tokens.spaceM
                 Layout.fillWidth: true
                 Layout.preferredHeight: childrenRect.height

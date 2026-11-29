@@ -5,7 +5,8 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # UX1 — Desktop presentation refinement
 
-**Status:** candidate, before M9; no new issue number or operational capability.
+**Status:** accepted/merged, before M9; no new issue number or operational capability.
+UX1 passed 182 local gates, all 597 configured CTests and nine hosted checks; maintainer confirmed manual GUI review and merge. See [UX2](UI_REFINEMENT_UX2.md) for the next candidate.
 The M8.10 implemented baseline is accepted. This first iteration uses the
 existing Qt Quick/Kirigami palette, models and seven destinations. It is a
 native desktop application, not a web dashboard.
