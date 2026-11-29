@@ -7,8 +7,8 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **State:** M6.10 split-storage foundation accepted (including actual mount and distinct-filesystem tests); M7.1 detection accepted; M7.2 rule schema accepted; M7.3 authentication patterns accepted; M7.4 Audit detection foundation accepted (#63 remains open); M7.5 scheduling foundation accepted (#64 remains open); M7.6 alert ledger accepted (#65 remains open); M7.7 alert interface foundation accepted (#66 remains open); M7.8 regression accepted; M7.9 mapping accepted (#68); M8.1 dashboard foundation accepted (#69 remaining scope); M8.2 visualizations accepted (#70 remaining scope); M8.3 workspace accepted (#71 remaining scope); M8.4 timeline accepted (#72 remaining scope); M8.5 motion and feedback accepted (#73 remaining scope); M8.6 search and filtering accepted (#74 remaining scope); M8.7 keyboard accessibility accepted (#75 remaining scope); M8.8 notification foundation accepted (#76 remaining scope); M8.9 bounded GUI performance accepted (#77 production scope open); M8.10 storage preview accepted (#149 remaining scope); issues #40/#46/#50/#51/#148 remaining capabilities open; Ubuntu 26.04 AMD64.
 Seven mandatory build/test presets and nine hosted CI checks are active. Current
-CTest inventories are 91 Release/Debug/Clazy/analysis, 79 full ASan/UBSan,
-72 core-only and 73 sanitized core-only. See [project status](../PROJECT_STATUS.md) for recorded
+CTest inventories are 95 Release/Debug/Clazy/analysis, 82 full ASan/UBSan,
+74 core-only and 75 sanitized core-only. See [project status](../PROJECT_STATUS.md) for recorded
 acceptance and the [build guide](BUILD_FOUNDATION.md). Historical milestone
 sections below describe earlier inventories, not today's totals.
 
@@ -612,7 +612,7 @@ Keep all seven build lanes, 597 configured CTests, 81 structural verifiers,
 strict diagnostics. Inspect actual first-viewport density, theme contrast,
 keyboard focus and compact/scaled layout separately. See [UX5](UI_REFINEMENT_UX5.md).
 
-### M9.1 authenticated asset inventory (candidate)
+### M9.1 authenticated asset inventory (accepted)
 
 Require `knetsentry_asset_inventory_contract` in every configured CTest lane,
 including core-only and sanitizer lanes. Expected full inventories are 94 tests
@@ -623,5 +623,14 @@ installed-manager equality, native independence and performance gates.
 The corrective candidate requires explicit directory reopen checks in both
 entry points and a mandatory invalid-descriptor completion marker in repeated
 native executions. Initial Analysis failed before CTest on two analyzer
-diagnostics; corrected target-host execution remains required.
+diagnostics; corrected target-host qualification passed all 186 gates and 604 CTests.
 See [M9.1](ASSET_INVENTORY_M91.md).
+
+### M9.2 asset identification and correlation (candidate)
+
+Require `knetsentry_asset_correlation_contract` in all seven lanes (611 configured
+CTest executions). Require 83 structural verifiers and five extra repeated
+correlation executions each in Release and sanitizer; both new runtime markers
+are mandatory. Target 189 local gates with visual review (188 without).
+No existing inventory, GUI, privilege or performance gate is removed.
+See [M9.2](ASSET_CORRELATION_M92.md).

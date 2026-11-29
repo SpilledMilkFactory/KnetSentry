@@ -740,3 +740,6 @@ endif()
 
 add_test(NAME knetsentry_asset_inventory_contract COMMAND $<TARGET_FILE:knetsentry_enrollment_test> --asset-inventory)
 set_tests_properties(knetsentry_asset_inventory_contract PROPERTIES LABELS "integration;security;regression;privacy" TIMEOUT 30)
+
+add_test(NAME knetsentry_asset_correlation_contract COMMAND $<TARGET_FILE:knetsentry_enrollment_test> --asset-correlation)
+set_tests_properties(knetsentry_asset_correlation_contract PROPERTIES LABELS "integration;security;regression;privacy" TIMEOUT 30)

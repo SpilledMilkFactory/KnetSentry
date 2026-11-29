@@ -35,4 +35,28 @@ struct Result { Status status{Status::Missing}; std::optional<Record> record{}; 
 // Trusted local caller only. Current enrollment and pin checked under the
 // registry lock. No credential fingerprint returned. Missing differs from zero.
 [[nodiscard]] Result inspect(int registry_directory, const enrollment::EndpointId& id) noexcept;
+// M9.2: optional observation hints, not durable identity keys. Empty fields
+// mean not reported; address is a bounded numeric literal, never resolved.
+struct Observation {
+    std::array<char, 64> hostname{};
+    std::array<char, 16> interface{};
+    std::string_view address{};
+};
+enum class Confidence { None, AuthenticatedIdentity };
+enum class Agreement { NotCompared, NotReported, Matches, Differs };
+struct Correlation {
+    Status status{Status::Invalid};
+    Confidence confidence{Confidence::None};
+    std::optional<enrollment::EndpointId> id{};
+    bool inventory_available{};
+    Agreement hostname{Agreement::NotCompared}, interface{Agreement::NotCompared};
+};
+// Passive or unauthenticated observations never identify an enrolled asset.
+[[nodiscard]] Correlation correlate(const Observation& observation) noexcept;
+// Trusted adapter only: the observation must come from this very session's
+// current decoded report, not from another source or historical observation.
+// Current enrollment and inventory are read under one lock. No writes, no
+// cached grants, no address-to-identity map and no monitoring authorization.
+[[nodiscard]] Correlation correlate(int registry_directory, const enrollment::EndpointId& id,
+    tls::Session& session, const Observation& observation) noexcept;
 } // namespace knetsentry::assets

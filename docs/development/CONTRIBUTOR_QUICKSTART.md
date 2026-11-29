@@ -51,7 +51,7 @@ cmake --build --preset linux-release --parallel 2
 ctest --preset linux-release --output-on-failure
 ```
 
-The Release desktop suite currently contains **94 CTest tests**, including
+The Release desktop suite currently contains **95 CTest tests**, including
 real Qt Test, QML startup, navigation, diagnostics and binary-hardening checks.
 Do not claim qualification on a failing command or because CTest merely lists
 names. Run a version-independent command for the actual Qt Test subset:
@@ -90,7 +90,7 @@ reuse lint
 git diff --check
 ```
 
-The full sanitizer suite currently contains **81 CTests**, including the
+The full sanitizer suite currently contains **82 CTests**, including the
 first-party deliberate-leak negative control. Source-only verifiers are not
 proof of executable results; official REUSE lint is the licensing gate. The
 CI workflow additionally runs Debug, Clazy, clang-tidy, and separate QML lint.
@@ -98,7 +98,7 @@ See [test-suite foundation](TEST_SUITE_FOUNDATION.md) and
 [CI implementation](CI_IMPLEMENTATION_M18.md).
 
 When working without Qt/KDE dependencies, use `linux-core-only` for a limited
-C++ test (currently **73 CTests**) and `linux-sanitize-core-only` for **74**.
+C++ test (currently **74 CTests**) and `linux-sanitize-core-only` for **75**.
 A core-only PASS **never** qualifies the desktop, network-monitoring, or
 release security requirements.
 
@@ -664,3 +664,13 @@ or opt in to the runner's `--refresh-installed-manager` switch. The latter only
 refreshes the existing development binary after qualification of the build and
 read-only safety checks; it does not install units, enable services or change state.
 See [M9.1](ASSET_INVENTORY_M91.md).
+
+### M9.2 asset identification and correlation
+
+Use the M9.2 local-only runner: `KNETSENTRY_BUILD_JOBS=8 bash run_local_acceptance.sh --full --gui-review`.
+Expect 95 CTests in each non-sanitized desktop lane, 82 CTests in the desktop
+sanitizer lane, 74 core-only and 75 sanitized core-only.
+Require 611 configured CTests, 83 structural verifiers and 189 successful gates
+with visual review (188 without). The native inventory library remains detached
+from production applications; no installed manager refresh is expected. If a
+comparison fails, investigate rather than bypass it. See [M9.2](ASSET_CORRELATION_M92.md).

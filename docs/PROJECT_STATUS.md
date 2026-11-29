@@ -5,9 +5,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # Project status
 
-**Accepted baseline: UX5 — shared visual and interaction polish.**
+**Accepted baseline: M9.1 — authenticated asset inventory foundation.**
 
-**Current candidate: M9.1 — authenticated asset inventory foundation (#78).**
+**Current candidate: M9.2 — asset identification and correlation foundation (#79).**
 Milestones 0–3 are complete. M4.7's implemented read-only scope is qualified and
 merged; issue #40's remaining operational GUI capabilities remain outstanding.
 M4.8 and M5.1–M5.8 are merged (M5.5 offline foundation only). M5.9 local aggregate agent status in Dashboard and Assets is qualified and merged. Multi-endpoint authenticated status integration remains outstanding (#50).
@@ -26,7 +26,9 @@ UX4 maintainer acceptance (2026-11-29 UTC, corrective working tree based on `62b
 
 UX5 maintainer acceptance (2026-11-29 UTC, applied working tree based on `91a5a78`; hosted checks on `a3ac114`): 183 local gates, 597 configured CTests, 81 structural verifiers, nine hosted checks and reported manual review/merge. Navigation p95 102.347–111.962 ms; filter initiation 0.328286–2.6478 ms; query 67.139–85.6286 ms; render interval 20.5445–20.6492 ms; peak RSS 129012–140024 KiB.
 
-M9.1 adds a candidate native inventory API for authenticated enrolled endpoint metadata. It does not enable an operational report transport, discovery, GUI inventory or verified monitoring coverage. See [M9.1](development/ASSET_INVENTORY_M91.md).
+M9.1 maintainer acceptance (2026-11-29 UTC, corrective working tree based on `ea33396`; hosted checks on `bce3cc9`): 186 local gates, 604 configured CTests, 82 structural verifiers, nine hosted checks and reported manual review/merge. Navigation p95 103.254–106.893 ms; filter initiation 0.369558–1.94687 ms; query 65.947–69.5802 ms; render interval 20.2925–20.5982 ms; peak RSS 128680–139896 KiB. M9.1 adds an accepted native inventory API for authenticated enrolled endpoint metadata. It does not enable an operational report transport, discovery, GUI inventory or verified monitoring coverage. See [M9.1](development/ASSET_INVENTORY_M91.md).
+
+M9.2 adds a candidate read-only correlation contract; only current authenticated enrollment grants identity attribution. Numeric addresses and hostnames never merge assets. See [M9.2](development/ASSET_CORRELATION_M92.md).
 
 This is an unreleased development baseline, not a v1.0.0 security qualification.
 
@@ -343,7 +345,7 @@ and [evidence guide](development/VERIFICATION_EVIDENCE.md).
 | M3 — LAN scope policy, firewall, isolated tests and GUI inspection | Complete through M3.8 |
 | M4 — identity, PKI and secure agent enrollment | M4.8 accepted; issue #40 remaining capabilities open |
 | M5–M7 — functional SIEM foundations | M7.9 mapping accepted; #63/#64/#65/#66 remaining scope open; persistent volume approval and operational integration outstanding |
-| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX5 accepted; M9.1 authenticated asset inventory candidate; later scope planned |
+| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX5 accepted; M9.1 native inventory accepted; M9.2 correlation foundation candidate; later scope planned |
 | M13–M15 — qualification, packaging and v1.0.0 | Planned |
 | M16 — possible KDE community adoption | Post-v1.0 aspiration |
 

@@ -3,6 +3,7 @@
 #include <knetsentry/core/asset_inventory.hpp>
 #include "enrollment_detail.hpp"
 #include <algorithm>
+#include <arpa/inet.h>
 #include <cerrno>
 #include <cstdio>
 #include <fcntl.h>
@@ -95,6 +96,19 @@ bool valid(const Metadata& metadata) noexcept {
         }
     }
     return true;
+}
+// Validate syntax only. No DNS, routing, scope inference or address ownership.
+bool valid_observation(const Observation& observation) noexcept {
+    if (!valid_field(observation.hostname, false) || !valid_field(observation.interface, false) ||
+        view(observation.interface) == "." || view(observation.interface) == "..") { return false; }
+    const auto address = observation.address;
+    if (address.empty()) { return true; }
+    std::array<char, INET6_ADDRSTRLEN> text{};
+    if (address.size() >= text.size() || address.find('\0') != std::string_view::npos) { return false; }
+    std::copy(address.begin(), address.end(), text.begin());
+    in_addr v4{};
+    in6_addr v6{};
+    return inet_pton(AF_INET, text.data(), &v4) == 1 || inet_pton(AF_INET6, text.data(), &v6) == 1;
 }
 bool permitted(const Metadata& metadata, std::span<const std::string_view> interfaces,
     unsigned char capabilities) noexcept {
@@ -234,5 +248,38 @@ Result inspect(int registry_directory, const enrollment::EndpointId& id) noexcep
     if (loaded != Status::Ok) { return {loaded}; }
     if (approved.pin != stored.pin) { return {Status::Missing}; }
     return {Status::Ok, stored.record};
+}
+Correlation correlate(const Observation& observation) noexcept {
+    return {valid_observation(observation) ? Status::Ok : Status::Invalid};
+}
+Correlation correlate(int registry_directory, const enrollment::EndpointId& id,
+    tls::Session& session, const Observation& observation) noexcept {
+    if (registry_directory < 0) { session.abort(); return {Status::Unsafe}; }
+    Fd dir(openat(registry_directory, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (dir.value < 0) { session.abort(); return {Status::Unsafe}; }
+    const auto ready_status = ready(dir.value);
+    if (ready_status != Status::Ok) { session.abort(); return {ready_status}; }
+    const auto approved = enrollment::detail::lookup_locked(dir.value, id);
+    const auto proof = session.authenticated_agent();
+    if (approved.status != E::Ok || !approved.pin || !proof || approved.pin != proof) {
+        session.abort();
+        return {approved.status == E::Ok ? Status::Denied : translate(approved.status)};
+    }
+    if (!valid_observation(observation)) { return {Status::Invalid}; }
+    Stored stored{};
+    const auto loaded = load(dir.value, id, stored);
+    if (loaded != Status::Missing && loaded != Status::Ok) { session.abort(); return {loaded}; }
+    if (session.authenticated_agent() != proof) { session.abort(); return {Status::Denied}; }
+    Correlation result{Status::Ok, Confidence::AuthenticatedIdentity, id};
+    // A new key may identify the same enrolled endpoint, but cannot inherit
+    // metadata from the retired credential. No historical attribution implied.
+    if (loaded != Status::Ok || stored.pin != *proof) { return result; }
+    result.inventory_available = true;
+    result.hostname = view(observation.hostname).empty() ? Agreement::NotReported :
+        observation.hostname == stored.record.metadata.hostname ? Agreement::Matches : Agreement::Differs;
+    result.interface = view(observation.interface).empty() ? Agreement::NotReported :
+        std::find(stored.record.metadata.interfaces.begin(), stored.record.metadata.interfaces.end(),
+            observation.interface) != stored.record.metadata.interfaces.end() ? Agreement::Matches : Agreement::Differs;
+    return result;
 }
 } // namespace knetsentry::assets
