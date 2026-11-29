@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # M9.1 — Authenticated asset inventory foundation (#78)
 
-**Status:** candidate; offline native foundation. Operational report transport,
+**Status:** accepted and merged (native scope only); offline native foundation. Operational report transport,
 collection, discovery, GUI inventory, and independently verified host metadata
 remain outstanding. The accepted UX5 desktop is unchanged.
 
@@ -85,7 +85,7 @@ never print host metadata, pins or real inventory. The existing enrollment
 suite and other regressions remain mandatory.
 
 The source contract is independently checked by `scripts/verify_m91_inventory.py`.
-Full target qualification remains required; no existing performance, compiler,
+Full target qualification passed after the corrective follow-up; no existing performance, compiler,
 sanitizer, GUI or privilege policy is relaxed. The issue remains open for
 operational integration; this increment establishes the native foundation.
 
@@ -106,4 +106,6 @@ that inspection returns no record, admission aborts, and the existing inventory
 and transaction-artifact state remain unchanged. The source verifier requires
 both guards and the new runtime completion marker. No warning suppression or
 change in persistence format, permissions, locking or authorization is made.
-Full corrected target-host qualification remains required.
+Corrected target-host qualification passed: 186 local gates, 604 CTests,
+82 structural verifiers and nine hosted checks on `bce3cc9`; maintainer graphical
+review and merge reported.

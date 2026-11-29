@@ -273,6 +273,176 @@ void asset_inventory(Fixture& fixture) {
         m->state() == State::Failed, "revoked inventory retained authority");
     std::cout << "M9.1 private inventory, interrupted publication, rotation and revocation: PASS\n";
 }
+void asset_correlation(Fixture& fixture) {
+    namespace assets = knetsentry::assets;
+    using A = assets::Status;
+    using C = assets::Confidence;
+    using G = assets::Agreement;
+    Store store;
+    const enroll::EndpointId first{1}, second{2};
+    require(enroll::initialize(store.fd) == E::Ok &&
+        enroll::approve(store.fd, first, fixture.agent_pin) == E::Ok &&
+        enroll::approve(store.fd, second, fixture.other_pin) == E::Ok, "correlation registry");
+    auto other_cert = certificate(fixture.other.get(), fixture.root.get(), fixture.ca.get(), "second", "clientAuth");
+    const auto other_der = der(other_cert.get());
+    auto other_agent = fixture.a(); other_agent.key = fixture.other.get(); other_agent.certificate = other_der;
+    auto other_manager = fixture.m(); other_manager.peer_pin = fixture.other_pin;
+    auto a = Session::create(fixture.a()); auto m = Session::create(fixture.m());
+    auto b = Session::create(other_agent); auto n = Session::create(other_manager);
+    require(a && m && b && n && connect(*a, *m) && connect(*b, *n), "correlation mTLS");
+    const auto set = [](auto& field, std::string_view value) {
+        field.fill('\0'); std::copy(value.begin(), value.end(), field.begin());
+    };
+    assets::Observation obs{};
+    set(obs.hostname, "shared-host"); set(obs.interface, "eth0"); obs.address = "192.0.2.10";
+    const auto unattributed = [](const assets::Correlation& result, A status) {
+        return result.status == status && result.confidence == C::None && !result.id &&
+            !result.inventory_available && result.hostname == G::NotCompared && result.interface == G::NotCompared;
+    };
+    const auto attributed = [](const assets::Correlation& result, const enroll::EndpointId& id) {
+        return result.status == A::Ok && result.confidence == C::AuthenticatedIdentity && result.id == id;
+    };
+    require(unattributed(assets::correlate(obs), A::Ok), "passive observation attributed");
+    const auto missing = assets::correlate(store.fd, first, *m, obs);
+    require(attributed(missing, first) && !missing.inventory_available && missing.hostname == G::NotCompared &&
+        missing.interface == G::NotCompared, "missing inventory confused with identity");
+    assets::Metadata metadata{};
+    metadata.hostname = obs.hostname; metadata.interfaces.at(0) = obs.interface;
+    set(metadata.os_name, "Ubuntu Linux"); set(metadata.os_version, "26.04");
+    metadata.capabilities = assets::authentication;
+    const std::array<std::string_view, 1> permitted{"eth0"};
+    require(assets::admit(store.fd, first, *m, metadata, 1, 1000, permitted, assets::authentication) == A::Ok &&
+        assets::admit(store.fd, second, *n, metadata, 1, 1001, permitted, assets::authentication) == A::Ok,
+        "correlation inventory fixture");
+    const auto first_record = assets::inspect(store.fd, first);
+    const auto second_record = assets::inspect(store.fd, second);
+    require(first_record.status == A::Ok && second_record.status == A::Ok, "correlation persisted records");
+    const auto initial = assets::correlate(store.fd, first, *m, obs);
+    const auto reuse = assets::correlate(store.fd, second, *n, obs);
+    require(attributed(initial, first) && attributed(reuse, second) && initial.inventory_available &&
+        reuse.inventory_available && initial.hostname == G::Matches && reuse.hostname == G::Matches &&
+        initial.interface == G::Matches && reuse.interface == G::Matches &&
+        unattributed(assets::correlate(obs), A::Ok), "same address and hostname merged identities");
+    set(obs.hostname, "renamed-host"); set(obs.interface, "eth1"); obs.address = "2001:db8::10";
+    const auto renamed = assets::correlate(store.fd, first, *m, obs);
+    require(attributed(renamed, first) && renamed.inventory_available && renamed.hostname == G::Differs &&
+        renamed.interface == G::Differs, "changed metadata reassigned identity");
+    obs.hostname = {}; obs.interface = {}; obs.address = {};
+    const auto absent = assets::correlate(store.fd, first, *m, obs);
+    require(attributed(absent, first) && absent.inventory_available && absent.hostname == G::NotReported &&
+        absent.interface == G::NotReported, "absent hints treated as match");
+    for (const auto invalid : {std::string_view("example.invalid"), std::string_view("192.0.2.10:80"),
+            std::string_view("fe80::1%eth0"), std::string_view("192.0.2.10\0ignored", 18),
+            std::string_view("999.0.0.1"), std::string_view("192.0.2.0/24"),
+            std::string_view("111111111111111111111111111111111111111111111111111111111111")}) {
+        obs.address = invalid;
+        require(unattributed(assets::correlate(obs), A::Invalid) &&
+            unattributed(assets::correlate(store.fd, first, *m, obs), A::Invalid), "invalid address accepted");
+    }
+    obs.address = "192.0.2.10"; obs.hostname.fill('x');
+    require(unattributed(assets::correlate(obs), A::Invalid), "unterminated hostname accepted");
+    obs.hostname = {}; obs.hostname.at(1) = 'x';
+    require(unattributed(assets::correlate(obs), A::Invalid), "noncanonical hostname accepted");
+    obs.hostname = {}; obs.interface.at(0) = '\n';
+    require(unattributed(assets::correlate(obs), A::Invalid), "invalid interface accepted");
+    set(obs.interface, "..");
+    require(unattributed(assets::correlate(obs), A::Invalid), "invalid interface label accepted");
+    obs.interface = {}; set(obs.hostname, "renamed-host");
+    require(assets::inspect(store.fd, first).record == first_record.record &&
+        assets::inspect(store.fd, second).record == second_record.record, "correlation modified inventory");
+    struct stat artifact{};
+    require(fstatat(store.fd, "assets.v1.pending", &artifact, AT_SYMLINK_NOFOLLOW) == -1 && errno == ENOENT &&
+        fstatat(store.fd, "assets.v1.new", &artifact, AT_SYMLINK_NOFOLLOW) == -1 && errno == ENOENT,
+        "correlation created transaction artifacts");
+    std::cout << "M9.2 address reuse, hostname changes and metadata-only hints: PASS\n";
+    require(unattributed(assets::correlate(store.fd, first, *a, obs), A::Denied) &&
+        a->state() == State::Failed, "agent-side correlation accepted");
+    auto untrusted = Session::create(fixture.m());
+    require(untrusted && unattributed(assets::correlate(store.fd, first, *untrusted, obs), A::Denied) &&
+        untrusted->state() == State::Failed, "pre-handshake correlation accepted");
+    require(unattributed(assets::correlate(store.fd, first, *n, obs), A::Denied) &&
+        n->state() == State::Failed, "wrong ID correlation accepted");
+    const auto connect_first = [&]() {
+        a = Session::create(fixture.a()); m = Session::create(fixture.m());
+        require(a && m && connect(*a, *m), "fresh correlation session");
+    };
+    connect_first();
+    require(unattributed(assets::correlate(store.fd, enroll::EndpointId{3}, *m, obs), A::Denied) &&
+        m->state() == State::Failed, "unknown identity correlation accepted");
+    connect_first();
+    const int file = openat(store.fd, "endpoints.v1", O_RDONLY | O_CLOEXEC);
+    require(file >= 0, "correlation non-directory fixture");
+    const auto unsafe = assets::correlate(file, first, *m, obs);
+    require(close(file) == 0 && unattributed(unsafe, A::Unsafe) && m->state() == State::Failed,
+        "unsafe correlation descriptor accepted");
+    connect_first();
+    const int closed = openat(store.fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    require(closed >= 0 && close(closed) == 0, "correlation closed descriptor fixture");
+    require(unattributed(assets::correlate(closed, first, *m, obs), A::Unsafe) &&
+        m->state() == State::Failed, "closed correlation descriptor accepted");
+    connect_first();
+    require(unattributed(assets::correlate(AT_FDCWD, first, *m, obs), A::Unsafe) &&
+        m->state() == State::Failed, "ambient correlation descriptor accepted");
+    connect_first();
+    const int held = openat(store.fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    require(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0, "correlation lock fixture");
+    const auto busy = assets::correlate(store.fd, first, *m, obs);
+    require(close(held) == 0 && unattributed(busy, A::Busy) && m->state() == State::Failed,
+        "correlation bypassed lock");
+    connect_first();
+    const int marker = openat(store.fd, "assets.v1.pending", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    require(marker >= 0 && close(marker) == 0, "correlation pending fixture");
+    require(unattributed(assets::correlate(store.fd, first, *m, obs), A::Corrupt) &&
+        m->state() == State::Failed && unlinkat(store.fd, "assets.v1.pending", 0) == 0,
+        "correlation bypassed pending transaction");
+    connect_first();
+    constexpr char record_name[] = "asset.v1.01000000000000000000000000000000";
+    require(fchmodat(store.fd, record_name, 0644, 0) == 0 &&
+        unattributed(assets::correlate(store.fd, first, *m, obs), A::Unsafe) && m->state() == State::Failed &&
+        fchmodat(store.fd, record_name, 0600, 0) == 0, "correlation exposed unsafe record");
+    require(assets::inspect(store.fd, first).record == first_record.record &&
+        assets::inspect(store.fd, second).record == second_record.record, "denial changed inventory");
+    connect_first();
+    require(renameat(store.fd, record_name, store.fd, "saved") == 0, "correlation corrupt fixture rename");
+    const int corrupt = openat(store.fd, record_name, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    require(corrupt >= 0 && close(corrupt) == 0, "correlation corrupt fixture");
+    require(unattributed(assets::correlate(store.fd, first, *m, obs), A::Corrupt) &&
+        m->state() == State::Failed && unlinkat(store.fd, record_name, 0) == 0 &&
+        renameat(store.fd, "saved", store.fd, record_name) == 0, "correlation exposed corrupt record");
+    connect_first();
+    metadata.hostname = obs.hostname;
+    require(assets::admit(store.fd, first, *m, metadata, 2, 1002, permitted, assets::authentication) == A::Ok,
+        "same-key rename report");
+    const auto changed = assets::correlate(store.fd, first, *m, obs);
+    require(attributed(changed, first) && changed.inventory_available && changed.hostname == G::Matches &&
+        assets::inspect(store.fd, second).record == second_record.record, "rename changed unrelated identity");
+    Key replacement{EVP_PKEY_Q_keygen(nullptr, nullptr, "ED25519")};
+    require(static_cast<bool>(replacement), "correlation replacement key");
+    const auto replacement_pin = fingerprint(replacement.get()).value();
+    require(enroll::rotate(store.fd, first, fixture.agent_pin, replacement_pin) == E::Ok &&
+        unattributed(assets::correlate(store.fd, first, *m, obs), A::Denied) && m->state() == State::Failed,
+        "retired credential correlation accepted");
+    auto replacement_cert = certificate(replacement.get(), fixture.root.get(), fixture.ca.get(), "replacement", "clientAuth");
+    const auto replacement_der = der(replacement_cert.get());
+    auto replacement_agent = fixture.a(); replacement_agent.key = replacement.get(); replacement_agent.certificate = replacement_der;
+    auto replacement_manager = fixture.m(); replacement_manager.peer_pin = replacement_pin;
+    a = Session::create(replacement_agent); m = Session::create(replacement_manager);
+    require(a && m && connect(*a, *m), "replacement correlation session");
+    const auto rotated = assets::correlate(store.fd, first, *m, obs);
+    require(attributed(rotated, first) && !rotated.inventory_available && rotated.hostname == G::NotCompared,
+        "replacement inherited retired metadata");
+    metadata.hostname = obs.hostname;
+    require(assets::admit(store.fd, first, *m, metadata, 1, 1002, permitted, assets::authentication) == A::Ok,
+        "replacement inventory report");
+    const auto updated = assets::correlate(store.fd, first, *m, obs);
+    require(attributed(updated, first) && updated.inventory_available && updated.hostname == G::Matches,
+        "replacement report not correlated");
+    require(enroll::revoke(store.fd, first, replacement_pin) == E::Ok &&
+        unattributed(assets::correlate(store.fd, first, *m, obs), A::Denied) && m->state() == State::Failed &&
+        assets::inspect(store.fd, second).record == second_record.record &&
+        unattributed(assets::correlate(obs), A::Ok), "revocation affected unrelated identity or retained authority");
+    std::cout << "M9.2 current credential, fail-closed storage and read-only correlation: PASS\n";
+}
 void storage(Fixture& fixture) {
     Store store;
     enroll::EndpointId id{}; id.at(0) = 1;
@@ -1387,6 +1557,8 @@ int main(int argc, char** argv) {
         Fixture fixture;
         if (argc == 2 && std::string_view(argv[1]) == "--asset-inventory") {
             asset_inventory(fixture);
+        } else if (argc == 2 && std::string_view(argv[1]) == "--asset-correlation") {
+            asset_correlation(fixture);
         } else if (argc == 2 && std::string_view(argv[1]) == "--lifecycle") {
             lifecycle(fixture); manager_lifecycle(fixture); expiry(fixture);
         } else if (argc == 2 && std::string_view(argv[1]) == "--heartbeat") {
