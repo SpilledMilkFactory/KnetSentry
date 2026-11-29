@@ -645,7 +645,7 @@ both M9.3 completion markers and 192 consolidated gates with graphical review
 (191 without). The existing native independence gate includes the new executable.
 No test or compiler policy is relaxed. See [M9.3](CONNECTION_TELEMETRY_M93.md).
 
-### M9.4 authorized network-device syslog ingestion (candidate)
+### M9.4 authorized network-device syslog ingestion (accepted)
 
 Require `knetsentry_syslog_ingestion_contract` in all seven lanes: 97 in
 non-sanitized desktop lanes, 84 desktop sanitizer, 76 core-only and 77
@@ -654,3 +654,13 @@ five repeated Release and five repeated sanitized syslog executions with both
 M9.4 completion markers, and 195 consolidated gates with graphical review
 (194 without). Extend native independence to the new executable. Preserve all
 existing tests and compiler policies. See [M9.4](SYSLOG_INGESTION_M94.md).
+
+### M9.5 passive network telemetry integration (candidate)
+
+Require `knetsentry_passive_sensor_contract` in all seven lanes: 98 in each
+non-sanitized desktop lane, 85 desktop sanitizer, 77 core-only and 78 sanitized
+core-only (632 configured executions). Require 86 structural verifiers, five
+additional Release and five sanitized executions with three M9.5 completion
+markers, and 198 consolidated gates with graphical review (197 without).
+Synthetic source boundary only; no live capture qualification. Preserve all
+existing tests and compiler policies. See [M9.5](PASSIVE_SENSOR_M95.md).

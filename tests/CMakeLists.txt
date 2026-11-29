@@ -757,3 +757,9 @@ target_link_libraries(knetsentry_syslog_ingestion_test PRIVATE KnetSentry::Syslo
 knetsentry_apply_project_options(knetsentry_syslog_ingestion_test)
 add_test(NAME knetsentry_syslog_ingestion_contract COMMAND $<TARGET_FILE:knetsentry_syslog_ingestion_test>)
 set_tests_properties(knetsentry_syslog_ingestion_contract PROPERTIES LABELS "integration;security;regression;privacy" TIMEOUT 30)
+
+add_executable(knetsentry_passive_sensor_test passive_sensor_m95.cpp)
+target_link_libraries(knetsentry_passive_sensor_test PRIVATE KnetSentry::PassiveSensor)
+knetsentry_apply_project_options(knetsentry_passive_sensor_test)
+add_test(NAME knetsentry_passive_sensor_contract COMMAND $<TARGET_FILE:knetsentry_passive_sensor_test>)
+set_tests_properties(knetsentry_passive_sensor_contract PROPERTIES LABELS "integration;security;regression;privacy" TIMEOUT 30)

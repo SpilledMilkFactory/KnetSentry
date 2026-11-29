@@ -62,3 +62,9 @@ add_library(knetsentry_syslog_ingestion STATIC syslog_ingestion.cpp)
 add_library(KnetSentry::SyslogIngestion ALIAS knetsentry_syslog_ingestion)
 target_include_directories(knetsentry_syslog_ingestion PUBLIC "${PROJECT_SOURCE_DIR}/include")
 knetsentry_apply_project_options(knetsentry_syslog_ingestion)
+
+# M9.5: unprivileged passive sensor metadata boundary; no capture broker enabled.
+add_library(knetsentry_passive_sensor STATIC passive_sensor.cpp)
+add_library(KnetSentry::PassiveSensor ALIAS knetsentry_passive_sensor)
+target_include_directories(knetsentry_passive_sensor PUBLIC "${PROJECT_SOURCE_DIR}/include")
+knetsentry_apply_project_options(knetsentry_passive_sensor)
