@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # M9.6 — Asset relationship and network visualizations (#83)
 
-**Status:** candidate Qt Quick presentation foundation. The desktop currently
+**Status:** accepted Qt Quick presentation foundation. The desktop currently
 has a verified, pin-free enrollment roster, not an operational inventory of
 monitored assets, network segments or connections. See [M9.1](ASSET_INVENTORY_M91.md),
 [M9.2](ASSET_CORRELATION_M92.md), [M9.3](CONNECTION_TELEMETRY_M93.md), and
@@ -86,3 +86,7 @@ correlation boundary. No such operational feed is enabled by this increment.
 Real graph rendering, larger workload qualification, validated relationship
 traversal and deployment monitoring coverage remain outstanding. Do not treat
 example edges or a registry identity as real monitored topology.
+
+Maintainer acceptance: 200 local gates, 636 configured CTests, 87 structural
+verifiers, nine hosted checks and reported graphical review/merge. Operational
+relationship integration remains open.

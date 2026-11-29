@@ -85,4 +85,9 @@ struct Result final {
 [[nodiscard]] Result collect(Source& source, const Policy& policy,
     std::uint64_t expected_generation) noexcept;
 
+// Revalidate a typed observation against current consent and numeric scope.
+// This does not establish provenance or recover the original packet header.
+[[nodiscard]] bool valid_event(const Event& event, const Policy& policy) noexcept;
+[[nodiscard]] bool valid_policy(const Policy& policy) noexcept;
+
 } // namespace knetsentry::agent::passive
