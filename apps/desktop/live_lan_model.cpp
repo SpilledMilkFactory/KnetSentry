@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: MIT
 #include "live_lan_model.hpp"
 
+#include <QCoreApplication>
+#include <QFileInfo>
+#include <QProcessEnvironment>
+#include <array>
+
 namespace knetsentry::desktop {
 namespace {
 QString label(const core::live_lan::Binding& binding) {
@@ -11,9 +16,22 @@ QString label(const core::live_lan::Binding& binding) {
         .arg(core::live_lan::prefix_length(binding.mask))
         .arg(QString::fromStdString(core::live_lan::address_text(binding.address)));
 }
+// Do not elevate a build-tree executable or trust a PATH/environment override.
+const QString sensor_path = QStringLiteral("/usr/local/libexec/knetsentry-live2-sensor");
+bool trustedSensorPath() {
+    for (const auto& path : {QStringLiteral("/"), QStringLiteral("/usr"),
+            QStringLiteral("/usr/local"), QStringLiteral("/usr/local/libexec"), sensor_path}) {
+        const QFileInfo info(path);
+        if (!info.exists() || info.isSymLink() || info.ownerId() != 0U ||
+            info.permission(QFileDevice::WriteGroup) || info.permission(QFileDevice::WriteOther) ||
+            (path == sensor_path ? (!info.isFile() || !info.isExecutable()) : !info.isDir())) { return false; }
+    }
+    return true;
+}
 } // namespace
 LiveLanModel::LiveLanModel(bool enabled) : enabled_(enabled) {
     summary_ = tr("Local observations stopped — approval required");
+    passive_summary_ = tr("Passive packet sampling disabled");
     timer_.setInterval(2000);
     connect(&timer_, &QTimer::timeout, this, &LiveLanModel::sample);
 }
@@ -31,7 +49,7 @@ void LiveLanModel::refreshChoices() {
     for (const auto& binding : candidates_) { choices_.append(label(binding)); }
     Q_EMIT changed();
 }
-void LiveLanModel::approve(int selection) {
+void LiveLanModel::approve(int selection, bool passive_requested) {
     if (!enabled_ || !ready_ || active() || selection < 0 ||
         static_cast<std::size_t>(selection) >= candidates_.size()) { return; }
     topology_ = std::make_unique<core::LinuxTopology>();
@@ -39,10 +57,18 @@ void LiveLanModel::approve(int selection) {
     previous_.reset();
     elapsed_.invalidate();
     sample();
-    if (active()) { timer_.start(); }
+    if (active()) {
+        passive_requested_ = passive_requested;
+        if (passive_requested_) { startPassive(); }
+        timer_.start();
+        Q_EMIT changed();
+    }
 }
 void LiveLanModel::clear(const QString& reason) {
     timer_.stop();
+    stopPassive();
+    passive_requested_ = false;
+    passive_summary_ = tr("Passive packet sampling disabled");
     binding_.reset();
     topology_.reset();
     previous_.reset();
@@ -89,6 +115,63 @@ void LiveLanModel::sample() {
                   "TCP count: established IPv4 sockets on this host with the selected local address and an in-scope peer. No direction or identity asserted.")
         .arg(label(*binding_), summary_, addresses.isEmpty() ? tr("No qualifying cached entries") : addresses.join(QLatin1Char('\n')))
         .arg(static_cast<qulonglong>(result->counters.received)).arg(static_cast<qulonglong>(result->counters.transmitted));
+    updatePassive();
     Q_EMIT changed();
+}
+void LiveLanModel::startPassive() {
+    if (!binding_ || !passive_requested_ || passive_process_.state() != QProcess::NotRunning || !trustedSensorPath()) {
+        passive_summary_ = tr("Passive sampling unavailable — reviewed helper not provisioned or not executable");
+        return;
+    }
+    passive_pending_.clear();
+    passive_elapsed_.start();
+    passive_summary_ = tr("Passive sampling starting — awaiting bounded observations");
+    QProcessEnvironment environment;
+    environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+    passive_process_.setProcessEnvironment(environment);
+    passive_process_.setStandardInputFile(QProcess::nullDevice());
+    passive_process_.setStandardErrorFile(QProcess::nullDevice());
+    passive_process_.start(sensor_path, {QStringLiteral("--approved-session"),
+        QString::number(QCoreApplication::applicationPid()), QString::fromStdString(binding_->interface),
+        QString::number(binding_->index), QString::number(binding_->address), QString::number(binding_->mask)});
+}
+void LiveLanModel::stopPassive() {
+    if (passive_process_.state() != QProcess::NotRunning) {
+        passive_process_.kill();
+        (void)passive_process_.waitForFinished(1000);
+    }
+    passive_elapsed_.invalidate();
+    passive_pending_.clear();
+    (void)passive_process_.readAllStandardOutput();
+}
+void LiveLanModel::updatePassive() {
+    if (!passive_requested_ || !passive_elapsed_.isValid()) { return; }
+    const auto fail = [this] {
+        stopPassive();
+        passive_summary_ = tr("Passive sampling unavailable — helper stopped or output invalid; stop and reapprove to retry");
+    };
+    if (passive_process_.state() == QProcess::NotRunning || passive_elapsed_.elapsed() > 6000) { fail(); return; }
+    passive_pending_.append(passive_process_.readAllStandardOutput());
+    if (passive_pending_.size() > 1024) { fail(); return; }
+    for (;;) {
+        const auto newline = passive_pending_.indexOf('\n');
+        if (newline < 0) { break; }
+        const auto fields = passive_pending_.left(newline).split(' ');
+        passive_pending_.remove(0, newline + 1);
+        if (fields.size() != 5) { fail(); return; }
+        std::array<unsigned int, 5> values{};
+        for (std::size_t index = 0; index < values.size(); ++index) {
+            const auto& field = fields.at(static_cast<qsizetype>(index));
+            bool ok = false;
+            const auto value = field.toUInt(&ok);
+            if (!ok || value > 256U || field != QByteArray::number(value)) { fail(); return; }
+            values[index] = value;
+        }
+        const auto accepted = values[0] + values[1] + values[2];
+        if (accepted > values[4] || values[3] > accepted) { fail(); return; }
+        passive_elapsed_.restart();
+        passive_summary_ = tr("Passive batch: TCP %1 · UDP %2 · ICMP %3 · outside-prefix %4 · examined %5/256. Loss unknown; not a traffic rate or complete coverage.")
+            .arg(values[0]).arg(values[1]).arg(values[2]).arg(values[3]).arg(values[4]);
+    }
 }
 } // namespace knetsentry::desktop

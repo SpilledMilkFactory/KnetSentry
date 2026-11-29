@@ -45,10 +45,10 @@ ctest --preset linux-release --output-on-failure
 ```
 
 The ordinary desktop launch starts its own unprivileged development manager.
-The LIVE1 candidate offers explicit session authorization for a limited local
+The accepted LIVE1 increment offers explicit session authorization for a limited local
 IPv4 kernel observation view. Closing the desktop stops local sampling and
 its owned manager. Full SIEM detection and remote LAN coverage remain unavailable.
-Do not run the desktop or manager as root.
+Do not run the desktop or manager as root. The optional [LIVE2 candidate](docs/development/LIVE_PACKET_ACQUISITION_LIVE2.md) adds separately authorized, administrator-provisioned passive IPv4 header sampling; it is disabled by default.
 
 ## Documentation
 

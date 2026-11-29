@@ -84,7 +84,7 @@ Kirigami.ApplicationWindow {
                 Controls.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: qsTr("Select only an interface and private IPv4 subnet you are authorized to monitor. Read-only kernel metadata; no active scans, packet capture, payloads, or remote agents. The interface byte counters cover all traffic on that interface. Approval lasts until Stop, close, or topology change.")
+                    text: qsTr("Select only an interface and private IPv4 subnet you are authorized to monitor. Read-only kernel metadata by default; no active scans, payload collection or remote agents. Optional passive header sampling requires a separately provisioned helper. The interface byte counters cover all traffic on that interface. Approval lasts until Stop, close, or topology change.")
                 }
                 Controls.ComboBox {
                     id: liveScope
@@ -99,6 +99,15 @@ Kirigami.ApplicationWindow {
                     wrapMode: Text.WordWrap
                     text: qsTr("No eligible interface found. Refresh after connecting to your authorized LAN.")
                 }
+                Controls.CheckBox {
+                    id: passiveConsent
+                    Layout.fillWidth: true
+                    visible: !window.liveLanModel.active
+                    checked: false
+                    onVisibleChanged: { if (visible) checked = false }
+                    text: qsTr("Also approve passive IPv4 header sampling for this host, including outside-prefix peers")
+                    Accessible.name: text
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     Controls.Button {
@@ -110,7 +119,7 @@ Kirigami.ApplicationWindow {
                         text: qsTr("Approve & start observations")
                         visible: !window.liveLanModel.active
                         enabled: window.liveLanModel.ready && liveScope.currentIndex >= 0
-                        onClicked: window.liveLanModel.approve(liveScope.currentIndex)
+                        onClicked: window.liveLanModel.approve(liveScope.currentIndex, passiveConsent.checked)
                     }
                     Controls.Button {
                         text: qsTr("Stop observations")
@@ -130,6 +139,13 @@ Kirigami.ApplicationWindow {
                     wrapMode: Text.WordWrap
                     textFormat: Text.PlainText
                     text: window.liveLanModel.details
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: window.liveLanModel.active
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: window.liveLanModel.passiveSummary
                 }
                 Controls.Label {
                     Layout.fillWidth: true

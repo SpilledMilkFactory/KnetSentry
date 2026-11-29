@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # LIVE1 — Local LAN observations and desktop-owned lifecycle
 
-**Status:** pre-M10 candidate; limited real local acquisition, not operational
+**Status:** accepted pre-M10 increment; limited real local acquisition, not operational
 SIEM integration. Accepted baseline: [M9.8](NETWORK_INTELLIGENCE_TESTS_M98.md).
 
 ## Launch and lifecycle
@@ -99,4 +99,4 @@ names without changing launch eligibility or reduced-motion checks. The LIVE1
 source verifier checks the separation; the strict configured compiler remains
 the authoritative build gate. No warning suppression, test removal or change to
 monitoring authority is introduced. The initial run stopped at compilation;
-full target-host qualification remains pending on the corrected candidate.
+the corrected candidate subsequently passed 210 local gates, nine hosted checks and reported actual LAN manual review and merge. See [LIVE2](LIVE_PACKET_ACQUISITION_LIVE2.md) for the next candidate.

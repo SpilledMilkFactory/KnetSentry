@@ -695,7 +695,7 @@ additional Release and five sanitized composed runs, and the extended M9.2
 and M9.6 completion markers in their existing repeated gates. Target 206
 consolidated gates with graphical review (205 without). See [M9.8](NETWORK_INTELLIGENCE_TESTS_M98.md).
 
-### LIVE1 local LAN observation and lifecycle (candidate)
+### LIVE1 local LAN observation and lifecycle (accepted)
 
 Expected configured inventories: 103 non-sanitized desktop, 88 desktop
 sanitizer, 80 core-only, 81 sanitized core-only (661 configured executions).
@@ -704,4 +704,12 @@ sanitized native metadata tests, five repeated rendered automatic manager
 lifecycle tests and an isolated kernel namespace fixture under `--full`.
 Expected full acceptance: 210 gates, or 211 with synthetic graphical review.
 Actual authorized LAN visual review remains separate; no target-host or
-hosted results are claimed yet. See [LIVE1](LIVE_LAN_INTEGRATION_LIVE1.md).
+hosted results were claimed at implementation time; subsequent maintainer qualification passed. See [LIVE1](LIVE_LAN_INTEGRATION_LIVE1.md).
+
+### LIVE2 passive acquisition (candidate)
+
+Expected inventories: 104 non-sanitized desktop, 89 desktop sanitizer, 81
+core-only and 82 sanitized core-only (668 configured executions). Require 91
+structural verifiers, five repeated native Release and five repeated sanitized
+LIVE2 tests, isolated actual packet fixture and all prior gates (214 full;
+215 with optional visual review). See [LIVE2](LIVE_PACKET_ACQUISITION_LIVE2.md).

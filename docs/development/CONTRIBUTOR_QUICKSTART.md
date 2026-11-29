@@ -51,7 +51,7 @@ cmake --build --preset linux-release --parallel 2
 ctest --preset linux-release --output-on-failure
 ```
 
-The Release desktop suite currently contains **103 CTest tests**, including
+The Release desktop suite currently contains **104 CTest tests**, including
 real Qt Test, QML startup, navigation, diagnostics and binary-hardening checks.
 Do not claim qualification on a failing command or because CTest merely lists
 names. Run a version-independent command for the actual Qt Test subset:
@@ -92,7 +92,7 @@ reuse lint
 git diff --check
 ```
 
-The full sanitizer suite currently contains **88 CTests**, including the
+The full sanitizer suite currently contains **89 CTests**, including the
 first-party deliberate-leak negative control. Source-only verifiers are not
 proof of executable results; official REUSE lint is the licensing gate. The
 CI workflow additionally runs Debug, Clazy, clang-tidy, and separate QML lint.
@@ -724,7 +724,7 @@ Target 650 configured CTests, 89 structural verifiers and 205 successful gates
 (206 with optional graphical review). All prior repetitions remain mandatory.
 No new manual GUI inspection is required. See [M9.8](NETWORK_INTELLIGENCE_TESTS_M98.md).
 
-### LIVE1 local LAN observation candidate
+### LIVE1 local LAN observation (accepted)
 
 Install the updated local-only runner and use `KNETSENTRY_BUILD_JOBS=8 bash run_local_acceptance.sh --full`.
 The configured inventory is 661 CTests; 90 structural verifiers and 210 full
@@ -733,3 +733,11 @@ The real local graphical review is separate: launch the ordinary desktop binary
 without arguments, select only the authorized private IPv4 LAN, approve the
 session, inspect actual observations and close the desktop. Do not publish real
 addresses or local network data. See [LIVE1](LIVE_LAN_INTEGRATION_LIVE1.md).
+
+### LIVE2 passive acquisition candidate
+
+Require 668 configured CTests, 91 structural verifiers and 214 full local
+gates (215 with optional synthetic GUI review). The full runner exercises a
+disposable two-namespace packet fixture; no persistent privilege is installed.
+See [LIVE2](LIVE_PACKET_ACQUISITION_LIVE2.md) before provisioning the optional
+helper. Continue to launch the desktop without root.
