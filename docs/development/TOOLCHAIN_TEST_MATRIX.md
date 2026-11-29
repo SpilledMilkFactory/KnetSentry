@@ -603,7 +603,7 @@ scenarios and reports bounded escaped child-process output on failure. The
 initial Analysis run passed 92/93 CTests; corrected runtime results remain
 pending. No production behavior or suppression is changed.
 
-### UX5 shared visual and interaction polish (candidate)
+### UX5 shared visual and interaction polish (accepted)
 
 Require `UX5 shared panel hierarchy and selected navigation: PASS` in the
 existing visual-system runtime and focused Analysis, Release and Clazy suites.
@@ -611,3 +611,13 @@ Keep all seven build lanes, 597 configured CTests, 81 structural verifiers,
 183 successful-path local gates with graphical review, existing budgets and
 strict diagnostics. Inspect actual first-viewport density, theme contrast,
 keyboard focus and compact/scaled layout separately. See [UX5](UI_REFINEMENT_UX5.md).
+
+### M9.1 authenticated asset inventory (candidate)
+
+Require `knetsentry_asset_inventory_contract` in every configured CTest lane,
+including core-only and sanitizer lanes. Expected full inventories are 94 tests
+in Analysis, Clazy, Release and Debug, 81 in desktop sanitizer, 73 in core-only
+and 74 in sanitized core-only (604 executions). Require 82 source verifiers and
+five extra focused executions each in Release and sanitizer. Keep existing GUI,
+installed-manager equality, native independence and performance gates.
+See [M9.1](ASSET_INVENTORY_M91.md).

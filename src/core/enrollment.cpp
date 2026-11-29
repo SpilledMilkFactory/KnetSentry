@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include <knetsentry/core/enrollment.hpp>
+#include "enrollment_detail.hpp"
 
 #include <algorithm>
 #include <array>
@@ -219,8 +220,14 @@ Lookup lookup(int directory, const EndpointId& id) noexcept {
     if (dir.value < 0) { return {Status::UnsafeStorage}; }
     const auto status = lock(dir.value);
     if (status != Status::Ok) { return {status}; }
+    return detail::lookup_locked(dir.value, id);
+}
+namespace detail {
+Status lock_registry(int directory) noexcept { return lock(directory); }
+Lookup lookup_locked(int directory, const EndpointId& id) noexcept {
+    if (!nonzero(id)) { return {Status::InvalidInput}; }
     Data data{};
-    const auto loaded = load(dir.value, data);
+    const auto loaded = load(directory, data);
     if (loaded != Status::Ok) { return {loaded}; }
     for (std::size_t i = data.size; i > 0; --i) {
         const auto& record = data.records.at(i - 1);
@@ -230,6 +237,8 @@ Lookup lookup(int directory, const EndpointId& id) noexcept {
     }
     return {Status::Unknown};
 }
+} // namespace detail
+
 Roster inspect(int directory) noexcept {
     Roster result{};
     if (directory < 0) { result.status = Status::UnsafeStorage; return result; }

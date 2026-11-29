@@ -66,3 +66,11 @@ target_compile_features(knetsentry_agent_health PUBLIC cxx_std_23)
 target_include_directories(knetsentry_agent_health PUBLIC "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(knetsentry_agent_health PUBLIC KnetSentry::Enrollment KnetSentry::Core)
 knetsentry_apply_project_options(knetsentry_agent_health)
+
+# M9.1: authenticated asset metadata foundation; no operational linkage.
+add_library(knetsentry_asset_inventory STATIC asset_inventory.cpp)
+add_library(KnetSentry::AssetInventory ALIAS knetsentry_asset_inventory)
+target_compile_features(knetsentry_asset_inventory PUBLIC cxx_std_23)
+target_include_directories(knetsentry_asset_inventory PUBLIC "${PROJECT_SOURCE_DIR}/include")
+target_link_libraries(knetsentry_asset_inventory PUBLIC KnetSentry::Enrollment)
+knetsentry_apply_project_options(knetsentry_asset_inventory)

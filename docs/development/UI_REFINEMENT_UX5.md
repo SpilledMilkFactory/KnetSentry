@@ -5,7 +5,10 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # UX5 — Shared visual and interaction polish
 
-**Status:** candidate after accepted UX4; maintainer-directed, no numbered issue.
+**Status:** accepted and merged; maintainer-directed, no numbered issue.
+
+Maintainer qualification: 183 local gates, 597 configured CTests, 81 source verifiers,
+nine hosted checks on `a3ac114`, and manual review/merge reported.
 
 ## Presentation
 
