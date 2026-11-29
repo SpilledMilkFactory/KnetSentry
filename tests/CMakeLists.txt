@@ -813,3 +813,10 @@ target_link_libraries(knetsentry_live_evidence_test PRIVATE KnetSentry::LiveEvid
 knetsentry_apply_project_options(knetsentry_live_evidence_test)
 add_test(NAME knetsentry_live_evidence_contract COMMAND $<TARGET_FILE:knetsentry_live_evidence_test>)
 set_tests_properties(knetsentry_live_evidence_contract PROPERTIES LABELS "unit;security;regression;privacy" TIMEOUT 20)
+
+# LIVE4: deterministic bounded current-session review findings.
+add_executable(knetsentry_live_detection_test live_detection_contract.cpp)
+target_link_libraries(knetsentry_live_detection_test PRIVATE KnetSentry::LiveEvidence)
+knetsentry_apply_project_options(knetsentry_live_detection_test)
+add_test(NAME knetsentry_live_detection_contract COMMAND $<TARGET_FILE:knetsentry_live_detection_test>)
+set_tests_properties(knetsentry_live_detection_contract PROPERTIES LABELS "unit;security;regression;privacy" TIMEOUT 20)

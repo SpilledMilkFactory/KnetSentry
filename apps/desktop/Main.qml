@@ -121,7 +121,7 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     visible: !window.liveLanModel.active && evidenceConsent.checked
                     wrapMode: Text.WordWrap
-                    text: qsTr("Requires an existing private local directory (0700). Retains selected local IPv4 scope, timestamps and aggregate counts after Stop. No peer addresses or payloads. Stops writing at 8192 records; no automatic deletion.")
+                    text: qsTr("Requires an existing private local directory (0700). Retains selected local IPv4 scope, timestamps and aggregate counts after Stop; enables limited session-only review rules. No peer addresses or payloads. Stops writing at 8192 records; no automatic deletion.")
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -171,7 +171,15 @@ Kirigami.ApplicationWindow {
                 Controls.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: qsTr("Partial local visibility only. No security posture verdict, live detections, verified asset identity or complete LAN coverage.")
+                    textFormat: Text.PlainText
+                    font.bold: window.liveLanModel.detectionAttention
+                    text: window.liveLanModel.detectionSummary
+                    Accessible.name: text
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Partial local visibility only. Local review findings are not verified incidents. No security posture verdict, verified asset identity or complete LAN coverage.")
                 }
             }
         }
@@ -842,6 +850,15 @@ Kirigami.ApplicationWindow {
                     onClicked: liveLanDialog.open()
                 }
             }
+            Controls.Label {
+                visible: window.liveLanModel.sessionEnabled && window.liveLanModel.active
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                font.bold: window.liveLanModel.detectionAttention
+                text: window.liveLanModel.detectionSummary
+                Accessible.name: text
+            }
             GridLayout {
                 Layout.fillWidth: true
                 columns: window.width >= 1250 * Math.max(1, window.textScalePercent / 100.0) ? 2 : 1
@@ -863,7 +880,7 @@ Kirigami.ApplicationWindow {
                         anchors.margins: designTokens.spaceS
                         color: "#ffffff"
                         font.weight: Font.DemiBold
-                        text: window.liveLanModel.active ? qsTr("LIVE SIEM UNAVAILABLE  ·  Partial local observations active  ·  Security posture unknown")
+                        text: window.liveLanModel.active ? qsTr("FULL LIVE SIEM UNAVAILABLE  ·  Partial local observations active  ·  Security posture unknown")
                             : qsTr("MONITORING UNAVAILABLE  ·  Security posture unknown  ·  Stored evidence is not live coverage")
                         wrapMode: Text.WordWrap
                         Accessible.name: text
@@ -912,7 +929,7 @@ Kirigami.ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Controls.Label {
-                    text: window.liveLanModel.active ? qsTr("Local observations active — live SIEM detection and full LAN coverage unavailable") : qsTr("Monitoring is not active — daemon health is not security coverage")
+                    text: window.liveLanModel.active ? qsTr("Local observations active — complete detection and full LAN coverage unavailable") : qsTr("Monitoring is not active — daemon health is not security coverage")
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                 }

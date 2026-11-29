@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include <knetsentry/storage/live_evidence.hpp>
+#include <knetsentry/detection/live_detection.hpp>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
@@ -114,7 +115,11 @@ void kernel_fixture() {
     Fixture fixture;
     {
         EvidenceStore store(fixture.path, binding, true, true);
+        knetsentry::detection::live::SessionDetector detector(binding, store.records(), false);
         check(store.append_snapshot(*sample) == Outcome::Stored);
+        const auto admitted = store.read(store.records());
+        check(admitted && detector.consume(*admitted) && detector.connections().observed &&
+            !detector.connections().active && detector.connections().last_sequence == 1);
     }
     EvidenceStore store(fixture.path, binding, true, true);
     const auto stored = store.read(1);
@@ -136,7 +141,11 @@ void passive_fixture(char** argv) {
     Fixture fixture;
     {
         EvidenceStore store(fixture.path, binding, true, true);
+        knetsentry::detection::live::SessionDetector detector(binding, store.records(), true);
         check(store.append_passive({values[0], values[1], values[2], values[3], values[4]}) == Outcome::Stored);
+        const auto admitted = store.read(store.records());
+        check(admitted && detector.consume(*admitted) && detector.sampling_limit().observed &&
+            !detector.sampling_limit().active && detector.sampling_limit().last_sequence == 1);
     }
     EvidenceStore store(fixture.path, binding, true, true);
     const auto stored = store.read(1);
@@ -148,12 +157,14 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--kernel-fixture") {
             kernel_fixture();
-            std::cout << "LIVE3 isolated genuine kernel sample durably admitted and reopened: PASS\n";
+            std::cout << "LIVE3 isolated genuine kernel sample durably admitted and reopened: PASS\n"
+                         "LIVE4 isolated genuine kernel sample evaluated: PASS\n";
             return 0;
         }
         if (argc == 7 && std::string_view(argv[1]) == "--passive-fixture") {
             passive_fixture(argv);
-            std::cout << "LIVE3 isolated genuine passive aggregate durably admitted and reopened: PASS\n";
+            std::cout << "LIVE3 isolated genuine passive aggregate durably admitted and reopened: PASS\n"
+                         "LIVE4 isolated genuine passive aggregate evaluated: PASS\n";
             return 0;
         }
         if (argc != 1) { return 2; }

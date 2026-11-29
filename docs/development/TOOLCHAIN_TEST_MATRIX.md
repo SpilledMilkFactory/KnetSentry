@@ -714,10 +714,19 @@ structural verifiers, five repeated native Release and five repeated sanitized
 LIVE2 tests, isolated actual packet fixture and all prior gates (214 full;
 215 with optional visual review). See [LIVE2](LIVE_PACKET_ACQUISITION_LIVE2.md).
 
-### LIVE3 local aggregate evidence (candidate)
+### LIVE3 local aggregate evidence (accepted)
 
 Expected inventories: 105 non-sanitized desktop, 90 desktop sanitizer, 82
 core-only and 83 sanitized core-only (675 configured executions). Require 92
 structural verifiers, five additional repeated Release and five sanitized
 evidence contracts and both extended isolated fixtures. Expected 217 full
 local gates, 218 with optional visual review. See [LIVE3](LIVE_EVIDENCE_ADMISSION_LIVE3.md).
+
+### LIVE4 local deterministic review (candidate)
+
+Expected inventories: 106 non-sanitized desktop, 91 desktop sanitizer, 83
+core-only and 84 sanitized core-only (682 configured executions). Require 93
+structural verifiers, five repeated Release and five repeated sanitized native
+detection tests, and 220 full local gates (221 with optional visual review).
+The inherited isolated evidence fixtures now also evaluate actual admitted
+observations. See [LIVE4](LIVE_DETECTION_LIVE4.md).

@@ -1868,7 +1868,7 @@ int main(int argc, char *argv[]) {
     if (lifecycle_test) {
         QObject::connect(&lifecycle_deadline, &QTimer::timeout, &app, [&app] { app.exit(1); });
         QObject::connect(&control, &knetsentry::desktop::DaemonControl::changed, &app, [&] {
-            if (control.tone() == 2 && health.available() && !liveLan.active() && !lifecycle_verified) {
+            if (control.tone() == 2 && health.available() && !liveLan.active() && !liveLan.detectionAttention() && !lifecycle_verified) {
                 lifecycle_verified = true;
                 QTimer::singleShot(0, &app, [window, &app] { if (!window->close()) { app.exit(1); } });
             }
@@ -1884,7 +1884,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
     if (lifecycle_test) {
-        if (result != 0 || !lifecycle_verified || window->isVisible() || liveLan.active()) { return 1; }
+        if (result != 0 || !lifecycle_verified || window->isVisible() || liveLan.active() || liveLan.detectionAttention()) { return 1; }
         std::cout << "LIVE1 automatic owned-manager startup and window-close shutdown: PASS\n";
     }
     return result;
