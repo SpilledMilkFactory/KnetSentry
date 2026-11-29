@@ -260,6 +260,18 @@ need("UX4 wallboard aggregates, filter independence and navigation clearing: PAS
      "UX4 wallboard pending and denied presentation: PASS" in cpp and
      "UX4 wallboard aggregates, denial, clearing and unchanged query authority: PASS" in read("tests/dashboard_runtime_m81.py"),
      "UX4 runtime qualification missing")
+dashboard_test = cpp.split("if (parser.isSet(dashboard_smoke_test) || parser.isSet(dashboard_denied_test)) {", 1)[-1].split("if (parser.isSet(storage_preview_test)) {", 1)[0]
+dashboard_harness = read("tests/dashboard_runtime_m81.py")
+need('select_initial_dashboard_tab(*root, "dashboardOverviewTab", 0)' in dashboard_test and
+     dashboard_test.count('select_initial_dashboard_tab(*root, "dashboardWallboardTab", 4)') == 2 and
+     dashboard_test.index('select_initial_dashboard_tab(*root, "dashboardOverviewTab", 0)') < dashboard_test.index('QMetaObject::invokeMethod(refresh, "clicked")') and
+     'check.stop();' in dashboard_test and 'deadline.stop();' in dashboard_test and
+     'UX4 Dashboard qualification failed:' in dashboard_test,
+     "UX4 Dashboard startup/re-entry readiness and failure-stage diagnostics missing")
+need('def require_rendered(result, marker, description):' in dashboard_harness and
+     'result.stdout[-4096:]!r' in dashboard_harness and 'result.stderr[-4096:]!r' in dashboard_harness and
+     dashboard_harness.count('UX4 Dashboard request started with pending presentation: PASS') == 2,
+     "UX4 bounded synthetic subprocess diagnostics or pending markers missing")
 need("UI_REFINEMENT_UX4.md" in read("docs/README.md"), "UX4 documentation missing")
 
 

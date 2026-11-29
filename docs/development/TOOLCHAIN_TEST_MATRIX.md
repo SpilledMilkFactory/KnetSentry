@@ -594,3 +594,11 @@ No CTest registration,
 performance budget, suppression or operational permission is changed. The local
 runner requires the new harness marker in the existing focused checks. See
 [UX4](UI_REFINEMENT_UX4.md) for the actual window and fullscreen visual review.
+
+UX4 corrective qualification retains all counts and existing limits. The
+rendered Dashboard test uses the bounded initial-tab readiness helper before
+refresh and again after leaving a populated Wallboard and clearing its
+snapshot. The harness requires the actual pending-state marker in both
+scenarios and reports bounded escaped child-process output on failure. The
+initial Analysis run passed 92/93 CTests; corrected runtime results remain
+pending. No production behavior or suppression is changed.

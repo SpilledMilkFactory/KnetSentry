@@ -61,3 +61,26 @@ scale, light/dark appearance, wide layout fit and compact scroll fallback.
 The first-viewport layout and fullscreen behavior require a real desktop.
 Performance budgets remain unchanged; dedicated long-running operational
 Wallboard qualification is deferred until operational telemetry is available.
+
+## Corrective follow-up — rendered Dashboard qualification
+
+The initial Ubuntu 26.04 Analysis build completed with zero unexpected
+compiler diagnostics; 92 of 93 CTests passed. The authorized rendered
+Dashboard integration failed after 0.70 seconds with a generic Python
+assertion. The captured desktop subprocess output was not reported, so the
+exact failing assertion is not established. The consolidated runner stopped
+at 4 passed, 1 failed, 1 skipped, 0 blocked gates; later lanes did not run.
+
+The corrective candidate waits for the actual initial Overview and Wallboard
+visibility before requesting stored evidence, using the existing bounded
+startup helper. Authorized requests still use the Overview button, denied
+requests the Wallboard button. No event loop is pumped between refresh and
+the pending-state assertions. The authorized scenario now leaves the
+populated Wallboard itself, verifies clearing, stops the request timers and
+waits for the newly created Dashboard page before re-entering Wallboard.
+All previous counts, filter checks, exact audit counts and fixture invariance
+remain mandatory. Both scenarios additionally require the pending marker.
+Failures report named C++ stages and bounded escaped stdout/stderr tails from
+the disposable desktop subprocess; no database or ledger dump is added.
+The production QML, models, manager and security policy are unchanged.
+Corrected target-host runtime qualification remains pending.
