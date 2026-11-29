@@ -60,6 +60,7 @@ DESKTOP_TESTS = {
     "knetsentry_qt_health_model", "knetsentry_qt_daemon_control",
 }
 NONSAN_DESKTOP_TESTS = {
+    "knetsentry_gui_relationships_runtime",
     "knetsentry_navigation_qml_diagnostics", "knetsentry_visual_system",
     "knetsentry_desktop_diagnostic_lifecycle", "knetsentry_qt_application_lifecycle",
     "knetsentry_gui_health_runtime", "knetsentry_gui_daemon_toolbar",

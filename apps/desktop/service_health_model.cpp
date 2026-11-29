@@ -161,11 +161,9 @@ QString ServiceHealthModel::dashboardRegistry() const {
         .arg(decimal(approved), decimal(roster.size - approved));
 }
 namespace {
-QString roster_text(const service::HealthClient& client, bool approved) {
-    if (!client.roster() || client.roster()->status != enrollment::Status::Ok) {
-        return QObject::tr("Unavailable — no current registry snapshot.");
-    }
+QStringList roster_ids(const service::HealthClient& client, bool approved) {
     QStringList rows;
+    if (!client.roster() || client.roster()->status != enrollment::Status::Ok) { return rows; }
     for (std::size_t i = 0; i < client.roster()->size; ++i) {
         const auto& entry = client.roster()->entries.at(i);
         if (entry.approved != approved) { continue; }
@@ -173,11 +171,28 @@ QString roster_text(const service::HealthClient& client, bool approved) {
             static_cast<qsizetype>(entry.id.size())).toHex();
         rows.append(QString::fromLatin1(id.constData(), id.size()));
     }
+    return rows;
+}
+QString roster_text(const service::HealthClient& client, bool approved) {
+    if (!client.roster() || client.roster()->status != enrollment::Status::Ok) {
+        return QObject::tr("Unavailable — no current registry snapshot.");
+    }
+    const auto rows = roster_ids(client, approved);
     return rows.isEmpty() ? QObject::tr("None in the verified registry snapshot.") : rows.join(QLatin1Char('\n'));
 }
 } // namespace
 QString ServiceHealthModel::approvedAgents() const { return roster_text(agent_client_, true); }
 QString ServiceHealthModel::revokedAgents() const { return roster_text(agent_client_, false); }
+bool ServiceHealthModel::relationshipRegistryReady() const noexcept {
+    return available() && agent_client_.state() == service::HealthQueryState::Available &&
+        agent_client_.roster() && agent_client_.roster()->status == enrollment::Status::Ok;
+}
+QStringList ServiceHealthModel::approvedIdentityIds() const {
+    return relationshipRegistryReady() ? roster_ids(agent_client_, true) : QStringList{};
+}
+QStringList ServiceHealthModel::revokedIdentityIds() const {
+    return relationshipRegistryReady() ? roster_ids(agent_client_, false) : QStringList{};
+}
 bool ServiceHealthModel::attachTelemetry(int fd) {
     if (::geteuid() == 0) { return false; }
     if (!telemetry_reader_.attach(fd)) { Q_EMIT telemetryChanged(); return false; }

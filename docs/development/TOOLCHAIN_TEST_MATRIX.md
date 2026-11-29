@@ -655,7 +655,7 @@ M9.4 completion markers, and 195 consolidated gates with graphical review
 (194 without). Extend native independence to the new executable. Preserve all
 existing tests and compiler policies. See [M9.4](SYSLOG_INGESTION_M94.md).
 
-### M9.5 passive network telemetry integration (candidate)
+### M9.5 passive network telemetry integration (accepted)
 
 Require `knetsentry_passive_sensor_contract` in all seven lanes: 98 in each
 non-sanitized desktop lane, 85 desktop sanitizer, 77 core-only and 78 sanitized
@@ -664,3 +664,13 @@ additional Release and five sanitized executions with three M9.5 completion
 markers, and 198 consolidated gates with graphical review (197 without).
 Synthetic source boundary only; no live capture qualification. Preserve all
 existing tests and compiler policies. See [M9.5](PASSIVE_SENSOR_M95.md).
+
+### M9.6 asset relationship and network visualizations (candidate)
+
+Require `knetsentry_gui_relationships_runtime` in four non-sanitized desktop
+lanes: 99 tests each; 85 desktop sanitizer, 77 core-only and 78 sanitized
+core-only (636 configured executions). Require 87 structural verifiers, five
+additional Release relationship fixture executions, and 200 consolidated gates
+with graphical review (199 without). Existing sanitizer coverage, warning
+policies and performance gates remain unchanged. The rendered fixture is
+synthetic and not operational graph qualification. See [M9.6](NETWORK_RELATIONSHIPS_M96.md).

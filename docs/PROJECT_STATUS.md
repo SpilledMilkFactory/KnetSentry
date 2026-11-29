@@ -5,9 +5,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # Project status
 
-**Accepted baseline: M9.4 — authorized network-device syslog ingestion foundation.**
+**Accepted baseline: M9.5 — passive network telemetry integration foundation.**
 
-**Current candidate: M9.5 — passive network telemetry integration foundation (#82).**
+**Current candidate: M9.6 — asset relationship and network visualizations foundation (#83).**
 Milestones 0–3 are complete. M4.7's implemented read-only scope is qualified and
 merged; issue #40's remaining operational GUI capabilities remain outstanding.
 M4.8 and M5.1–M5.8 are merged (M5.5 offline foundation only). M5.9 local aggregate agent status in Dashboard and Assets is qualified and merged. Multi-endpoint authenticated status integration remains outstanding (#50).
@@ -34,7 +34,9 @@ M9.3 maintainer acceptance (2026-11-29 UTC, applied working tree based on `536ed
 
 M9.4 maintainer acceptance (2026-11-29 UTC, applied working tree based on `ff32cc3`; hosted checks on `22cede8`): 195 local gates, 625 configured CTests, 85 structural verifiers, nine hosted checks and reported manual review/merge. The native bounded IPv4 UDP syslog adapter is accepted; no production listener or event integration is enabled. See [M9.4](development/SYSLOG_INGESTION_M94.md).
 
-M9.5 introduces a candidate native passive sensor interface and bounded IPv4/IPv6 header metadata adapter, default denied and bound to an explicitly approved broker/segment. No live acquisition or operational monitoring is enabled. See [M9.5](development/PASSIVE_SENSOR_M95.md).
+M9.5 maintainer acceptance (2026-11-29 UTC, corrective working tree based on `258a96d`; hosted checks on `5564e3d`): 198 local gates, 632 configured CTests, 86 structural verifiers, zero unexpected Analysis diagnostics, nine hosted checks and reported manual review/merge. The native passive sensor processing foundation is accepted; no operational capture is enabled. See [M9.5](development/PASSIVE_SENSOR_M95.md).
+
+M9.6 introduces a candidate read-only registry relationship workspace and an explicitly isolated fictional demonstration graph. Operational asset topology and connection/segment feeds remain unavailable. See [M9.6](development/NETWORK_RELATIONSHIPS_M96.md).
 
 This is an unreleased development baseline, not a v1.0.0 security qualification.
 
@@ -351,7 +353,7 @@ and [evidence guide](development/VERIFICATION_EVIDENCE.md).
 | M3 — LAN scope policy, firewall, isolated tests and GUI inspection | Complete through M3.8 |
 | M4 — identity, PKI and secure agent enrollment | M4.8 accepted; issue #40 remaining capabilities open |
 | M5–M7 — functional SIEM foundations | M7.9 mapping accepted; #63/#64/#65/#66 remaining scope open; persistent volume approval and operational integration outstanding |
-| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX5 accepted; M9.1 native inventory accepted; M9.2 correlation foundation accepted; M9.3 connection telemetry foundation accepted; M9.4 syslog adapter accepted; M9.5 passive sensor candidate; later scope planned |
+| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX5 accepted; M9.1 native inventory accepted; M9.2 correlation foundation accepted; M9.3 connection telemetry foundation accepted; M9.4 syslog adapter accepted; M9.5 passive sensor foundation accepted; M9.6 relationship presentation candidate; later scope planned |
 | M13–M15 — qualification, packaging and v1.0.0 | Planned |
 | M16 — possible KDE community adoption | Post-v1.0 aspiration |
 

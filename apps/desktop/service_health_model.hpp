@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QtQmlIntegration/qqmlintegration.h>
 
@@ -31,6 +32,9 @@ class ServiceHealthModel : public QObject {
     Q_PROPERTY(QString agentRegistryStatus READ agentRegistryStatus NOTIFY changed FINAL)
     Q_PROPERTY(QString dashboardRegistry READ dashboardRegistry NOTIFY changed FINAL)
     Q_PROPERTY(QString approvedAgents READ approvedAgents NOTIFY changed FINAL)
+    Q_PROPERTY(bool relationshipRegistryReady READ relationshipRegistryReady NOTIFY changed FINAL)
+    Q_PROPERTY(QStringList approvedIdentityIds READ approvedIdentityIds NOTIFY changed FINAL)
+    Q_PROPERTY(QStringList revokedIdentityIds READ revokedIdentityIds NOTIFY changed FINAL)
     Q_PROPERTY(QString revokedAgents READ revokedAgents NOTIFY changed FINAL)
     Q_PROPERTY(QString telemetryStatus READ telemetryStatus NOTIFY telemetryChanged FINAL)
     Q_PROPERTY(QString telemetryCollector READ telemetryCollector NOTIFY telemetryChanged FINAL)
@@ -53,6 +57,9 @@ public:
     [[nodiscard]] QString dashboardRegistry() const;
     [[nodiscard]] QString approvedAgents() const;
     [[nodiscard]] QString revokedAgents() const;
+    [[nodiscard]] bool relationshipRegistryReady() const noexcept;
+    [[nodiscard]] QStringList approvedIdentityIds() const;
+    [[nodiscard]] QStringList revokedIdentityIds() const;
     [[nodiscard]] QString telemetryStatus() const;
     [[nodiscard]] QString telemetryCollector() const;
     [[nodiscard]] QString telemetryHealth() const;

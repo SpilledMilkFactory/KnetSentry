@@ -15,6 +15,7 @@ Kirigami.Page {
     required property real textScale
     required property int textScalePercent
     signal textScaleRequested(int percent)
+    readonly property NetworkRelationships relationshipPanel: relationshipLoader.item as NetworkRelationships
     readonly property alias keyboardContent: scroller
     readonly property alias eventKeyboardList: eventList
     readonly property alias alertKeyboardList: alertList
@@ -238,7 +239,7 @@ Kirigami.Page {
         anchors.rightMargin: tokens.pageInset
         visible: page.sectionId === "dashboard" || page.sectionId === "assets" || page.sectionId === "settings"
         height: visible ? implicitHeight : 0
-        columns: page.compactLayout ? 2 : page.sectionId === "settings" ? 3 : page.sectionId === "assets" ? 2 : 4
+        columns: page.compactLayout ? 2 : page.sectionId === "settings" ? 3 : page.sectionId === "assets" ? 3 : 4
         columnSpacing: tokens.spaceS
         rowSpacing: tokens.spaceXs
         Controls.TabBar {
@@ -286,6 +287,15 @@ Kirigami.Page {
                 Accessible.name: qsTr("SOC Wallboard")
                 onClicked: dashboardTabs.currentIndex = 4
             }
+        }
+        Controls.Button {
+            text: qsTr("Relationships")
+            icon.name: "network-workgroup"
+            Layout.fillWidth: true
+            Layout.minimumHeight: tokens.touchTarget
+            visible: page.sectionId === "assets"
+            enabled: relationshipLoader.visible
+            onClicked: page.jumpToSection(relationshipLoader)
         }
         Controls.Button {
             text: qsTr("Local telemetry")
@@ -1567,6 +1577,18 @@ Kirigami.Page {
                 }
             }
 
+            Loader {
+                id: relationshipLoader
+                active: page.sectionId === "assets"
+                visible: active
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                sourceComponent: NetworkRelationships {
+                    healthModel: page.healthModel
+                    textScale: page.textScale
+                }
+            }
+
             ColumnLayout {
                 id: agentPanel
                 visible: page.sectionId === "assets"
@@ -1937,7 +1959,9 @@ Kirigami.Page {
             }
             Controls.Label {
                 visible: page.sectionId !== "dashboard" || page.dashboardTabIndex === 0
-                text: qsTr("No devices, alerts, detections, or incidents are simulated. Service health is not evidence of network protection.")
+                text: page.relationshipPanel && page.relationshipPanel.demoActive
+                    ? qsTr("The labeled relationship demonstration is fictional. Service health is not evidence of network protection.")
+                    : qsTr("No devices, alerts, detections, or incidents are simulated. Service health is not evidence of network protection.")
                 font.pixelSize: tokens.captionSize
                 color: Kirigami.Theme.textColor
                 wrapMode: Text.WordWrap
