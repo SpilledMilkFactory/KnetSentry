@@ -39,7 +39,8 @@ struct Header final {
     std::array<std::uint8_t, max_header> bytes{};
 };
 
-enum class ReadStatus : std::uint8_t { NoData, Unavailable, Ready };
+// Invalid is an explicit rejected broker outcome, never a ready observation.
+enum class ReadStatus : std::uint8_t { NoData, Unavailable, Ready, Invalid = 255 };
 class Source {
 public:
     virtual ~Source() = default;

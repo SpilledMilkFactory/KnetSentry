@@ -124,9 +124,14 @@ void authorization() {
     rejected(source, policy, Status::NoData);
     source.outcome = ReadStatus::Unavailable;
     rejected(source, policy, Status::Unavailable);
-    source.outcome = static_cast<ReadStatus>(255);
+    // A populated, otherwise valid header must not override an invalid read status.
+    source.outcome = ReadStatus::Invalid;
     rejected(source, policy, Status::Unavailable);
     check(source.reads == 8, "at most one read per authorized invocation");
+    source.outcome = ReadStatus::Ready;
+    const auto recovered = collect(source, policy, approved.generation);
+    check(recovered.status == Status::Accepted && recovered.event.has_value() && source.reads == 9,
+        "valid source recovers after invalid status with exactly one read");
     std::cout << "M9.5 default denial and exact passive source binding: PASS\n";
 }
 

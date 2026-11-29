@@ -23,7 +23,9 @@ canonical numeric CIDR and a binding consisting of generation, sensor ID,
 network namespace cookie and interface index (all nonzero). The source binding
 must agree before and after a single read; the returned header must also match.
 Old queued observations with a different binding are refused. Empty queues and
-source unavailability are distinct outcomes, never evidence of safety.
+source unavailability are distinct outcomes, never evidence of safety. An explicit
+`ReadStatus::Invalid` broker outcome is rejected as unavailable before decoding,
+even when the supplied header is otherwise valid. Only `Ready` permits decoding.
 
 These binding fields are trusted broker assertions, not kernel measurements by
 this component. The future broker must independently verify current interface
@@ -79,10 +81,15 @@ No event grants enrollment, management authority, or authenticated identity.
 `knetsentry_passive_sensor_contract` uses a deterministic in-process synthetic
 source; it verifies no reads on denied/invalid policy or mismatched source,
 source rechecks, stale envelope and generation rejection, empty/unavailable
-source, exact IPv4/TCP and IPv6/UDP metadata, ICMP port omission, local and
+source, explicit invalid read status rejection and subsequent valid-source recovery,
+exact IPv4/TCP and IPv6/UDP metadata, ICMP port omission, local and
 external scope, malformed/unsupported headers and zero-tail enforcement.
 It mutates each byte of both fixture headers through every byte value (22,528
 calls) and checks result/event consistency; this is not comprehensive fuzzing.
+The first target-host Analysis build rejected the original synthetic unnamed
+enum cast (`clang-analyzer-optin.core.EnumCastOutOfRange`). The follow-up uses
+the named invalid sentinel instead; the analyzer policy and fail-closed runtime
+branch remain unchanged. It does not exercise every unnamed enum representation.
 No real interface or external system is accessed by the test. The structural
 verifier checks key ordering and absence of direct capture/transmit calls.
 

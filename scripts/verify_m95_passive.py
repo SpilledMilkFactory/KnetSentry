@@ -32,10 +32,15 @@ def main():
         require(forbidden not in source, 'unexpected acquisition or network operation: ' + forbidden)
     require('std::array' not in header.split('struct Event final', 1)[1].split('struct Result final', 1)[0],
             'unexpected raw array in event')
+    fixture = (ROOT / 'tests/passive_sensor_m95.cpp').read_text()
+    require('Invalid = 255' in header and 'ReadStatus::Invalid' in fixture,
+            'explicit invalid source outcome regression required')
+    require(body.index('source.read(header)') < body.index('status != ReadStatus::Ready') <
+            body.index('decode(header'), 'non-ready outcomes must be rejected before decoding')
     for marker in ('M9.5 default denial and exact passive source binding: PASS',
                    'M9.5 IPv4/IPv6 metadata and explicit segment/peer scope: PASS',
                    'M9.5 bounded header parsing and payload exclusion: PASS'):
-        require(marker in (ROOT / 'tests/passive_sensor_m95.cpp').read_text(), 'runtime marker missing')
+        require(marker in fixture, 'runtime marker missing')
     require('knetsentry_passive_sensor_contract' in CORE_TESTS and
             'NAME knetsentry_passive_sensor_contract' in (ROOT / 'tests/CMakeLists.txt').read_text(),
             'CTest registration missing')
