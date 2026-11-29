@@ -80,3 +80,9 @@ add_library(knetsentry_live_packet STATIC live_packet.cpp)
 add_library(KnetSentry::LivePacket ALIAS knetsentry_live_packet)
 target_link_libraries(knetsentry_live_packet PUBLIC KnetSentry::Core)
 knetsentry_apply_project_options(knetsentry_live_packet)
+
+# LIVE3: native typed aggregate evidence, separate from journal normalization.
+add_library(knetsentry_live_evidence STATIC live_evidence.cpp)
+add_library(KnetSentry::LiveEvidence ALIAS knetsentry_live_evidence)
+target_link_libraries(knetsentry_live_evidence PUBLIC KnetSentry::Core PRIVATE OpenSSL::Crypto)
+knetsentry_apply_project_options(knetsentry_live_evidence)

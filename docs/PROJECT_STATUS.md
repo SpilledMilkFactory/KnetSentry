@@ -5,9 +5,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # Project status
 
-**Accepted baseline: LIVE1 — limited local LAN observations and desktop-owned lifecycle (M9.8 foundations accepted).**
+**Accepted baseline: LIVE2 — authorized optional passive IPv4 header acquisition (LIVE1 and M9.8 foundations accepted).**
 
-**Current candidate: LIVE2 — optional authorized passive IPv4 header acquisition (pre-M10 integration).**
+**Current candidate: LIVE3 — operational local aggregate evidence admission and persistence (pre-M10 integration).**
 Milestones 0–3 are complete. M4.7's implemented read-only scope is qualified and
 merged; issue #40's remaining operational GUI capabilities remain outstanding.
 M4.8 and M5.1–M5.8 are merged (M5.5 offline foundation only). M5.9 local aggregate agent status in Dashboard and Assets is qualified and merged. Multi-endpoint authenticated status integration remains outstanding (#50).
@@ -44,7 +44,7 @@ M9.8 maintainer acceptance (2026-11-29 UTC, applied working tree based on `f46dd
 
 LIVE1 accepted implementation adds a separate session-only local kernel observation view (IPv4 neighbor cache, scoped established TCP count, interface counters/rates) and automatic desktop-owned manager startup. No live SIEM admission, detection or remote endpoint coverage is claimed. See [LIVE1](development/LIVE_LAN_INTEGRATION_LIVE1.md).
 
-LIVE1 maintainer acceptance (2026-11-29 UTC, corrected working tree based on `abed36a8`; hosted checks on `d5260e8`): 210 local gates, 661 configured CTests, 90 structural verifiers, nine hosted checks and reported manual LAN review/merge. LIVE2 adds a separately authorized and provisioned passive header helper; live SIEM admission and detection remain outstanding. See [LIVE2](development/LIVE_PACKET_ACQUISITION_LIVE2.md).
+LIVE1 maintainer acceptance (2026-11-29 UTC, corrected working tree based on `abed36a8`; hosted checks on `d5260e8`): 210 local gates, 661 configured CTests, 90 structural verifiers, nine hosted checks and reported manual LAN review/merge. LIVE2 adds a separately authorized and provisioned passive header helper; LIVE3 is a separate local aggregate evidence candidate, and live detection remains outstanding. See [LIVE2](development/LIVE_PACKET_ACQUISITION_LIVE2.md).
 
 This is an unreleased development baseline, not a v1.0.0 security qualification.
 
@@ -73,7 +73,7 @@ M8.7 maintainer acceptance (2026-11-28 UTC, `6efe70f`): 177 consolidated gates, 
 | Endpoint agent | Independent foreground process, strict v1 startup configuration, bounded static collector lifecycle and non-root capability checks; opt-in selected journal metadata, authentication categories and journal-mediated audit records and explicit file integrity polling under mandatory explicit privacy policy; no operational network |
 | Event ingestion | Bounded per-source authenticated KSTD receipt pipeline, canonical validation, reject/overload disposition counters; no deployed manager ingress |
 | Event normalization | OCSF 1.4.0-aligned internal projection, native provenance, explicit mapping disposition and post-commit typed result; no normalized persistence or OCSF export |
-| Event storage | Database-independent storage interface, volatile reference and transactional SQLite development backend with record integrity commitments and typed bounded search; opt-in read-only inspection of existing development stores; no operational persistence or ACK integration |
+| Event storage | Database-independent storage interface, volatile reference and transactional SQLite development backend with record integrity commitments and typed bounded search; opt-in read-only inspection of existing development stores; no operational journal persistence or ACK integration; separate LIVE3 aggregate evidence candidate |
 | Telemetry delivery | Explicit protected FIFO outbox, durable bounded inbox and authenticated receipt/retry contract (offline); no running manager receiver |
 | Agent health | Offline TLS-backed KSAP reporting, current enrollment rechecks, bounded health snapshots and reconnect scheduling; no deployed agent |
 | Alerts | Offline single-scope durable alert ledger, evidence references, acknowledgement, resolution and bounded notes; no operational alert service |
@@ -83,10 +83,12 @@ The policy engine does not grant operational transport authority. The manager
 does not publish active network approvals or network denial events. Local IPC
 rejection counters are not network incidents. The production firewall profile
 is not installed automatically; test-only positive permissions are not deployment
-rules. LIVE1 offers limited local kernel observations only. Full monitoring is unavailable, and no operational remote telemetry transport, packet sensor, production event database, detection,
+rules. LIVE1 and LIVE2 offer limited local kernel observations and optional separately provisioned passive sampling. LIVE3 adds opt-in local aggregate evidence persistence; full monitoring is unavailable, and no operational remote telemetry transport, production event database, detection,
 incident workflow, public feed client or AI inference is operational.
 
 ## Accepted verification snapshot
+
+LIVE2 maintainer acceptance (2026-11-29 UTC, corrected working tree based on `b8b19ae`; hosted checks on `af916b7`): 214 local gates, 668 configured CTests, 91 structural verifiers, actual isolated inbound/outbound acquisition, capability drop, confinement and withdrawal. Manual GUI review, nine hosted checks and merge reported. LIVE3 introduces a separate local typed aggregate evidence stream; manager journal queries, live detection and operational remote admission remain unavailable. See [LIVE3](development/LIVE_EVIDENCE_ADMISSION_LIVE3.md).
 
 M8.10 maintainer acceptance (2026-11-28 UTC, second follow-up working tree based on `6148e6d`; hosted checks on `4d44182`): 182 consolidated gates, 597 configured CTests, 81 structural verifiers, three repeated rendered storage-preview and three repeated two-scale performance integrations. Actual eligible local filesystem inspection, sequential completion, filesystem identification and fixture invariance passed. Nine hosted checks and merge reported successful. Additional filesystem interoperability and actual operational storage authorization remain open (#148/#149). The visual run logged the existing Kirigami drawer/portal warnings and a Breeze TextArea type warning; UX1 replaces that styled draft control with a read-only Qt Quick TextEdit, pending target review.
 
@@ -361,7 +363,7 @@ and [evidence guide](development/VERIFICATION_EVIDENCE.md).
 | M3 — LAN scope policy, firewall, isolated tests and GUI inspection | Complete through M3.8 |
 | M4 — identity, PKI and secure agent enrollment | M4.8 accepted; issue #40 remaining capabilities open |
 | M5–M7 — functional SIEM foundations | M7.9 mapping accepted; #63/#64/#65/#66 remaining scope open; persistent volume approval and operational integration outstanding |
-| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX5 accepted; M9.1 native inventory accepted; M9.2 correlation foundation accepted; M9.3 connection telemetry foundation accepted; M9.4 syslog adapter accepted; M9.5 passive sensor foundation accepted; M9.6 relationship presentation accepted; M9.7 offline network detection accepted; M9.8 network intelligence regression accepted; LIVE1 local observation accepted; LIVE2 passive acquisition candidate; later scope planned |
+| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX5 accepted; M9.1 native inventory accepted; M9.2 correlation foundation accepted; M9.3 connection telemetry foundation accepted; M9.4 syslog adapter accepted; M9.5 passive sensor foundation accepted; M9.6 relationship presentation accepted; M9.7 offline network detection accepted; M9.8 network intelligence regression accepted; LIVE1 local observation accepted; LIVE2 passive acquisition accepted; LIVE3 local aggregate evidence candidate; later scope planned |
 | M13–M15 — qualification, packaging and v1.0.0 | Planned |
 | M16 — possible KDE community adoption | Post-v1.0 aspiration |
 

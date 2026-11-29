@@ -108,6 +108,21 @@ Kirigami.ApplicationWindow {
                     text: qsTr("Also approve passive IPv4 header sampling for this host, including outside-prefix peers")
                     Accessible.name: text
                 }
+                Controls.CheckBox {
+                    id: evidenceConsent
+                    Layout.fillWidth: true
+                    visible: !window.liveLanModel.active
+                    checked: false
+                    onVisibleChanged: { if (visible) checked = false }
+                    text: qsTr("Also retain aggregate evidence in ~/.knetsentry-live-evidence")
+                    Accessible.name: text
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: !window.liveLanModel.active && evidenceConsent.checked
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Requires an existing private local directory (0700). Retains selected local IPv4 scope, timestamps and aggregate counts after Stop. No peer addresses or payloads. Stops writing at 8192 records; no automatic deletion.")
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     Controls.Button {
@@ -119,7 +134,7 @@ Kirigami.ApplicationWindow {
                         text: qsTr("Approve & start observations")
                         visible: !window.liveLanModel.active
                         enabled: window.liveLanModel.ready && liveScope.currentIndex >= 0
-                        onClicked: window.liveLanModel.approve(liveScope.currentIndex, passiveConsent.checked)
+                        onClicked: window.liveLanModel.approve(liveScope.currentIndex, passiveConsent.checked, evidenceConsent.checked)
                     }
                     Controls.Button {
                         text: qsTr("Stop observations")
@@ -146,6 +161,12 @@ Kirigami.ApplicationWindow {
                     wrapMode: Text.WordWrap
                     textFormat: Text.PlainText
                     text: window.liveLanModel.passiveSummary
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: window.liveLanModel.evidenceSummary
                 }
                 Controls.Label {
                     Layout.fillWidth: true

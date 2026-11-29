@@ -706,10 +706,18 @@ Expected full acceptance: 210 gates, or 211 with synthetic graphical review.
 Actual authorized LAN visual review remains separate; no target-host or
 hosted results were claimed at implementation time; subsequent maintainer qualification passed. See [LIVE1](LIVE_LAN_INTEGRATION_LIVE1.md).
 
-### LIVE2 passive acquisition (candidate)
+### LIVE2 passive acquisition (accepted)
 
 Expected inventories: 104 non-sanitized desktop, 89 desktop sanitizer, 81
 core-only and 82 sanitized core-only (668 configured executions). Require 91
 structural verifiers, five repeated native Release and five repeated sanitized
 LIVE2 tests, isolated actual packet fixture and all prior gates (214 full;
 215 with optional visual review). See [LIVE2](LIVE_PACKET_ACQUISITION_LIVE2.md).
+
+### LIVE3 local aggregate evidence (candidate)
+
+Expected inventories: 105 non-sanitized desktop, 90 desktop sanitizer, 82
+core-only and 83 sanitized core-only (675 configured executions). Require 92
+structural verifiers, five additional repeated Release and five sanitized
+evidence contracts and both extended isolated fixtures. Expected 217 full
+local gates, 218 with optional visual review. See [LIVE3](LIVE_EVIDENCE_ADMISSION_LIVE3.md).

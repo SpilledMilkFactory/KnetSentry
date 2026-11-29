@@ -3,6 +3,7 @@
 #include "live_lan_model.hpp"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QFileInfo>
 #include <QProcessEnvironment>
 #include <array>
@@ -35,6 +36,7 @@ bool trustedSensorPath() {
 LiveLanModel::LiveLanModel(bool enabled) : enabled_(enabled) {
     summary_ = tr("Local observations stopped — approval required");
     passive_summary_ = tr("Passive packet sampling disabled");
+    evidence_summary_ = tr("Evidence persistence disabled");
     timer_.setInterval(2000);
     connect(&timer_, &QTimer::timeout, this, &LiveLanModel::sample);
 }
@@ -52,15 +54,17 @@ void LiveLanModel::refreshChoices() {
     for (const auto& binding : candidates_) { choices_.append(label(binding)); }
     Q_EMIT changed();
 }
-void LiveLanModel::approve(int selection, bool passive_requested) {
+void LiveLanModel::approve(int selection, bool passive_requested, bool evidence_requested) {
     if (!enabled_ || !ready_ || active() || selection < 0 ||
         static_cast<std::size_t>(selection) >= candidates_.size()) { return; }
     topology_ = std::make_unique<core::LinuxTopology>();
     binding_ = candidates_[static_cast<std::size_t>(selection)];
+    evidence_summary_ = tr("Evidence persistence disabled");
     previous_.reset();
     elapsed_.invalidate();
     sample();
     if (active()) {
+        if (evidence_requested) { startEvidence(); }
         passive_requested_ = passive_requested;
         if (passive_requested_) { startPassive(); }
         timer_.start();
@@ -69,6 +73,8 @@ void LiveLanModel::approve(int selection, bool passive_requested) {
 }
 void LiveLanModel::clear(const QString& reason) {
     timer_.stop();
+    evidence_.reset();
+    evidence_summary_ = tr("Evidence persistence stopped — previously stored records retained");
     stopPassive();
     passive_requested_ = false;
     passive_summary_ = tr("Passive packet sampling disabled");
@@ -118,8 +124,38 @@ void LiveLanModel::sample() {
                   "TCP count: established IPv4 sockets on this host with the selected local address and an in-scope peer. No direction or identity asserted.")
         .arg(label(*binding_), summary_, addresses.isEmpty() ? tr("No qualifying cached entries") : addresses.join(QLatin1Char('\n')))
         .arg(static_cast<qulonglong>(result->counters.received)).arg(static_cast<qulonglong>(result->counters.transmitted));
+    if (evidence_) {
+        try { evidenceResult(evidence_->append_snapshot(*result)); }
+        catch (...) { evidenceResult(storage::live::Outcome::Unavailable); }
+    }
     updatePassive();
     Q_EMIT changed();
+}
+void LiveLanModel::startEvidence() {
+    if (!binding_ || !ready_ || !topology_ || topology_->check_changes() != core::TopologyState::Current) {
+        evidence_summary_ = tr("Evidence unavailable — scope no longer current");
+        return;
+    }
+    try {
+        const auto directory = QDir::homePath() + QStringLiteral("/.knetsentry-live-evidence");
+        evidence_ = std::make_unique<storage::live::EvidenceStore>(directory.toStdString(), *binding_, true);
+        evidence_summary_ = tr("Evidence ready — %1 previously stored records; awaiting next sample")
+            .arg(static_cast<qulonglong>(evidence_->records()));
+    } catch (...) {
+        evidence_.reset();
+        evidence_summary_ = tr("Evidence unavailable — private local store refused; no fallback");
+    }
+}
+void LiveLanModel::evidenceResult(storage::live::Outcome result) {
+    if (result == storage::live::Outcome::Stored && evidence_) {
+        evidence_summary_ = tr("Evidence durably written — %1 / 8192 total records")
+            .arg(static_cast<qulonglong>(evidence_->records()));
+        return;
+    }
+    evidence_.reset();
+    evidence_summary_ = result == storage::live::Outcome::Full
+        ? tr("Evidence stopped — capacity reached; existing records retained")
+        : tr("Evidence stopped — admission or storage failed; last write may be uncertain");
 }
 void LiveLanModel::startPassive() {
     if (!binding_ || !passive_requested_ || passive_process_.state() != QProcess::NotRunning || !trustedSensorPath()) {
@@ -172,6 +208,14 @@ void LiveLanModel::updatePassive() {
         }
         const auto accepted = values[0] + values[1] + values[2];
         if (accepted > values[4] || values[3] > accepted) { fail(); return; }
+        if (evidence_) {
+            if (!topology_ || topology_->check_changes() != core::TopologyState::Current) {
+                clear(tr("Local observations unavailable — topology changed; approve again"));
+                return;
+            }
+            try { evidenceResult(evidence_->append_passive({values[0], values[1], values[2], values[3], values[4]})); }
+            catch (...) { evidenceResult(storage::live::Outcome::Unavailable); }
+        }
         passive_elapsed_.restart();
         passive_summary_ = tr("Passive batch: TCP %1 · UDP %2 · ICMP %3 · outside-prefix %4 · examined %5/256. Loss unknown; not a traffic rate or complete coverage.")
             .arg(values[0]).arg(values[1]).arg(values[2]).arg(values[3]).arg(values[4]);

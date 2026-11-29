@@ -51,7 +51,7 @@ cmake --build --preset linux-release --parallel 2
 ctest --preset linux-release --output-on-failure
 ```
 
-The Release desktop suite currently contains **104 CTest tests**, including
+The Release desktop suite currently contains **105 CTest tests**, including
 real Qt Test, QML startup, navigation, diagnostics and binary-hardening checks.
 Do not claim qualification on a failing command or because CTest merely lists
 names. Run a version-independent command for the actual Qt Test subset:
@@ -92,7 +92,7 @@ reuse lint
 git diff --check
 ```
 
-The full sanitizer suite currently contains **89 CTests**, including the
+The full sanitizer suite currently contains **90 CTests**, including the
 first-party deliberate-leak negative control. Source-only verifiers are not
 proof of executable results; official REUSE lint is the licensing gate. The
 CI workflow additionally runs Debug, Clazy, clang-tidy, and separate QML lint.
@@ -100,7 +100,7 @@ See [test-suite foundation](TEST_SUITE_FOUNDATION.md) and
 [CI implementation](CI_IMPLEMENTATION_M18.md).
 
 When working without Qt/KDE dependencies, use `linux-core-only` for a limited
-C++ test (currently **80 CTests**) and `linux-sanitize-core-only` for **81**.
+C++ test (currently **82 CTests**) and `linux-sanitize-core-only` for **83**.
 A core-only PASS **never** qualifies the desktop, network-monitoring, or
 release security requirements.
 
@@ -734,10 +734,19 @@ without arguments, select only the authorized private IPv4 LAN, approve the
 session, inspect actual observations and close the desktop. Do not publish real
 addresses or local network data. See [LIVE1](LIVE_LAN_INTEGRATION_LIVE1.md).
 
-### LIVE2 passive acquisition candidate
+### LIVE2 passive acquisition (accepted)
 
 Require 668 configured CTests, 91 structural verifiers and 214 full local
 gates (215 with optional synthetic GUI review). The full runner exercises a
 disposable two-namespace packet fixture; no persistent privilege is installed.
 See [LIVE2](LIVE_PACKET_ACQUISITION_LIVE2.md) before provisioning the optional
 helper. Continue to launch the desktop without root.
+
+### LIVE3 local aggregate evidence candidate
+
+Expect 675 configured CTests, 92 structural verifiers and 217 full local
+gates (218 with optional synthetic GUI review). Repeat the native evidence
+contract five times each in Release and sanitizer lanes. Both existing isolated
+LIVE1/LIVE2 fixtures add actual aggregate persistence and reopen tests.
+See [LIVE3](LIVE_EVIDENCE_ADMISSION_LIVE3.md) for separately consented storage
+and manual verification.

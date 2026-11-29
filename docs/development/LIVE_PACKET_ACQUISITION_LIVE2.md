@@ -5,8 +5,8 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # LIVE2 — Authorized passive IPv4 header acquisition
 
-**Status:** candidate; target-host and actual packet acquisition qualification
-remain pending. Builds on accepted [LIVE1](LIVE_LAN_INTEGRATION_LIVE1.md) and
+**Status:** accepted; target-host and actual packet acquisition qualification
+passed on 2026-11-29 UTC. Builds on accepted [LIVE1](LIVE_LAN_INTEGRATION_LIVE1.md) and
 [M9.5](PASSIVE_SENSOR_M95.md). Does not enable operational SIEM admission.
 
 ## Authorization and deployment
@@ -111,3 +111,11 @@ single fixed literal and both uses. Clazy and warnings-as-errors remain
 mandatory. The full target-host qualification and actual isolated packet
 fixture still need to pass; no helper provisioning or merge is authorized by
 the partial run alone.
+
+## Maintainer acceptance
+
+The corrected target-host run on 2026-11-29 UTC passed all 214 local gates,
+including actual isolated packet acquisition, capability drop, confinement and
+withdrawal. The maintainer reported manual GUI verification, nine successful
+hosted checks on `af916b7` and merge of the three commits. LIVE2 is accepted.
+Separately authorized persistence begins in the [LIVE3 candidate](LIVE_EVIDENCE_ADMISSION_LIVE3.md).
