@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "knetsentry/agent/live_packet.hpp"
 
+#include <charconv>
 #include <cstddef>
 #include <linux/audit.h>
 #include <linux/if_ether.h>
@@ -66,6 +67,22 @@ bool lock_header_filter(int descriptor, const core::live_lan::Binding& binding, 
     const int lock = 1;
     return ::setsockopt(descriptor, SOL_SOCKET, SO_ATTACH_FILTER, &program, sizeof(program)) == 0 &&
         ::setsockopt(descriptor, SOL_SOCKET, SO_LOCK_FILTER, &lock, sizeof(lock)) == 0;
+}
+
+std::size_t format_batch(BatchLine& line, const std::array<unsigned, 5>& counts) noexcept {
+    auto* cursor = line.data();
+    auto* const end = line.data() + line.size() - 1; // Reserve the newline.
+    for (const auto value : counts) {
+        if (cursor != line.data()) {
+            if (cursor == end) { return 0; }
+            *cursor++ = ' ';
+        }
+        const auto result = std::to_chars(cursor, end, value);
+        if (result.ec != std::errc{}) { return 0; }
+        cursor = result.ptr;
+    }
+    *cursor++ = '\n';
+    return static_cast<std::size_t>(cursor - line.data());
 }
 
 bool confine(int descriptor) noexcept {

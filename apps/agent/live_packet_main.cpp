@@ -79,17 +79,9 @@ bool drop_capabilities() noexcept {
 }
 
 bool publish(unsigned tcp, unsigned udp, unsigned icmp, unsigned external, unsigned examined) noexcept {
-    char line[96]{};
-    char* cursor = line;
-    for (const auto value : {tcp, udp, icmp, external, examined}) {
-        const auto result = std::to_chars(cursor, line + sizeof(line) - 2, value);
-        if (result.ec != std::errc{}) { return false; }
-        cursor = result.ptr;
-        *cursor++ = ' ';
-    }
-    cursor[-1] = '\n';
-    const auto length = static_cast<std::size_t>(cursor - line);
-    return ::write(STDOUT_FILENO, line, length) == static_cast<ssize_t>(length);
+    packet::BatchLine line{};
+    const auto length = packet::format_batch(line, {tcp, udp, icmp, external, examined});
+    return length != 0 && ::write(STDOUT_FILENO, line.data(), length) == static_cast<ssize_t>(length);
 }
 } // namespace
 

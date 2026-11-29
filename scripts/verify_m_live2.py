@@ -26,6 +26,10 @@ def main():
                   'PR_SET_PDEATHSIG, SIGKILL', 'examined < 256', 'topology.check_changes()',
                   'SO_RCVBUF', 'S_ISFIFO', 'O_NONBLOCK'):
         require(token in helper, 'missing helper boundary: ' + token)
+    require('packet::format_batch(line, {tcp, udp, icmp, external, examined})' in helper and
+            'cursor[-1]' not in helper and 'cursor[-1]' not in kernel, 'bounded forward batch formatting')
+    require('!serialization()' in (ROOT / 'tests/live_packet_contract.cpp').read_text(),
+            'batch serialization regression missing')
     for token in ('SO_LOCK_FILTER', 'SKF_AD_PROTOCOL', 'SKF_AD_PKTTYPE', 'AUDIT_ARCH_X86_64',
                   'SECCOMP_RET_KILL_PROCESS', 'SYS_recvfrom', 'SYS_write', 'BPF_RET | BPF_K, 20',
                   'BPF_RET | BPF_K, 24'):

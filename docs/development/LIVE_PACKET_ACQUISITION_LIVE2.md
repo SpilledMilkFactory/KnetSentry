@@ -81,3 +81,17 @@ installed helper identity and production distribution deserve later adversarial
 review. TB-01/TB-03, existing KS-NET scope/privacy requirements and M9.5
 limitations remain applicable. No durable evidence admission, detection, asset
 identity correlation or alert publication is enabled by LIVE2.
+
+## Initial Analysis build correction
+
+The first target-host Analysis build rejected the original aggregate serializer
+with `clang-analyzer-security.ArrayBound` at `cursor[-1]`. The fixed-size
+five-field loop did not establish a runtime out-of-bounds write; nevertheless,
+the follow-up removes backward pointer access entirely. The native shared
+formatter reserves the final newline, appends separators in forward order and
+returns zero on conversion failure. The helper refuses to publish a failed
+format and retains its single bounded nonblocking stdout write. The existing
+native contract now checks exact wire bytes for zero, mixed, maximum batch and
+maximum unsigned values. Compiler and analyzer gates remain unchanged. Full
+corrected target-host qualification, including actual isolated packet capture,
+is required before optional helper provisioning or merge.

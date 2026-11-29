@@ -5,6 +5,9 @@
 #include <cerrno>
 #include <csignal>
 #include <iostream>
+#include <limits>
+#include <string>
+#include <string_view>
 #include <sys/socket.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
@@ -35,6 +38,22 @@ bool check(int sender, int receiver, const Bytes& bytes, std::size_t sent, ssize
         if (received[index] != (index < static_cast<std::size_t>(expected) ? bytes[index] : 0)) { return false; }
     }
     return true;
+}
+bool serialization() {
+    packet::BatchLine line{};
+    const auto check_line = [&](const std::array<unsigned, 5>& counts, std::string_view expected) {
+        line.fill('x');
+        const auto size = packet::format_batch(line, counts);
+        return size == expected.size() && size < line.size() &&
+            std::string_view(line.data(), size) == expected && line[size] == 'x';
+    };
+    const auto maximum = std::numeric_limits<unsigned>::max();
+    const auto digits = std::to_string(maximum);
+    return check_line({0, 0, 0, 0, 0}, "0 0 0 0 0\n") &&
+        check_line({1, 23, 4, 5, 32}, "1 23 4 5 32\n") &&
+        check_line({256, 0, 0, 256, 256}, "256 0 0 256 256\n") &&
+        check_line({maximum, maximum, maximum, maximum, maximum},
+            digits + " " + digits + " " + digits + " " + digits + " " + digits + "\n");
 }
 bool qualification() {
     if (!packet::header_filter({}).empty()) { return false; }
@@ -93,7 +112,7 @@ bool confinement() {
 }
 } // namespace
 int main() {
-    if (!qualification() || !confinement()) { return 1; }
+    if (!serialization() || !qualification() || !confinement()) { return 1; }
     std::cout << "LIVE2 kernel filter truncation, scope and locked filter and syscall confinement: PASS\n";
     return 0;
 }
