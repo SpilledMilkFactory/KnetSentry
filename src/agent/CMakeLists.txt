@@ -50,3 +50,9 @@ add_library(knetsentry_detection STATIC detection_engine.cpp rule_schema.cpp aut
 add_library(KnetSentry::Detection ALIAS knetsentry_detection)
 target_link_libraries(knetsentry_detection PUBLIC KnetSentry::AgentJournal PRIVATE OpenSSL::Crypto)
 knetsentry_apply_project_options(knetsentry_detection)
+
+# M9.3: explicit local socket metadata; no operational agent integration yet.
+add_library(knetsentry_connection_telemetry STATIC connection_telemetry.cpp)
+add_library(KnetSentry::ConnectionTelemetry ALIAS knetsentry_connection_telemetry)
+target_include_directories(knetsentry_connection_telemetry PUBLIC "${PROJECT_SOURCE_DIR}/include")
+knetsentry_apply_project_options(knetsentry_connection_telemetry)
