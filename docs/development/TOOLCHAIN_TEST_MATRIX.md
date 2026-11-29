@@ -581,7 +581,7 @@ child list to avoid implicit-sharing detachment. Clazy is an early mandatory
 prerequisite after Analysis and sanitizer, before Release repetitions. No
 assertion, diagnostic, test registration or successful-path gate is removed.
 
-### UX4 dedicated SOC Wallboard (candidate)
+### UX4 dedicated SOC Wallboard (accepted)
 
 The existing rendered Dashboard test now requires Wallboard pending/denied
 states, exact active severity and unfiltered activity aggregates, filter
@@ -602,3 +602,12 @@ snapshot. The harness requires the actual pending-state marker in both
 scenarios and reports bounded escaped child-process output on failure. The
 initial Analysis run passed 92/93 CTests; corrected runtime results remain
 pending. No production behavior or suppression is changed.
+
+### UX5 shared visual and interaction polish (candidate)
+
+Require `UX5 shared panel hierarchy and selected navigation: PASS` in the
+existing visual-system runtime and focused Analysis, Release and Clazy suites.
+Keep all seven build lanes, 597 configured CTests, 81 structural verifiers,
+183 successful-path local gates with graphical review, existing budgets and
+strict diagnostics. Inspect actual first-viewport density, theme contrast,
+keyboard focus and compact/scaled layout separately. See [UX5](UI_REFINEMENT_UX5.md).

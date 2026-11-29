@@ -18,7 +18,9 @@ Controls.Control {
     property bool outcomePalette: false
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
-    padding: 10
+    DesignTokens { id: tokens; textScale: chart.font.pixelSize / 14.0 }
+    padding: tokens.panelInset
+    readonly property int panelRadius: tokens.radiusM
     implicitWidth: chartContent.implicitWidth + leftPadding + rightPadding
     implicitHeight: chartContent.implicitHeight + topPadding + bottomPadding
     function barColor(index: int): color {
@@ -42,9 +44,9 @@ Controls.Control {
         return Kirigami.Theme.highlightColor
     }
     background: Rectangle {
-        radius: 6
+        radius: chart.panelRadius
         color: Kirigami.Theme.backgroundColor
-        border.color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.20)
+        border.color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.24)
     }
     required property list<int> values
     readonly property bool available: labels.length > 0 && values.length === labels.length
@@ -67,9 +69,16 @@ Controls.Control {
             color: Kirigami.Theme.textColor
             Layout.fillWidth: true
             text: chart.heading
-            font.bold: true
+            font.pixelSize: tokens.sectionSize
+            font.weight: Font.DemiBold
             wrapMode: Text.WordWrap
             Accessible.role: Accessible.Heading
+        }
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.20)
+            Accessible.ignored: true
         }
         Controls.Label {
             color: Kirigami.Theme.textColor
@@ -81,7 +90,7 @@ Controls.Control {
         GridLayout {
             visible: chart.available && !chart.verticalBars
             Layout.fillWidth: true
-            columns: chart.distributionRing && chart.width >= 470 ? 2 : 1
+            columns: chart.distributionRing && chart.width >= Math.max(470, chart.ringDiameter + 300 * tokens.textScale) ? 2 : 1
             columnSpacing: 12
             rowSpacing: 8
             Item {
@@ -165,6 +174,7 @@ Controls.Control {
                         Controls.Label {
                             color: Kirigami.Theme.textColor
                             text: String(barRow.count)
+                            font.weight: Font.DemiBold
                             Accessible.name: qsTr("%1: %2 records").arg(barRow.index < chart.labels.length ? chart.labels[barRow.index] : "").arg(barRow.count)
                         }
                     }
@@ -190,6 +200,7 @@ Controls.Control {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                         text: String(columnBar.count)
+                        font.weight: Font.DemiBold
                         Accessible.name: qsTr("%1: %2 records").arg(columnBar.index < chart.labels.length ? chart.labels[columnBar.index] : "").arg(columnBar.count)
                     }
                     Rectangle {

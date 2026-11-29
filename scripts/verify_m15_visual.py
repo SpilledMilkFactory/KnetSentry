@@ -275,6 +275,28 @@ need('def require_rendered(result, marker, description):' in dashboard_harness a
 need("UI_REFINEMENT_UX4.md" in read("docs/README.md"), "UX4 documentation missing")
 
 
+# UX5: shared density and hierarchy must not replace the existing semantic palette.
+need('readonly property int panelInset: 10' in tokens and
+     'readonly property int pageInset: 16' in tokens and
+     'readonly property int metricSize: Math.round(34 * textScale)' in tokens,
+     'UX5 shared density and scalable numerical typography missing')
+need('metricPixelSize: metricLabel.font.pixelSize' in qml['SurfaceCard.qml'] and
+     'wrapMode: Text.WrapAnywhere' in qml['SurfaceCard.qml'] and
+     'radius: tokens.radiusM' in qml['SurfaceCard.qml'],
+     'UX5 metric card hierarchy and responsive wrapping missing')
+need('padding: tokens.panelInset' in chart and 'radius: chart.panelRadius' in chart and
+     'chart.ringDiameter + 300 * tokens.textScale' in chart,
+     'UX5 shared chart surfaces and responsive legend missing')
+need(qml['Main.qml'].count('Accessible.description: highlighted ? qsTr("Current destination") : ""') == 7 and
+     qml['Main.qml'].count('font.weight: highlighted ? Font.DemiBold : Font.Normal') == 7,
+     'UX5 selected navigation must be identifiable without color alone')
+need('content.width >= 1400 * page.textScale ? 4 : 2' in section and
+     'contentHeight: content.implicitHeight + tokens.pageInset * 2' in section and
+     'UX5 shared panel hierarchy and selected navigation: PASS' in cpp,
+     'UX5 responsive density and actual presentation qualification missing')
+need('UI_REFINEMENT_UX5.md' in read('docs/README.md'), 'UX5 documentation missing')
+
+
 if args.build_dir:
     binary = (ROOT / args.build_dir / "apps/desktop/knetsentry").resolve()
     need(binary.is_file(), f"missing real Qt/Kirigami executable: {binary}")
@@ -287,7 +309,8 @@ if args.build_dir:
                                     cwd=ROOT, env=env, capture_output=True, text=True,
                                     timeout=30, check=False)
             need(result.returncode == 0 and
-                 "M1.5 visual system: PASS (platform palette; no telemetry)" in result.stdout,
+                 "M1.5 visual system: PASS (platform palette; no telemetry)" in result.stdout and
+                 "UX5 shared panel hierarchy and selected navigation: PASS" in result.stdout,
                  f"Qt/Kirigami visual test failed: exit={result.returncode}\n"
                  f"stdout={result.stdout}\nstderr={result.stderr}")
         except (OSError, subprocess.TimeoutExpired) as exc:

@@ -181,6 +181,9 @@ Kirigami.Page {
     title: sectionTitle
     DesignTokens { id: tokens; textScale: page.textScale }
     readonly property string visualSystemVersion: tokens.version
+    readonly property alias ux5MetricCard: storedEventMetricCard
+    readonly property alias ux5Chart: eventHistogram
+    readonly property int contentInset: tokens.pageInset
     readonly property bool compactLayout: width < tokens.compactBreakpoint * Math.max(1, page.textScale)
 
     readonly property string sectionTitle: {
@@ -231,11 +234,11 @@ Kirigami.Page {
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.leftMargin: tokens.spaceL
-        anchors.rightMargin: tokens.spaceL
+        anchors.leftMargin: tokens.pageInset
+        anchors.rightMargin: tokens.pageInset
         visible: page.sectionId === "dashboard" || page.sectionId === "assets" || page.sectionId === "settings"
         height: visible ? implicitHeight : 0
-        columns: page.compactLayout ? 2 : 4
+        columns: page.compactLayout ? 2 : page.sectionId === "settings" ? 3 : page.sectionId === "assets" ? 2 : 4
         columnSpacing: tokens.spaceS
         rowSpacing: tokens.spaceXs
         Controls.TabBar {
@@ -286,32 +289,42 @@ Kirigami.Page {
         }
         Controls.Button {
             text: qsTr("Local telemetry")
+            icon.name: "network-wired"
             Layout.fillWidth: true
+            Layout.minimumHeight: tokens.touchTarget
             visible: page.sectionId === "assets"
             enabled: telemetryPanel.visible
             onClicked: page.jumpToSection(telemetryPanel)
         }
         Controls.Button {
             text: qsTr("Enrollment registry")
+            icon.name: "computer"
             Layout.fillWidth: true
+            Layout.minimumHeight: tokens.touchTarget
             visible: page.sectionId === "assets"
             onClicked: page.jumpToSection(agentPanel)
         }
         Controls.Button {
             text: qsTr("Storage")
+            icon.name: "drive-harddisk"
             Layout.fillWidth: true
+            Layout.minimumHeight: tokens.touchTarget
             visible: page.sectionId === "settings"
             onClicked: page.jumpToSection(storagePanelLoader)
         }
         Controls.Button {
             text: qsTr("Network scope")
+            icon.name: "security-high"
             Layout.fillWidth: true
+            Layout.minimumHeight: tokens.touchTarget
             visible: page.sectionId === "settings"
             onClicked: page.jumpToSection(scopePanel)
         }
         Controls.Button {
             text: qsTr("Notifications & accessibility")
+            icon.name: "preferences-desktop-accessibility"
             Layout.fillWidth: true
+            Layout.minimumHeight: tokens.touchTarget
             visible: page.sectionId === "settings"
             onClicked: page.jumpToSection(preferencesPanel)
         }
@@ -325,7 +338,7 @@ Kirigami.Page {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         contentWidth: width
-        contentHeight: content.implicitHeight + tokens.spaceL * 2
+        contentHeight: content.implicitHeight + tokens.pageInset * 2
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         activeFocusOnTab: true
@@ -343,10 +356,10 @@ Kirigami.Page {
 
         ColumnLayout {
             id: content
-            x: tokens.spaceL
-            y: tokens.spaceL
-            width: Math.max(0, scroller.width - tokens.spaceL * 2)
-            spacing: tokens.spaceM
+            x: tokens.pageInset
+            y: tokens.pageInset
+            width: Math.max(0, scroller.width - tokens.pageInset * 2)
+            spacing: tokens.panelGap
 
             Loader {
                 id: wallboardLoader
@@ -364,7 +377,7 @@ Kirigami.Page {
             Controls.Label {
                 visible: !page.wallboardActive
                 text: page.sectionTitle
-                font.pixelSize: page.sectionId === "dashboard" ? tokens.titleSize : tokens.sectionSize
+                font.pixelSize: tokens.titleSize
                 font.weight: Font.Bold
                 color: Kirigami.Theme.textColor
                 Layout.fillWidth: true
@@ -467,6 +480,14 @@ Kirigami.Page {
                                 color: timelineRow.recordBackground
                                 border.width: timelineRow.hovered ? 1 : 0
                                 border.color: timelineRow.palette.highlight
+                                Rectangle {
+                                    anchors.bottom: parent.bottom
+                                    width: parent.width
+                                    height: 1
+                                    color: timelineRow.recordForeground
+                                    opacity: 0.18
+                                    Accessible.ignored: true
+                                }
                                 Rectangle {
                                     width: 2
                                     height: parent.height
@@ -790,6 +811,14 @@ Kirigami.Page {
                                 color: alertRow.recordBackground
                                 border.width: alertRow.hovered ? 1 : 0
                                 border.color: alertRow.palette.highlight
+                                Rectangle {
+                                    anchors.bottom: parent.bottom
+                                    width: parent.width
+                                    height: 1
+                                    color: alertRow.recordForeground
+                                    opacity: 0.18
+                                    Accessible.ignored: true
+                                }
                                 Rectangle {
                                     width: 4
                                     height: parent.height
@@ -1160,6 +1189,14 @@ Kirigami.Page {
                                 color: eventRow.recordBackground
                                 border.width: eventRow.hovered ? 1 : 0
                                 border.color: eventRow.palette.highlight
+                                Rectangle {
+                                    anchors.bottom: parent.bottom
+                                    width: parent.width
+                                    height: 1
+                                    color: eventRow.recordForeground
+                                    opacity: 0.18
+                                    Accessible.ignored: true
+                                }
                             }
                             contentItem: RowLayout {
                                 objectName: "ux3RecordCells"
@@ -1282,7 +1319,7 @@ Kirigami.Page {
                 objectName: "dashboardKpiStrip"
                 visible: page.sectionId === "dashboard" && page.dashboardTabIndex === 0
                 Layout.fillWidth: true
-                columns: page.compactLayout ? 1 : 4
+                columns: page.compactLayout ? 1 : content.width >= 1400 * page.textScale ? 4 : 2
                 columnSpacing: tokens.spaceS
                 rowSpacing: tokens.spaceS
                 SurfaceCard {
@@ -1290,6 +1327,7 @@ Kirigami.Page {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     Layout.fillHeight: true
+                    id: storedEventMetricCard
                     heading: qsTr("Stored events")
                     metric: page.storedPageEventCount < 0 ? "—" : String(page.storedPageEventCount)
                     metricCaption: qsTr("Stored events on returned page")
@@ -1344,7 +1382,7 @@ Kirigami.Page {
                     Layout.minimumWidth: 0
                     Layout.alignment: Qt.AlignTop
                     Layout.preferredWidth: workspaceGrid.columns === 2 ? (content.width - tokens.spaceM) * page.workspaceModel.ratio / 100 : content.width
-                    spacing: tokens.spaceM
+                    spacing: tokens.panelGap
                     Controls.Label {
                         text: qsTr("SOC overview")
                         font.pixelSize: tokens.sectionSize
@@ -1405,7 +1443,7 @@ Kirigami.Page {
                     Layout.minimumWidth: 0
                     Layout.alignment: Qt.AlignTop
                     Layout.preferredWidth: workspaceGrid.columns === 2 ? (content.width - tokens.spaceM) * (100 - page.workspaceModel.ratio) / 100 : content.width
-                    spacing: tokens.spaceM
+                    spacing: tokens.panelGap
                     Controls.Label {
                         Layout.fillWidth: true
                         text: qsTr("Stored security visualizations")
@@ -1474,7 +1512,7 @@ Kirigami.Page {
                 id: healthPanel
                 visible: page.sectionId === "dashboard" && page.dashboardTabIndex === 1 && page.workspaceModel.health
                 Layout.fillWidth: true
-                spacing: tokens.spaceM
+                spacing: tokens.panelGap
                 Controls.Label {
                     text: qsTr("Management daemon health")
                     font.pixelSize: tokens.sectionSize
@@ -1533,7 +1571,7 @@ Kirigami.Page {
                 id: agentPanel
                 visible: page.sectionId === "assets"
                 Layout.fillWidth: true
-                spacing: tokens.spaceM
+                spacing: tokens.panelGap
                 Controls.Label {
                     text: qsTr("Enrollment & Agent Management")
                     font.pixelSize: tokens.sectionSize
@@ -1605,7 +1643,7 @@ Kirigami.Page {
                 id: telemetryPanel
                 visible: page.sectionId === "assets" || (page.sectionId === "dashboard" && page.dashboardTabIndex === 2 && page.workspaceModel.telemetry)
                 Layout.fillWidth: true
-                spacing: tokens.spaceM
+                spacing: tokens.panelGap
                 Controls.Label {
                     text: qsTr("Local Endpoint Telemetry Status")
                     font.pixelSize: tokens.sectionSize
@@ -1684,7 +1722,7 @@ Kirigami.Page {
                 id: scopePanel
                 visible: page.sectionId === "settings"
                 Layout.fillWidth: true
-                spacing: tokens.spaceM
+                spacing: tokens.panelGap
                 Controls.Label {
                     text: qsTr("LAN Scope & Network Authorization")
                     font.pixelSize: tokens.sectionSize

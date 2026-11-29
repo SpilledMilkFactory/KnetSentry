@@ -19,6 +19,11 @@ QtObject {
     readonly property int sectionSize: Math.round(17 * textScale)
     readonly property int bodySize: Math.round(14 * textScale)
     readonly property int captionSize: Math.round(12 * textScale)
+    // Compact panel geometry is independent of interactive target size.
+    readonly property int panelInset: 10
+    readonly property int pageInset: 16
+    readonly property int panelGap: 10
+    readonly property int metricSize: Math.round(34 * textScale)
     readonly property int touchTarget: 40
     readonly property int compactBreakpoint: 820
     // Motion is deliberately opt-in for future transitions. No animated

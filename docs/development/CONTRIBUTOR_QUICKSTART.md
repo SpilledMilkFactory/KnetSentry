@@ -646,3 +646,10 @@ with `--full --gui-review`. Expected successful-path inventory remains 183 gates
 window size, optional fullscreen, compact size and scaled text. No separate
 terminal-based tests are required. Evidence refresh is manual and expiry remains
 30 seconds from request; this is not a live monitoring display yet.
+
+### UX5 shared visual and interaction polish
+
+See [UX5](UI_REFINEMENT_UX5.md). Replace the local-only acceptance runner with
+the UX5 version and run `KNETSENTRY_BUILD_JOBS=8 bash run_local_acceptance.sh --full --gui-review`.
+The optional disposable fixture supports the visual review; no separate manual
+commands are required for automated qualification.

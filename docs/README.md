@@ -103,6 +103,7 @@ qualification targets, not measured results.
 - [UX2 — Tabbed Dashboard and visual analytics](development/UI_REFINEMENT_UX2.md)
 - [UX3 — Structured analyst workspaces](development/UI_REFINEMENT_UX3.md)
 - [UX4 — Dedicated SOC Wallboard](development/UI_REFINEMENT_UX4.md)
+- [UX5 — Shared visual and interaction polish](development/UI_REFINEMENT_UX5.md)
 - [Benchmark Methodology and Acceptance Plan](development/BENCHMARK_PLAN.md)
 - [Benchmark Evidence Template](development/BENCHMARK_RESULT_TEMPLATE.md)
 - [M1.1 — Build and Source Architecture](development/BUILD_FOUNDATION.md)

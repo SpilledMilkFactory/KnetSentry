@@ -649,6 +649,20 @@ int main(int argc, char *argv[]) {
             !select_dashboard_tab(*root, "dashboardOverviewTab", 0)) { return 1; }
         window->resize(1600, 900);
         QCoreApplication::processEvents();
+        const auto* metricCard = search_control(*root, "ux5MetricCard");
+        const auto* chartPanel = search_control(*root, "ux5Chart");
+        const auto* overviewNav = root->property("wideDashboardNavigationControl").value<QObject*>();
+        const auto* overviewPage = root->property("currentSectionPage").value<QObject*>();
+        if (!metricCard || !metricCard->property("metricCard").toBool() ||
+            metricCard->property("metric").toString() != QStringLiteral("—") ||
+            metricCard->property("metricPixelSize").toInt() <= root->property("scaledBodySize").toInt() ||
+            metricCard->property("contentInset").toInt() != 10 ||
+            !chartPanel || chartPanel->property("panelRadius").toInt() != 10 ||
+            !overviewNav || !overviewNav->property("highlighted").toBool() ||
+            !overviewPage || overviewPage->property("contentInset").toInt() != 16) {
+            std::cerr << "UX5: shared panel and navigation presentation mismatch.\n";
+            return 1;
+        }
         std::cout << "UX4 wallboard responsive layout selection: PASS\n";
         std::cout << "UX4 attention component unknown, zero and positive semantics: PASS\n";
         std::cout << "UX2 exclusive Dashboard tabs and local navigation: PASS\n";
@@ -664,6 +678,12 @@ int main(int argc, char *argv[]) {
             std::cerr << "KnetSentry: visual system not active on settings page.\n";
             return 1;
         }
+        if (!wideSettings->property("highlighted").toBool() ||
+            overviewNav->property("highlighted").toBool()) {
+            std::cerr << "UX5: selected destination presentation mismatch.\n";
+            return 1;
+        }
+        std::cout << "UX5 shared panel hierarchy and selected navigation: PASS\n";
         auto* motionToggle = root->property("reduceMotionControl").value<QObject*>();
         if (!motionToggle || !motionToggle->property("checked").toBool() ||
             root->property("motionDuration").toInt() != 0 ||

@@ -110,6 +110,7 @@ Kirigami.ApplicationWindow {
     }
     readonly property bool wideNavigationVisible: wideNavigation.visible
     readonly property alias wideSettingsNavigationControl: wideSettingsButton
+    readonly property alias wideDashboardNavigationControl: wideDashboardButton
     readonly property list<int> dashboardSeveritySnapshot: dashboardModel.severityCounts
     readonly property int dashboardPageHighCritical: activeSection === "dashboard"
         && !dashboardModel.busy && dashboardSeveritySnapshot.length === 6
@@ -414,6 +415,7 @@ Kirigami.ApplicationWindow {
                     Controls.Label {
                         text: window.activeSectionTitle
                         font.pixelSize: designTokens.sectionSize
+                        font.weight: Font.DemiBold
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                     }
@@ -556,10 +558,25 @@ Kirigami.ApplicationWindow {
                 Layout.fillWidth: true
                 spacing: designTokens.spaceXs
                 Controls.Button {
+                    id: wideDashboardButton
                     text: qsTr("Dashboard")
                     Layout.fillWidth: true
                     highlighted: window.activeSection === "dashboard"
                     flat: !highlighted
+                    icon.name: "view-dashboard"
+                    font.weight: highlighted ? Font.DemiBold : Font.Normal
+                    Layout.minimumHeight: designTokens.touchTarget
+                    Accessible.description: highlighted ? qsTr("Current destination") : ""
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: parent.width / 2
+                        height: 3
+                        radius: 1
+                        color: Kirigami.Theme.textColor
+                        visible: parent.visible && window.activeSection === "dashboard"
+                        Accessible.ignored: true
+                    }
                     onClicked: window.navigateTo("dashboard")
                 }
                 Controls.Button {
@@ -567,6 +584,20 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     highlighted: window.activeSection === "assets"
                     flat: !highlighted
+                    icon.name: "computer"
+                    font.weight: highlighted ? Font.DemiBold : Font.Normal
+                    Layout.minimumHeight: designTokens.touchTarget
+                    Accessible.description: highlighted ? qsTr("Current destination") : ""
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: parent.width / 2
+                        height: 3
+                        radius: 1
+                        color: Kirigami.Theme.textColor
+                        visible: parent.visible && window.activeSection === "assets"
+                        Accessible.ignored: true
+                    }
                     onClicked: window.navigateTo("assets")
                 }
                 Controls.Button {
@@ -574,6 +605,20 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     highlighted: window.activeSection === "events"
                     flat: !highlighted
+                    icon.name: "view-list-details"
+                    font.weight: highlighted ? Font.DemiBold : Font.Normal
+                    Layout.minimumHeight: designTokens.touchTarget
+                    Accessible.description: highlighted ? qsTr("Current destination") : ""
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: parent.width / 2
+                        height: 3
+                        radius: 1
+                        color: Kirigami.Theme.textColor
+                        visible: parent.visible && window.activeSection === "events"
+                        Accessible.ignored: true
+                    }
                     onClicked: window.navigateTo("events")
                 }
                 Controls.Button {
@@ -581,6 +626,20 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     highlighted: window.activeSection === "detections"
                     flat: !highlighted
+                    icon.name: "security-high"
+                    font.weight: highlighted ? Font.DemiBold : Font.Normal
+                    Layout.minimumHeight: designTokens.touchTarget
+                    Accessible.description: highlighted ? qsTr("Current destination") : ""
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: parent.width / 2
+                        height: 3
+                        radius: 1
+                        color: Kirigami.Theme.textColor
+                        visible: parent.visible && window.activeSection === "detections"
+                        Accessible.ignored: true
+                    }
                     onClicked: window.navigateTo("detections")
                 }
                 Controls.Button {
@@ -588,6 +647,20 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     highlighted: window.activeSection === "alerts"
                     flat: !highlighted
+                    icon.name: "notifications"
+                    font.weight: highlighted ? Font.DemiBold : Font.Normal
+                    Layout.minimumHeight: designTokens.touchTarget
+                    Accessible.description: highlighted ? qsTr("Current destination") : ""
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: parent.width / 2
+                        height: 3
+                        radius: 1
+                        color: Kirigami.Theme.textColor
+                        visible: parent.visible && window.activeSection === "alerts"
+                        Accessible.ignored: true
+                    }
                     onClicked: window.navigateTo("alerts")
                 }
                 Controls.Button {
@@ -595,6 +668,20 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     highlighted: window.activeSection === "investigations"
                     flat: !highlighted
+                    icon.name: "edit-find"
+                    font.weight: highlighted ? Font.DemiBold : Font.Normal
+                    Layout.minimumHeight: designTokens.touchTarget
+                    Accessible.description: highlighted ? qsTr("Current destination") : ""
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: parent.width / 2
+                        height: 3
+                        radius: 1
+                        color: Kirigami.Theme.textColor
+                        visible: parent.visible && window.activeSection === "investigations"
+                        Accessible.ignored: true
+                    }
                     onClicked: window.navigateTo("investigations")
                 }
                 Controls.Button {
@@ -604,6 +691,20 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     highlighted: window.activeSection === "settings"
                     flat: !highlighted
+                    icon.name: "configure"
+                    font.weight: highlighted ? Font.DemiBold : Font.Normal
+                    Layout.minimumHeight: designTokens.touchTarget
+                    Accessible.description: highlighted ? qsTr("Current destination") : ""
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: parent.width / 2
+                        height: 3
+                        radius: 1
+                        color: Kirigami.Theme.textColor
+                        visible: parent.visible && window.activeSection === "settings"
+                        Accessible.ignored: true
+                    }
                     onClicked: window.navigateTo("settings")
                 }
             }
@@ -680,7 +781,7 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                 }
-                Controls.Label { text: qsTr("M8 · UI refinement 4") }
+                Controls.Label { text: qsTr("M8 · UI refinement 5") }
             }
             Controls.Label {
                 Layout.fillWidth: true
