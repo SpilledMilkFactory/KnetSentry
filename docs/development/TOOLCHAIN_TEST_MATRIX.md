@@ -675,7 +675,7 @@ with graphical review (199 without). Existing sanitizer coverage, warning
 policies and performance gates remain unchanged. The rendered fixture is
 synthetic and not operational graph qualification. See [M9.6](NETWORK_RELATIONSHIPS_M96.md).
 
-### M9.7 suspicious network activity detections (candidate)
+### M9.7 suspicious network activity detections (accepted)
 
 Require `knetsentry_network_activity_contract` in all seven lanes: 100 tests
 in each non-sanitized desktop lane, 86 desktop sanitizer, 78 core-only and
@@ -685,3 +685,12 @@ with four completion markers, and 203 consolidated gates with graphical
 review (202 without). Extend native independence to the new executable.
 No new GUI, network acquisition or production alert publication is enabled.
 See [M9.7](NETWORK_ACTIVITY_M97.md).
+
+### M9.8 network intelligence regression qualification (candidate)
+
+Require `knetsentry_network_intelligence_contract` across all seven lanes:
+101 non-sanitized desktop, 87 desktop sanitizer, 79 core-only and 80 sanitized
+core-only (650 configured executions). Require 89 structural verifiers, five
+additional Release and five sanitized composed runs, and the extended M9.2
+and M9.6 completion markers in their existing repeated gates. Target 206
+consolidated gates with graphical review (205 without). See [M9.8](NETWORK_INTELLIGENCE_TESTS_M98.md).

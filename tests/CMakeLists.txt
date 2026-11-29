@@ -780,3 +780,11 @@ target_link_libraries(knetsentry_network_activity_test PRIVATE KnetSentry::Netwo
 knetsentry_apply_project_options(knetsentry_network_activity_test)
 add_test(NAME knetsentry_network_activity_contract COMMAND $<TARGET_FILE:knetsentry_network_activity_test>)
 set_tests_properties(knetsentry_network_activity_contract PROPERTIES LABELS "unit;security;regression;privacy" TIMEOUT 30)
+
+# M9.8: composed network observation and attribution boundary regressions.
+add_executable(knetsentry_network_intelligence_test network_intelligence_m98.cpp)
+target_link_libraries(knetsentry_network_intelligence_test PRIVATE KnetSentry::AssetInventory
+    KnetSentry::ConnectionTelemetry KnetSentry::SyslogIngestion KnetSentry::NetworkActivity)
+knetsentry_apply_project_options(knetsentry_network_intelligence_test)
+add_test(NAME knetsentry_network_intelligence_contract COMMAND $<TARGET_FILE:knetsentry_network_intelligence_test>)
+set_tests_properties(knetsentry_network_intelligence_contract PROPERTIES LABELS "integration;security;regression;privacy" TIMEOUT 30)

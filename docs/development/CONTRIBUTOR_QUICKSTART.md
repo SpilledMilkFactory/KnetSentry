@@ -51,7 +51,7 @@ cmake --build --preset linux-release --parallel 2
 ctest --preset linux-release --output-on-failure
 ```
 
-The Release desktop suite currently contains **100 CTest tests**, including
+The Release desktop suite currently contains **101 CTest tests**, including
 real Qt Test, QML startup, navigation, diagnostics and binary-hardening checks.
 Do not claim qualification on a failing command or because CTest merely lists
 names. Run a version-independent command for the actual Qt Test subset:
@@ -90,7 +90,7 @@ reuse lint
 git diff --check
 ```
 
-The full sanitizer suite currently contains **86 CTests**, including the
+The full sanitizer suite currently contains **87 CTests**, including the
 first-party deliberate-leak negative control. Source-only verifiers are not
 proof of executable results; official REUSE lint is the licensing gate. The
 CI workflow additionally runs Debug, Clazy, clang-tidy, and separate QML lint.
@@ -98,7 +98,7 @@ See [test-suite foundation](TEST_SUITE_FOUNDATION.md) and
 [CI implementation](CI_IMPLEMENTATION_M18.md).
 
 When working without Qt/KDE dependencies, use `linux-core-only` for a limited
-C++ test (currently **78 CTests**) and `linux-sanitize-core-only` for **79**.
+C++ test (currently **79 CTests**) and `linux-sanitize-core-only` for **80**.
 A core-only PASS **never** qualifies the desktop, network-monitoring, or
 release security requirements.
 
@@ -714,3 +714,10 @@ Require 643 configured CTests, 88 structural verifiers and 203 successful gates
 with graphical review (202 without). The new native rule fixtures use synthetic
 metadata only; no live network traffic, capture privilege or GUI change is
 required. Existing optional graphical fixture remains available. See [M9.7](NETWORK_ACTIVITY_M97.md).
+
+### M9.8 network telemetry and asset-correlation tests
+
+Run the updated local-only runner with `KNETSENTRY_BUILD_JOBS=8 bash run_local_acceptance.sh --full`.
+Target 650 configured CTests, 89 structural verifiers and 205 successful gates
+(206 with optional graphical review). All prior repetitions remain mandatory.
+No new manual GUI inspection is required. See [M9.8](NETWORK_INTELLIGENCE_TESTS_M98.md).

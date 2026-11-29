@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # M9.7 — Suspicious network activity detections (#84)
 
-**Status:** candidate native offline rule foundation. No operational ingestion,
+**Status:** accepted native offline rule foundation (203 local gates, 643 configured CTests, 88 structural verifiers, nine hosted checks and maintainer review/merge reported on 2026-11-29). No operational ingestion,
 scheduler, alert publication, or GUI integration is enabled.
 
 ## Input and authorization
