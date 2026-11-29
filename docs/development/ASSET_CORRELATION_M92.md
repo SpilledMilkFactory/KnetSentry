@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # M9.2 — Asset identification and correlation (#79)
 
-**Status:** candidate; offline native correlation foundation. Builds on the
+**Status:** accepted and merged; offline native correlation foundation. Builds on the
 accepted [M9.1 inventory](ASSET_INVENTORY_M91.md). No operational collector,
 manager report adapter, network lookup, evidence attachment or GUI is added.
 
@@ -73,3 +73,7 @@ mandatory runtime markers must pass in the repeated Release and sanitizer gates.
 Operational agentless observation correlation, ambiguity resolution, temporal
 history, durable provenance and production manager/GUI integration remain open.
 No existing issue's operational acceptance is implied by this foundation.
+
+Maintainer qualification (2026-11-29 UTC): 189 local gates, 611 CTests, 83
+structural verifiers, nine hosted checks on `536ed1d` and reported visual
+review/merge. Operational scope remains open.

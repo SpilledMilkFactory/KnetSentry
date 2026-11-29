@@ -106,6 +106,7 @@ qualification targets, not measured results.
 - [UX5 — Shared visual and interaction polish](development/UI_REFINEMENT_UX5.md)
 - [M9.1 — Authenticated asset inventory foundation (#78)](development/ASSET_INVENTORY_M91.md)
 - [M9.2 — Asset identification and correlation (#79)](development/ASSET_CORRELATION_M92.md)
+- [M9.3 — Endpoint network connection telemetry (#80)](development/CONNECTION_TELEMETRY_M93.md)
 - [Benchmark Methodology and Acceptance Plan](development/BENCHMARK_PLAN.md)
 - [Benchmark Evidence Template](development/BENCHMARK_RESULT_TEMPLATE.md)
 - [M1.1 — Build and Source Architecture](development/BUILD_FOUNDATION.md)

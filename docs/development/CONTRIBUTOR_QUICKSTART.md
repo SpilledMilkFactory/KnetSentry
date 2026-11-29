@@ -51,7 +51,7 @@ cmake --build --preset linux-release --parallel 2
 ctest --preset linux-release --output-on-failure
 ```
 
-The Release desktop suite currently contains **95 CTest tests**, including
+The Release desktop suite currently contains **96 CTest tests**, including
 real Qt Test, QML startup, navigation, diagnostics and binary-hardening checks.
 Do not claim qualification on a failing command or because CTest merely lists
 names. Run a version-independent command for the actual Qt Test subset:
@@ -90,7 +90,7 @@ reuse lint
 git diff --check
 ```
 
-The full sanitizer suite currently contains **82 CTests**, including the
+The full sanitizer suite currently contains **83 CTests**, including the
 first-party deliberate-leak negative control. Source-only verifiers are not
 proof of executable results; official REUSE lint is the licensing gate. The
 CI workflow additionally runs Debug, Clazy, clang-tidy, and separate QML lint.
@@ -98,7 +98,7 @@ See [test-suite foundation](TEST_SUITE_FOUNDATION.md) and
 [CI implementation](CI_IMPLEMENTATION_M18.md).
 
 When working without Qt/KDE dependencies, use `linux-core-only` for a limited
-C++ test (currently **74 CTests**) and `linux-sanitize-core-only` for **75**.
+C++ test (currently **75 CTests**) and `linux-sanitize-core-only` for **76**.
 A core-only PASS **never** qualifies the desktop, network-monitoring, or
 release security requirements.
 
@@ -674,3 +674,12 @@ Require 611 configured CTests, 83 structural verifiers and 189 successful gates
 with visual review (188 without). The native inventory library remains detached
 from production applications; no installed manager refresh is expected. If a
 comparison fails, investigate rather than bypass it. See [M9.2](ASSET_CORRELATION_M92.md).
+
+### M9.3 endpoint connection telemetry
+
+Use the M9.3 local-only runner: `KNETSENTRY_BUILD_JOBS=8 bash run_local_acceptance.sh --full --gui-review`.
+Expect 96 CTests in each non-sanitized desktop lane, 83 in the desktop
+sanitizer lane, 75 core-only and 76 sanitized core-only (618 total).
+Require 84 structural verifiers and 192 successful gates with graphical review
+(191 without). The new native test uses only local IPv4/IPv6 loopback sockets.
+See [M9.3](CONNECTION_TELEMETRY_M93.md); no operational collection is enabled.

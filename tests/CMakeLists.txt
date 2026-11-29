@@ -743,3 +743,10 @@ set_tests_properties(knetsentry_asset_inventory_contract PROPERTIES LABELS "inte
 
 add_test(NAME knetsentry_asset_correlation_contract COMMAND $<TARGET_FILE:knetsentry_enrollment_test> --asset-correlation)
 set_tests_properties(knetsentry_asset_correlation_contract PROPERTIES LABELS "integration;security;regression;privacy" TIMEOUT 30)
+
+# M9.3: real loopback sockets; no remote traffic or privileged fixture required.
+add_executable(knetsentry_connection_telemetry_test connection_telemetry_m93.cpp)
+target_link_libraries(knetsentry_connection_telemetry_test PRIVATE KnetSentry::ConnectionTelemetry)
+knetsentry_apply_project_options(knetsentry_connection_telemetry_test)
+add_test(NAME knetsentry_connection_telemetry_contract COMMAND $<TARGET_FILE:knetsentry_connection_telemetry_test>)
+set_tests_properties(knetsentry_connection_telemetry_contract PROPERTIES LABELS "integration;security;regression;privacy" TIMEOUT 30)
