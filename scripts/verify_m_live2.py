@@ -40,6 +40,13 @@ def main():
                   'passive_process_.kill()', 'passive_pending_.size() > 1024', 'passive_elapsed_.elapsed() > 6000',
                   'passive_requested_ = passive_requested', 'stopPassive();'):
         require(token in model, 'missing desktop boundary: ' + token)
+    # The fixed helper path must be returned on demand, not held in a
+    # namespace-scope QString (Clazy non-pod-global-static).
+    require('QString sensorPath() {\n    return QStringLiteral("/usr/local/libexec/knetsentry-live2-sensor");\n}' in model and
+            'bool trustedSensorPath() {\n    const auto sensor_path = sensorPath();' in model and
+            'passive_process_.start(sensorPath(), {' in model and
+            model.count('/usr/local/libexec/knetsentry-live2-sensor') == 1 and
+            'const QString sensor_path' not in model, 'fixed helper path lifetime and shared use')
     require('passiveConsent.checked' in qml and 'id: passiveConsent' in qml and
             'outside-prefix peers' in qml, 'explicit passive consent missing')
     require('knetsentry_live_packet_contract' in CORE_TESTS, 'native test registration missing')

@@ -95,3 +95,19 @@ native contract now checks exact wire bytes for zero, mixed, maximum batch and
 maximum unsigned values. Compiler and analyzer gates remain unchanged. Full
 corrected target-host qualification, including actual isolated packet capture,
 is required before optional helper provisioning or merge.
+
+## Second follow-up: Clazy build correction
+
+The first corrected target-host run passed the Analysis build and all 104
+Analysis tests, the sanitizer build and all 89 sanitizer tests, and the five
+repeated sanitized UX2 executions. The subsequent Clazy build rejected the
+namespace-scope `QString sensor_path` with `clazy-non-pod-global-static`.
+The second follow-up returns the same absolute `QStringLiteral` on demand
+through a small function; the path check uses a local value and the process
+launch uses the same function. The root ownership, ancestor checks, symlink
+and write-permission rejection, explicit consent, restricted environment and
+helper lifecycle are unchanged. The existing LIVE2 source verifier checks the
+single fixed literal and both uses. Clazy and warnings-as-errors remain
+mandatory. The full target-host qualification and actual isolated packet
+fixture still need to pass; no helper provisioning or merge is authorized by
+the partial run alone.

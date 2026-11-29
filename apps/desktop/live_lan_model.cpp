@@ -17,8 +17,11 @@ QString label(const core::live_lan::Binding& binding) {
         .arg(QString::fromStdString(core::live_lan::address_text(binding.address)));
 }
 // Do not elevate a build-tree executable or trust a PATH/environment override.
-const QString sensor_path = QStringLiteral("/usr/local/libexec/knetsentry-live2-sensor");
+QString sensorPath() {
+    return QStringLiteral("/usr/local/libexec/knetsentry-live2-sensor");
+}
 bool trustedSensorPath() {
+    const auto sensor_path = sensorPath();
     for (const auto& path : {QStringLiteral("/"), QStringLiteral("/usr"),
             QStringLiteral("/usr/local"), QStringLiteral("/usr/local/libexec"), sensor_path}) {
         const QFileInfo info(path);
@@ -131,7 +134,7 @@ void LiveLanModel::startPassive() {
     passive_process_.setProcessEnvironment(environment);
     passive_process_.setStandardInputFile(QProcess::nullDevice());
     passive_process_.setStandardErrorFile(QProcess::nullDevice());
-    passive_process_.start(sensor_path, {QStringLiteral("--approved-session"),
+    passive_process_.start(sensorPath(), {QStringLiteral("--approved-session"),
         QString::number(QCoreApplication::applicationPid()), QString::fromStdString(binding_->interface),
         QString::number(binding_->index), QString::number(binding_->address), QString::number(binding_->mask)});
 }
