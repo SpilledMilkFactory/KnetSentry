@@ -9,6 +9,7 @@
 #include "workspace_model.hpp"
 #include "timeline_model.hpp"
 #include "daemon_control.hpp"
+#include "live_lan_model.hpp"
 #include "storage_preview.hpp"
 #include "storage_preview_model.hpp"
 #include "knetsentry/core/diagnostics.hpp"
@@ -60,7 +61,7 @@ void set_application_metadata() {
 
 void configure_parser(QCommandLineParser &parser) {
     parser.setApplicationDescription(QStringLiteral(
-        "KnetSentry network scope, enrollment, stored event and alert inspection, and local manager health; no SIEM monitoring is active."));
+        "KnetSentry network scope, enrollment, stored event and alert inspection, and local manager health; authorized local observations are separate from SIEM detection."));
     parser.addHelpOption();
     parser.addOption(QCommandLineOption(QStringLiteral("agent-status-stdin"),
         QStringLiteral("Read aggregate local agent status from an explicitly inherited pipe on stdin.")));
@@ -402,6 +403,7 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
+    const bool plain_launch = argc == 1;
     QGuiApplication app(argc, argv);
     set_application_metadata();
     QGuiApplication::setDesktopFileName(
@@ -476,6 +478,9 @@ int main(int argc, char *argv[]) {
     const QCommandLineOption relationship_test(QStringLiteral("self-test-relationships"),
         QStringLiteral("Verify rendered registry and isolated demonstration relationships."), QStringLiteral("mode"));
     parser.addOption(relationship_test);
+    const QCommandLineOption live_lifecycle_test(QStringLiteral("self-test-live-lifecycle"),
+        QStringLiteral("Test automatic owned-manager startup and close without LAN acquisition."));
+    parser.addOption(live_lifecycle_test);
     parser.process(app);
     bool persistent = true;
     const auto options = parser.optionNames();
@@ -500,6 +505,15 @@ int main(int argc, char *argv[]) {
     }
     knetsentry::desktop::DaemonControl control(health, parser.isSet(QStringLiteral("ipc-dir")),
         QDir::cleanPath(QCoreApplication::applicationDirPath() + QStringLiteral("/../manager/knetsentryd")));
+    const auto graphical_platform = QGuiApplication::platformName();
+    const bool live_session = plain_launch && ::geteuid() != 0 &&
+        (graphical_platform == QStringLiteral("xcb") ||
+         graphical_platform.startsWith(QStringLiteral("wayland")));
+    knetsentry::desktop::LiveLanModel liveLan(live_session);
+    QObject::connect(&control, &knetsentry::desktop::DaemonControl::changed, &liveLan, [&] {
+        liveLan.setManagerReady(control.canStop() && (health.available() ||
+            health.queryState() == knetsentry::service::HealthQueryState::Pending));
+    });
     knetsentry::desktop::EventExplorerModel events(parser.value(QStringLiteral("ipc-dir")));
     knetsentry::desktop::AlertModel alerts(parser.value(QStringLiteral("ipc-dir")));
     knetsentry::desktop::DashboardModel dashboard(parser.value(QStringLiteral("ipc-dir")));
@@ -515,6 +529,7 @@ int main(int argc, char *argv[]) {
         if (state == knetsentry::service::HealthQueryState::Unavailable || state == knetsentry::service::HealthQueryState::Invalid) { timeline.clear(); }
     });
     QQmlApplicationEngine engine;
+    QQmlEngine::setObjectOwnership(&liveLan, QQmlEngine::CppOwnership);
     QQmlEngine::setObjectOwnership(&storagePreview, QQmlEngine::CppOwnership);
     QQmlEngine::setObjectOwnership(&timeline, QQmlEngine::CppOwnership);
     QQmlEngine::setObjectOwnership(&workspace, QQmlEngine::CppOwnership);
@@ -525,6 +540,7 @@ int main(int argc, char *argv[]) {
     QQmlEngine::setObjectOwnership(&control, QQmlEngine::CppOwnership);
     const int platformFontPixels = QFontInfo(app.font()).pixelSize();
     engine.setInitialProperties({{QStringLiteral("platformFontPixels"), platformFontPixels > 0 ? platformFontPixels : 14},
+                                 {QStringLiteral("liveLanModel"), QVariant::fromValue(&liveLan)},
                                  {QStringLiteral("storageModel"), QVariant::fromValue(&storagePreview)},
                                  {QStringLiteral("timelineModel"), QVariant::fromValue(&timeline)},
                                  {QStringLiteral("workspaceModel"), QVariant::fromValue(&workspace)},
@@ -792,9 +808,11 @@ int main(int argc, char *argv[]) {
             root->property("displayedHealthPulse").toBool()) { return 1; }
         if (!motionToggle->setProperty("checked", false) ||
             !QMetaObject::invokeMethod(motionToggle, "toggled") || root->property("reduceMotion").toBool()) { return 1; }
-        const int platform = root->property("platformMotionDuration").toInt();
+        const int platform_motion_duration = root->property("platformMotionDuration").toInt();
         const int duration = root->property("motionDuration").toInt();
-        if ((platform <= 1 && duration != 0) || (platform > 1 && (duration <= 0 || duration > 120 || duration > platform))) { return 1; }
+        if ((platform_motion_duration <= 1 && duration != 0) ||
+            (platform_motion_duration > 1 &&
+             (duration <= 0 || duration > 120 || duration > platform_motion_duration))) { return 1; }
         // Rapid navigation must be immediate, bounded and independent of motion.
         for (int pass = 0; pass < 16; ++pass) {
             const auto section = pass % 2 == 0 ? QStringLiteral("dashboard") : QStringLiteral("settings");
@@ -1842,11 +1860,32 @@ int main(int argc, char *argv[]) {
         deadline.start(15000);
         return loop.exec();
     }
-    health.start();
+    const bool lifecycle_test = parser.isSet(live_lifecycle_test);
+    if (lifecycle_test && (::geteuid() == 0 || options.size() != 1 || live_session)) { return 1; }
+    bool lifecycle_verified = false;
+    QTimer lifecycle_deadline;
+    lifecycle_deadline.setSingleShot(true);
+    if (lifecycle_test) {
+        QObject::connect(&lifecycle_deadline, &QTimer::timeout, &app, [&app] { app.exit(1); });
+        QObject::connect(&control, &knetsentry::desktop::DaemonControl::changed, &app, [&] {
+            if (control.tone() == 2 && health.available() && !liveLan.active() && !lifecycle_verified) {
+                lifecycle_verified = true;
+                QTimer::singleShot(0, &app, [window, &app] { if (!window->close()) { app.exit(1); } });
+            }
+        });
+        lifecycle_deadline.start(8000);
+    }
+    if (live_session || lifecycle_test) { control.startManager(); }
+    else { health.start(); }
     const int result = app.exec();
+    liveLan.stop();
     if (!control.shutdown()) {
         std::cerr << "KnetSentry: owned manager shutdown incomplete; private entries preserved.\n";
         return 1;
+    }
+    if (lifecycle_test) {
+        if (result != 0 || !lifecycle_verified || window->isVisible() || liveLan.active()) { return 1; }
+        std::cout << "LIVE1 automatic owned-manager startup and window-close shutdown: PASS\n";
     }
     return result;
 }

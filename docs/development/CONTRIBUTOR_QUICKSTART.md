@@ -51,7 +51,7 @@ cmake --build --preset linux-release --parallel 2
 ctest --preset linux-release --output-on-failure
 ```
 
-The Release desktop suite currently contains **101 CTest tests**, including
+The Release desktop suite currently contains **103 CTest tests**, including
 real Qt Test, QML startup, navigation, diagnostics and binary-hardening checks.
 Do not claim qualification on a failing command or because CTest merely lists
 names. Run a version-independent command for the actual Qt Test subset:
@@ -73,8 +73,10 @@ whether they pass.
 
 Use the Kirigami drawer or `Ctrl+1` through `Ctrl+7` to visit Dashboard,
 Assets, Events, Detections, Alerts, Investigations, and Settings. Default status cards are unavailable; an explicitly attached local aggregate
-status stream may report local collector activity, not operational monitoring. No need for root,
-packet capture, live LAN devices, or an Internet connection at runtime.
+status stream may report local collector activity, not operational SIEM monitoring.
+The normal graphical launch starts the desktop-owned manager and offers session-only
+LIVE1 approval for a restricted local kernel observation view. No root, packet
+capture, remote agent, or Internet connection is needed.
 
 ## 4. Security regression and policy checks
 
@@ -90,7 +92,7 @@ reuse lint
 git diff --check
 ```
 
-The full sanitizer suite currently contains **87 CTests**, including the
+The full sanitizer suite currently contains **88 CTests**, including the
 first-party deliberate-leak negative control. Source-only verifiers are not
 proof of executable results; official REUSE lint is the licensing gate. The
 CI workflow additionally runs Debug, Clazy, clang-tidy, and separate QML lint.
@@ -98,7 +100,7 @@ See [test-suite foundation](TEST_SUITE_FOUNDATION.md) and
 [CI implementation](CI_IMPLEMENTATION_M18.md).
 
 When working without Qt/KDE dependencies, use `linux-core-only` for a limited
-C++ test (currently **79 CTests**) and `linux-sanitize-core-only` for **80**.
+C++ test (currently **80 CTests**) and `linux-sanitize-core-only` for **81**.
 A core-only PASS **never** qualifies the desktop, network-monitoring, or
 release security requirements.
 
@@ -721,3 +723,13 @@ Run the updated local-only runner with `KNETSENTRY_BUILD_JOBS=8 bash run_local_a
 Target 650 configured CTests, 89 structural verifiers and 205 successful gates
 (206 with optional graphical review). All prior repetitions remain mandatory.
 No new manual GUI inspection is required. See [M9.8](NETWORK_INTELLIGENCE_TESTS_M98.md).
+
+### LIVE1 local LAN observation candidate
+
+Install the updated local-only runner and use `KNETSENTRY_BUILD_JOBS=8 bash run_local_acceptance.sh --full`.
+The configured inventory is 661 CTests; 90 structural verifiers and 210 full
+local gates (211 including optional synthetic graphical review) are expected.
+The real local graphical review is separate: launch the ordinary desktop binary
+without arguments, select only the authorized private IPv4 LAN, approve the
+session, inspect actual observations and close the desktop. Do not publish real
+addresses or local network data. See [LIVE1](LIVE_LAN_INTEGRATION_LIVE1.md).

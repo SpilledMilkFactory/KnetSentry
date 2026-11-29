@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # M9.8 — Network telemetry and asset-correlation tests (#85)
 
-**Status:** candidate regression qualification of the accepted M9.1–M9.7
+**Status:** accepted regression qualification of the accepted M9.1–M9.7
 foundations. No operational application behavior changes.
 
 ## Executable qualification
@@ -36,3 +36,7 @@ store. The rendered relationship workspace remains a read-only registry and
 isolated fictional graph, not an operational topology. No target-host or
 hosted qualification is claimed until actually executed. Existing outstanding
 operational integrations remain open.
+
+Maintainer acceptance: 206 local gates, 650 configured CTests, 89 structural
+verifiers, nine hosted checks and reported graphical review/merge. See
+[project status](../PROJECT_STATUS.md).

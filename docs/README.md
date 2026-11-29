@@ -112,6 +112,7 @@ qualification targets, not measured results.
 - [M9.6 — Asset relationship and network visualizations (#83)](development/NETWORK_RELATIONSHIPS_M96.md)
 - [M9.7 — Suspicious network activity detections (#84)](development/NETWORK_ACTIVITY_M97.md)
 - [M9.8 — Network telemetry and asset-correlation tests (#85)](development/NETWORK_INTELLIGENCE_TESTS_M98.md)
+- [LIVE1 — Local LAN observations and desktop-owned lifecycle](development/LIVE_LAN_INTEGRATION_LIVE1.md)
 - [Benchmark Methodology and Acceptance Plan](development/BENCHMARK_PLAN.md)
 - [Benchmark Evidence Template](development/BENCHMARK_RESULT_TEMPLATE.md)
 - [M1.1 — Build and Source Architecture](development/BUILD_FOUNDATION.md)

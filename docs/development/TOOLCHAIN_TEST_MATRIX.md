@@ -686,7 +686,7 @@ review (202 without). Extend native independence to the new executable.
 No new GUI, network acquisition or production alert publication is enabled.
 See [M9.7](NETWORK_ACTIVITY_M97.md).
 
-### M9.8 network intelligence regression qualification (candidate)
+### M9.8 network intelligence regression qualification (accepted)
 
 Require `knetsentry_network_intelligence_contract` across all seven lanes:
 101 non-sanitized desktop, 87 desktop sanitizer, 79 core-only and 80 sanitized
@@ -694,3 +694,14 @@ core-only (650 configured executions). Require 89 structural verifiers, five
 additional Release and five sanitized composed runs, and the extended M9.2
 and M9.6 completion markers in their existing repeated gates. Target 206
 consolidated gates with graphical review (205 without). See [M9.8](NETWORK_INTELLIGENCE_TESTS_M98.md).
+
+### LIVE1 local LAN observation and lifecycle (candidate)
+
+Expected configured inventories: 103 non-sanitized desktop, 88 desktop
+sanitizer, 80 core-only, 81 sanitized core-only (661 configured executions).
+Require 90 structural verifiers, five repeated Release and five repeated
+sanitized native metadata tests, five repeated rendered automatic manager
+lifecycle tests and an isolated kernel namespace fixture under `--full`.
+Expected full acceptance: 210 gates, or 211 with synthetic graphical review.
+Actual authorized LAN visual review remains separate; no target-host or
+hosted results are claimed yet. See [LIVE1](LIVE_LAN_INTEGRATION_LIVE1.md).

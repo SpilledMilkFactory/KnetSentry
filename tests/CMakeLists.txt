@@ -788,3 +788,16 @@ target_link_libraries(knetsentry_network_intelligence_test PRIVATE KnetSentry::A
 knetsentry_apply_project_options(knetsentry_network_intelligence_test)
 add_test(NAME knetsentry_network_intelligence_contract COMMAND $<TARGET_FILE:knetsentry_network_intelligence_test>)
 set_tests_properties(knetsentry_network_intelligence_contract PROPERTIES LABELS "integration;security;regression;privacy" TIMEOUT 30)
+
+# LIVE1: local-only kernel metadata parsers; no host traffic required.
+add_executable(knetsentry_live_lan_test live_lan_contract.cpp)
+target_link_libraries(knetsentry_live_lan_test PRIVATE KnetSentry::Core)
+knetsentry_apply_project_options(knetsentry_live_lan_test)
+add_test(NAME knetsentry_live_lan_contract COMMAND $<TARGET_FILE:knetsentry_live_lan_test>)
+set_tests_properties(knetsentry_live_lan_contract PROPERTIES LABELS "unit;security;regression;privacy" TIMEOUT 20)
+if(KNETSENTRY_BUILD_DESKTOP AND NOT KNETSENTRY_ENABLE_SANITIZERS)
+    add_test(NAME knetsentry_gui_live_lifecycle COMMAND $<TARGET_FILE:knetsentry> --self-test-live-lifecycle)
+    set_tests_properties(knetsentry_gui_live_lifecycle PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_QUICK_CONTROLS_STYLE=Basic"
+        LABELS "qt;desktop;integration;security;regression" TIMEOUT 20)
+endif()

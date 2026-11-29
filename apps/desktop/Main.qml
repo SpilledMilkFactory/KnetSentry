@@ -58,6 +58,87 @@ Kirigami.ApplicationWindow {
     required property AlertModel alertModel
     required property EventExplorerModel eventModel
     required property DaemonControl daemonControl
+    required property LiveLanModel liveLanModel
+    Component.onCompleted: {
+        if (window.liveLanModel.sessionEnabled)
+            liveLanDialog.open()
+    }
+    Controls.Dialog {
+        id: liveLanDialog
+        title: qsTr("Local LAN observation — session authorization")
+        modal: true
+        width: Math.min(740, window.width - 40)
+        height: Math.min(620, window.height - 40)
+        anchors.centerIn: parent
+        standardButtons: Controls.Dialog.Close
+        onOpened: {
+            if (!window.liveLanModel.active)
+                window.liveLanModel.refreshChoices()
+        }
+        contentItem: Controls.ScrollView {
+            id: liveScroll
+            clip: true
+            contentWidth: liveScroll.availableWidth
+            ColumnLayout {
+                width: liveScroll.availableWidth
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Select only an interface and private IPv4 subnet you are authorized to monitor. Read-only kernel metadata; no active scans, packet capture, payloads, or remote agents. The interface byte counters cover all traffic on that interface. Approval lasts until Stop, close, or topology change.")
+                }
+                Controls.ComboBox {
+                    id: liveScope
+                    Layout.fillWidth: true
+                    visible: !window.liveLanModel.active
+                    model: window.liveLanModel.choices
+                    Accessible.name: qsTr("Authorized interface and subnet")
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: !window.liveLanModel.active && window.liveLanModel.choices.length === 0
+                    wrapMode: Text.WordWrap
+                    text: qsTr("No eligible interface found. Refresh after connecting to your authorized LAN.")
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Controls.Button {
+                        text: qsTr("Refresh interfaces")
+                        visible: !window.liveLanModel.active
+                        onClicked: window.liveLanModel.refreshChoices()
+                    }
+                    Controls.Button {
+                        text: qsTr("Approve & start observations")
+                        visible: !window.liveLanModel.active
+                        enabled: window.liveLanModel.ready && liveScope.currentIndex >= 0
+                        onClicked: window.liveLanModel.approve(liveScope.currentIndex)
+                    }
+                    Controls.Button {
+                        text: qsTr("Stop observations")
+                        visible: window.liveLanModel.active
+                        onClicked: window.liveLanModel.stop()
+                    }
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: window.liveLanModel.summary
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: window.liveLanModel.active
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: window.liveLanModel.details
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Partial local visibility only. No security posture verdict, live detections, verified asset identity or complete LAN coverage.")
+                }
+            }
+        }
+    }
     readonly property alias toolbarStartButton: startButton
     readonly property alias toolbarStopButton: stopButton
     readonly property int toolbarTone: window.daemonControl.tone
@@ -708,6 +789,22 @@ Kirigami.ApplicationWindow {
                     onClicked: window.navigateTo("settings")
                 }
             }
+            RowLayout {
+                visible: window.liveLanModel.sessionEnabled
+                Layout.fillWidth: true
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: window.liveLanModel.summary
+                    Accessible.name: text
+                }
+                Controls.Button {
+                    text: qsTr("Local LAN")
+                    Accessible.name: qsTr("Local LAN observation controls and details")
+                    onClicked: liveLanDialog.open()
+                }
+            }
             GridLayout {
                 Layout.fillWidth: true
                 columns: window.width >= 1250 * Math.max(1, window.textScalePercent / 100.0) ? 2 : 1
@@ -729,7 +826,8 @@ Kirigami.ApplicationWindow {
                         anchors.margins: designTokens.spaceS
                         color: "#ffffff"
                         font.weight: Font.DemiBold
-                        text: qsTr("MONITORING UNAVAILABLE  ·  Security posture unknown  ·  Stored evidence is not live coverage")
+                        text: window.liveLanModel.active ? qsTr("LIVE SIEM UNAVAILABLE  ·  Partial local observations active  ·  Security posture unknown")
+                            : qsTr("MONITORING UNAVAILABLE  ·  Security posture unknown  ·  Stored evidence is not live coverage")
                         wrapMode: Text.WordWrap
                         Accessible.name: text
                     }
@@ -777,7 +875,7 @@ Kirigami.ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Controls.Label {
-                    text: qsTr("Monitoring is not active — daemon health is not security coverage")
+                    text: window.liveLanModel.active ? qsTr("Local observations active — live SIEM detection and full LAN coverage unavailable") : qsTr("Monitoring is not active — daemon health is not security coverage")
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                 }

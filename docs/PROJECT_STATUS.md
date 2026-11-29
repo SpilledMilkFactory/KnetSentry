@@ -5,9 +5,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # Project status
 
-**Accepted baseline: M9.7 — suspicious network activity detection foundation.**
+**Accepted baseline: M9.8 — network telemetry and asset-correlation qualification.**
 
-**Current candidate: M9.8 — network telemetry and asset-correlation qualification (#85).**
+**Current candidate: LIVE1 — scoped local kernel observations and desktop-owned lifecycle (pre-M10 integration).**
 Milestones 0–3 are complete. M4.7's implemented read-only scope is qualified and
 merged; issue #40's remaining operational GUI capabilities remain outstanding.
 M4.8 and M5.1–M5.8 are merged (M5.5 offline foundation only). M5.9 local aggregate agent status in Dashboard and Assets is qualified and merged. Multi-endpoint authenticated status integration remains outstanding (#50).
@@ -40,7 +40,9 @@ M9.6 maintainer acceptance (2026-11-29 UTC, applied working tree based on `5564e
 
 M9.7 maintainer acceptance (2026-11-29 UTC, applied working tree based on `0a7873e`; hosted checks on `f46dd08`): 203 local gates, 643 configured CTests, 88 structural verifiers, nine hosted checks and reported manual review/merge. The bounded offline evaluator is accepted; operational ingestion and alert publication remain outstanding. See [M9.7](development/NETWORK_ACTIVITY_M97.md).
 
-M9.8 adds candidate cross-subsystem and relationship regressions without changing production behavior. See [M9.8](development/NETWORK_INTELLIGENCE_TESTS_M98.md).
+M9.8 maintainer acceptance (2026-11-29 UTC, applied working tree based on `f46dd08`; hosted checks on `e519a60`): 206 local gates, 650 configured CTests, 89 structural verifiers, nine hosted checks and reported visual review/merge. See [M9.8](development/NETWORK_INTELLIGENCE_TESTS_M98.md).
+
+LIVE1 candidate adds a separate session-only local kernel observation view (IPv4 neighbor cache, scoped established TCP count, interface counters/rates) and automatic desktop-owned manager startup. No live SIEM admission, detection or remote endpoint coverage is claimed. See [LIVE1](development/LIVE_LAN_INTEGRATION_LIVE1.md).
 
 This is an unreleased development baseline, not a v1.0.0 security qualification.
 
@@ -79,7 +81,7 @@ The policy engine does not grant operational transport authority. The manager
 does not publish active network approvals or network denial events. Local IPC
 rejection counters are not network incidents. The production firewall profile
 is not installed automatically; test-only positive permissions are not deployment
-rules. Monitoring is unavailable, and no operational remote telemetry transport, sensor, production event database, detection,
+rules. LIVE1 offers limited local kernel observations only. Full monitoring is unavailable, and no operational remote telemetry transport, packet sensor, production event database, detection,
 incident workflow, public feed client or AI inference is operational.
 
 ## Accepted verification snapshot
@@ -357,7 +359,7 @@ and [evidence guide](development/VERIFICATION_EVIDENCE.md).
 | M3 — LAN scope policy, firewall, isolated tests and GUI inspection | Complete through M3.8 |
 | M4 — identity, PKI and secure agent enrollment | M4.8 accepted; issue #40 remaining capabilities open |
 | M5–M7 — functional SIEM foundations | M7.9 mapping accepted; #63/#64/#65/#66 remaining scope open; persistent volume approval and operational integration outstanding |
-| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX5 accepted; M9.1 native inventory accepted; M9.2 correlation foundation accepted; M9.3 connection telemetry foundation accepted; M9.4 syslog adapter accepted; M9.5 passive sensor foundation accepted; M9.6 relationship presentation accepted; M9.7 offline network detection accepted; M9.8 network intelligence regression candidate; later scope planned |
+| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX5 accepted; M9.1 native inventory accepted; M9.2 correlation foundation accepted; M9.3 connection telemetry foundation accepted; M9.4 syslog adapter accepted; M9.5 passive sensor foundation accepted; M9.6 relationship presentation accepted; M9.7 offline network detection accepted; M9.8 network intelligence regression accepted; LIVE1 local observation candidate; later scope planned |
 | M13–M15 — qualification, packaging and v1.0.0 | Planned |
 | M16 — possible KDE community adoption | Post-v1.0 aspiration |
 

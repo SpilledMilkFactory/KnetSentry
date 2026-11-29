@@ -44,8 +44,10 @@ ctest --preset linux-release --output-on-failure
 ./build/presets/linux-release/apps/desktop/knetsentry
 ```
 
-The desktop can start and stop its own unprivileged development manager and
-inspect its health and read-only policy boundary. No monitoring is activated.
+The ordinary desktop launch starts its own unprivileged development manager.
+The LIVE1 candidate offers explicit session authorization for a limited local
+IPv4 kernel observation view. Closing the desktop stops local sampling and
+its owned manager. Full SIEM detection and remote LAN coverage remain unavailable.
 Do not run the desktop or manager as root.
 
 ## Documentation
