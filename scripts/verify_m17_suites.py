@@ -36,7 +36,7 @@ CORE_TESTS = {
     "knetsentry_connection_telemetry_contract",
     "knetsentry_syslog_ingestion_contract",
     "knetsentry_passive_sensor_contract",
-    "knetsentry_network_activity_contract",
+    "knetsentry_network_activity_contract", "knetsentry_network_intelligence_contract",
     "knetsentry_credential_lifecycle",
     "knetsentry_agent_health_contract",
     "knetsentry_authentication_transport_regression",

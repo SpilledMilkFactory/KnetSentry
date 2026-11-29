@@ -52,6 +52,16 @@ def main():
             before = hashlib.sha256(ledger.read_bytes()).digest()
             check_view('registry', '--ipc-dir', ipc)
             require(hashlib.sha256(ledger.read_bytes()).digest() == before, 'registry changed during read-only view')
+            # Conflicting identity and pin must not create another graph identity.
+            for identity, pin in ((first, '06' * 32), ('05' * 16, pin1)):
+                result = subprocess.run([str(admin), 'approve', str(registry), identity, pin],
+                                        capture_output=True, timeout=18,
+                                        preexec_fn=unprivileged if DROP else None, env=env)
+                require(result.returncode == 1, 'duplicate registry identity or pin not rejected')
+                require(hashlib.sha256(ledger.read_bytes()).digest() == before, 'duplicate changed registry')
+            check_view('registry', '--ipc-dir', ipc)
+            require(hashlib.sha256(ledger.read_bytes()).digest() == before, 'repeated view changed registry')
+            print('M9.8 conflicting registry identities and repeated relationship view: PASS')
         finally:
             proc.terminate()
             proc.communicate(timeout=8)

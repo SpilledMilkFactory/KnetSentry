@@ -323,6 +323,20 @@ void asset_correlation(Fixture& fixture) {
         reuse.inventory_available && initial.hostname == G::Matches && reuse.hostname == G::Matches &&
         initial.interface == G::Matches && reuse.interface == G::Matches &&
         unattributed(assets::correlate(obs), A::Ok), "same address and hostname merged identities");
+    // M9.8: conflicts must not replace either identity or reserve a third ID.
+    const enroll::EndpointId third{3};
+    require(enroll::approve(store.fd, first, fixture.manager_pin) == E::Conflict &&
+        enroll::approve(store.fd, third, fixture.agent_pin) == E::Conflict &&
+        assets::inspect(store.fd, first).record == first_record.record &&
+        assets::inspect(store.fd, second).record == second_record.record &&
+        !assets::inspect(store.fd, third).record, "duplicate identity or pin altered inventory");
+    for (const auto address : {"192.0.2.11", "2001:db8::10", "192.0.2.10"}) {
+        obs.address = address;
+        require(attributed(assets::correlate(store.fd, first, *m, obs), first) &&
+            attributed(assets::correlate(store.fd, second, *n, obs), second) &&
+            unattributed(assets::correlate(obs), A::Ok), "address churn or reuse reassigned identity");
+    }
+    std::cout << "M9.8 duplicate enrollment and authenticated address churn: PASS\n";
     set(obs.hostname, "renamed-host"); set(obs.interface, "eth1"); obs.address = "2001:db8::10";
     const auto renamed = assets::correlate(store.fd, first, *m, obs);
     require(attributed(renamed, first) && renamed.inventory_available && renamed.hostname == G::Differs &&
