@@ -14,6 +14,15 @@ from check_m25_audit_runtime import DROP, UID, GID, private, ready, start, requi
 from check_m23_ipc_runtime import unprivileged
 
 
+def require_rendered(result, marker, description):
+    """Bound diagnostics to this disposable synthetic fixture subprocess."""
+    if result.returncode != 0 or marker not in result.stdout:
+        # repr escapes terminal control characters; never dump fixture stores.
+        raise ValueError(f'{description}: exit={result.returncode}, required marker={marker!r}, present={marker in result.stdout}\n'
+                         f'desktop stdout tail={result.stdout[-4096:]!r}\n'
+                         f'desktop stderr tail={result.stderr[-4096:]!r}')
+
+
 def main():
     os.umask(0o077)
     manager, probe, desktop = (Path(arg).resolve() for arg in sys.argv[1:])
@@ -37,13 +46,18 @@ def main():
         try:
             ready(proc)
             result = invoke(desktop, '--ipc-dir', ipc, '--self-test-dashboard')
-            require(result.returncode == 0 and b'M8.1 rendered stored summaries and navigation clearing: PASS' in result.stdout,
-                    'rendered dashboard test')
-            require(b'M8.2 rendered chart values, local filters and clearing: PASS' in result.stdout,
-                    'rendered chart and filter test')
-            require(b'UX2 distribution totals and tab snapshot preservation: PASS' in result.stdout,
-                    'UX2 exact ring totals and tab snapshot preservation')
-            require(b'M8.5 actual request feedback and completion: PASS' in result.stdout, 'authorized request feedback')
+            require_rendered(result, b'M8.1 rendered stored summaries and navigation clearing: PASS',
+                             'rendered dashboard test')
+            require_rendered(result, b'M8.2 rendered chart values, local filters and clearing: PASS',
+                             'rendered chart and filter test')
+            require_rendered(result, b'UX2 distribution totals and tab snapshot preservation: PASS',
+                             'UX2 exact ring totals and tab snapshot preservation')
+            require_rendered(result, b'UX4 wallboard aggregates, filter independence and navigation clearing: PASS',
+                             'wallboard authorized aggregates and lifecycle')
+            require_rendered(result, b'M8.5 actual request feedback and completion: PASS',
+                             'authorized request feedback')
+            require_rendered(result, b'UX4 Dashboard request started with pending presentation: PASS',
+                             'actual pending Wallboard request presentation')
             require(database.read_bytes() == original and ledger.read_bytes() == initial, 'read-only evidence and ledger')
         finally:
             proc.terminate()
@@ -56,9 +70,14 @@ def main():
         try:
             ready(proc)
             result = invoke(desktop, '--ipc-dir', ipc, '--self-test-dashboard-denied')
-            require(result.returncode == 0 and b'M8.1 rendered denied summaries: PASS' in result.stdout,
-                    'default-denied dashboard test')
-            require(b'M8.5 actual request feedback and completion: PASS' in result.stdout, 'denied request feedback')
+            require_rendered(result, b'M8.1 rendered denied summaries: PASS',
+                             'default-denied dashboard test')
+            require_rendered(result, b'UX4 wallboard pending and denied presentation: PASS',
+                             'wallboard pending and denied lifecycle')
+            require_rendered(result, b'M8.5 actual request feedback and completion: PASS',
+                             'denied request feedback')
+            require_rendered(result, b'UX4 Dashboard request started with pending presentation: PASS',
+                             'actual pending Wallboard request presentation')
         finally:
             proc.terminate()
             proc.communicate(timeout=8)
@@ -67,6 +86,7 @@ def main():
         print('M8.2 rendered chart values, filters and clearing: PASS')
         print('M8.5 authorized and denied request feedback: PASS')
         print('UX2 distributions, tab navigation and unchanged query authority: PASS')
+        print('UX4 wallboard aggregates, denial, clearing and unchanged query authority: PASS')
 
 
 if __name__ == '__main__':

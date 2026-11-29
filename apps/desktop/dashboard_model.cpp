@@ -48,6 +48,19 @@ QList<int> DashboardModel::severityCounts() const {
     if (!alert_chart_) { return {}; }
     return counts(severity_filter_ == 1 ? alert_chart_->active_severities : alert_chart_->severities);
 }
+QList<int> DashboardModel::wallboardActivityCounts() const {
+    if (busy() || !event_chart_) { return {}; }
+    std::array<std::size_t, 4> values{};
+    for (const auto& outcome : event_chart_->activity) {
+        for (std::size_t bin = 0; bin < values.size(); ++bin) {
+            values.at(bin) += outcome.at(bin);
+        }
+    }
+    return counts(values);
+}
+QList<int> DashboardModel::wallboardActiveSeverities() const {
+    return !busy() && alert_chart_ ? counts(alert_chart_->active_severities) : QList<int>{};
+}
 void DashboardModel::setActivityFilter(int filter) {
     if (!event_chart_ || filter < 0 || filter > 3 || activity_filter_ == filter) { return; }
     activity_filter_ = filter;

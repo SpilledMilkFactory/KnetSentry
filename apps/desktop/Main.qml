@@ -73,12 +73,51 @@ Kirigami.ApplicationWindow {
     readonly property bool loadingAnimationRunning: loadingMotion.running
     readonly property bool displayedHealthPulse: heartbeat.activePulse
     readonly property bool coverageBandVisible: coverageBand.visible
+    readonly property bool wallboardActive: activeSection === "dashboard" && currentSectionPage !== null && currentSectionPage.wallboardActive
+    property bool wallboardFullscreen: false
+    property bool wallboardWasMaximized: false
+    function leaveWallboardFullscreen(): void {
+        if (!wallboardFullscreen)
+            return
+        wallboardFullscreen = false
+        if (wallboardWasMaximized)
+            window.showMaximized()
+        else
+            window.showNormal()
+    }
+    function toggleWallboardFullscreen(): void {
+        if (wallboardFullscreen) {
+            leaveWallboardFullscreen()
+        } else if (wallboardActive && (visibility === Window.Windowed || visibility === Window.Maximized)) {
+            wallboardWasMaximized = visibility === Window.Maximized
+            wallboardFullscreen = true
+            window.showFullScreen()
+        }
+    }
+    onWallboardActiveChanged: {
+        if (!wallboardActive)
+            leaveWallboardFullscreen()
+    }
+    onVisibilityChanged: {
+        // A window-manager exit must also reset the session flag.
+        if (wallboardFullscreen && visibility !== Window.FullScreen)
+            wallboardFullscreen = false
+    }
+    Shortcut {
+        sequence: "Escape"
+        enabled: window.wallboardFullscreen
+        onActivated: window.leaveWallboardFullscreen()
+    }
     readonly property bool wideNavigationVisible: wideNavigation.visible
     readonly property alias wideSettingsNavigationControl: wideSettingsButton
     readonly property list<int> dashboardSeveritySnapshot: dashboardModel.severityCounts
     readonly property int dashboardPageHighCritical: activeSection === "dashboard"
         && !dashboardModel.busy && dashboardSeveritySnapshot.length === 6
         ? dashboardSeveritySnapshot[4] + dashboardSeveritySnapshot[5] : -1
+    readonly property list<int> wallboardSeveritySnapshot: dashboardModel.wallboardActiveSeverities
+    readonly property int displayedHighCritical: wallboardActive
+        ? (wallboardSeveritySnapshot.length === 6 ? wallboardSeveritySnapshot[4] + wallboardSeveritySnapshot[5] : -1)
+        : dashboardPageHighCritical
     readonly property bool operationFeedbackVisible: requestFeedback.visible
     readonly property string operationFeedbackText: requestLabel.text
     readonly property alias reduceMotionControl: motionToggle
@@ -393,6 +432,12 @@ Kirigami.ApplicationWindow {
                         }
                     }
                 }
+                Controls.Button {
+                    visible: window.wallboardActive
+                    text: window.wallboardFullscreen ? qsTr("Exit fullscreen") : qsTr("Fullscreen")
+                    Accessible.name: text
+                    onClicked: window.toggleWallboardFullscreen()
+                }
                 Controls.CheckBox {
                     id: motionToggle
                     text: qsTr("Reduce motion")
@@ -507,7 +552,7 @@ Kirigami.ApplicationWindow {
             RowLayout {
                 id: wideNavigation
                 objectName: "widePrimaryNavigation"
-                visible: window.width >= 1280 * Math.max(1, window.textScalePercent / 100.0)
+                visible: !window.wallboardFullscreen && window.width >= 1280 * Math.max(1, window.textScalePercent / 100.0)
                 Layout.fillWidth: true
                 spacing: designTokens.spaceXs
                 Controls.Button {
@@ -596,19 +641,19 @@ Kirigami.ApplicationWindow {
                     Layout.minimumWidth: 0
                     implicitHeight: storedAttentionText.implicitHeight + 16
                     radius: designTokens.radiusS
-                    color: window.dashboardPageHighCritical > 0 ? "#991b2b" : Kirigami.Theme.backgroundColor
-                    border.color: window.dashboardPageHighCritical > 0 ? "#991b2b" : Kirigami.Theme.textColor
+                    color: window.displayedHighCritical > 0 ? "#991b2b" : Kirigami.Theme.backgroundColor
+                    border.color: window.displayedHighCritical > 0 ? "#991b2b" : Kirigami.Theme.textColor
                     Controls.Label {
                         id: storedAttentionText
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.margins: designTokens.spaceS
-                        color: window.dashboardPageHighCritical > 0 ? "#ffffff" : Kirigami.Theme.textColor
+                        color: window.displayedHighCritical > 0 ? "#ffffff" : Kirigami.Theme.textColor
                         font.weight: Font.DemiBold
-                        text: window.dashboardPageHighCritical < 0
+                        text: (window.wallboardActive ? window.displayedHighCritical < 0 : window.dashboardPageHighCritical < 0)
                             ? qsTr("High / critical stored alerts: unavailable — refresh Dashboard")
-                            : qsTr("High / critical on returned alert page: %1 (%2; not live)").arg(window.dashboardPageHighCritical).arg(window.dashboardModel.severityFilter === 1 ? qsTr("active only") : qsTr("all lifecycles"))
+                            : qsTr("High / critical on returned alert page: %1 (%2; not live)").arg(window.displayedHighCritical).arg(window.wallboardActive || window.dashboardModel.severityFilter === 1 ? qsTr("active only") : qsTr("all lifecycles"))
                         wrapMode: Text.WordWrap
                         textFormat: Text.PlainText
                         Accessible.name: text
@@ -635,7 +680,7 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                 }
-                Controls.Label { text: qsTr("M8 · UI refinement 1") }
+                Controls.Label { text: qsTr("M8 · UI refinement 4") }
             }
             Controls.Label {
                 Layout.fillWidth: true

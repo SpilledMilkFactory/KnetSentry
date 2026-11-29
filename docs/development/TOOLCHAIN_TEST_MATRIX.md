@@ -563,7 +563,7 @@ repeated navigation executions (183 full gates, 182 without visual review).
 No additional LSan suppression or CTest registration is introduced.
 See [UX2](UI_REFINEMENT_UX2.md).
 
-### UX3 structured analyst workspaces (candidate)
+### UX3 structured analyst workspaces (accepted)
 
 Preserve the seven configured lanes, 597 CTests, 81 structural verifiers, five
 repeated sanitized navigation executions and 183 consolidated gates (182 without
@@ -580,3 +580,25 @@ UX3 corrective follow-up: the visible-cell traversal uses a named const Qt
 child list to avoid implicit-sharing detachment. Clazy is an early mandatory
 prerequisite after Analysis and sanitizer, before Release repetitions. No
 assertion, diagnostic, test registration or successful-path gate is removed.
+
+### UX4 dedicated SOC Wallboard (candidate)
+
+The existing rendered Dashboard test now requires Wallboard pending/denied
+states, exact active severity and unfiltered activity aggregates, filter
+independence and clearing on leaving Dashboard. Existing exact authorized query
+counts and read-only fixture invariance remain mandatory. The existing visual
+system test visits the fifth tab without issuing a request, checks wide/compact
+mode selection and checks the reusable attention component for unknown, zero
+and positive scalar input. Sanitized navigation includes Wallboard lifecycle.
+No CTest registration,
+performance budget, suppression or operational permission is changed. The local
+runner requires the new harness marker in the existing focused checks. See
+[UX4](UI_REFINEMENT_UX4.md) for the actual window and fullscreen visual review.
+
+UX4 corrective qualification retains all counts and existing limits. The
+rendered Dashboard test uses the bounded initial-tab readiness helper before
+refresh and again after leaving a populated Wallboard and clearing its
+snapshot. The harness requires the actual pending-state marker in both
+scenarios and reports bounded escaped child-process output on failure. The
+initial Analysis run passed 92/93 CTests; corrected runtime results remain
+pending. No production behavior or suppression is changed.

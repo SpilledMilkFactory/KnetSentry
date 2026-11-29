@@ -229,6 +229,52 @@ for kind, harness in (('event', 'event_explorer_runtime_m68.py'),
     need(marker in cpp and marker in read('tests/' + harness), 'UX3 missing runtime marker: ' + kind)
 need('UI_REFINEMENT_UX3.md' in read('docs/README.md'), 'UX3 documentation missing')
 
+# UX4: dedicated lazy-loaded aggregate presentation, explicit requests only.
+board = read("apps/desktop/Wallboard.qml")
+need("Wallboard.qml" in cmake and "sourceComponent: Wallboard {" in section and
+     "active: page.wallboardActive" in section and "dashboardTabIndex === 4" in section,
+     "UX4 dedicated embedded Wallboard lifecycle missing")
+for marker in ("board.dashboardModel.wallboardActivityCounts", "dashboardModel.wallboardActiveSeverities",
+               "WallboardAttention {",
+               "No automatic evidence refresh", "Snapshots expire within 30 seconds", "distributionRing: true"):
+    need(marker in board, "UX4 missing aggregate contract: " + marker)
+attention = read("apps/desktop/WallboardAttention.qml")
+need("WallboardAttention.qml" in cmake and "attention.highCritical > 0" in attention and
+     "ALERT ATTENTION UNKNOWN" in attention and "MONITORING UNAVAILABLE" in attention and
+     "UX4 attention component unknown, zero and positive semantics: PASS" in cpp and
+     "UX4 wallboard lazy-load and unload lifecycle: PASS" in cpp and
+     "UX4 wallboard responsive layout selection: PASS" in cpp,
+     "UX4 semantic attention and scene lifecycle qualification missing")
+need("property int ringDiameter: 124" in chart and "property int columnTrackHeight: 68" in chart and
+     "ringDiameter: board.wide ? 176 : 124" in board and "columnTrackHeight: 128" in board,
+     "UX4 wallboard chart sizing must preserve ordinary Dashboard defaults")
+need(board.count("board.dashboardModel.refresh()") == 1 and
+     "onClicked: board.dashboardModel.refresh()" in board and
+     "onClicked: board.dashboardModel.clear()" in board and
+     all(marker not in board for marker in ("Timer {", "Canvas {", "XMLHttpRequest", "eventSummary", "alertSummary")),
+     "UX4 explicit request and aggregate-only contract")
+need("window.showFullScreen()" in qml["Main.qml"] and
+     "window.showNormal()" in qml["Main.qml"] and "onWallboardActiveChanged" in qml["Main.qml"],
+     "UX4 optional fullscreen and exit lifecycle missing")
+need("UX4 wallboard aggregates, filter independence and navigation clearing: PASS" in cpp and
+     "UX4 wallboard pending and denied presentation: PASS" in cpp and
+     "UX4 wallboard aggregates, denial, clearing and unchanged query authority: PASS" in read("tests/dashboard_runtime_m81.py"),
+     "UX4 runtime qualification missing")
+dashboard_test = cpp.split("if (parser.isSet(dashboard_smoke_test) || parser.isSet(dashboard_denied_test)) {", 1)[-1].split("if (parser.isSet(storage_preview_test)) {", 1)[0]
+dashboard_harness = read("tests/dashboard_runtime_m81.py")
+need('select_initial_dashboard_tab(*root, "dashboardOverviewTab", 0)' in dashboard_test and
+     dashboard_test.count('select_initial_dashboard_tab(*root, "dashboardWallboardTab", 4)') == 2 and
+     dashboard_test.index('select_initial_dashboard_tab(*root, "dashboardOverviewTab", 0)') < dashboard_test.index('QMetaObject::invokeMethod(refresh, "clicked")') and
+     'check.stop();' in dashboard_test and 'deadline.stop();' in dashboard_test and
+     'UX4 Dashboard qualification failed:' in dashboard_test,
+     "UX4 Dashboard startup/re-entry readiness and failure-stage diagnostics missing")
+need('def require_rendered(result, marker, description):' in dashboard_harness and
+     'result.stdout[-4096:]!r' in dashboard_harness and 'result.stderr[-4096:]!r' in dashboard_harness and
+     dashboard_harness.count('UX4 Dashboard request started with pending presentation: PASS') == 2,
+     "UX4 bounded synthetic subprocess diagnostics or pending markers missing")
+need("UI_REFINEMENT_UX4.md" in read("docs/README.md"), "UX4 documentation missing")
+
+
 if args.build_dir:
     binary = (ROOT / args.build_dir / "apps/desktop/knetsentry").resolve()
     need(binary.is_file(), f"missing real Qt/Kirigami executable: {binary}")

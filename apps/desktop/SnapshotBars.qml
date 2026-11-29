@@ -12,6 +12,8 @@ Controls.Control {
     required property list<string> labels
     property bool verticalBars: false
     property bool distributionRing: false
+    property int ringDiameter: 124
+    property int columnTrackHeight: 68
     property bool severityPalette: false
     property bool outcomePalette: false
     Kirigami.Theme.colorSet: Kirigami.Theme.View
@@ -84,8 +86,8 @@ Controls.Control {
             rowSpacing: 8
             Item {
                 visible: chart.distributionRing
-                Layout.preferredWidth: 124
-                Layout.preferredHeight: 124
+                Layout.preferredWidth: chart.ringDiameter
+                Layout.preferredHeight: chart.ringDiameter
                 Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
                 Loader {
                     anchors.fill: parent
@@ -193,7 +195,7 @@ Controls.Control {
                     Rectangle {
                         id: columnTrack
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 68
+                        Layout.preferredHeight: chart.columnTrackHeight
                         radius: 3
                         color: Kirigami.Theme.backgroundColor
                         border.color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.35)

@@ -6,7 +6,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 # KnetSentry — Release Objectives and Acceptance Strategy
 
 **Status:** Release criteria remain prospective; development is accepted through
-UX2 (presentation refinement after M8.10; operational requirements remain open). See [current project status](../PROJECT_STATUS.md). Release success requires
+UX3 (presentation refinement after M8.10; operational requirements remain open). See [current project status](../PROJECT_STATUS.md). Release success requires
 implementation and repeatable evidence against the intended artifacts.
 
 ## 1. Release target
