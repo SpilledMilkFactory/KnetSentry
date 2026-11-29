@@ -51,7 +51,7 @@ cmake --build --preset linux-release --parallel 2
 ctest --preset linux-release --output-on-failure
 ```
 
-The Release desktop suite currently contains **97 CTest tests**, including
+The Release desktop suite currently contains **98 CTest tests**, including
 real Qt Test, QML startup, navigation, diagnostics and binary-hardening checks.
 Do not claim qualification on a failing command or because CTest merely lists
 names. Run a version-independent command for the actual Qt Test subset:
@@ -90,7 +90,7 @@ reuse lint
 git diff --check
 ```
 
-The full sanitizer suite currently contains **84 CTests**, including the
+The full sanitizer suite currently contains **85 CTests**, including the
 first-party deliberate-leak negative control. Source-only verifiers are not
 proof of executable results; official REUSE lint is the licensing gate. The
 CI workflow additionally runs Debug, Clazy, clang-tidy, and separate QML lint.
@@ -98,7 +98,7 @@ See [test-suite foundation](TEST_SUITE_FOUNDATION.md) and
 [CI implementation](CI_IMPLEMENTATION_M18.md).
 
 When working without Qt/KDE dependencies, use `linux-core-only` for a limited
-C++ test (currently **76 CTests**) and `linux-sanitize-core-only` for **77**.
+C++ test (currently **77 CTests**) and `linux-sanitize-core-only` for **78**.
 A core-only PASS **never** qualifies the desktop, network-monitoring, or
 release security requirements.
 
@@ -691,3 +691,10 @@ Require 625 configured CTests, 85 structural verifiers and 195 successful gates
 with graphical review (194 without). The new test uses only ephemeral loopback
 UDP sockets; no real router, port 514, firewall change or manager installation
 is needed. See [M9.4](SYSLOG_INGESTION_M94.md). No production listener is enabled.
+
+### M9.5 passive network telemetry integration
+
+Use the M9.5 local-only runner: `KNETSENTRY_BUILD_JOBS=8 bash run_local_acceptance.sh --full --gui-review`.
+Require 632 configured CTests, 86 structural verifiers and 198 successful gates
+with graphical review (197 without). The native test uses a synthetic broker
+and no capture or network privileges. See [M9.5](PASSIVE_SENSOR_M95.md).

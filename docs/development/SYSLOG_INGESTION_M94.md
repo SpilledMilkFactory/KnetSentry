@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # M9.4 — Authorized network-device syslog ingestion (#81)
 
-**Status:** candidate; native IPv4 UDP datagram admission adapter, not an
+**Status:** accepted native foundation; native IPv4 UDP datagram admission adapter, not an
 installed listener or operational agentless SIEM. See the
 [network scope requirements](../security/NETWORK_SCOPE_REQUIREMENTS.md),
 [threat register](../security/THREAT_REGISTER.md) and
@@ -103,3 +103,7 @@ provenance, admission, retention, querying, alerting and GUI integration are
 still required for an operational profile. The adapter does not grant agent
 transport or intelligence egress authorization. Keep issue #81 open for that
 remaining operational work.
+
+Maintainer qualification (2026-11-29 UTC): 195 local gates, 625 configured
+CTest executions, 85 structural verifiers, nine hosted checks on `22cede8`,
+and reported manual review/merge. Remaining operational requirements are unchanged.
