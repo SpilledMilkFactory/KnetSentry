@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # UX4 — Dedicated SOC Wallboard
 
-**Status:** candidate after accepted UX3; maintainer-directed, no numbered issue.
+**Status:** accepted and merged after corrective qualification; maintainer-directed, no numbered issue.
 
 ## Presentation and operation
 
@@ -84,3 +84,9 @@ Failures report named C++ stages and bounded escaped stdout/stderr tails from
 the disposable desktop subprocess; no database or ledger dump is added.
 The production QML, models, manager and security policy are unchanged.
 Corrected target-host runtime qualification remains pending.
+
+## Final acceptance
+
+Maintainer report: 183/183 local gates, 597/597 configured CTests, nine hosted
+checks on `91a5a78`, manual graphical acceptance and merge. The corrected
+working tree was based on `62b2b3f`. Operational limitations remain unchanged.
