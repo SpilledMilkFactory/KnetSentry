@@ -36,7 +36,7 @@ private:
     void request();
     void advance();
     void discard();
-    enum Role { EventLabel = Qt::UserRole + 1 };
+    enum Role { EventLabel = Qt::UserRole + 1, EventIdText, EventSourceText, EventOutcomeText };
     const QByteArray directory_;
     service::HealthClient client_;
     service::EventQuery query_;

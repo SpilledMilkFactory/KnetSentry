@@ -206,6 +206,26 @@ need('UX2 rendered Health tab startup and return: PASS' in read('scripts/check_m
      'UX2 startup runtime evidence must be required by fixture harnesses')
 
 
+# UX3: display-only typed fields and actual visible cell contrast.
+for marker in ('eventIdText', 'eventSourceText', 'eventOutcomeText', 'alertIdText',
+               'alertSeverityText', 'alertLifecycleText', 'alertSourceText',
+               'eventInspectorFrame', 'alertInspectorFrame', 'timelineInspectorFrame',
+               'detectionCapabilityGrid', 'ux3RecordCells', 'ux3RecordCell'):
+    need(marker in section, 'UX3 missing analyst presentation: ' + marker)
+need(section.count('structuredRows: !page.compactLayout && width >= 600 * page.textScale') == 2,
+     'UX3 compact fallback missing')
+need('values.join(QStringLiteral(" · ")) == original' in cpp and
+     'layout->childItems()' in cpp and 'cell->isVisible()' in cpp and
+     'structured_record_layouts(*window, *root, "eventKeyboardList")' in cpp and
+     'structured_record_layouts(*window, *root, "alertKeyboardList")' in cpp,
+     'UX3 actual visible cell reconstruction/contrast test missing')
+for kind, harness in (('event', 'event_explorer_runtime_m68.py'),
+                      ('alert', 'alert_interface_runtime_m77.py'),
+                      ('timeline', 'investigation_runtime_m84.py')):
+    marker = f'UX3 {kind} visible record cells and palette: PASS'
+    need(marker in cpp and marker in read('tests/' + harness), 'UX3 missing runtime marker: ' + kind)
+need('UI_REFINEMENT_UX3.md' in read('docs/README.md'), 'UX3 documentation missing')
+
 if args.build_dir:
     binary = (ROOT / args.build_dir / "apps/desktop/knetsentry").resolve()
     need(binary.is_file(), f"missing real Qt/Kirigami executable: {binary}")

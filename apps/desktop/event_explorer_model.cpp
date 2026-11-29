@@ -57,11 +57,18 @@ int EventExplorerModel::rowCount(const QModelIndex& parent) const {
 }
 QVariant EventExplorerModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.model() != this || index.column() != 0 || index.row() < 0 ||
-        index.row() >= rowCount() || (role != EventLabel && role != Qt::DisplayRole)) { return {}; }
+        index.row() >= rowCount()) { return {}; }
     const auto& e = rows_[static_cast<std::size_t>(index.row())];
-    return QStringLiteral("#%1 · %2 · %3").arg(decimal(e.id), QString::fromStdString(e.source_unit), outcome_name(e.status_id));
+    switch (role) {
+    case EventLabel:
+    case Qt::DisplayRole: return QStringLiteral("#%1 · %2 · %3").arg(decimal(e.id), QString::fromStdString(e.source_unit), outcome_name(e.status_id));
+    case EventIdText: return QStringLiteral("#%1").arg(decimal(e.id));
+    case EventSourceText: return QString::fromStdString(e.source_unit);
+    case EventOutcomeText: return outcome_name(e.status_id);
+    default: return {};
+    }
 }
-QHash<int, QByteArray> EventExplorerModel::roleNames() const { return {{EventLabel, "eventLabel"}}; }
+QHash<int, QByteArray> EventExplorerModel::roleNames() const { return {{EventLabel, "eventLabel"}, {EventIdText, "eventIdText"}, {EventSourceText, "eventSourceText"}, {EventOutcomeText, "eventOutcomeText"}}; }
 void EventExplorerModel::discard() {
     exchange_.stop(); expiry_.stop(); client_.cancel();
     beginResetModel(); rows_.clear(); endResetModel();

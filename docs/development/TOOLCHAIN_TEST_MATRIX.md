@@ -546,7 +546,7 @@ CTest executions, 81 source verifiers, and 182 full local gates (181 without
 visual review) remain unchanged. Keep all prior timing and memory budgets.
 See [UX1](UI_REFINEMENT_UX1.md) for manual layout qualification.
 
-### UX2 tabbed Dashboard (candidate)
+### UX2 tabbed Dashboard (accepted)
 
 Extend existing rendered visual, workspace, navigation, telemetry, health and
 Dashboard tests for mutually exclusive panels, workspace preference gating,
@@ -562,3 +562,16 @@ navigation. The local runner qualifies the sanitizer lane early and adds five
 repeated navigation executions (183 full gates, 182 without visual review).
 No additional LSan suppression or CTest registration is introduced.
 See [UX2](UI_REFINEMENT_UX2.md).
+
+### UX3 structured analyst workspaces (candidate)
+
+Preserve the seven configured lanes, 597 CTests, 81 structural verifiers, five
+repeated sanitized navigation executions and 183 consolidated gates (182 without
+visual review). Existing event, alert and timeline integrations verify actual
+visible record text, selected/unselected palette contrast and keyboard inspection.
+Events and Alerts reconstruct the original row label from visible structured cells
+(or a single compact label). No new query, authority or timing budget is introduced.
+Manual review covers wide column alignment, compact fallback, framed inspectors,
+chronological markers, registry grouping and storage browse arrangement. The local
+runner rings a best-effort terminal bell before existing administrator checks;
+no sudo policy or credential lifetime is modified. See [UX3](UI_REFINEMENT_UX3.md).

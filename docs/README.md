@@ -101,6 +101,7 @@ qualification targets, not measured results.
 - [M8.10 — Storage location selection and health management GUI](development/STORAGE_GUI_M810.md)
 - [UX1 — Inter-milestone desktop presentation refinement](development/UI_REFINEMENT_UX1.md)
 - [UX2 — Tabbed Dashboard and visual analytics](development/UI_REFINEMENT_UX2.md)
+- [UX3 — Structured analyst workspaces](development/UI_REFINEMENT_UX3.md)
 - [Benchmark Methodology and Acceptance Plan](development/BENCHMARK_PLAN.md)
 - [Benchmark Evidence Template](development/BENCHMARK_RESULT_TEMPLATE.md)
 - [M1.1 — Build and Source Architecture](development/BUILD_FOUNDATION.md)
