@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # UX2 — Tabbed Dashboard and visual analytics
 
-**Status:** candidate, following accepted UX1; no new numbered issue.
+**Status:** accepted and merged following 183/183 local gates, 597 configured CTests, five repeated sanitized navigation executions, nine hosted checks and maintainer visual review. Qualified revision `470ed6ce56b5fa6bc3550b7ee74e05b1a814860f`. No new numbered issue.
 
 ## Presentation
 

@@ -194,16 +194,34 @@ bool record_palette_matches(QObject* list, bool highlighted) {
     const auto* label = row->property("contentItem").value<QObject*>();
     const auto* surface = row->property("background").value<QObject*>();
     if (!label || !surface) { return false; }
-    const auto foreground = label->property("color").value<QColor>();
     const auto background = surface->property("color").value<QColor>();
-    const double foregroundLight = relative_luminance(foreground);
-    const double backgroundLight = relative_luminance(background);
-    const double contrast = (std::max(foregroundLight, backgroundLight) + 0.05) /
-                            (std::min(foregroundLight, backgroundLight) + 0.05);
-    return foreground.isValid() && background.isValid() && foreground.alpha() == 255 && background.alpha() == 255 &&
-        contrast >= 4.5 &&
-        foreground == row->property("recordForeground").value<QColor>() &&
-        background == row->property("recordBackground").value<QColor>();
+    const auto expected = row->property("recordForeground").value<QColor>();
+    if (!background.isValid() || background.alpha() != 255 ||
+        background != row->property("recordBackground").value<QColor>()) { return false; }
+    const auto matches = [&](const QObject& cell) {
+        const auto foreground = cell.property("color").value<QColor>();
+        const double foregroundLight = relative_luminance(foreground);
+        const double backgroundLight = relative_luminance(background);
+        const double contrast = (std::max(foregroundLight, backgroundLight) + 0.05) /
+                                (std::min(foregroundLight, backgroundLight) + 0.05);
+        return foreground.isValid() && foreground.alpha() == 255 && contrast >= 4.5 && foreground == expected;
+    };
+    if (label->objectName() != QStringLiteral("ux3RecordCells")) { return matches(*label); }
+    const auto* layout = qobject_cast<const QQuickItem*>(label);
+    if (!layout) { return false; }
+    QStringList values;
+    // Iterate the implicitly shared Qt list through const iterators.
+    const auto cells = layout->childItems();
+    for (const auto* cell : cells) {
+        if (cell->objectName() != QStringLiteral("ux3RecordCell") || !cell->isVisible()) { continue; }
+        if (!matches(*cell)) { return false; }
+        values.append(cell->property("text").toString());
+    }
+    const auto eventLabel = row->property("eventLabel");
+    const auto original = eventLabel.isValid() ? eventLabel.toString() : row->property("alertLabel").toString();
+    const bool structured = label->property("structured").toBool();
+    const qsizetype expectedCells = structured ? (eventLabel.isValid() ? 3 : 4) : 1;
+    return values.size() == expectedCells && values.join(QStringLiteral(" · ")) == original;
 }
 bool keyboard_inspect(QQuickWindow& window, const QObject& root, const char* name, int index) {
     auto* list = search_control(root, name);
@@ -225,6 +243,34 @@ bool keyboard_inspect(QQuickWindow& window, const QObject& root, const char* nam
     if (list->property("currentIndex").toInt() != index) { return false; }
     send_key(window, Qt::Key_Return);
     return true;
+}
+
+// Standalone event/alert integrations exercise both responsive modes using
+// the same authorized page. Their polling timer is paused by the caller.
+bool structured_record_layouts(QQuickWindow& window, const QObject& root, const char* name) {
+    auto* list = search_control(root, name);
+    if (!list || list->property("count").toInt() <= 0) { return false; }
+    const auto originalSize = window.size();
+    const auto settle = [] {
+        QEventLoop layout;
+        QTimer::singleShot(150, &layout, &QEventLoop::quit);
+        layout.exec();
+    };
+    const auto checkMode = [&](const QSize& size, bool structured) {
+        window.resize(size);
+        settle();
+        if (!focus_control(list) || !list->setProperty("currentIndex", 0)) { return false; }
+        QCoreApplication::processEvents();
+        const auto* row = list->property("currentItem").value<QObject*>();
+        const auto* cells = row ? row->property("contentItem").value<QObject*>() : nullptr;
+        return cells && cells->objectName() == QStringLiteral("ux3RecordCells") &&
+            cells->property("structured").toBool() == structured && record_palette_matches(list, true);
+    };
+    const bool wide = checkMode(QSize(1920, 1080), true);
+    const bool compact = checkMode(QSize(700, 600), false);
+    window.resize(originalSize);
+    settle();
+    return wide && compact;
 }
 
 // Exercise the real native renderer in the sanitizer-covered navigation
@@ -705,7 +751,7 @@ int main(int argc, char *argv[]) {
         deadline.start(12000); check.start(25);
         const int result = loop.exec();
         if (result == 0) {
-            if (mode == QStringLiteral("read")) { std::cout << "M8.7 timeline keyboard inspection: PASS\nM8.8 timeline record palette pairing: PASS\n"; }
+            if (mode == QStringLiteral("read")) { std::cout << "M8.7 timeline keyboard inspection: PASS\nM8.8 timeline record palette pairing: PASS\nUX3 timeline visible record cells and palette: PASS\n"; }
             std::cout << "M8.4 rendered timeline and evidence lifecycle: PASS\n";
         }
         return result;
@@ -1110,6 +1156,10 @@ int main(int argc, char *argv[]) {
             if (stage == 0) {
                 if (count != 8 || !events.more() || !events.status().contains(QStringLiteral("More matching records available.")) ||
                     !events.data(events.index(0, 0), Qt::DisplayRole).toString().startsWith(QStringLiteral("#1 ·"))) { loop.exit(1); return; }
+                check.stop();
+                const bool layoutsValid = structured_record_layouts(*window, *root, "eventKeyboardList");
+                check.start(50);
+                if (!layoutsValid) { std::cerr << "UX3 event responsive record layout: FAIL\n"; loop.exit(1); return; }
                 if (!keyboard_inspect(*window, *root, "eventKeyboardList", 0)) { loop.exit(1); return; }
                 if (!root->property("currentEventDetail").toString().startsWith(QStringLiteral("Event ID: 1\n")) ||
                     !root->property("currentEventStatus").toString().contains(QStringLiteral("stored snapshot")) ||
@@ -1136,7 +1186,7 @@ int main(int argc, char *argv[]) {
             } else {
                 if (count != 0 || events.more() || !root->property("currentEventStatus").toString().startsWith(QStringLiteral("No matching stored events")) ||
                     !root->setProperty("navigationRequest", QStringLiteral("dashboard")) || events.rowCount() != 0 || !events.detail().isEmpty()) { loop.exit(1); return; }
-                std::cout << "M8.7 event keyboard inspection: PASS\nM8.8 event record palette pairing: PASS\n";
+                std::cout << "M8.7 event keyboard inspection: PASS\nM8.8 event record palette pairing: PASS\nUX3 event visible record cells and palette: PASS\n";
                 std::cout << "M8.6 rendered event presets, saved views and cross-view clearing: PASS\n";
                 std::cout << "M6.8 rendered event explorer: PASS\n";
                 loop.exit(0);
@@ -1284,6 +1334,10 @@ int main(int argc, char *argv[]) {
             if (alerts.busy()) { return; }
             if (stage == 0) {
                 if (root->property("currentAlertCount").toInt() != 8 || !alerts.more() || alerts.notificationCount() != 1 || alerts.activePageCount() != 8) { loop.exit(1); return; }
+                check.stop();
+                const bool layoutsValid = structured_record_layouts(*window, *root, "alertKeyboardList");
+                check.start(50);
+                if (!layoutsValid) { std::cerr << "UX3 alert responsive record layout: FAIL\n"; loop.exit(1); return; }
                 if (!keyboard_inspect(*window, *root, "alertKeyboardList", 1)) { loop.exit(1); return; } // first alert already acknowledged
                 if (!root->property("currentAlertDetail").toString().contains(QStringLiteral("Alert 1/3")) || !alerts.canAcknowledge()) { loop.exit(1); return; }
                 alerts.inspectEvidence(0); ++stage;
@@ -1314,7 +1368,7 @@ int main(int argc, char *argv[]) {
                 ++stage;
             } else {
                 if (alerts.notificationCount() != 4 || alerts.activePageCount() != 0 || alerts.rowCount() != 0 || !alerts.status().startsWith(QStringLiteral("No matching")) || !root->setProperty("navigationRequest",QStringLiteral("dashboard")) || alerts.rowCount() != 0 || !alerts.detail().isEmpty()) { loop.exit(1); return; }
-                std::cout << "M8.7 alert keyboard inspection: PASS\nM8.8 alert record palette pairing: PASS\n";
+                std::cout << "M8.7 alert keyboard inspection: PASS\nM8.8 alert record palette pairing: PASS\nUX3 alert visible record cells and palette: PASS\n";
                 std::cout << "M8.6 rendered alert presets, saved views and cross-view clearing: PASS\n";
                 std::cout << "M7.7 rendered alert interface: PASS\n"; loop.exit(0);
             }

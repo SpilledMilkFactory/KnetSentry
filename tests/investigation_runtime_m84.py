@@ -43,6 +43,8 @@ def main():
             print('M8.7 timeline keyboard inspection: PASS')
             require(b'M8.8 timeline record palette pairing: PASS' in result.stdout, 'M8.8 record palette')
             print('M8.8 timeline record palette pairing: PASS')
+            require(b'UX3 timeline visible record cells and palette: PASS' in result.stdout, 'UX3 rendered record presentation')
+            print('UX3 timeline visible record cells and palette: PASS')
             require(database.read_bytes() == original and ledger.read_bytes() == initial, 'read-only evidence and ledger')
         finally:
             proc.terminate()

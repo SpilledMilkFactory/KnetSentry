@@ -628,3 +628,12 @@ with `--full --gui-review`. Inspect Overview, Health, Telemetry and Workspace
 tabs; refresh the synthetic summaries explicitly; compare exact chart totals,
 ring composition, local filters, workspace preferences and compact layouts.
 Tabs do not initiate requests. No separate automated commands are needed.
+
+### UX3 structured analyst workspaces
+
+See [UX3](UI_REFINEMENT_UX3.md). Run the updated untracked acceptance runner
+with `KNETSENTRY_BUILD_JOBS=8 bash run_local_acceptance.sh --full --gui-review`.
+Expect 183 passing gates (182 without graphical review), with all existing
+requirements preserved. The runner provides a terminal bell before administrator
+authentication checks; terminal sound and visual bell depend on local settings.
+Only visual/keyboard inspection remains manual.

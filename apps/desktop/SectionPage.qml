@@ -197,7 +197,7 @@ Kirigami.Page {
         case "events":
             return qsTr("Search explicitly approved stored event summaries. Results are snapshots, not live monitoring.")
         case "detections":
-            return qsTr("Deterministic detection rules and their evidence will appear here after the detection engine is implemented.")
+            return qsTr("Offline detection foundations are implemented. Operational rule execution, coverage and rule analytics remain unavailable.")
         case "alerts":
             return qsTr("Inspect explicitly approved stored alerts and linked evidence. Live detection is unavailable.")
         case "investigations":
@@ -296,7 +296,7 @@ Kirigami.Page {
             onClicked: page.jumpToSection(scopePanel)
         }
         Controls.Button {
-            text: qsTr("Preferences")
+            text: qsTr("Notifications & accessibility")
             Layout.fillWidth: true
             visible: page.sectionId === "settings"
             onClicked: page.jumpToSection(preferencesPanel)
@@ -336,7 +336,7 @@ Kirigami.Page {
 
             Controls.Label {
                 text: page.sectionTitle
-                font.pixelSize: tokens.titleSize
+                font.pixelSize: page.sectionId === "dashboard" ? tokens.titleSize : tokens.sectionSize
                 font.weight: Font.Bold
                 color: Kirigami.Theme.textColor
                 Layout.fillWidth: true
@@ -417,7 +417,7 @@ Kirigami.Page {
                         Layout.minimumWidth: 0
                         Layout.preferredWidth: 520
                         Layout.alignment: Qt.AlignTop
-                        Layout.preferredHeight: page.compactLayout ? 300 : 360
+                        Layout.preferredHeight: page.compactLayout ? 300 : Math.round(460 * page.textScale)
                         clip: true
                         model: page.timelineModel.entries
                         Controls.ScrollBar.vertical: Controls.ScrollBar {}
@@ -428,6 +428,7 @@ Kirigami.Page {
                             required property int index
                             required property string modelData
                             width: timelineList.width
+                            implicitHeight: Math.max(Math.round(44 * page.textScale), contentItem.implicitHeight + topPadding + bottomPadding)
                             activeFocusOnTab: false
                             Accessible.name: timelineRow.modelData
                             highlighted: timelineList.currentIndex === timelineRow.index && timelineList.activeFocus
@@ -437,9 +438,27 @@ Kirigami.Page {
                                 color: timelineRow.recordBackground
                                 border.width: timelineRow.hovered ? 1 : 0
                                 border.color: timelineRow.palette.highlight
+                                Rectangle {
+                                    width: 2
+                                    height: parent.height
+                                    x: 15
+                                    color: timelineRow.recordForeground
+                                    opacity: 0.30
+                                    Accessible.ignored: true
+                                }
+                                Rectangle {
+                                    width: 8
+                                    height: 8
+                                    radius: 4
+                                    x: 12
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: timelineRow.recordForeground
+                                    Accessible.ignored: true
+                                }
                             }
                             contentItem: Controls.Label {
                                 color: timelineRow.recordForeground
+                                leftPadding: 24
                                 text: timelineRow.modelData
                                 textFormat: Text.PlainText
                                 wrapMode: Text.WrapAnywhere
@@ -451,70 +470,74 @@ Kirigami.Page {
                             }
                         }
                     }
-                    ColumnLayout {
+                    Controls.Frame {
+                        objectName: "timelineInspectorFrame"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Layout.preferredWidth: 480
                         Layout.alignment: Qt.AlignTop
-                        spacing: tokens.spaceS
-                        Controls.Label {
-                            text: qsTr("Record inspector")
-                            font.pixelSize: tokens.sectionSize
-                            font.weight: Font.DemiBold
-                            Accessible.role: Accessible.Heading
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Controls.Label {
-                            id: timelineDetailLabel
-                            Layout.fillWidth: true
-                            text: page.timelineModel.detail
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WrapAnywhere
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            text: qsTr("Related records on these pages (stored ID, authentication collector and source unit; not a verified asset link)")
-                            wrapMode: Text.WordWrap
-                        }
-                        GridLayout {
-                            columns: page.width >= 1500 * Math.max(1, page.textScalePercent / 100.0) ? 2 : 1
-                            Layout.fillWidth: true
-                            Controls.ComboBox {
-                                id: timelineRelated
+                        padding: tokens.spaceM
+                        contentItem: ColumnLayout {
+                            spacing: tokens.spaceS
+                            Controls.Label {
+                                text: qsTr("Record inspector")
+                                font.pixelSize: tokens.sectionSize
+                                font.weight: Font.DemiBold
+                                Accessible.role: Accessible.Heading
                                 Layout.fillWidth: true
-                                model: page.timelineModel.related
-                                Accessible.name: qsTr("Related timeline record")
-                                enabled: !page.timelineModel.busy && count > 0
+                                wrapMode: Text.WordWrap
                             }
-                            Controls.Button {
-                                text: qsTr("Open related record")
-                                enabled: !page.timelineModel.busy && timelineRelated.currentIndex >= 0
-                                onClicked: page.timelineModel.follow(timelineRelated.currentIndex)
-                            }
-                        }
-                        GridLayout {
-                            columns: page.width >= 1500 * Math.max(1, page.textScalePercent / 100.0) ? 2 : 1
-                            Layout.fillWidth: true
-                            Controls.ComboBox {
-                                id: timelineEvidence
+                            Controls.Label {
+                                id: timelineDetailLabel
                                 Layout.fillWidth: true
-                                model: page.timelineModel.evidence
-                                Accessible.name: qsTr("Selected alert evidence identifier")
-                                enabled: !page.timelineModel.busy && count > 0
+                                text: page.timelineModel.detail
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
                             }
-                            Controls.Button {
-                                text: qsTr("Verify linked evidence")
-                                enabled: !page.timelineModel.busy && timelineEvidence.currentIndex >= 0
-                                onClicked: page.timelineModel.verifyEvidence(timelineEvidence.currentIndex)
+                            Controls.Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Related records on these pages (stored ID, authentication collector and source unit; not a verified asset link)")
+                                wrapMode: Text.WordWrap
                             }
-                        }
-                        Controls.Label {
-                            id: timelineEvidenceLabel
-                            Layout.fillWidth: true
-                            text: page.timelineModel.evidenceDetail
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WrapAnywhere
+                            GridLayout {
+                                columns: page.width >= 1500 * Math.max(1, page.textScalePercent / 100.0) ? 2 : 1
+                                Layout.fillWidth: true
+                                Controls.ComboBox {
+                                    id: timelineRelated
+                                    Layout.fillWidth: true
+                                    model: page.timelineModel.related
+                                    Accessible.name: qsTr("Related timeline record")
+                                    enabled: !page.timelineModel.busy && count > 0
+                                }
+                                Controls.Button {
+                                    text: qsTr("Open related record")
+                                    enabled: !page.timelineModel.busy && timelineRelated.currentIndex >= 0
+                                    onClicked: page.timelineModel.follow(timelineRelated.currentIndex)
+                                }
+                            }
+                            GridLayout {
+                                columns: page.width >= 1500 * Math.max(1, page.textScalePercent / 100.0) ? 2 : 1
+                                Layout.fillWidth: true
+                                Controls.ComboBox {
+                                    id: timelineEvidence
+                                    Layout.fillWidth: true
+                                    model: page.timelineModel.evidence
+                                    Accessible.name: qsTr("Selected alert evidence identifier")
+                                    enabled: !page.timelineModel.busy && count > 0
+                                }
+                                Controls.Button {
+                                    text: qsTr("Verify linked evidence")
+                                    enabled: !page.timelineModel.busy && timelineEvidence.currentIndex >= 0
+                                    onClicked: page.timelineModel.verifyEvidence(timelineEvidence.currentIndex)
+                                }
+                            }
+                            Controls.Label {
+                                id: timelineEvidenceLabel
+                                Layout.fillWidth: true
+                                text: page.timelineModel.evidenceDetail
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                            }
                         }
                     }
                 }
@@ -658,8 +681,60 @@ Kirigami.Page {
                         Layout.minimumWidth: 0
                         Layout.preferredWidth: 520
                         Layout.alignment: Qt.AlignTop
-                        Layout.preferredHeight: page.compactLayout ? 220 : 300
+                        Layout.preferredHeight: page.compactLayout ? 240 : Math.round(410 * page.textScale)
                         clip: true
+                        readonly property bool structuredRows: !page.compactLayout && width >= 600 * page.textScale
+                        header: Item {
+                            width: alertList.width
+                            visible: alertList.structuredRows
+                            implicitHeight: headerAlertCells.implicitHeight + tokens.spaceS * 2
+                            height: visible ? implicitHeight : 0
+                            RowLayout {
+                                id: headerAlertCells
+                                anchors.fill: parent
+                                anchors.leftMargin: tokens.spaceM
+                                anchors.rightMargin: tokens.spaceS
+                                anchors.topMargin: tokens.spaceXs
+                                anchors.bottomMargin: tokens.spaceXs
+                                spacing: tokens.spaceS
+                                Controls.Label {
+                                    text: qsTr("ID")
+                                    font.weight: Font.DemiBold
+                                    font.pixelSize: tokens.captionSize
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 85
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Controls.Label {
+                                    text: qsTr("Severity")
+                                    font.weight: Font.DemiBold
+                                    font.pixelSize: tokens.captionSize
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 125
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Controls.Label {
+                                    text: qsTr("Lifecycle")
+                                    font.weight: Font.DemiBold
+                                    font.pixelSize: tokens.captionSize
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 145
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Controls.Label {
+                                    text: qsTr("Source unit")
+                                    font.weight: Font.DemiBold
+                                    font.pixelSize: tokens.captionSize
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 225
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                            }
+                        }
                         reuseItems: true
                         model: page.alertModel
                         Controls.ScrollBar.vertical: Controls.ScrollBar {}
@@ -669,7 +744,14 @@ Kirigami.Page {
                             readonly property color recordBackground: page.opaqueRecordSurface(highlighted ? palette.highlight : palette.window)
                             required property int index
                             required property string alertLabel
+                            required property string alertIdText
+                            required property string alertSeverityText
+                            required property string alertLifecycleText
+                            required property string alertSourceText
                             width: alertList.width
+                            implicitHeight: Math.max(Math.round(42 * page.textScale), contentItem.implicitHeight + topPadding + bottomPadding)
+                            leftPadding: tokens.spaceM
+                            rightPadding: tokens.spaceS
                             activeFocusOnTab: false
                             Accessible.name: alertRow.alertLabel
                             highlighted: alertList.currentIndex === alertRow.index && alertList.activeFocus
@@ -679,12 +761,78 @@ Kirigami.Page {
                                 color: alertRow.recordBackground
                                 border.width: alertRow.hovered ? 1 : 0
                                 border.color: alertRow.palette.highlight
+                                Rectangle {
+                                    width: 4
+                                    height: parent.height
+                                    color: alertRow.alertSeverityText === "Critical" ? tokens.criticalBackground
+                                        : alertRow.alertSeverityText === "High" ? tokens.highBackground
+                                        : alertRow.alertSeverityText === "Medium" ? tokens.mediumBackground
+                                        : alertRow.alertSeverityText === "Low" ? tokens.lowBackground : tokens.unknownBackground
+                                    Accessible.ignored: true
+                                }
                             }
-                            contentItem: Controls.Label {
-                                color: alertRow.recordForeground
-                                text: alertRow.alertLabel
-                                textFormat: Text.PlainText
-                                wrapMode: Text.WrapAnywhere
+                            contentItem: RowLayout {
+                                objectName: "ux3RecordCells"
+                                spacing: tokens.spaceS
+                                readonly property bool structured: alertList.structuredRows
+                                Controls.Label {
+                                    objectName: "ux3RecordCell"
+                                    visible: !alertList.structuredRows
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    color: alertRow.recordForeground
+                                    text: alertRow.alertLabel
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Controls.Label {
+                                    objectName: "ux3RecordCell"
+                                    visible: alertList.structuredRows
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 85
+                                    color: alertRow.recordForeground
+                                    text: alertRow.alertIdText
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                    font.weight: Font.Normal
+                                }
+                                Controls.Label {
+                                    objectName: "ux3RecordCell"
+                                    visible: alertList.structuredRows
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 125
+                                    color: alertRow.recordForeground
+                                    text: alertRow.alertSeverityText
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                    font.weight: Font.DemiBold
+                                }
+                                Controls.Label {
+                                    objectName: "ux3RecordCell"
+                                    visible: alertList.structuredRows
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 145
+                                    color: alertRow.recordForeground
+                                    text: alertRow.alertLifecycleText
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                    font.weight: Font.Normal
+                                }
+                                Controls.Label {
+                                    objectName: "ux3RecordCell"
+                                    visible: alertList.structuredRows
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 225
+                                    color: alertRow.recordForeground
+                                    text: alertRow.alertSourceText
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                    font.weight: Font.Normal
+                                }
                             }
                             onClicked: {
                                 alertList.currentIndex = alertRow.index
@@ -693,55 +841,59 @@ Kirigami.Page {
                             }
                         }
                     }
-                    ColumnLayout {
+                    Controls.Frame {
+                        objectName: "alertInspectorFrame"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Layout.preferredWidth: 480
                         Layout.alignment: Qt.AlignTop
-                        spacing: tokens.spaceS
-                        Controls.Label {
-                            text: qsTr("Record inspector")
-                            font.pixelSize: tokens.sectionSize
-                            font.weight: Font.DemiBold
-                            Accessible.role: Accessible.Heading
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            id: alertDetailLabel
-                            text: page.alertModel.detail.length > 0 ? page.alertModel.detail : qsTr("Select an alert to inspect its metadata and evidence links.")
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WrapAnywhere
-                        }
-                        Controls.Button {
-                            id: ackAlertButton
-                            text: qsTr("Acknowledge selected alert")
-                            enabled: page.alertModel.canAcknowledge
-                            onClicked: page.alertModel.acknowledge()
-                        }
-                        GridLayout {
-                            columns: page.width >= 1500 * Math.max(1, page.textScalePercent / 100.0) ? 2 : 1
-                            Layout.fillWidth: true
-                            Controls.ComboBox {
-                                id: linkedEvidence
+                        padding: tokens.spaceM
+                        contentItem: ColumnLayout {
+                            spacing: tokens.spaceS
+                            Controls.Label {
+                                text: qsTr("Record inspector")
+                                font.pixelSize: tokens.sectionSize
+                                font.weight: Font.DemiBold
+                                Accessible.role: Accessible.Heading
                                 Layout.fillWidth: true
-                                model: page.alertModel.evidence
-                                Accessible.name: qsTr("Linked evidence identifier")
-                                enabled: !page.alertModel.busy && count > 0
+                                wrapMode: Text.WordWrap
+                            }
+                            Controls.Label {
+                                Layout.fillWidth: true
+                                id: alertDetailLabel
+                                text: page.alertModel.detail.length > 0 ? page.alertModel.detail : qsTr("Select an alert to inspect its metadata and evidence links.")
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
                             }
                             Controls.Button {
-                                text: qsTr("Inspect linked evidence")
-                                enabled: !page.alertModel.busy && linkedEvidence.currentIndex >= 0
-                                onClicked: page.alertModel.inspectEvidence(linkedEvidence.currentIndex)
+                                id: ackAlertButton
+                                text: qsTr("Acknowledge selected alert")
+                                enabled: page.alertModel.canAcknowledge
+                                onClicked: page.alertModel.acknowledge()
                             }
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            id: alertEvidenceLabel
-                            text: page.alertModel.evidenceDetail
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WrapAnywhere
+                            GridLayout {
+                                columns: page.width >= 1500 * Math.max(1, page.textScalePercent / 100.0) ? 2 : 1
+                                Layout.fillWidth: true
+                                Controls.ComboBox {
+                                    id: linkedEvidence
+                                    Layout.fillWidth: true
+                                    model: page.alertModel.evidence
+                                    Accessible.name: qsTr("Linked evidence identifier")
+                                    enabled: !page.alertModel.busy && count > 0
+                                }
+                                Controls.Button {
+                                    text: qsTr("Inspect linked evidence")
+                                    enabled: !page.alertModel.busy && linkedEvidence.currentIndex >= 0
+                                    onClicked: page.alertModel.inspectEvidence(linkedEvidence.currentIndex)
+                                }
+                            }
+                            Controls.Label {
+                                Layout.fillWidth: true
+                                id: alertEvidenceLabel
+                                text: page.alertModel.evidenceDetail
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                            }
                         }
                     }
                 }
@@ -810,18 +962,18 @@ Kirigami.Page {
                     text: page.searchViews.eventSaved ? qsTr("One categorical view saved for this session.") : qsTr("No saved categorical view.")
                     wrapMode: Text.WordWrap
                 }
-                Controls.TextField {
-                    id: eventSource
-                    enabled: !page.eventModel.busy
-                    Layout.fillWidth: true
-                    maximumLength: 128
-                    placeholderText: qsTr("Exact source (e.g. ssh.service), or empty for all")
-                    Accessible.name: qsTr("Exact event source")
-                    onTextEdited: page.eventModel.clear()
-                }
                 GridLayout {
-                    columns: page.compactLayout ? 1 : 2
+                    columns: page.compactLayout ? 1 : 3
                     Layout.fillWidth: true
+                    Controls.TextField {
+                        id: eventSource
+                        enabled: !page.eventModel.busy
+                        Layout.fillWidth: true
+                        maximumLength: 128
+                        placeholderText: qsTr("Exact source (e.g. ssh.service), or empty for all")
+                        Accessible.name: qsTr("Exact event source")
+                        onTextEdited: page.eventModel.clear()
+                    }
                     Controls.ComboBox {
                         id: eventMode
                         enabled: !page.eventModel.busy
@@ -909,8 +1061,51 @@ Kirigami.Page {
                         Layout.minimumWidth: 0
                         Layout.preferredWidth: 520
                         Layout.alignment: Qt.AlignTop
-                        Layout.preferredHeight: page.compactLayout ? 220 : 300
+                        Layout.preferredHeight: page.compactLayout ? 240 : Math.round(410 * page.textScale)
                         clip: true
+                        readonly property bool structuredRows: !page.compactLayout && width >= 600 * page.textScale
+                        header: Item {
+                            width: eventList.width
+                            visible: eventList.structuredRows
+                            implicitHeight: headerEventCells.implicitHeight + tokens.spaceS * 2
+                            height: visible ? implicitHeight : 0
+                            RowLayout {
+                                id: headerEventCells
+                                anchors.fill: parent
+                                anchors.leftMargin: tokens.spaceM
+                                anchors.rightMargin: tokens.spaceS
+                                anchors.topMargin: tokens.spaceXs
+                                anchors.bottomMargin: tokens.spaceXs
+                                spacing: tokens.spaceS
+                                Controls.Label {
+                                    text: qsTr("ID")
+                                    font.weight: Font.DemiBold
+                                    font.pixelSize: tokens.captionSize
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 85
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Controls.Label {
+                                    text: qsTr("Source unit")
+                                    font.weight: Font.DemiBold
+                                    font.pixelSize: tokens.captionSize
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 260
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Controls.Label {
+                                    text: qsTr("Outcome")
+                                    font.weight: Font.DemiBold
+                                    font.pixelSize: tokens.captionSize
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 135
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                            }
+                        }
                         reuseItems: true
                         model: page.eventModel
                         Controls.ScrollBar.vertical: Controls.ScrollBar {}
@@ -920,7 +1115,13 @@ Kirigami.Page {
                             readonly property color recordBackground: page.opaqueRecordSurface(highlighted ? palette.highlight : palette.window)
                             required property int index
                             required property string eventLabel
+                            required property string eventIdText
+                            required property string eventSourceText
+                            required property string eventOutcomeText
                             width: eventList.width
+                            implicitHeight: Math.max(Math.round(42 * page.textScale), contentItem.implicitHeight + topPadding + bottomPadding)
+                            leftPadding: tokens.spaceM
+                            rightPadding: tokens.spaceS
                             activeFocusOnTab: false
                             Accessible.name: eventRow.eventLabel
                             highlighted: eventList.currentIndex === eventRow.index && eventList.activeFocus
@@ -931,12 +1132,56 @@ Kirigami.Page {
                                 border.width: eventRow.hovered ? 1 : 0
                                 border.color: eventRow.palette.highlight
                             }
-                            contentItem: Controls.Label {
-                                color: eventRow.recordForeground
-                                text: eventRow.eventLabel
-                                textFormat: Text.PlainText
-                                wrapMode: Text.WrapAnywhere
-                                verticalAlignment: Text.AlignVCenter
+                            contentItem: RowLayout {
+                                objectName: "ux3RecordCells"
+                                spacing: tokens.spaceS
+                                readonly property bool structured: eventList.structuredRows
+                                Controls.Label {
+                                    objectName: "ux3RecordCell"
+                                    visible: !eventList.structuredRows
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    color: eventRow.recordForeground
+                                    text: eventRow.eventLabel
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Controls.Label {
+                                    objectName: "ux3RecordCell"
+                                    visible: eventList.structuredRows
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 85
+                                    color: eventRow.recordForeground
+                                    text: eventRow.eventIdText
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                    font.weight: Font.Normal
+                                }
+                                Controls.Label {
+                                    objectName: "ux3RecordCell"
+                                    visible: eventList.structuredRows
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 260
+                                    color: eventRow.recordForeground
+                                    text: eventRow.eventSourceText
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                    font.weight: Font.Normal
+                                }
+                                Controls.Label {
+                                    objectName: "ux3RecordCell"
+                                    visible: eventList.structuredRows
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 135
+                                    color: eventRow.recordForeground
+                                    text: eventRow.eventOutcomeText
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                    font.weight: Font.DemiBold
+                                }
                             }
                             onClicked: {
                                 eventList.currentIndex = eventRow.index
@@ -945,26 +1190,30 @@ Kirigami.Page {
                             }
                         }
                     }
-                    ColumnLayout {
+                    Controls.Frame {
+                        objectName: "eventInspectorFrame"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Layout.preferredWidth: 480
                         Layout.alignment: Qt.AlignTop
-                        spacing: tokens.spaceS
-                        Controls.Label {
-                            text: qsTr("Record inspector")
-                            font.pixelSize: tokens.sectionSize
-                            font.weight: Font.DemiBold
-                            Accessible.role: Accessible.Heading
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Controls.Label {
-                            Layout.fillWidth: true
-                            id: eventDetailLabel
-                            text: page.eventModel.detail.length > 0 ? page.eventModel.detail : qsTr("Select a record to inspect its normalized metadata. No raw messages are exposed.")
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WrapAnywhere
+                        padding: tokens.spaceM
+                        contentItem: ColumnLayout {
+                            spacing: tokens.spaceS
+                            Controls.Label {
+                                text: qsTr("Record inspector")
+                                font.pixelSize: tokens.sectionSize
+                                font.weight: Font.DemiBold
+                                Accessible.role: Accessible.Heading
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                            }
+                            Controls.Label {
+                                Layout.fillWidth: true
+                                id: eventDetailLabel
+                                text: page.eventModel.detail.length > 0 ? page.eventModel.detail : qsTr("Select a record to inspect its normalized metadata. No raw messages are exposed.")
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                            }
                         }
                     }
                 }
@@ -1272,7 +1521,7 @@ Kirigami.Page {
                 }
                 GridLayout {
                     Layout.fillWidth: true
-                    columns: page.compactLayout ? 1 : 2
+                    columns: page.compactLayout ? 1 : page.width >= 1200 * page.textScale ? 3 : 2
                     columnSpacing: tokens.spaceM
                     rowSpacing: tokens.spaceS
                     SurfaceCard {
@@ -1281,12 +1530,6 @@ Kirigami.Page {
                         Layout.fillWidth: true
                         heading: qsTr("Enrollment registry")
                         description: page.healthModel.agentRegistryStatus
-                    }
-                    SurfaceCard {
-                        textScale: page.textScale
-                        Layout.fillWidth: true
-                        heading: qsTr("Pending enrollments")
-                        description: qsTr("Unavailable — no enrollment request collection is active. Unknown agents are not automatically enrolled.")
                     }
                     SurfaceCard {
                         textScale: page.textScale
@@ -1301,6 +1544,12 @@ Kirigami.Page {
                         Layout.fillWidth: true
                         heading: qsTr("Revoked endpoint identities")
                         description: page.healthModel.revokedAgents
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        Layout.fillWidth: true
+                        heading: qsTr("Pending enrollments")
+                        description: qsTr("Unavailable — no enrollment request collection is active. Unknown agents are not automatically enrolled.")
                     }
                     SurfaceCard {
                         textScale: page.textScale
@@ -1551,6 +1800,31 @@ Kirigami.Page {
                     Accessible.name: text
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
+                }
+            }
+
+            GridLayout {
+                objectName: "detectionCapabilityGrid"
+                visible: page.sectionId === "detections"
+                Layout.fillWidth: true
+                columns: page.compactLayout ? 1 : 3
+                SurfaceCard {
+                    textScale: page.textScale
+                    Layout.fillWidth: true
+                    heading: qsTr("Rule evaluation")
+                    description: qsTr("Offline deterministic detection is implemented. Live rule execution and activity metrics are unavailable.")
+                }
+                SurfaceCard {
+                    textScale: page.textScale
+                    Layout.fillWidth: true
+                    heading: qsTr("Technique context")
+                    description: qsTr("Versioned technique mappings are context only. No operational coverage or verified ATT&CK activity is established.")
+                }
+                SurfaceCard {
+                    textScale: page.textScale
+                    Layout.fillWidth: true
+                    heading: qsTr("Evidence review")
+                    description: qsTr("Open Alerts or Investigations and explicitly request authorized stored records. No new evidence is fetched here.")
                 }
             }
 

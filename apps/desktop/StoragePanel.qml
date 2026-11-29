@@ -26,35 +26,41 @@ ColumnLayout {
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
     }
-    Controls.Button {
-        objectName: "storageRefreshButton"
-        text: qsTr("Refresh visible mounts")
-        enabled: !panel.storageModel.busy
-        onClicked: panel.storageModel.refresh()
-    }
-    Controls.ComboBox {
-        id: choices
-        objectName: "storageChoices"
+    GridLayout {
         Layout.fillWidth: true
-        Accessible.name: qsTr("Visible mount or child directory")
-        model: panel.storageModel.choices
-        enabled: !panel.storageModel.busy && count > 0
-        onActivated: function(index) { browsePath.text = choices.textAt(index) }
-    }
-    Controls.TextField {
-        id: browsePath
-        objectName: "storageBrowsePath"
-        Layout.fillWidth: true
-        maximumLength: 4095
-        placeholderText: qsTr("Absolute directory to browse")
-        Accessible.name: placeholderText
-        enabled: !panel.storageModel.busy
-    }
-    Controls.Button {
-        objectName: "storageBrowseButton"
-        text: qsTr("Browse immediate child directories")
-        enabled: !panel.storageModel.busy && browsePath.text.length > 0
-        onClicked: panel.storageModel.browse(browsePath.text)
+        columns: panel.compactStorage ? 1 : 2
+        columnSpacing: 12
+        rowSpacing: 8
+        Controls.Button {
+            objectName: "storageRefreshButton"
+            text: qsTr("Refresh visible mounts")
+            enabled: !panel.storageModel.busy
+            onClicked: panel.storageModel.refresh()
+        }
+        Controls.ComboBox {
+            id: choices
+            objectName: "storageChoices"
+            Layout.fillWidth: true
+            Accessible.name: qsTr("Visible mount or child directory")
+            model: panel.storageModel.choices
+            enabled: !panel.storageModel.busy && count > 0
+            onActivated: function(index) { browsePath.text = choices.textAt(index) }
+        }
+        Controls.TextField {
+            id: browsePath
+            objectName: "storageBrowsePath"
+            Layout.fillWidth: true
+            maximumLength: 4095
+            placeholderText: qsTr("Absolute directory to browse")
+            Accessible.name: placeholderText
+            enabled: !panel.storageModel.busy
+        }
+        Controls.Button {
+            objectName: "storageBrowseButton"
+            text: qsTr("Browse immediate child directories")
+            enabled: !panel.storageModel.busy && browsePath.text.length > 0
+            onClicked: panel.storageModel.browse(browsePath.text)
+        }
     }
     GridLayout {
         Layout.fillWidth: true

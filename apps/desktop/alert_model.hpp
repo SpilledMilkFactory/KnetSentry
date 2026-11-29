@@ -58,7 +58,7 @@ private:
     void advance();
     void discard();
     [[nodiscard]] service::AlertQuery selectedQuery(service::AlertQuery::Operation operation) const;
-    enum Role { AlertLabel = Qt::UserRole + 1 };
+    enum Role { AlertLabel = Qt::UserRole + 1, AlertIdText, AlertSeverityText, AlertLifecycleText, AlertSourceText };
     const QByteArray directory_;
     service::HealthClient client_;
     service::AlertQuery query_, request_;

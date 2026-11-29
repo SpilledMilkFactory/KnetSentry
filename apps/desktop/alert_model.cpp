@@ -27,11 +27,19 @@ AlertModel::AlertModel(const QString& directory, QObject* parent) : QAbstractLis
     connect(&expiry_, &QTimer::timeout, this, &AlertModel::clear); clear();
 }
 int AlertModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : static_cast<int>(rows_.size()); }
-QHash<int,QByteArray> AlertModel::roleNames() const { return {{AlertLabel,"alertLabel"}}; }
+QHash<int,QByteArray> AlertModel::roleNames() const { return {{AlertLabel, "alertLabel"}, {AlertIdText, "alertIdText"}, {AlertSeverityText, "alertSeverityText"}, {AlertLifecycleText, "alertLifecycleText"}, {AlertSourceText, "alertSourceText"}}; }
 QVariant AlertModel::data(const QModelIndex& index, int role) const {
-    if (!index.isValid() || index.model() != this || index.column() != 0 || index.row() < 0 || index.row() >= rowCount() || (role != AlertLabel && role != Qt::DisplayRole)) { return {}; }
+    if (!index.isValid() || index.model() != this || index.column() != 0 || index.row() < 0 || index.row() >= rowCount()) { return {}; }
     const auto& r = rows_[static_cast<std::size_t>(index.row())];
-    return QStringLiteral("%1/%2 · %3 · %4 · %5").arg(decimal(r.generation),decimal(r.trigger),severity(r.severity),lifecycle(r.status),QString::fromStdString(r.source));
+    switch (role) {
+    case AlertLabel:
+    case Qt::DisplayRole: return QStringLiteral("%1/%2 · %3 · %4 · %5").arg(decimal(r.generation),decimal(r.trigger),severity(r.severity),lifecycle(r.status),QString::fromStdString(r.source));
+    case AlertIdText: return QStringLiteral("%1/%2").arg(decimal(r.generation), decimal(r.trigger));
+    case AlertSeverityText: return severity(r.severity);
+    case AlertLifecycleText: return lifecycle(r.status);
+    case AlertSourceText: return QString::fromStdString(r.source);
+    default: return {};
+    }
 }
 void AlertModel::discard() {
     exchange_.stop(); expiry_.stop(); client_.cancel(); beginResetModel(); rows_.clear(); endResetModel();
