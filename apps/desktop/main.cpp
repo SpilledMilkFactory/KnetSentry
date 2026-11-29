@@ -30,6 +30,7 @@
 #include <QEventLoop>
 #include <QElapsedTimer>
 #include <QQmlEngine>
+#include <QQmlComponent>
 #include <QTimer>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
@@ -126,12 +127,43 @@ bool dashboard_tab_matches(const QObject& root, int expected) {
         page->property("dashboardOverviewVisible").toBool() == (expected == 0) &&
         page->property("workspaceHealthVisible").toBool() == (expected == 1) &&
         page->property("telemetryVisible").toBool() == (expected == 2) &&
-        page->property("dashboardWorkspaceVisible").toBool() == (expected == 3);
+        page->property("dashboardWorkspaceVisible").toBool() == (expected == 3) &&
+        page->property("wallboardVisible").toBool() == (expected == 4);
 }
 bool select_dashboard_tab(const QObject& root, const char* name, int expected) {
     return click_search_control(root, name) && dashboard_tab_matches(root, expected);
 }
 
+// Verify the actual rendered aggregate view, not the ordinary analyst filters.
+bool wallboard_matches(const QObject& root, int events, int active, int highCritical,
+                       const char* severity, const char* activity, const char* attention) {
+    const auto* board = search_control(root, "wallboard");
+    return board && board->property("visible").toBool() &&
+        board->property("eventCount").toInt() == events &&
+        board->property("activeCount").toInt() == active &&
+        board->property("highCritical").toInt() == highCritical &&
+        board->property("severityCounts").toString() == QString::fromLatin1(severity) &&
+        board->property("activityCounts").toString() == QString::fromLatin1(activity) &&
+        board->property("attentionText").toString().startsWith(QString::fromLatin1(attention));
+}
+// Exercise the same attention component with synthetic scalar inputs only.
+// This is not a manager response or an injected production snapshot.
+bool wallboard_attention_matches(QQmlEngine& engine) {
+    QQmlComponent component(&engine);
+    component.loadFromModule(QStringLiteral("io.github.spilledmilkfactory.KnetSentry"),
+                             QStringLiteral("WallboardAttention"));
+    const QVariantMap initial{{QStringLiteral("highCritical"), -1}, {QStringLiteral("textScale"), 1.0}};
+    const std::unique_ptr<QObject> attention(component.createWithInitialProperties(initial));
+    if (!attention) { return false; }
+    const auto matches = [&](int count, const char* prefix, const char* background) {
+        return attention->setProperty("highCritical", count) &&
+            attention->property("attentionText").toString().startsWith(QString::fromUtf8(prefix)) &&
+            attention->property("color").value<QColor>() == QColor(QString::fromLatin1(background));
+    };
+    return matches(-1, "ALERT ATTENTION UNKNOWN", "#65400c") &&
+        matches(0, "NO HIGH / CRITICAL", "#65400c") &&
+        matches(7, "ATTENTION — 7 HIGH / CRITICAL", "#991b2b");
+}
 // Startup of the embedded page stack and effective QQuickItem visibility can
 // lag engine.loadFromModule(). Drive the event loop before exercising the
 // rendered tabs, rather than treating pre-show visibility as a test failure.
@@ -585,7 +617,26 @@ int main(int argc, char *argv[]) {
             !select_dashboard_tab(*root, "dashboardHealthTab", 1) ||
             !select_dashboard_tab(*root, "dashboardTelemetryTab", 2) ||
             !select_dashboard_tab(*root, "dashboardWorkspaceTab", 3) ||
+            !select_dashboard_tab(*root, "dashboardWallboardTab", 4) ||
+            !wallboard_matches(*root, -1, -1, -1, "", "", "ALERT ATTENTION UNKNOWN") ||
             !select_dashboard_tab(*root, "dashboardOverviewTab", 0) || dashboard.busy()) { return 1; }
+        if (!wallboard_attention_matches(engine) || !select_dashboard_tab(*root, "dashboardWallboardTab", 4)) { return 1; }
+        const auto wallboardLayoutMatches = [&](const QSize& size, bool wide) {
+            window->resize(size);
+            QEventLoop layout;
+            QTimer::singleShot(150, &layout, &QEventLoop::quit);
+            layout.exec();
+            const auto* board = search_control(*root, "wallboard");
+            return board && board->property("wide").toBool() == wide &&
+                wallboard_matches(*root, -1, -1, -1, "", "", "ALERT ATTENTION UNKNOWN");
+        };
+        if (!wallboardLayoutMatches(QSize(1920, 1080), true) ||
+            !wallboardLayoutMatches(QSize(700, 600), false) ||
+            !select_dashboard_tab(*root, "dashboardOverviewTab", 0)) { return 1; }
+        window->resize(1600, 900);
+        QCoreApplication::processEvents();
+        std::cout << "UX4 wallboard responsive layout selection: PASS\n";
+        std::cout << "UX4 attention component unknown, zero and positive semantics: PASS\n";
         std::cout << "UX2 exclusive Dashboard tabs and local navigation: PASS\n";
         auto* wideSettings = root->property("wideSettingsNavigationControl").value<QObject*>();
         if (!root->property("wideNavigationVisible").toBool() || !wideSettings ||
@@ -687,6 +738,8 @@ int main(int argc, char *argv[]) {
                 if (section == QStringLiteral("dashboard") &&
                     (!dashboard_tab_matches(*root, 0) || !select_dashboard_tab(*root, "dashboardTelemetryTab", 2) ||
                      !root->property("currentPageTelemetryVisible").toBool() ||
+                     !select_dashboard_tab(*root, "dashboardWallboardTab", 4) ||
+                     !wallboard_matches(*root, -1, -1, -1, "", "", "ALERT ATTENTION UNKNOWN") ||
                      !select_dashboard_tab(*root, "dashboardOverviewTab", 0))) { return 1; }
                 if (section == QStringLiteral("dashboard") && !distribution_ring_matches(*window)) {
                     std::cerr << "UX2 native distribution ring qualification: FAIL\n";
@@ -694,6 +747,7 @@ int main(int argc, char *argv[]) {
                 }
             }
         }
+        std::cout << "UX4 wallboard lazy-load and unload lifecycle: PASS\n";
         std::cout << "UX2 native distribution ring raster and scene lifecycle: PASS\n";
         // Invalid destinations must never change the displayed page.
         if (!engine.rootObjects().constFirst()->setProperty(
@@ -759,12 +813,27 @@ int main(int argc, char *argv[]) {
     if (parser.isSet(dashboard_smoke_test) || parser.isSet(dashboard_denied_test)) {
         if (!dashboard.configured()) { return 1; }
         QObject* root = engine.rootObjects().constFirst();
-        QObject* refresh = root->property("dashboardRefreshButton").value<QObject*>();
         const auto* dashboardPage = root->property("currentSectionPage").value<QObject*>();
         if (!dashboardPage || dashboardPage->property("dashboardOutcomeTotal").toInt() != -1 ||
             dashboardPage->property("dashboardSeverityTotal").toInt() != -1 || !dashboard_tab_matches(*root, 0)) { return 1; }
-        if (refresh == nullptr || !root->property("currentDashboardEvents").toString().startsWith(QStringLiteral("Unavailable")) ||
-            !QMetaObject::invokeMethod(refresh, "clicked")) { return 1; }
+        if (!root->property("currentDashboardEvents").toString().startsWith(QStringLiteral("Unavailable"))) { return 1; }
+        // Preserve the original Overview refresh path for authorized requests;
+        // exercise the new explicit Wallboard refresh path on default denial.
+        if (parser.isSet(dashboard_denied_test)) {
+            if (!select_initial_dashboard_tab(*root, "dashboardWallboardTab", 4) ||
+                !wallboard_matches(*root, -1, -1, -1, "", "", "ALERT ATTENTION UNKNOWN")) { return 1; }
+            const auto* deniedBoard = search_control(*root, "wallboard");
+            auto* refresh = deniedBoard ? deniedBoard->property("refreshControl").value<QObject*>() : nullptr;
+            if (!refresh || !refresh->property("enabled").toBool() ||
+                !QMetaObject::invokeMethod(refresh, "clicked")) { return 1; }
+        } else {
+            auto* refresh = root->property("dashboardRefreshButton").value<QObject*>();
+            if (!refresh || !QMetaObject::invokeMethod(refresh, "clicked") ||
+                !select_dashboard_tab(*root, "dashboardWallboardTab", 4)) { return 1; }
+        }
+        const auto* board = search_control(*root, "wallboard");
+        if (!wallboard_matches(*root, -1, -1, -1, "", "", "ALERT ATTENTION UNKNOWN") || !board ||
+            !board->property("snapshotText").toString().startsWith(QStringLiteral("Request in progress"))) { return 1; }
         // The real pending request must remain visible even with reduced motion.
         if (!dashboard.busy() || !root->property("operationFeedbackVisible").toBool() ||
             root->property("loadingAnimationRunning").toBool() ||
@@ -783,6 +852,10 @@ int main(int argc, char *argv[]) {
             if (root->property("operationFeedbackVisible").toBool() ||
                 root->property("loadingAnimationRunning").toBool()) { loop.exit(1); return; }
             std::cout << "M8.5 actual request feedback and completion: PASS\n";
+            const bool denied = parser.isSet(dashboard_denied_test);
+            if (!(denied ? wallboard_matches(*root, -1, -1, -1, "", "", "ALERT ATTENTION UNKNOWN") :
+                    wallboard_matches(*root, 8, 8, 0, "0,0,0,8,0,0", "0,0,0,8", "NO HIGH / CRITICAL")) ||
+                !select_dashboard_tab(*root, "dashboardOverviewTab", 0)) { loop.exit(1); return; }
             const auto eventsText = root->property("currentDashboardEvents").toString();
             const auto alertsText = root->property("currentDashboardAlerts").toString();
             const auto detectionText = root->property("currentDashboardDetections").toString();
@@ -796,6 +869,7 @@ int main(int argc, char *argv[]) {
                     root->property("dashboardPageHighCritical").toInt() != -1 ||
                     dashboardPage->property("dashboardOutcomeTotal").toInt() != -1 ||
                     dashboardPage->property("dashboardSeverityTotal").toInt() != -1) { loop.exit(1); return; }
+                std::cout << "UX4 wallboard pending and denied presentation: PASS\n";
                 std::cout << "M8.1 rendered denied summaries: PASS\n";
                 loop.exit(0); return;
             }
@@ -818,6 +892,13 @@ int main(int argc, char *argv[]) {
                 dashboard.severityFilter() != 1 || !chartMatches("currentDashboardSeverityCounts", "0,0,0,8,0,0")) {
                 loop.exit(1); return;
             }
+            if (!QMetaObject::invokeMethod(outcomeFilter, "activated", Q_ARG(int, 2)) ||
+                !select_dashboard_tab(*root, "dashboardWallboardTab", 4) ||
+                !wallboard_matches(*root, 8, 8, 0, "0,0,0,8,0,0", "0,0,0,8", "NO HIGH / CRITICAL") ||
+                dashboard.activityFilter() != 2 || dashboard.severityFilter() != 1 || dashboard.busy() ||
+                !select_dashboard_tab(*root, "dashboardOverviewTab", 0) ||
+                !chartMatches("currentDashboardActivityCounts", "0,0,0,0") ||
+                !QMetaObject::invokeMethod(outcomeFilter, "activated", Q_ARG(int, 3))) { loop.exit(1); return; }
             if (dashboardPage->property("dashboardOutcomeTotal").toInt() != 8 ||
                 dashboardPage->property("dashboardSeverityTotal").toInt() != 8 ||
                 !select_dashboard_tab(*root, "dashboardHealthTab", 1) ||
@@ -849,7 +930,12 @@ int main(int argc, char *argv[]) {
                 !dashboard.alertSummary().startsWith(QStringLiteral("Unavailable")) ||
                 !dashboard.eventHistogram().isEmpty() || !dashboard.activityCounts().isEmpty() ||
                 !dashboard.severityCounts().isEmpty() || root->property("dashboardPageHighCritical").toInt() != -1 ||
-                dashboard.activityFilter() != 0 || dashboard.severityFilter() != 0) { loop.exit(1); return; }
+                dashboard.activityFilter() != 0 || dashboard.severityFilter() != 0 ||
+                !dashboard.wallboardActivityCounts().isEmpty() || !dashboard.wallboardActiveSeverities().isEmpty() ||
+                !root->setProperty("navigationRequest", QStringLiteral("dashboard")) ||
+                !select_dashboard_tab(*root, "dashboardWallboardTab", 4) ||
+                !wallboard_matches(*root, -1, -1, -1, "", "", "ALERT ATTENTION UNKNOWN")) { loop.exit(1); return; }
+            std::cout << "UX4 wallboard aggregates, filter independence and navigation clearing: PASS\n";
             std::cout << "M8.1 rendered stored summaries and navigation clearing: PASS\n";
             std::cout << "M8.2 rendered chart values, local filters and clearing: PASS\n";
             loop.exit(0);

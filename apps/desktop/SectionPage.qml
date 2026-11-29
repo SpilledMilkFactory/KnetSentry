@@ -48,6 +48,10 @@ Kirigami.Page {
     }
 
     function focusPrimary(): void {
+        if (page.wallboardActive && page.wallboard) {
+            page.wallboard.focusRefresh()
+            return
+        }
         scroller.forceActiveFocus(Qt.TabFocusReason)
     }
 
@@ -118,6 +122,10 @@ Kirigami.Page {
     readonly property alias dashboardHealthTab: healthTab
     readonly property alias dashboardTelemetryTab: telemetryTab
     readonly property alias dashboardWorkspaceTab: customizationTab
+    readonly property alias dashboardWallboardTab: wallboardTab
+    readonly property bool wallboardActive: sectionId === "dashboard" && dashboardTabIndex === 4
+    readonly property Wallboard wallboard: wallboardLoader.item as Wallboard
+    readonly property bool wallboardVisible: wallboardLoader.visible && wallboard !== null && wallboard.visible
     readonly property int dashboardSeverityTotal: severityChart.total
     readonly property int dashboardOutcomeTotal: eventHistogram.total
     readonly property bool workspaceChartsVisible: chartPanel.visible
@@ -269,6 +277,12 @@ Kirigami.Page {
                 Accessible.name: qsTr("Customize dashboard workspace")
                 onClicked: dashboardTabs.currentIndex = 3
             }
+            Controls.TabButton {
+                id: wallboardTab
+                text: qsTr("Wallboard")
+                Accessible.name: qsTr("SOC Wallboard")
+                onClicked: dashboardTabs.currentIndex = 4
+            }
         }
         Controls.Button {
             text: qsTr("Local telemetry")
@@ -334,7 +348,21 @@ Kirigami.Page {
             width: Math.max(0, scroller.width - tokens.spaceL * 2)
             spacing: tokens.spaceM
 
+            Loader {
+                id: wallboardLoader
+                active: page.wallboardActive
+                visible: active
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                sourceComponent: Wallboard {
+                    textScale: page.textScale
+                    dashboardModel: page.dashboardModel
+                    healthModel: page.healthModel
+                }
+            }
+
             Controls.Label {
+                visible: !page.wallboardActive
                 text: page.sectionTitle
                 font.pixelSize: page.sectionId === "dashboard" ? tokens.titleSize : tokens.sectionSize
                 font.weight: Font.Bold
@@ -345,6 +373,7 @@ Kirigami.Page {
             }
 
             Controls.Label {
+                visible: !page.wallboardActive
                 text: page.sectionDescription
                 font.pixelSize: tokens.bodySize
                 color: Kirigami.Theme.textColor

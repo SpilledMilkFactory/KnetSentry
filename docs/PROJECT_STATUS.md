@@ -5,9 +5,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # Project status
 
-**Accepted baseline: UX2 — tabbed Dashboard and native distribution rendering.**
+**Accepted baseline: UX3 — structured analyst workspaces.**
 
-**Current candidate: UX3 — structured analyst workspaces (before M9).**
+**Current candidate: UX4 — dedicated SOC Wallboard (before M9).**
 Milestones 0–3 are complete. M4.7's implemented read-only scope is qualified and
 merged; issue #40's remaining operational GUI capabilities remain outstanding.
 M4.8 and M5.1–M5.8 are merged (M5.5 offline foundation only). M5.9 local aggregate agent status in Dashboard and Assets is qualified and merged. Multi-endpoint authenticated status integration remains outstanding (#50).
@@ -19,6 +19,8 @@ M7.1 bounded offline deterministic rule evaluation is qualified and merged. M7.2
 UX1 maintainer acceptance (2026-11-28 UTC, applied working tree based on `4d44182`; hosted checks on `ecf7b0f`): 182 consolidated gates, 597 configured CTests, 81 structural verifiers, six performance measurements across two pixel ratios, nine hosted checks and reported manual review/merge. Navigation p95 84.51–92.04 ms; filter initiation 0.41–2.36 ms; query 64.54–68.57 ms; render interval 20.65–20.78 ms; peak RSS 123144–134672 KiB. Existing drawer and portal warnings remain; the previous Breeze TextArea diagnostic was absent from the visual run.
 
 UX2 maintainer acceptance (2026-11-29 UTC, revision `470ed6ce56b5fa6bc3550b7ee74e05b1a814860f`): 183 local gates, 597 configured CTests, five additional sanitized navigation executions, 81 structural verifiers, nine hosted checks and reported manual review/merge. Navigation p95 102.19–127.60 ms; filter initiation 0.44–2.66 ms; query 64.55–83.25 ms; render interval 20.60–20.98 ms; RSS 125452–137156 KiB. No production monitoring authority is added.
+
+UX3 maintainer acceptance (2026-11-29 UTC, corrected working tree based on `4f76b368`; hosted checks on `b4c4194`): 183 local gates, 597 configured CTests, 81 structural verifiers, five repeated sanitized navigation executions, 60 repeated rendered executions, nine hosted checks and reported manual review/merge. Navigation p95 91.89–96.17 ms; filter initiation 0.21–2.10 ms; query 66.18–85.96 ms; render interval 20.28–20.60 ms; RSS 125952–137576 KiB. No production monitoring authority is added.
 
 This is an unreleased development baseline, not a v1.0.0 security qualification.
 
@@ -335,7 +337,7 @@ and [evidence guide](development/VERIFICATION_EVIDENCE.md).
 | M3 — LAN scope policy, firewall, isolated tests and GUI inspection | Complete through M3.8 |
 | M4 — identity, PKI and secure agent enrollment | M4.8 accepted; issue #40 remaining capabilities open |
 | M5–M7 — functional SIEM foundations | M7.9 mapping accepted; #63/#64/#65/#66 remaining scope open; persistent volume approval and operational integration outstanding |
-| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1 and UX2 accepted; UX3 analyst presentation candidate; later scope planned |
+| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX3 accepted; UX4 Wallboard candidate; later scope planned |
 | M13–M15 — qualification, packaging and v1.0.0 | Planned |
 | M16 — possible KDE community adoption | Post-v1.0 aspiration |
 

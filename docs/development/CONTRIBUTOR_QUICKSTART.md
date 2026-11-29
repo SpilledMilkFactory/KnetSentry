@@ -637,3 +637,12 @@ Expect 183 passing gates (182 without graphical review), with all existing
 requirements preserved. The runner provides a terminal bell before administrator
 authentication checks; terminal sound and visual bell depend on local settings.
 Only visual/keyboard inspection remains manual.
+
+### UX4 dedicated SOC Wallboard
+
+See [UX4](UI_REFINEMENT_UX4.md). Use the same untracked runner and command
+with `--full --gui-review`. Expected successful-path inventory remains 183 gates
+(182 without graphical review). Review Dashboard → Wallboard at the normal
+window size, optional fullscreen, compact size and scaled text. No separate
+terminal-based tests are required. Evidence refresh is manual and expiry remains
+30 seconds from request; this is not a live monitoring display yet.

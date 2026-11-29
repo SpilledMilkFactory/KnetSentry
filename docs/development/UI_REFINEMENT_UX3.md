@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # UX3 — Structured analyst workspaces
 
-**Status:** candidate after accepted UX2; no numbered issue.
+**Status:** accepted and merged; no numbered issue.
 
 ## Scope
 
@@ -69,5 +69,6 @@ assertions without a diagnostic suppression or production presentation change.
 The structural visual verifier requires the const traversal. The local-only
 runner now qualifies Clazy after Analysis and sanitizer, before the lengthy
 Release repetitions, and stops on a failed Clazy prerequisite. Successful-path
-counts and authentication policy remain unchanged. Corrected target-host Clazy
-compilation, the full acceptance run and hosted CI remain pending.
+counts and authentication policy remain unchanged. Corrected target-host Clazy compilation, all 597 configured CTests, 183 local
+gates, nine hosted checks and maintainer graphical review subsequently passed.
+The maintainer reported merge after hosted qualification on `b4c4194`.

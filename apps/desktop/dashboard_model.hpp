@@ -22,6 +22,8 @@ class DashboardModel : public QObject {
     Q_PROPERTY(QList<int> eventHistogram READ eventHistogram NOTIFY changed FINAL)
     Q_PROPERTY(QList<int> activityCounts READ activityCounts NOTIFY changed FINAL)
     Q_PROPERTY(QList<int> severityCounts READ severityCounts NOTIFY changed FINAL)
+    Q_PROPERTY(QList<int> wallboardActivityCounts READ wallboardActivityCounts NOTIFY changed FINAL)
+    Q_PROPERTY(QList<int> wallboardActiveSeverities READ wallboardActiveSeverities NOTIFY changed FINAL)
     Q_PROPERTY(int activityFilter READ activityFilter WRITE setActivityFilter NOTIFY changed FINAL)
     Q_PROPERTY(int severityFilter READ severityFilter WRITE setSeverityFilter NOTIFY changed FINAL)
     Q_PROPERTY(bool busy READ busy NOTIFY changed FINAL)
@@ -36,6 +38,8 @@ public:
     [[nodiscard]] QList<int> eventHistogram() const;
     [[nodiscard]] QList<int> activityCounts() const;
     [[nodiscard]] QList<int> severityCounts() const;
+    [[nodiscard]] QList<int> wallboardActivityCounts() const;
+    [[nodiscard]] QList<int> wallboardActiveSeverities() const;
     [[nodiscard]] int activityFilter() const noexcept { return activity_filter_; }
     [[nodiscard]] int severityFilter() const noexcept { return severity_filter_; }
     void setActivityFilter(int filter);

@@ -43,6 +43,8 @@ def main():
                     'rendered chart and filter test')
             require(b'UX2 distribution totals and tab snapshot preservation: PASS' in result.stdout,
                     'UX2 exact ring totals and tab snapshot preservation')
+            require(b'UX4 wallboard aggregates, filter independence and navigation clearing: PASS' in result.stdout,
+                    'wallboard authorized aggregates and lifecycle')
             require(b'M8.5 actual request feedback and completion: PASS' in result.stdout, 'authorized request feedback')
             require(database.read_bytes() == original and ledger.read_bytes() == initial, 'read-only evidence and ledger')
         finally:
@@ -58,6 +60,8 @@ def main():
             result = invoke(desktop, '--ipc-dir', ipc, '--self-test-dashboard-denied')
             require(result.returncode == 0 and b'M8.1 rendered denied summaries: PASS' in result.stdout,
                     'default-denied dashboard test')
+            require(b'UX4 wallboard pending and denied presentation: PASS' in result.stdout,
+                    'wallboard pending and denied lifecycle')
             require(b'M8.5 actual request feedback and completion: PASS' in result.stdout, 'denied request feedback')
         finally:
             proc.terminate()
@@ -67,6 +71,7 @@ def main():
         print('M8.2 rendered chart values, filters and clearing: PASS')
         print('M8.5 authorized and denied request feedback: PASS')
         print('UX2 distributions, tab navigation and unchanged query authority: PASS')
+        print('UX4 wallboard aggregates, denial, clearing and unchanged query authority: PASS')
 
 
 if __name__ == '__main__':
