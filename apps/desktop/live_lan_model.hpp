@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Chris Sutton
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "knetsentry/core/live_lan.hpp"
+#include "knetsentry/core/linux_topology.hpp"
+
+#include <QElapsedTimer>
+#include <QObject>
+#include <QStringList>
+#include <QTimer>
+#include <QtQmlIntegration/qqmlintegration.h>
+#include <memory>
+
+namespace knetsentry::desktop {
+class LiveLanModel : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("Desktop-owned local observation session")
+    Q_PROPERTY(bool sessionEnabled READ sessionEnabled CONSTANT FINAL)
+    Q_PROPERTY(bool ready READ ready NOTIFY changed FINAL)
+    Q_PROPERTY(bool active READ active NOTIFY changed FINAL)
+    Q_PROPERTY(QStringList choices READ choices NOTIFY changed FINAL)
+    Q_PROPERTY(QString summary READ summary NOTIFY changed FINAL)
+    Q_PROPERTY(QString details READ details NOTIFY changed FINAL)
+public:
+    explicit LiveLanModel(bool enabled);
+    [[nodiscard]] bool sessionEnabled() const noexcept { return enabled_; }
+    [[nodiscard]] bool ready() const noexcept { return ready_; }
+    [[nodiscard]] bool active() const noexcept { return binding_.has_value(); }
+    [[nodiscard]] QStringList choices() const { return choices_; }
+    [[nodiscard]] QString summary() const { return summary_; }
+    [[nodiscard]] QString details() const { return details_; }
+    void setManagerReady(bool ready);
+    Q_INVOKABLE void refreshChoices();
+    Q_INVOKABLE void approve(int selection);
+    Q_INVOKABLE void stop();
+Q_SIGNALS:
+    void changed();
+private:
+    void sample();
+    void clear(const QString& reason);
+    const bool enabled_;
+    bool ready_{false};
+    std::vector<core::live_lan::Binding> candidates_;
+    QStringList choices_;
+    std::optional<core::live_lan::Binding> binding_;
+    std::unique_ptr<core::LinuxTopology> topology_;
+    std::optional<core::live_lan::Counters> previous_;
+    QElapsedTimer elapsed_;
+    QTimer timer_;
+    QString summary_;
+    QString details_;
+};
+} // namespace knetsentry::desktop

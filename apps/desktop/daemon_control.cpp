@@ -6,6 +6,8 @@
 #include <QFileInfo>
 #include <QStringList>
 #include <unistd.h>
+#include <csignal>
+#include <sys/prctl.h>
 
 namespace knetsentry::desktop {
 DaemonControl::DaemonControl(ServiceHealthModel& health, bool external, const QString& program)
@@ -14,6 +16,14 @@ DaemonControl::DaemonControl(ServiceHealthModel& health, bool external, const QS
     pulse_timer_.setSingleShot(true);
     pulse_timer_.setInterval(900);
     child_.setProcessChannelMode(QProcess::ForwardedChannels);
+    // Crash fallback: a child must not survive loss of its owning desktop.
+    // Normal close still uses the existing graceful shutdown and reaping.
+    const auto parent_pid = ::getpid();
+    child_.setChildProcessModifier([parent_pid] {
+        if (::prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || ::getppid() != parent_pid) {
+            ::_exit(125);
+        }
+    });
     connect(&health_, &ServiceHealthModel::changed, this, &DaemonControl::healthChanged);
     connect(&transition_, &QTimer::timeout, this, &DaemonControl::tick);
     connect(&pulse_timer_, &QTimer::timeout, this, [this] {

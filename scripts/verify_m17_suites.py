@@ -18,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CORE_TESTS = {
+    "knetsentry_live_lan_contract",
     "knetsentry_core_build_identity", "knetsentry_structured_diagnostics",
     "knetsentry_agent_protocol_contract",
     "knetsentry_agent_lifecycle_contract", "knetsentry_agent_service_runtime",
@@ -61,6 +62,7 @@ DESKTOP_TESTS = {
     "knetsentry_qt_health_model", "knetsentry_qt_daemon_control",
 }
 NONSAN_DESKTOP_TESTS = {
+    "knetsentry_gui_live_lifecycle",
     "knetsentry_gui_relationships_runtime",
     "knetsentry_navigation_qml_diagnostics", "knetsentry_visual_system",
     "knetsentry_desktop_diagnostic_lifecycle", "knetsentry_qt_application_lifecycle",
