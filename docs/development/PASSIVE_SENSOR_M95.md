@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # M9.5 — Passive network telemetry integration (#82)
 
-**Status:** candidate native passive sensor interface and bounded IP-header
+**Status:** accepted native passive sensor interface and bounded IP-header
 metadata adapter; no installed acquisition broker or operational capture.
 See [network scope requirements](../security/NETWORK_SCOPE_REQUIREMENTS.md),
 [component catalog](../architecture/COMPONENT_CATALOG.md),
@@ -103,3 +103,7 @@ operational ingestion, retention, attribution and desktop coverage remain
 outstanding. Ordinary switched links cannot guarantee visibility of unrelated
 unicast traffic. Do not interpret absent observations as safe network coverage.
 Keep #82 open for remaining operational qualification.
+
+Maintainer acceptance: 198 local gates, 632 configured CTests, 86 structural
+verifiers, nine hosted checks and reported graphical review/merge. See
+[project status](../PROJECT_STATUS.md). Operational acquisition remains open.

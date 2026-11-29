@@ -30,6 +30,7 @@ private Q_SLOTS:
         ServiceHealthModel model(QString{});
         for (const auto* name : {"scopeState", "scopeNetworks", "scopeInterfaces", "scopeDenials",
                                  "agentRegistryStatus", "approvedAgents", "revokedAgents", "dashboardRegistry",
+                                 "relationshipRegistryReady", "approvedIdentityIds", "revokedIdentityIds",
                                  "telemetryStatus", "telemetryCollector", "telemetryHealth", "telemetryRate",
                                  "telemetryQueue", "telemetryFailure"}) {
             const int index = model.metaObject()->indexOfProperty(name);
@@ -40,6 +41,9 @@ private Q_SLOTS:
             QVERIFY(property.hasNotifySignal());
             QVERIFY(!property.write(&model, QVariant{QStringLiteral("synthetic approval")}));
         }
+        QVERIFY(!model.relationshipRegistryReady());
+        QVERIFY(model.approvedIdentityIds().isEmpty());
+        QVERIFY(model.revokedIdentityIds().isEmpty());
         QVERIFY(model.agentRegistryStatus().startsWith(QStringLiteral("Unavailable")));
         QCOMPARE(model.dashboardRegistry(), QStringLiteral("Unavailable — no current verified registry snapshot. Monitored assets unavailable."));
         QVERIFY(model.approvedAgents().startsWith(QStringLiteral("Unavailable")));

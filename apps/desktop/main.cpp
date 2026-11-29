@@ -473,6 +473,9 @@ int main(int argc, char *argv[]) {
     const QCommandLineOption timeline_test(QStringLiteral("self-test-timeline"),
         QStringLiteral("Verify rendered timeline against an isolated fixture."), QStringLiteral("mode"));
     parser.addOption(timeline_test);
+    const QCommandLineOption relationship_test(QStringLiteral("self-test-relationships"),
+        QStringLiteral("Verify rendered registry and isolated demonstration relationships."), QStringLiteral("mode"));
+    parser.addOption(relationship_test);
     parser.process(app);
     bool persistent = true;
     const auto options = parser.optionNames();
@@ -554,6 +557,102 @@ int main(int argc, char *argv[]) {
     publish(knetsentry::core::DiagnosticLevel::Info,
             knetsentry::core::DiagnosticEvent::GuiReady,
             knetsentry::core::DiagnosticOutcome::Success);
+    if (parser.isSet(relationship_test)) {
+        const auto mode = parser.value(relationship_test);
+        const bool populated = mode == QStringLiteral("registry");
+        const bool empty = mode == QStringLiteral("empty");
+        const bool unavailable = mode == QStringLiteral("unavailable");
+        if (!populated && !empty && !unavailable) { return 2; }
+        const auto settle = [](int delay) {
+            QEventLoop loop;
+            QTimer::singleShot(delay, &loop, &QEventLoop::quit);
+            loop.exec();
+        };
+        const auto fail = [](const char* stage) {
+            std::cerr << "M9.6 rendered relationships: FAIL " << stage << '\n';
+            return 1;
+        };
+        if (populated || empty) {
+            health.refresh();
+            QElapsedTimer deadline;
+            deadline.start();
+            while (!health.relationshipRegistryReady() && deadline.elapsed() < 4000) { settle(25); }
+            if (!health.relationshipRegistryReady()) { return fail("registry readiness"); }
+        }
+        window->resize(1600, 900);
+        if (!window->setProperty("navigationRequest", QStringLiteral("assets"))) { return fail("navigation"); }
+        settle(150);
+        auto* panel = search_control(*window, "relationshipPanel");
+        if (!panel || !panel->property("visible").toBool() || panel->property("demoActive").toBool() ||
+            panel->property("displayedEdgeCount").toInt() != -1 || !panel->property("wide").toBool() ||
+            panel->property("registryReady").toBool() != !unavailable ||
+            panel->property("identityCount").toInt() != (populated ? 1 : empty ? 0 : -1)) {
+            return fail("default evidence-only view");
+        }
+        const auto relationshipControl = [panel](const char* property) { return panel->property(property).value<QObject*>(); };
+        auto* identity = relationshipControl("identityControl");
+        auto* filter = relationshipControl("identityFilter");
+        auto* demo = relationshipControl("demoControl");
+        auto* example = relationshipControl("exampleControl");
+        auto* edge = relationshipControl("edgeControl");
+        auto* destination = relationshipControl("destinationControl");
+        if (!identity || !filter || !demo || !example || !edge || !destination) { return fail("controls"); }
+        if (populated) {
+            if (!identity->setProperty("currentIndex", 0) ||
+                panel->property("selectedIdentity").toString() != QStringLiteral("01010101010101010101010101010101") ||
+                !filter->setProperty("currentIndex", 1)) { return fail("approved identity"); }
+            settle(50);
+            if (panel->property("identityCount").toInt() != 1 || !identity->setProperty("currentIndex", 0) ||
+                panel->property("selectedIdentity").toString() != QStringLiteral("02020202020202020202020202020202")) {
+                return fail("revoked identity");
+            }
+        }
+        if (!demo->setProperty("checked", true) || !QMetaObject::invokeMethod(demo, "toggled")) {
+            return fail("demonstration opt-in");
+        }
+        settle(50);
+        if (!panel->property("demoActive").toBool() || !panel->property("selectedIdentity").toString().isEmpty() ||
+            panel->property("identityCount").toInt() != -1 || panel->property("displayedEdgeCount").toInt() != 1 ||
+            !focus_control(edge)) { return fail("isolated demo and focus"); }
+        send_key(*window, Qt::Key_Space);
+        settle(50);
+        if (panel->property("exampleSelection").toInt() != 1 ||
+            !panel->property("detailText").toString().contains(QStringLiteral("unauthenticated observation"))) {
+            return fail("observed selection");
+        }
+        if (!example->setProperty("currentIndex", 1) || !QMetaObject::invokeMethod(edge, "clicked") ||
+            !panel->property("detailText").toString().contains(QStringLiteral("prefix membership only"))) {
+            return fail("inferred selection");
+        }
+        if (!example->setProperty("currentIndex", 2) || !QMetaObject::invokeMethod(edge, "clicked") ||
+            panel->property("displayedEdgeCount").toInt() != 0 ||
+            !panel->property("detailText").toString().contains(QStringLiteral("No relationship is asserted"))) {
+            return fail("unavailable relationship");
+        }
+        window->resize(700, 600);
+        settle(150);
+        if (panel->property("wide").toBool() || !focus_control(destination) ||
+            !QMetaObject::invokeMethod(destination, "clicked") || panel->property("exampleSelection").toInt() != 2) {
+            return fail("compact layout and selection");
+        }
+        health.setDirectory(QString{});
+        if (!demo->setProperty("checked", false) || !QMetaObject::invokeMethod(demo, "toggled")) {
+            return fail("demonstration exit");
+        }
+        settle(50);
+        if (panel->property("demoActive").toBool() || panel->property("registryReady").toBool() ||
+            panel->property("identityCount").toInt() != -1 || !panel->property("selectedIdentity").toString().isEmpty() ||
+            !panel->property("detailText").toString().isEmpty()) { return fail("cleared evidence"); }
+        if (!demo->setProperty("checked", true) || !QMetaObject::invokeMethod(demo, "toggled") ||
+            !window->setProperty("navigationRequest", QStringLiteral("dashboard")) ||
+            !window->setProperty("navigationRequest", QStringLiteral("assets"))) { return fail("page lifecycle"); }
+        settle(100);
+        const auto* reopened = search_control(*window, "relationshipPanel");
+        if (!reopened || reopened->property("demoActive").toBool() ||
+            reopened->property("identityCount").toInt() != -1) { return fail("page reset"); }
+        std::cout << "M9.6 rendered registry, provenance, compact layout and demo lifecycle: PASS\n";
+        return 0;
+    }
     if (parser.isSet(workspace_test)) {
         const auto mode = parser.value(workspace_test);
         QCoreApplication::processEvents();
