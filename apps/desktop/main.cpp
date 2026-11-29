@@ -505,9 +505,10 @@ int main(int argc, char *argv[]) {
     }
     knetsentry::desktop::DaemonControl control(health, parser.isSet(QStringLiteral("ipc-dir")),
         QDir::cleanPath(QCoreApplication::applicationDirPath() + QStringLiteral("/../manager/knetsentryd")));
-    const auto platform = QGuiApplication::platformName();
+    const auto graphical_platform = QGuiApplication::platformName();
     const bool live_session = plain_launch && ::geteuid() != 0 &&
-        (platform == QStringLiteral("xcb") || platform.startsWith(QStringLiteral("wayland")));
+        (graphical_platform == QStringLiteral("xcb") ||
+         graphical_platform.startsWith(QStringLiteral("wayland")));
     knetsentry::desktop::LiveLanModel liveLan(live_session);
     QObject::connect(&control, &knetsentry::desktop::DaemonControl::changed, &liveLan, [&] {
         liveLan.setManagerReady(control.canStop() && (health.available() ||
@@ -807,9 +808,11 @@ int main(int argc, char *argv[]) {
             root->property("displayedHealthPulse").toBool()) { return 1; }
         if (!motionToggle->setProperty("checked", false) ||
             !QMetaObject::invokeMethod(motionToggle, "toggled") || root->property("reduceMotion").toBool()) { return 1; }
-        const int platform = root->property("platformMotionDuration").toInt();
+        const int platform_motion_duration = root->property("platformMotionDuration").toInt();
         const int duration = root->property("motionDuration").toInt();
-        if ((platform <= 1 && duration != 0) || (platform > 1 && (duration <= 0 || duration > 120 || duration > platform))) { return 1; }
+        if ((platform_motion_duration <= 1 && duration != 0) ||
+            (platform_motion_duration > 1 &&
+             (duration <= 0 || duration > 120 || duration > platform_motion_duration))) { return 1; }
         // Rapid navigation must be immediate, bounded and independent of motion.
         for (int pass = 0; pass < 16; ++pass) {
             const auto section = pass % 2 == 0 ? QStringLiteral("dashboard") : QStringLiteral("settings");

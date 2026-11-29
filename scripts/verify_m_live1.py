@@ -31,6 +31,9 @@ def main():
     for item in ('const bool plain_launch = argc == 1', 'live_session || lifecycle_test', 'liveLan.stop()',
                  'control.shutdown()', 'self-test-live-lifecycle'):
         require(item in main_cpp, 'missing lifecycle boundary: ' + item)
+    require('const auto graphical_platform = QGuiApplication::platformName();' in main_cpp and
+            'const int platform_motion_duration = root->property("platformMotionDuration").toInt();' in main_cpp,
+            'graphical platform and motion duration must have distinct local names')
     require('PR_SET_PDEATHSIG, SIGKILL' in controller and '::getppid() != parent_pid' in controller,
             'missing owned process death guard')
     require('Approve & start observations' in qml and 'LIVE SIEM UNAVAILABLE' in qml and

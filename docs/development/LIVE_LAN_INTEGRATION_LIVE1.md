@@ -89,3 +89,14 @@ public CI tests use synthetic or isolated local inputs, not actual operator LAN
 metadata. Full target-host qualification and actual authorized LAN review remain
 required. Parent-death behavior and topology invalidation on a real desktop
 remain separately unqualified until observed/tested.
+
+### Initial target-host build follow-up
+
+The initial Ubuntu 26.04 Analysis build rejected a local variable shadowing
+collision between the graphical platform name and the existing platform motion
+duration self-test (`-Werror=shadow`). The follow-up gives these values distinct
+names without changing launch eligibility or reduced-motion checks. The LIVE1
+source verifier checks the separation; the strict configured compiler remains
+the authoritative build gate. No warning suppression, test removal or change to
+monitoring authority is introduced. The initial run stopped at compilation;
+full target-host qualification remains pending on the corrected candidate.
