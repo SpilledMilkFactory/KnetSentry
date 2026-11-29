@@ -5,9 +5,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # Project status
 
-**Accepted baseline: M9.2 — authenticated asset correlation foundation.**
+**Accepted baseline: M9.3 — endpoint connection telemetry foundation.**
 
-**Current candidate: M9.3 — endpoint connection telemetry foundation (#80).**
+**Current candidate: M9.4 — authorized network-device syslog ingestion foundation (#81).**
 Milestones 0–3 are complete. M4.7's implemented read-only scope is qualified and
 merged; issue #40's remaining operational GUI capabilities remain outstanding.
 M4.8 and M5.1–M5.8 are merged (M5.5 offline foundation only). M5.9 local aggregate agent status in Dashboard and Assets is qualified and merged. Multi-endpoint authenticated status integration remains outstanding (#50).
@@ -30,7 +30,9 @@ M9.1 maintainer acceptance (2026-11-29 UTC, corrective working tree based on `ea
 
 M9.2 maintainer acceptance (2026-11-29 UTC, applied working tree based on `bce3cc9`; hosted checks on `536ed1d`): 189 local gates, 611 configured CTests, 83 structural verifiers, nine hosted checks and reported manual review/merge. Navigation p95 113.006–125.754 ms; filter initiation 0.373968–2.28185 ms; query 67.099–70.2738 ms; render interval 20.5781–20.7194 ms; peak RSS 128032–140004 KiB. Only current authenticated enrollment grants identity attribution; numeric addresses and hostnames never merge assets. See [M9.2](development/ASSET_CORRELATION_M92.md).
 
-M9.3 introduces a candidate native connection metadata collector for explicitly supplied approved local TCP sockets. Operational collection, ingestion and GUI remain unavailable. See [M9.3](development/CONNECTION_TELEMETRY_M93.md).
+M9.3 maintainer acceptance (2026-11-29 UTC, applied working tree based on `536ed1d`; hosted checks on `ff32cc3`): 192 local gates, 618 configured CTests, 84 structural verifiers, nine hosted checks and reported manual review/merge. The native connection metadata collector for explicitly supplied approved local TCP sockets is accepted; operational collection, ingestion and GUI remain unavailable. See [M9.3](development/CONNECTION_TELEMETRY_M93.md).
+
+M9.4 introduces a candidate native bounded IPv4 UDP syslog adapter with exact sender and ingress scope restrictions, explicit plaintext consent, and unauthenticated provenance. No production listener or event integration is enabled. See [M9.4](development/SYSLOG_INGESTION_M94.md).
 
 This is an unreleased development baseline, not a v1.0.0 security qualification.
 
@@ -347,7 +349,7 @@ and [evidence guide](development/VERIFICATION_EVIDENCE.md).
 | M3 — LAN scope policy, firewall, isolated tests and GUI inspection | Complete through M3.8 |
 | M4 — identity, PKI and secure agent enrollment | M4.8 accepted; issue #40 remaining capabilities open |
 | M5–M7 — functional SIEM foundations | M7.9 mapping accepted; #63/#64/#65/#66 remaining scope open; persistent volume approval and operational integration outstanding |
-| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX5 accepted; M9.1 native inventory accepted; M9.2 correlation foundation accepted; M9.3 connection telemetry foundation candidate; later scope planned |
+| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX5 accepted; M9.1 native inventory accepted; M9.2 correlation foundation accepted; M9.3 connection telemetry foundation accepted; M9.4 syslog adapter candidate; later scope planned |
 | M13–M15 — qualification, packaging and v1.0.0 | Planned |
 | M16 — possible KDE community adoption | Post-v1.0 aspiration |
 

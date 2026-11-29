@@ -107,6 +107,7 @@ qualification targets, not measured results.
 - [M9.1 — Authenticated asset inventory foundation (#78)](development/ASSET_INVENTORY_M91.md)
 - [M9.2 — Asset identification and correlation (#79)](development/ASSET_CORRELATION_M92.md)
 - [M9.3 — Endpoint network connection telemetry (#80)](development/CONNECTION_TELEMETRY_M93.md)
+- [M9.4 — Authorized network-device syslog ingestion (#81)](development/SYSLOG_INGESTION_M94.md)
 - [Benchmark Methodology and Acceptance Plan](development/BENCHMARK_PLAN.md)
 - [Benchmark Evidence Template](development/BENCHMARK_RESULT_TEMPLATE.md)
 - [M1.1 — Build and Source Architecture](development/BUILD_FOUNDATION.md)

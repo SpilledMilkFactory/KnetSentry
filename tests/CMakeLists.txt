@@ -750,3 +750,10 @@ target_link_libraries(knetsentry_connection_telemetry_test PRIVATE KnetSentry::C
 knetsentry_apply_project_options(knetsentry_connection_telemetry_test)
 add_test(NAME knetsentry_connection_telemetry_contract COMMAND $<TARGET_FILE:knetsentry_connection_telemetry_test>)
 set_tests_properties(knetsentry_connection_telemetry_contract PROPERTIES LABELS "integration;security;regression;privacy" TIMEOUT 30)
+
+# M9.4: actual local-only UDP datagrams and bounded source trust qualification.
+add_executable(knetsentry_syslog_ingestion_test syslog_ingestion_m94.cpp)
+target_link_libraries(knetsentry_syslog_ingestion_test PRIVATE KnetSentry::SyslogIngestion)
+knetsentry_apply_project_options(knetsentry_syslog_ingestion_test)
+add_test(NAME knetsentry_syslog_ingestion_contract COMMAND $<TARGET_FILE:knetsentry_syslog_ingestion_test>)
+set_tests_properties(knetsentry_syslog_ingestion_contract PROPERTIES LABELS "integration;security;regression;privacy" TIMEOUT 30)

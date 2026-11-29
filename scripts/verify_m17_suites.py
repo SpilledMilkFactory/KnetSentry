@@ -34,6 +34,7 @@ CORE_TESTS = {
     "knetsentry_enrollment_contract", "knetsentry_enrollment_admin",
     "knetsentry_asset_inventory_contract", "knetsentry_asset_correlation_contract",
     "knetsentry_connection_telemetry_contract",
+    "knetsentry_syslog_ingestion_contract",
     "knetsentry_credential_lifecycle",
     "knetsentry_agent_health_contract",
     "knetsentry_authentication_transport_regression",
