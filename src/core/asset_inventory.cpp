@@ -200,6 +200,7 @@ Status admit(int registry_directory, const enrollment::EndpointId& id, tls::Sess
     std::span<const std::string_view> approved_interfaces, unsigned char approved_capabilities) noexcept {
     if (registry_directory < 0) { session.abort(); return Status::Unsafe; }
     Fd dir(openat(registry_directory, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (dir.value < 0) { session.abort(); return Status::Unsafe; }
     const auto ready_status = ready(dir.value);
     if (ready_status != Status::Ok) { session.abort(); return ready_status; }
     const auto approved = enrollment::detail::lookup_locked(dir.value, id);
@@ -222,6 +223,7 @@ Status admit(int registry_directory, const enrollment::EndpointId& id, tls::Sess
 Result inspect(int registry_directory, const enrollment::EndpointId& id) noexcept {
     if (registry_directory < 0) { return {Status::Unsafe}; }
     Fd dir(openat(registry_directory, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (dir.value < 0) { return {Status::Unsafe}; }
     const auto ready_status = ready(dir.value);
     if (ready_status != Status::Ok) { return {ready_status}; }
     const auto approved = enrollment::detail::lookup_locked(dir.value, id);

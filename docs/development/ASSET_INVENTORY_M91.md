@@ -88,3 +88,22 @@ The source contract is independently checked by `scripts/verify_m91_inventory.py
 Full target qualification remains required; no existing performance, compiler,
 sanitizer, GUI or privilege policy is relaxed. The issue remains open for
 operational integration; this increment establishes the native foundation.
+
+### Corrective follow-up — explicit directory reopen validation
+
+Initial Ubuntu 26.04 Analysis configuration succeeded, but compilation stopped
+with two fatal `clang-analyzer-unix.StdCLibraryFunctions` diagnostics. The
+analyzer traced a failed directory `openat` through the shared locking helper
+into `fstatat` and record `openat` during inspection. No CTests ran.
+
+Both public entry points now check the independently reopened descriptor before
+calling the registry readiness helper. A failed reopen returns `Unsafe`;
+admission additionally aborts the TLS session. This preserves the existing
+internal storage validation rather than relying on cross-translation-unit
+inference. The native test exercises a regular-file descriptor, a closed
+nonnegative descriptor and `AT_FDCWD` with fresh authenticated sessions, checks
+that inspection returns no record, admission aborts, and the existing inventory
+and transaction-artifact state remain unchanged. The source verifier requires
+both guards and the new runtime completion marker. No warning suppression or
+change in persistence format, permissions, locking or authorization is made.
+Full corrected target-host qualification remains required.

@@ -28,6 +28,13 @@ def main():
                    'st_nlink == 1', 'assets.v1.pending', 'fsync(dir)', 'renameat(',
                    'permitted(metadata, approved_interfaces, approved_capabilities)'):
         require(marker in source, 'missing inventory safeguard: ' + marker)
+    for signature, guard in (
+            ('Status admit(', 'if (dir.value < 0) { session.abort(); return Status::Unsafe; }'),
+            ('Result inspect(', 'if (dir.value < 0) { return {Status::Unsafe}; }')):
+        body = source.split(signature, 1)[1]
+        require(body.index('Fd dir(openat(') < body.index(guard) <
+                body.index('const auto ready_status = ready(dir.value);'),
+                'explicit directory reopen guard missing: ' + signature)
     require('return lock(directory)' in registry and 'LOCK_EX | LOCK_NB' in registry,
             'shared enrollment transaction boundary missing')
     require('max_interfaces = 8' in header and 'std::array<char, 64>' in header,
@@ -41,7 +48,8 @@ def main():
             'NAME knetsentry_asset_inventory_contract' in read('tests/CMakeLists.txt'),
             'mandatory native inventory test missing')
     for marker in ('M9.1 authenticated inventory persistence, policy and replay rejection: PASS',
-                   'M9.1 private inventory, interrupted publication, rotation and revocation: PASS'):
+                   'M9.1 private inventory, interrupted publication, rotation and revocation: PASS',
+                   'M9.1 invalid directory descriptors rejected without publication: PASS'):
         require(marker in read('tests/enrollment_m44.cpp'), 'test marker missing')
     require('ASSET_INVENTORY_M91.md' in read('docs/README.md'), 'Wiki index missing')
     print('M9.1 asset inventory source contract: PASS (runtime qualification separate)')

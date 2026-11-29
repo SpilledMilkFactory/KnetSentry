@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <cstdlib>
+#include <cerrno>
 #include <algorithm>
 #include <array>
 #include <iostream>
@@ -194,6 +195,33 @@ void asset_inventory(Fixture& fixture) {
     require(submit(*m, metadata, 1) == A::Ok, "first authenticated report");
     const auto first = assets::inspect(store.fd, id);
     require(first.status == A::Ok && first.record == assets::Record{id, metadata, 1, 1000}, "record roundtrip");
+    // Establish TLS before opening/closing the descriptor to avoid fixture reuse.
+    const auto reject_descriptor = [&](bool closed, bool ambient) {
+        auto client = Session::create(fixture.a());
+        auto manager = Session::create(fixture.m());
+        require(client && manager && connect(*client, *manager), "descriptor mTLS fixture");
+        const int fd = ambient ? AT_FDCWD : openat(store.fd, "endpoints.v1", O_RDONLY | O_CLOEXEC);
+        require(ambient || fd >= 0, "inventory non-directory fixture");
+        if (closed) { require(close(fd) == 0, "inventory descriptor close"); }
+        const auto rejected = assets::inspect(fd, id);
+        const auto admission = assets::admit(fd, id, *manager, metadata, 2, 1001, permitted,
+            assets::journal | assets::authentication);
+        if (!ambient && !closed) { require(close(fd) == 0, "inventory file close"); }
+        require(rejected.status == A::Unsafe && !rejected.record && admission == A::Unsafe &&
+            manager->state() == State::Failed && !manager->authenticated_agent(),
+            "invalid inventory descriptor retained authority");
+        require(assets::inspect(store.fd, id).record == first.record,
+            "invalid inventory descriptor changed record");
+        struct stat artifact{};
+        require(fstatat(store.fd, "assets.v1.pending", &artifact, AT_SYMLINK_NOFOLLOW) == -1 &&
+            errno == ENOENT &&
+            fstatat(store.fd, "assets.v1.new", &artifact, AT_SYMLINK_NOFOLLOW) == -1 &&
+            errno == ENOENT, "invalid inventory descriptor created transaction artifacts");
+    };
+    reject_descriptor(false, false);
+    reject_descriptor(true, false);
+    reject_descriptor(false, true);
+    std::cout << "M9.1 invalid directory descriptors rejected without publication: PASS\n";
     const int reopened = open(store.path.data(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     require(reopened >= 0, "inventory reopen");
     const auto persisted = assets::inspect(reopened, id);

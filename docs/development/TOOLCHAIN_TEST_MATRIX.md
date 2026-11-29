@@ -620,4 +620,8 @@ in Analysis, Clazy, Release and Debug, 81 in desktop sanitizer, 73 in core-only
 and 74 in sanitized core-only (604 executions). Require 82 source verifiers and
 five extra focused executions each in Release and sanitizer. Keep existing GUI,
 installed-manager equality, native independence and performance gates.
+The corrective candidate requires explicit directory reopen checks in both
+entry points and a mandatory invalid-descriptor completion marker in repeated
+native executions. Initial Analysis failed before CTest on two analyzer
+diagnostics; corrected target-host execution remains required.
 See [M9.1](ASSET_INVENTORY_M91.md).
