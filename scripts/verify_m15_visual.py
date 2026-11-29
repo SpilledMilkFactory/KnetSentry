@@ -215,10 +215,13 @@ for marker in ('eventIdText', 'eventSourceText', 'eventOutcomeText', 'alertIdTex
 need(section.count('structuredRows: !page.compactLayout && width >= 600 * page.textScale') == 2,
      'UX3 compact fallback missing')
 need('values.join(QStringLiteral(" · ")) == original' in cpp and
-     'layout->childItems()' in cpp and 'cell->isVisible()' in cpp and
+     'const auto cells = layout->childItems();' in cpp and
+     'for (const auto* cell : cells)' in cpp and 'cell->isVisible()' in cpp and
      'structured_record_layouts(*window, *root, "eventKeyboardList")' in cpp and
      'structured_record_layouts(*window, *root, "alertKeyboardList")' in cpp,
      'UX3 actual visible cell reconstruction/contrast test missing')
+need('for (const auto* cell : layout->childItems())' not in cpp,
+     'UX3 Qt child list must be iterated through a const container')
 for kind, harness in (('event', 'event_explorer_runtime_m68.py'),
                       ('alert', 'alert_interface_runtime_m77.py'),
                       ('timeline', 'investigation_runtime_m84.py')):

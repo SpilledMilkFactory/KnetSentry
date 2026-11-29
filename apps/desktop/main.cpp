@@ -210,7 +210,9 @@ bool record_palette_matches(QObject* list, bool highlighted) {
     const auto* layout = qobject_cast<const QQuickItem*>(label);
     if (!layout) { return false; }
     QStringList values;
-    for (const auto* cell : layout->childItems()) {
+    // Iterate the implicitly shared Qt list through const iterators.
+    const auto cells = layout->childItems();
+    for (const auto* cell : cells) {
         if (cell->objectName() != QStringLiteral("ux3RecordCell") || !cell->isVisible()) { continue; }
         if (!matches(*cell)) { return false; }
         values.append(cell->property("text").toString());

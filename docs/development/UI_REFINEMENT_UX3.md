@@ -53,3 +53,21 @@ Settings shortcuts, storage previews and existing UX2 Dashboard.
 
 The local-only runner emits a best-effort terminal bell before existing sudo
 authentication checks. It does not keep sudo credentials alive or modify policy.
+
+## Corrective follow-up — Clazy container iteration
+
+Initial maintainer qualification completed 504 of 597 configured CTests, all
+504 passing. The Clazy build failed on `record_palette_matches` with
+`clazy-range-loop-detach`: iterating the temporary `QList` returned by
+`childItems()` could select non-const iterators. The report recorded 166
+successful gates, one failure and seven skipped gates. The three UX3 rendered
+presentation markers and five repeated sanitized navigation runs passed.
+
+Bind the child list to a named const value before iterating. This retains all
+visible-cell filtering, exact label reconstruction, contrast and keyboard
+assertions without a diagnostic suppression or production presentation change.
+The structural visual verifier requires the const traversal. The local-only
+runner now qualifies Clazy after Analysis and sanitizer, before the lengthy
+Release repetitions, and stops on a failed Clazy prerequisite. Successful-path
+counts and authentication policy remain unchanged. Corrected target-host Clazy
+compilation, the full acceptance run and hosted CI remain pending.

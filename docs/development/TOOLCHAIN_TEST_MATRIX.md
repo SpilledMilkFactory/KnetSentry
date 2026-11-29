@@ -575,3 +575,8 @@ Manual review covers wide column alignment, compact fallback, framed inspectors,
 chronological markers, registry grouping and storage browse arrangement. The local
 runner rings a best-effort terminal bell before existing administrator checks;
 no sudo policy or credential lifetime is modified. See [UX3](UI_REFINEMENT_UX3.md).
+
+UX3 corrective follow-up: the visible-cell traversal uses a named const Qt
+child list to avoid implicit-sharing detachment. Clazy is an early mandatory
+prerequisite after Analysis and sanitizer, before Release repetitions. No
+assertion, diagnostic, test registration or successful-path gate is removed.
