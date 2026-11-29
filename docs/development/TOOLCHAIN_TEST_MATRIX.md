@@ -635,7 +635,7 @@ are mandatory. Target 189 local gates with visual review (188 without).
 No existing inventory, GUI, privilege or performance gate is removed.
 See [M9.2](ASSET_CORRELATION_M92.md).
 
-### M9.3 endpoint connection telemetry (candidate)
+### M9.3 endpoint connection telemetry (accepted)
 
 Require `knetsentry_connection_telemetry_contract` in all seven lanes: 96 in
 each non-sanitized desktop lane, 83 desktop sanitizer, 75 core-only and 76
@@ -644,3 +644,13 @@ five repeated Release and five repeated sanitized connection telemetry execution
 both M9.3 completion markers and 192 consolidated gates with graphical review
 (191 without). The existing native independence gate includes the new executable.
 No test or compiler policy is relaxed. See [M9.3](CONNECTION_TELEMETRY_M93.md).
+
+### M9.4 authorized network-device syslog ingestion (candidate)
+
+Require `knetsentry_syslog_ingestion_contract` in all seven lanes: 97 in
+non-sanitized desktop lanes, 84 desktop sanitizer, 76 core-only and 77
+sanitized core-only (625 configured executions). Require 85 structural verifiers,
+five repeated Release and five repeated sanitized syslog executions with both
+M9.4 completion markers, and 195 consolidated gates with graphical review
+(194 without). Extend native independence to the new executable. Preserve all
+existing tests and compiler policies. See [M9.4](SYSLOG_INGESTION_M94.md).

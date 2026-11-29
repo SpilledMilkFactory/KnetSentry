@@ -56,3 +56,9 @@ add_library(knetsentry_connection_telemetry STATIC connection_telemetry.cpp)
 add_library(KnetSentry::ConnectionTelemetry ALIAS knetsentry_connection_telemetry)
 target_include_directories(knetsentry_connection_telemetry PUBLIC "${PROJECT_SOURCE_DIR}/include")
 knetsentry_apply_project_options(knetsentry_connection_telemetry)
+
+# M9.4: explicitly approved IPv4 UDP syslog adapter; no operational listener.
+add_library(knetsentry_syslog_ingestion STATIC syslog_ingestion.cpp)
+add_library(KnetSentry::SyslogIngestion ALIAS knetsentry_syslog_ingestion)
+target_include_directories(knetsentry_syslog_ingestion PUBLIC "${PROJECT_SOURCE_DIR}/include")
+knetsentry_apply_project_options(knetsentry_syslog_ingestion)

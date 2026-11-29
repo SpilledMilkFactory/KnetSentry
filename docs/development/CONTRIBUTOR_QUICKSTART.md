@@ -51,7 +51,7 @@ cmake --build --preset linux-release --parallel 2
 ctest --preset linux-release --output-on-failure
 ```
 
-The Release desktop suite currently contains **96 CTest tests**, including
+The Release desktop suite currently contains **97 CTest tests**, including
 real Qt Test, QML startup, navigation, diagnostics and binary-hardening checks.
 Do not claim qualification on a failing command or because CTest merely lists
 names. Run a version-independent command for the actual Qt Test subset:
@@ -90,7 +90,7 @@ reuse lint
 git diff --check
 ```
 
-The full sanitizer suite currently contains **83 CTests**, including the
+The full sanitizer suite currently contains **84 CTests**, including the
 first-party deliberate-leak negative control. Source-only verifiers are not
 proof of executable results; official REUSE lint is the licensing gate. The
 CI workflow additionally runs Debug, Clazy, clang-tidy, and separate QML lint.
@@ -98,7 +98,7 @@ See [test-suite foundation](TEST_SUITE_FOUNDATION.md) and
 [CI implementation](CI_IMPLEMENTATION_M18.md).
 
 When working without Qt/KDE dependencies, use `linux-core-only` for a limited
-C++ test (currently **75 CTests**) and `linux-sanitize-core-only` for **76**.
+C++ test (currently **76 CTests**) and `linux-sanitize-core-only` for **77**.
 A core-only PASS **never** qualifies the desktop, network-monitoring, or
 release security requirements.
 
@@ -683,3 +683,11 @@ sanitizer lane, 75 core-only and 76 sanitized core-only (618 total).
 Require 84 structural verifiers and 192 successful gates with graphical review
 (191 without). The new native test uses only local IPv4/IPv6 loopback sockets.
 See [M9.3](CONNECTION_TELEMETRY_M93.md); no operational collection is enabled.
+
+### M9.4 authorized network-device syslog ingestion
+
+Use the M9.4 local-only runner: `KNETSENTRY_BUILD_JOBS=8 bash run_local_acceptance.sh --full --gui-review`.
+Require 625 configured CTests, 85 structural verifiers and 195 successful gates
+with graphical review (194 without). The new test uses only ephemeral loopback
+UDP sockets; no real router, port 514, firewall change or manager installation
+is needed. See [M9.4](SYSLOG_INGESTION_M94.md). No production listener is enabled.

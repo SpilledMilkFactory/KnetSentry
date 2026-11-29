@@ -5,7 +5,8 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # M9.3 — Endpoint network connection telemetry (#80)
 
-**Status:** candidate; native explicitly supplied local socket collection foundation.
+**Status:** accepted native foundation (192 local gates, 618 configured CTests,
+84 structural verifiers, nine hosted checks and maintainer visual review/merge); native explicitly supplied local socket collection foundation.
 Builds on [network scope requirements](../security/NETWORK_SCOPE_REQUIREMENTS.md)
 and the accepted [M9.2 correlation foundation](ASSET_CORRELATION_M92.md).
 No production agent or manager integration, durable event ingestion, or GUI is added.
