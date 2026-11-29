@@ -74,3 +74,9 @@ add_library(knetsentry_network_activity STATIC network_activity.cpp)
 add_library(KnetSentry::NetworkActivity ALIAS knetsentry_network_activity)
 target_link_libraries(knetsentry_network_activity PUBLIC KnetSentry::PassiveSensor)
 knetsentry_apply_project_options(knetsentry_network_activity)
+
+# LIVE2: dedicated Linux header filter and post-setup confinement.
+add_library(knetsentry_live_packet STATIC live_packet.cpp)
+add_library(KnetSentry::LivePacket ALIAS knetsentry_live_packet)
+target_link_libraries(knetsentry_live_packet PUBLIC KnetSentry::Core)
+knetsentry_apply_project_options(knetsentry_live_packet)

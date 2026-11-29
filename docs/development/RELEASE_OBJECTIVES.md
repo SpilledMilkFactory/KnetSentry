@@ -6,7 +6,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 # KnetSentry — Release Objectives and Acceptance Strategy
 
 **Status:** Release criteria remain prospective; development is accepted through
-M9.8 (composed network intelligence qualification; operational requirements remain open). LIVE1 begins local acquisition without claiming the full operational pipeline. See [current project status](../PROJECT_STATUS.md). Release success requires
+LIVE1 (accepted local acquisition and lifecycle; M9.8 foundations accepted). LIVE2 is a passive acquisition candidate without claiming the full operational pipeline. See [current project status](../PROJECT_STATUS.md). Release success requires
 implementation and repeatable evidence against the intended artifacts.
 
 ## 1. Release target

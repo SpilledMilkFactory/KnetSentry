@@ -45,8 +45,13 @@ def main():
             'NAME knetsentry_passive_sensor_contract' in (ROOT / 'tests/CMakeLists.txt').read_text(),
             'CTest registration missing')
     for app in ('agent', 'manager', 'desktop'):
-        require('PassiveSensor' not in (ROOT / 'apps' / app / 'CMakeLists.txt').read_text(),
-                'unexpected operational application linkage')
+        cmake = (ROOT / 'apps' / app / 'CMakeLists.txt').read_text()
+        if app == 'agent':
+            # LIVE2 links the decoder only into the dedicated optional helper.
+            permitted = 'target_link_libraries(knetsentry-live2-sensor PRIVATE KnetSentry::LivePacket KnetSentry::PassiveSensor)'
+            require(cmake.count(permitted) == 1, 'dedicated LIVE2 linkage missing')
+            cmake = cmake.replace(permitted, '')
+        require('PassiveSensor' not in cmake, 'unexpected operational application linkage')
     require('PASSIVE_SENSOR_M95.md' in (ROOT / 'docs/README.md').read_text(), 'Wiki index missing')
     print('M9.5 passive sensor source contract: PASS (runtime qualification separate)')
 

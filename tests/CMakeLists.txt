@@ -801,3 +801,9 @@ if(KNETSENTRY_BUILD_DESKTOP AND NOT KNETSENTRY_ENABLE_SANITIZERS)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_QUICK_CONTROLS_STYLE=Basic"
         LABELS "qt;desktop;integration;security;regression" TIMEOUT 20)
 endif()
+
+add_executable(knetsentry_live_packet_test live_packet_contract.cpp)
+target_link_libraries(knetsentry_live_packet_test PRIVATE KnetSentry::LivePacket)
+knetsentry_apply_project_options(knetsentry_live_packet_test)
+add_test(NAME knetsentry_live_packet_contract COMMAND $<TARGET_FILE:knetsentry_live_packet_test>)
+set_tests_properties(knetsentry_live_packet_contract PROPERTIES LABELS "unit;security;regression;privacy" TIMEOUT 20)

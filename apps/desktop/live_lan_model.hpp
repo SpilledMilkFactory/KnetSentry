@@ -7,6 +7,7 @@
 
 #include <QElapsedTimer>
 #include <QObject>
+#include <QProcess>
 #include <QStringList>
 #include <QTimer>
 #include <QtQmlIntegration/qqmlintegration.h>
@@ -23,6 +24,7 @@ class LiveLanModel : public QObject {
     Q_PROPERTY(QStringList choices READ choices NOTIFY changed FINAL)
     Q_PROPERTY(QString summary READ summary NOTIFY changed FINAL)
     Q_PROPERTY(QString details READ details NOTIFY changed FINAL)
+    Q_PROPERTY(QString passiveSummary READ passiveSummary NOTIFY changed FINAL)
 public:
     explicit LiveLanModel(bool enabled);
     [[nodiscard]] bool sessionEnabled() const noexcept { return enabled_; }
@@ -31,14 +33,18 @@ public:
     [[nodiscard]] QStringList choices() const { return choices_; }
     [[nodiscard]] QString summary() const { return summary_; }
     [[nodiscard]] QString details() const { return details_; }
+    [[nodiscard]] QString passiveSummary() const { return passive_summary_; }
     void setManagerReady(bool ready);
     Q_INVOKABLE void refreshChoices();
-    Q_INVOKABLE void approve(int selection);
+    Q_INVOKABLE void approve(int selection, bool passive_requested);
     Q_INVOKABLE void stop();
 Q_SIGNALS:
     void changed();
 private:
     void sample();
+    void startPassive();
+    void stopPassive();
+    void updatePassive();
     void clear(const QString& reason);
     const bool enabled_;
     bool ready_{false};
@@ -51,5 +57,10 @@ private:
     QTimer timer_;
     QString summary_;
     QString details_;
+    QProcess passive_process_;
+    QElapsedTimer passive_elapsed_;
+    QByteArray passive_pending_;
+    bool passive_requested_{false};
+    QString passive_summary_;
 };
 } // namespace knetsentry::desktop
