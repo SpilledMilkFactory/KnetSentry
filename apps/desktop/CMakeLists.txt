@@ -14,7 +14,7 @@ target_compile_features(knetsentry PRIVATE cxx_std_23)
 target_include_directories(knetsentry PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 knetsentry_apply_project_options(knetsentry)
 target_link_libraries(knetsentry PRIVATE
-    KnetSentry::Core KnetSentry::Service knetsentry_section_catalog Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+    KnetSentry::Core KnetSentry::Service KnetSentry::LiveEvidence knetsentry_section_catalog Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
 
 # Qt 6-managed QML module and embedded resources; no loose QML directory
 # searched at runtime and no handwritten resource path assumptions.

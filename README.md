@@ -48,7 +48,7 @@ The ordinary desktop launch starts its own unprivileged development manager.
 The accepted LIVE1 increment offers explicit session authorization for a limited local
 IPv4 kernel observation view. Closing the desktop stops local sampling and
 its owned manager. Full SIEM detection and remote LAN coverage remain unavailable.
-Do not run the desktop or manager as root. The optional [LIVE2 candidate](docs/development/LIVE_PACKET_ACQUISITION_LIVE2.md) adds separately authorized, administrator-provisioned passive IPv4 header sampling; it is disabled by default.
+Do not run the desktop or manager as root. The optional [LIVE2 accepted increment](docs/development/LIVE_PACKET_ACQUISITION_LIVE2.md) adds separately authorized, administrator-provisioned passive IPv4 header sampling; it is disabled by default. The [LIVE3 candidate](docs/development/LIVE_EVIDENCE_ADMISSION_LIVE3.md) adds separately consented, bounded local aggregate evidence persistence; live detection and manager event integration remain unavailable.
 
 ## Documentation
 

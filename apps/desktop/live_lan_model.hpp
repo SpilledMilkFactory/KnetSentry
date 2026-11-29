@@ -4,6 +4,7 @@
 
 #include "knetsentry/core/live_lan.hpp"
 #include "knetsentry/core/linux_topology.hpp"
+#include <knetsentry/storage/live_evidence.hpp>
 
 #include <QElapsedTimer>
 #include <QObject>
@@ -24,6 +25,7 @@ class LiveLanModel : public QObject {
     Q_PROPERTY(QStringList choices READ choices NOTIFY changed FINAL)
     Q_PROPERTY(QString summary READ summary NOTIFY changed FINAL)
     Q_PROPERTY(QString details READ details NOTIFY changed FINAL)
+    Q_PROPERTY(QString evidenceSummary READ evidenceSummary NOTIFY changed FINAL)
     Q_PROPERTY(QString passiveSummary READ passiveSummary NOTIFY changed FINAL)
 public:
     explicit LiveLanModel(bool enabled);
@@ -34,14 +36,17 @@ public:
     [[nodiscard]] QString summary() const { return summary_; }
     [[nodiscard]] QString details() const { return details_; }
     [[nodiscard]] QString passiveSummary() const { return passive_summary_; }
+    [[nodiscard]] QString evidenceSummary() const { return evidence_summary_; }
     void setManagerReady(bool ready);
     Q_INVOKABLE void refreshChoices();
-    Q_INVOKABLE void approve(int selection, bool passive_requested);
+    Q_INVOKABLE void approve(int selection, bool passive_requested, bool evidence_requested);
     Q_INVOKABLE void stop();
 Q_SIGNALS:
     void changed();
 private:
     void sample();
+    void startEvidence();
+    void evidenceResult(storage::live::Outcome result);
     void startPassive();
     void stopPassive();
     void updatePassive();
@@ -62,5 +67,7 @@ private:
     QByteArray passive_pending_;
     bool passive_requested_{false};
     QString passive_summary_;
+    std::unique_ptr<storage::live::EvidenceStore> evidence_;
+    QString evidence_summary_;
 };
 } // namespace knetsentry::desktop

@@ -36,9 +36,13 @@ def no_default():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', required=True, type=Path)
+    parser.add_argument('--evidence-binary', type=Path)
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     require(binary.is_file() and os.access(binary, os.X_OK), 'compiled fixture required')
+    evidence = args.evidence_binary.resolve(strict=True) if args.evidence_binary else None
+    if evidence is not None:
+        require(evidence.is_file() and os.access(evidence, os.X_OK), 'compiled evidence fixture required')
     require(os.geteuid() == 0, 'explicit administrator invocation required')
     uid, gid = int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID'])
     require(uid > 0 and gid > 0 and pwd.getpwuid(uid).pw_gid == gid, 'ordinary sudo caller required')
@@ -70,6 +74,9 @@ def main():
             accepted, _ = listener.accept()
             with accepted:
                 run('--kernel-fixture')
+                if evidence is not None:
+                    subprocess.run([str(evidence), '--kernel-fixture'], user=uid, group=gid,
+                                   extra_groups=[], env=ENV, close_fds=True, timeout=10, check=True)
                 ip('link', 'set', 'kslive0', 'down')
                 run('--kernel-fixture-denied')
     no_default()

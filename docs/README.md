@@ -114,6 +114,7 @@ qualification targets, not measured results.
 - [M9.8 — Network telemetry and asset-correlation tests (#85)](development/NETWORK_INTELLIGENCE_TESTS_M98.md)
 - [LIVE1 — Local LAN observations and desktop-owned lifecycle](development/LIVE_LAN_INTEGRATION_LIVE1.md)
 - [LIVE2 — Authorized passive IPv4 header acquisition](development/LIVE_PACKET_ACQUISITION_LIVE2.md)
+- [LIVE3 — Operational local telemetry admission and evidence persistence](development/LIVE_EVIDENCE_ADMISSION_LIVE3.md)
 - [Benchmark Methodology and Acceptance Plan](development/BENCHMARK_PLAN.md)
 - [Benchmark Evidence Template](development/BENCHMARK_RESULT_TEMPLATE.md)
 - [M1.1 — Build and Source Architecture](development/BUILD_FOUNDATION.md)

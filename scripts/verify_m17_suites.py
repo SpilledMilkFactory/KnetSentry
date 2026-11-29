@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CORE_TESTS = {
     "knetsentry_live_lan_contract",
     "knetsentry_live_packet_contract",
+    "knetsentry_live_evidence_contract",
     "knetsentry_core_build_identity", "knetsentry_structured_diagnostics",
     "knetsentry_agent_protocol_contract",
     "knetsentry_agent_lifecycle_contract", "knetsentry_agent_service_runtime",
