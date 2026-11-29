@@ -87,44 +87,19 @@ Controls.Control {
                 Layout.preferredWidth: 124
                 Layout.preferredHeight: 124
                 Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
-                Canvas {
-                    id: ring
+                Loader {
                     anchors.fill: parent
-                    Accessible.ignored: true
-                    // A single static proportional composition; no interpolation or fake time series.
-                    function drawSlice(painter: var, offset: int, count: int, index: int): void {
-                        if (count <= 0 || chart.total <= 0)
-                            return
-                        const start = -Math.PI / 2 + 2 * Math.PI * offset / chart.total
-                        const finish = -Math.PI / 2 + 2 * Math.PI * (offset + count) / chart.total
-                        painter.beginPath()
-                        painter.strokeStyle = chart.barColor(index)
-                        painter.arc(ring.width / 2, ring.height / 2, Math.min(ring.width, ring.height) / 2 - 11, start, finish, false)
-                        painter.stroke()
-                    }
-                    onPaint: {
-                        const ctx = ring.getContext("2d")
-                        ctx.clearRect(0, 0, ring.width, ring.height)
-                        ctx.lineWidth = 17
-                        ctx.beginPath()
-                        ctx.strokeStyle = chart.ringTrackColor
-                        ctx.arc(ring.width / 2, ring.height / 2, Math.min(ring.width, ring.height) / 2 - 11, 0, 2 * Math.PI, false)
-                        ctx.stroke()
-                        if (chart.total > 0) {
-                            ring.drawSlice(ctx, 0, chart.first, 0)
-                            ring.drawSlice(ctx, chart.first, chart.second, 1)
-                            ring.drawSlice(ctx, chart.first + chart.second, chart.third, 2)
-                            ring.drawSlice(ctx, chart.first + chart.second + chart.third, chart.fourth, 3)
-                            ring.drawSlice(ctx, chart.first + chart.second + chart.third + chart.fourth, chart.fifth, 4)
-                            ring.drawSlice(ctx, chart.first + chart.second + chart.third + chart.fourth + chart.fifth, chart.sixth, 5)
-                        }
-                    }
-                    onVisibleChanged: if (ring.visible) ring.requestPaint()
-                    onAvailableChanged: if (ring.available) ring.requestPaint()
-                    Connections {
-                        target: chart
-                        function onCountsTextChanged() { ring.requestPaint() }
-                        function onRingTrackColorChanged() { ring.requestPaint() }
+                    active: chart.distributionRing && chart.available && chart.visible
+                    sourceComponent: DistributionRing {
+                        Accessible.ignored: true
+                        counts: chart.values
+                        trackColor: chart.ringTrackColor
+                        color0: chart.barColor(0)
+                        color1: chart.barColor(1)
+                        color2: chart.barColor(2)
+                        color3: chart.barColor(3)
+                        color4: chart.barColor(4)
+                        color5: chart.barColor(5)
                     }
                 }
                 Controls.Label {

@@ -5,6 +5,7 @@
 #include "event_explorer_model.hpp"
 #include "alert_model.hpp"
 #include "dashboard_model.hpp"
+#include "distribution_ring.hpp"
 #include "workspace_model.hpp"
 #include "timeline_model.hpp"
 #include "daemon_control.hpp"
@@ -23,6 +24,9 @@
 #include <QFontInfo>
 #include <QKeyEvent>
 #include <QQuickItem>
+#include <QQuickItemGrabResult>
+#include <QImage>
+#include <QPainter>
 #include <QEventLoop>
 #include <QElapsedTimer>
 #include <QQmlEngine>
@@ -221,6 +225,62 @@ bool keyboard_inspect(QQuickWindow& window, const QObject& root, const char* nam
     if (list->property("currentIndex").toInt() != index) { return false; }
     send_key(window, Qt::Key_Return);
     return true;
+}
+
+// Exercise the real native renderer in the sanitizer-covered navigation
+// process. The synthetic values never enter the Dashboard or its models.
+bool distribution_ring_matches(QQuickWindow& window) {
+    knetsentry::desktop::DistributionRing ring(window.contentItem());
+    ring.setWidth(124);
+    ring.setHeight(124);
+    ring.setZ(1000);
+    const QColor track(QStringLiteral("#808080"));
+    const QColor first(QStringLiteral("#e04040"));
+    const QColor second(QStringLiteral("#4080e0"));
+    const QColor third(QStringLiteral("#40b060"));
+    if (!ring.setProperty("trackColor", track) || !ring.setProperty("color0", first) ||
+        !ring.setProperty("color1", second) || !ring.setProperty("color2", third) ||
+        !ring.setProperty("color3", first) || !ring.setProperty("color4", second) ||
+        !ring.setProperty("color5", third)) { return false; }
+    const auto render = [&ring](const QList<int>& counts) {
+        if (!ring.setProperty("counts", QVariant::fromValue(counts))) { return QImage{}; }
+        QImage image(124, 124, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        {
+            QPainter painter(&image);
+            ring.paint(&painter);
+        }
+        return image;
+    };
+    const auto mixed_matches = [&first, &second, &third](const QImage& image) {
+        if (image.isNull() || image.width() < 124 || image.height() < 124) { return false; }
+        const auto sample = [&image](int x, int y) {
+            return image.pixelColor(x * image.width() / 124, y * image.height() / 124).rgba();
+        };
+        return sample(98, 26) == first.rgba() && sample(98, 98) == second.rgba() &&
+            sample(11, 62) == third.rgba();
+    };
+    const auto mixed = render({2, 2, 4});
+    if (!mixed_matches(mixed) || mixed.pixelColor(62, 62).alpha() != 0) { return false; }
+    const auto empty = render({0, 0, 0});
+    if (empty.isNull() || empty.pixelColor(62, 11).rgba() != track.rgba() ||
+        empty.pixelColor(62, 62).alpha() != 0) { return false; }
+    const auto full = render({0, 0, 0, 0, 0, 8});
+    if (full.isNull() || full.pixelColor(62, 11).rgba() != third.rgba() ||
+        full.pixelColor(11, 62).rgba() != third.rgba()) { return false; }
+    const auto invalid = render({8, 8, 0});
+    if (invalid.isNull() || invalid.pixelColor(62, 11).alpha() != 0) { return false; }
+    if (!ring.setProperty("counts", QVariant::fromValue(QList<int>{2, 2, 4}))) { return false; }
+    // Exercise the actual scene-graph item and texture lifecycle as well as
+    // the direct raster assertions. No screenshots or private data are saved.
+    QCoreApplication::processEvents();
+    const auto grab = ring.grabToImage(QSize(124, 124));
+    if (!grab) { return false; }
+    QEventLoop loop;
+    QObject::connect(grab.data(), &QQuickItemGrabResult::ready, &loop, &QEventLoop::quit);
+    QTimer::singleShot(1500, &loop, &QEventLoop::quit);
+    if (grab->image().isNull()) { loop.exec(); }
+    return mixed_matches(grab->image());
 }
 
 bool requests_text_only(int argc, char *argv[]) {
@@ -582,8 +642,13 @@ int main(int argc, char *argv[]) {
                     (!dashboard_tab_matches(*root, 0) || !select_dashboard_tab(*root, "dashboardTelemetryTab", 2) ||
                      !root->property("currentPageTelemetryVisible").toBool() ||
                      !select_dashboard_tab(*root, "dashboardOverviewTab", 0))) { return 1; }
+                if (section == QStringLiteral("dashboard") && !distribution_ring_matches(*window)) {
+                    std::cerr << "UX2 native distribution ring qualification: FAIL\n";
+                    return 1;
+                }
             }
         }
+        std::cout << "UX2 native distribution ring raster and scene lifecycle: PASS\n";
         // Invalid destinations must never change the displayed page.
         if (!engine.rootObjects().constFirst()->setProperty(
                 "navigationRequest", QStringLiteral("unapproved"))) {

@@ -553,7 +553,12 @@ Dashboard tests for mutually exclusive panels, workspace preference gating,
 exact distribution totals, local tab switching and unchanged request authority.
 The existing authorized/denied fixture checks evidence invariance and exactly
 one event and one alert authorization. All 597 configured CTests, 81 source
-verifiers and 182 full gates remain required; no performance budget is relaxed.
+verifiers remain required; no performance budget is relaxed.
 The UX2 follow-up requires rendered Health and Telemetry startup markers and
 Health tab reselection on return to Dashboard, with unchanged existing deadlines.
+The second UX2 follow-up replaces the JavaScript Canvas with a bounded native
+painted item and exercises its raster and scene lifecycle in existing sanitized
+navigation. The local runner qualifies the sanitizer lane early and adds five
+repeated navigation executions (183 full gates, 182 without visual review).
+No additional LSan suppression or CTest registration is introduced.
 See [UX2](UI_REFINEMENT_UX2.md).

@@ -171,10 +171,24 @@ for marker in ('Controls.TabBar {', 'dashboardTabIndex === 0', 'dashboardTabInde
     need(marker in section, 'UX2 missing Dashboard contract: ' + marker)
 need(section.count('distributionRing: true') == 2, 'UX2 expected two proportional distributions')
 need(section.count('page.dashboardModel.refresh()') == 1, 'UX2 only explicit refresh may request summaries')
-for marker in ('Canvas {', 'chart.total > 0', 'chart.total <= 0', 'chart.available ? chart.values.join(",") : ""',
+for marker in ('sourceComponent: DistributionRing {', 'active: chart.distributionRing && chart.available && chart.visible',
+               'counts: chart.values', 'chart.available ? chart.values.join(",") : ""',
                'total: available ? first + second + third + fourth + fifth + sixth : -1',
-               'onCountsTextChanged()', 'Math.min(8, Math.max(0, barRow.count)) / 8'):
+               'Math.min(8, Math.max(0, barRow.count)) / 8'):
     need(marker in chart, 'UX2 missing distribution contract: ' + marker)
+need(all(marker not in chart for marker in ('Canvas {', 'getContext(', 'requestPaint()')),
+     'UX2 must not restore the leaking JavaScript Canvas rendering path')
+ring_header = read('apps/desktop/distribution_ring.hpp')
+ring_source = read('apps/desktop/distribution_ring.cpp')
+need('QQuickPaintedItem' in ring_header and 'QML_ELEMENT' in ring_header and
+     'distribution_ring.cpp distribution_ring.hpp' in cmake,
+     'UX2 native ring must be registered in the embedded QML module')
+for marker in ('counts_.size() != 3 && counts_.size() != 6', 'count < 0 || count > 8',
+               'total > 8', 'painter->drawEllipse(bounds)', 'painter->drawArc(bounds, top - start, start - finish)'):
+    need(marker in ring_source, 'UX2 missing bounded native ring contract: ' + marker)
+need('distribution_ring_matches(*window)' in cpp and 'ring.grabToImage(QSize(124, 124))' in cpp and
+     'UX2 native distribution ring raster and scene lifecycle: PASS' in cpp,
+     'UX2 sanitizer-covered native raster and scene qualification missing')
 need('UX2 exclusive Dashboard tabs and local navigation: PASS' in cpp and
      'UX2 distribution totals and tab snapshot preservation: PASS' in cpp,
      'UX2 rendered assertions missing')

@@ -39,14 +39,14 @@ The existing explicit authorized request, eight-record page limits, 30-second
 expiry, filter semantics, privacy, manager authority, and reduced-motion
 behavior remain unchanged. No new operational metrics, fabricated threat
 activity, automatic refresh, dependencies or manager IPC are introduced.
-The native Qt Quick Canvas draws a fixed number of arcs from bounded counts;
-no timer-driven repaint or network resource is introduced. Existing models
-and native code are unchanged except desktop self-test code.
+A native Qt Quick painted item draws a fixed number of arcs from bounded counts;
+no timer-driven repaint or network resource is introduced. Existing security
+models and native security code are unchanged.
 
 ## Qualification
 
 All existing gates remain required: 597 configured CTests, 81 source verifiers,
-182 local gates with graphical review (181 without), strict QML analysis,
+183 local gates with graphical review (182 without), strict QML analysis,
 existing repeated GUI/performance/storage qualification and nine hosted checks.
 The visual and Dashboard runtime tests require exclusive tab visibility and
 exact ring totals, snapshot preservation while switching tabs, and unavailable
@@ -81,3 +81,29 @@ Both harnesses require new successful rendered tab markers; the local runner
 requires those markers in its existing focused Release desktop gate.
 Full corrected target qualification is pending. No production QML or model
 changes, new test registrations, or relaxed performance budgets are included.
+
+## Second corrective follow-up — chart rendering lifecycle
+
+The first follow-up passed both Health and Telemetry integrations, strict QML
+analysis, and 596 of 597 configured CTests. The sanitizer navigation process
+reported 75,478 leaked bytes in 34 allocations, including a 61,504-byte Qt
+image buffer matching the original 124 by 124 RGBA Canvas surface. The full
+run ended with 166 successful gates, one failure and six skipped gates.
+The allocation stacks implicate the chart Canvas path; exact framework
+ownership and leak elimination require target-runtime confirmation.
+
+Replace the JavaScript Canvas context with a native QQuickPaintedItem using
+QPainter, created by a Loader only for available, visible ring charts. Preserve
+three/six categories, exact counts, colors, totals, fixed bars and accessible
+labels. Validate the category count, each count, and the eight-record total
+before drawing; valid empty distributions show the neutral ring. The native
+renderer has no evidence access, timers, or manual heap allocation.
+The existing sanitizer-covered navigation test checks mixed, single-category,
+empty and invalid native raster results, then renders a populated scene item
+and destroys it during each of the four original navigation passes. No synthetic
+values are added to production models. Existing LSan suppressions and negative
+control remain unchanged; no new suppression or sanitizer exemption is added.
+The local runner qualifies the sanitizer lane before Release and requires five
+additional successful navigation executions with the new native-ring marker.
+The expected gate count increases by one; CTest registration counts are unchanged.
+Actual Qt rendering, leak elimination, performance and visual review are pending.
