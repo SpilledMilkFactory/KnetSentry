@@ -16,7 +16,7 @@ inline constexpr std::size_t max_senders = 64;
 using Address = std::array<std::uint8_t, 4>;
 
 enum class Status : std::uint8_t { Accepted, Denied, InvalidPolicy, InvalidSocket,
-    NoData, Unavailable, ScopeMismatch, SenderDenied, Malformed, Oversized };
+    NoData, Unavailable, ScopeMismatch, SenderDenied, Malformed, Oversized, Paced, RateLimited };
 enum class Trust : std::uint8_t { UnauthenticatedUdp };
 
 // Trusted administrator configuration only; never derived from datagram fields.

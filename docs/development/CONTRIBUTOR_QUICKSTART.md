@@ -787,7 +787,7 @@ LIVE6A receipt contract now also requires the LIVE6B.1 actual loopback TCP
 completion marker. No real LAN listener is installed. See
 [LIVE6B.1](LIVE_ENDPOINT_TCP_LIVE6B1.md) for ownership and remaining scope.
 
-### LIVE6B.2 outbound connection owner (partial candidate)
+### LIVE6B.2 outbound connection owner (accepted scoped increment)
 
 Retain 682 configured CTests, require 97 structural verifiers and expect 226
 full local gates (227 with optional synthetic GUI review). The repeated receipt
@@ -795,3 +795,12 @@ contract additionally requires the outbound policy, identity, scope and sticky
 denial marker. Positive physical LAN connection, separate manager ingress
 authorization, executable integration, global scheduling and operational index
 publication remain unqualified. See [LIVE6B.2](LIVE_ENDPOINT_OWNER_LIVE6B2.md).
+
+### LIVE6C authorized device ingress owner (candidate)
+
+Retain 682 configured CTests, require 98 structural verifiers and expect 228
+full local gates (229 with optional synthetic GUI review). The existing repeated
+M9.4 syslog contract adds the LIVE6C policy/denial marker. Full qualification
+also requires actual two-namespace UDP ingress, rate limits and withdrawal via
+the isolated fixture. See [LIVE6C](LIVE_DEVICE_INGRESS_LIVE6C.md). No deployed
+listener, durable device store or authenticated manager ingress is claimed.

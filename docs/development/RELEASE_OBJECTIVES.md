@@ -6,7 +6,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 # KnetSentry — Release Objectives and Acceptance Strategy
 
 **Status:** Release criteria remain prospective; development is accepted through
-LIVE5 (accepted local acquisition, passive sampling, consented aggregate evidence, deterministic local review and partial live presentation; M9.8 foundations accepted). LIVE6A is an accepted authenticated receipt integration foundation. LIVE6B.1 is an accepted connected TCP transport foundation. LIVE6B.2 outbound ownership is a partial candidate; manager ingress, executable integration and operational qualification remain required. See [current project status](../PROJECT_STATUS.md). Release success requires
+LIVE5 (accepted local acquisition, passive sampling, consented aggregate evidence, deterministic local review and partial live presentation; M9.8 foundations accepted). LIVE6A is an accepted authenticated receipt integration foundation. LIVE6B.1 is an accepted connected TCP transport foundation. LIVE6B.2 outbound ownership is an accepted scoped increment; LIVE6C device ingress ownership is a candidate; manager ingress, executable integration and operational qualification remain required. See [current project status](../PROJECT_STATUS.md). Release success requires
 implementation and repeatable evidence against the intended artifacts.
 
 ## 1. Release target

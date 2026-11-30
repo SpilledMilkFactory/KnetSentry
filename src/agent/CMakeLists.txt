@@ -57,10 +57,11 @@ add_library(KnetSentry::ConnectionTelemetry ALIAS knetsentry_connection_telemetr
 target_include_directories(knetsentry_connection_telemetry PUBLIC "${PROJECT_SOURCE_DIR}/include")
 knetsentry_apply_project_options(knetsentry_connection_telemetry)
 
-# M9.4: explicitly approved IPv4 UDP syslog adapter; no operational listener.
-add_library(knetsentry_syslog_ingestion STATIC syslog_ingestion.cpp)
+# M9.4 / LIVE6C: bounded IPv4 UDP ingress library; no executable activation.
+add_library(knetsentry_syslog_ingestion STATIC syslog_ingestion.cpp device_ingress.cpp)
 add_library(KnetSentry::SyslogIngestion ALIAS knetsentry_syslog_ingestion)
 target_include_directories(knetsentry_syslog_ingestion PUBLIC "${PROJECT_SOURCE_DIR}/include")
+target_link_libraries(knetsentry_syslog_ingestion PUBLIC KnetSentry::Core)
 knetsentry_apply_project_options(knetsentry_syslog_ingestion)
 
 # M9.5: unprivileged passive sensor metadata boundary; no capture broker enabled.
