@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 from check_m25_audit_runtime import DROP, UID, GID, private, ready, start, require
@@ -26,6 +27,106 @@ def require_notifications(result, scenario):
     if result.returncode != 0 or result.stdout.splitlines().count(marker) != 1:
         stage = stages[-1].decode('ascii') if stages else 'no-stage-marker'
         raise ValueError(f'M8.8 {scenario} notifications: exit={result.returncode}; stage={stage}')
+
+
+def stored_detection(manager, probe):
+    for replay in (False, True):
+        with tempfile.TemporaryDirectory(prefix='ks45-', dir='/var/tmp') as name:
+            base = Path(name)
+            if DROP:
+                os.chown(base, UID, GID)
+            ipc, store, scheduler, alerts = (private(base / part) for part in ('ipc', 'store', 'schedule', 'alerts'))
+            seed = subprocess.run([str(probe), '--seed-replay' if replay else '--seed-stored',
+                                   str(store), str(scheduler), str(alerts)], capture_output=True, timeout=25,
+                                  preexec_fn=unprivileged if DROP else None, check=False)
+            require(seed.returncode == 0, 'stored detection seed')
+            db = store / 'events-m64.sqlite3'
+            ledger = alerts / 'alerts-m76.v1'
+            scope = alerts / 'alert-scope-m77.v1'
+            state = scheduler / 'schedule-m75.v1'
+            original, initial, checkpoint = db.read_bytes(), ledger.read_bytes(), state.read_bytes()
+            def launch(audit, extra):
+                return start(manager, ['--ipc-dir', str(ipc), '--audit-dir', str(audit),
+                                       '--event-store-dir', str(store), '--alert-dir', str(alerts),
+                                       '--alert-access', 'read', *extra])
+            def stop(proc, success=True):
+                if proc.poll() is None:
+                    proc.terminate()
+                try:
+                    proc.communicate(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
+                    raise
+                require((proc.returncode == 0) == success, 'stored detection exit')
+            def audit_events(directory):
+                return [json.loads(line)['event'] for line in (directory/'service-audit.jsonl').read_text().splitlines()]
+            def wait_completed(proc, audit, count=1):
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    require(proc.poll() is None, 'stored detection terminated')
+                    try:
+                        if audit_events(audit).count('detection_completed') >= count:
+                            return
+                    except (FileNotFoundError, json.JSONDecodeError):
+                        pass
+                    time.sleep(0.05)
+                raise ValueError('stored detection completion timeout')
+            proc = launch(private(base/'audit-default'), [])
+            try:
+                ready(proc)
+                require(ledger.read_bytes() == initial and state.read_bytes() == checkpoint, 'default mutation')
+            finally:
+                stop(proc)
+            denied = launch(private(base/'audit-alias'), ['--schedule-dir', str(alerts)])
+            denied.communicate(timeout=8)
+            require(denied.returncode != 0 and not (ipc/'manager.sock').exists(), 'aliased schedule')
+            require(ledger.read_bytes() == initial and state.read_bytes() == checkpoint, 'denied mutation')
+            denied = launch(private(base/'audit-missing'), ['--schedule-dir', str(base/'missing')])
+            denied.communicate(timeout=8)
+            require(denied.returncode != 0 and not (ipc/'manager.sock').exists(), 'missing schedule')
+            require(ledger.read_bytes() == initial and state.read_bytes() == checkpoint, 'missing schedule mutation')
+            audit = private(base/'audit-active')
+            proc = launch(audit, ['--schedule-dir', str(scheduler)])
+            try:
+                ready(proc)
+                wait_completed(proc, audit)
+                reply = query(ipc/'manager.sock', frame(LIST), DROP)
+                lines = reply[4:].splitlines()
+                require(len(lines) == 2 and lines[0].split()[3] == b'OK', 'one published alert')
+                row = lines[1].split()
+                require(row[1] == b'2' and row[7] == b'1' and row[10:] == [b'1', b'2'], 'partial coverage and exact classified evidence')
+                events = audit_events(audit)
+                require(events.index('detection_authorized') < events.index('detection_published') < events.index('detection_completed'), 'audit order')
+                require(db.read_bytes() == original, 'raw database changed')
+                require((ledger.read_bytes() == initial) == replay, 'exact retry or initial publication')
+                if not replay:
+                    committed = ledger.read_bytes()
+                    wait_completed(proc, audit, 2)
+                    completions = [json.loads(line)['time_unix_ms'] for line in
+                                   (audit/'service-audit.jsonl').read_text().splitlines()
+                                   if json.loads(line)['event'] == 'detection_completed']
+                    require(len(completions) == 2 and completions[1] - completions[0] >= 4900,
+                            'continuous pacing')
+                    require(ledger.read_bytes() == committed and db.read_bytes() == original,
+                            'empty follow-up turn changed evidence or alerts')
+            finally:
+                stop(proc)
+            committed = ledger.read_bytes()
+            audit = private(base/'audit-restart')
+            proc = launch(audit, ['--schedule-dir', str(scheduler)])
+            try:
+                ready(proc)
+                wait_completed(proc, audit)
+                require(ledger.read_bytes() == committed and db.read_bytes() == original, 'restart duplicate or raw mutation')
+                require('detection_published' not in audit_events(audit), 'unexpected replay after acknowledgement')
+                scope.rename(alerts/'withdrawn-scope')
+                proc.communicate(timeout=8)
+                require(proc.returncode != 0 and not (ipc/'manager.sock').exists(), 'scope withdrawal')
+            finally:
+                if proc.poll() is None:
+                    stop(proc)
+    print('LIVE6D.4.5 executable stored detection, exact replay, partial coverage and withdrawal: PASS')
 
 
 def main():
@@ -149,6 +250,8 @@ def main():
         finally:
             stop(proc)
         print('M7.7 manager IPC, default denial, read-only policy, audit, revision and restart: PASS')
+    if desktop is None:
+        stored_detection(manager, probe)
 
 
 if __name__ == '__main__':

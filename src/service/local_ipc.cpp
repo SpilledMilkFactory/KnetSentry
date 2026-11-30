@@ -24,6 +24,7 @@ namespace {
 constexpr std::uint32_t max_frame_size = 64;
 constexpr int client_deadline_ms = 250;
 constexpr int index_interval_ms = 1000;
+constexpr auto detection_interval = std::chrono::seconds(5);
 constexpr std::string_view prefix = "KSIPC/1 STATUS ";
 constexpr std::string_view health_prefix = "KSIPC/1 HEALTH ";
 constexpr std::string_view agents_prefix = "KSIPC/1 AGENTS ";
@@ -45,6 +46,32 @@ constexpr std::string_view agents_prefix = "KSIPC/1 AGENTS ";
         begin = end + 1;
     }
     return true;
+}
+
+// Pin each component without following symlinks; only the final directory
+// must be private. This is a sampled check, not atomic with backend writes.
+[[nodiscard]] int detection_directory(std::string_view path) noexcept {
+    if (!valid_directory(path)) { return -1; }
+    int fd = ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) { return -1; }
+    path.remove_prefix(1);
+    while (!path.empty()) {
+        const auto slash = path.find('/');
+        const auto part = path.substr(0, slash);
+        if (part.size() > 255) { ::close(fd); return -1; }
+        std::array<char, 256> name{};
+        std::memcpy(name.data(), part.data(), part.size());
+        const int next = ::openat(fd, name.data(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        ::close(fd);
+        if (next < 0) { return -1; }
+        fd = next;
+        if (slash == path.npos) { break; }
+        path.remove_prefix(slash + 1);
+    }
+    struct stat info{};
+    if (::fstat(fd, &info) != 0 || !S_ISDIR(info.st_mode) || info.st_uid != ::geteuid() ||
+        (info.st_mode & 07777U) != 0700U) { ::close(fd); return -1; }
+    return fd;
 }
 
 [[nodiscard]] bool read_exact(int fd, char* out, std::size_t size) noexcept {
@@ -121,6 +148,7 @@ bool authorize_local_peer(uid_t peer_uid, gid_t peer_gid,
 LocalIpcServer::~LocalIpcServer() noexcept { close_all(); }
 
 void LocalIpcServer::close_all() noexcept {
+    for (auto& fd : detection_fds_) { if (fd >= 0) { ::close(fd); fd = -1; } }
     if (enrollment_fd_ >= 0) { static_cast<void>(::close(enrollment_fd_)); enrollment_fd_ = -1; }
     if (signal_fd_ >= 0) { static_cast<void>(::close(signal_fd_)); signal_fd_ = -1; }
     if (listen_fd_ >= 0) { static_cast<void>(::close(listen_fd_)); listen_fd_ = -1; }
@@ -241,6 +269,68 @@ bool LocalIpcServer::set_alert_scope(detection::SchedulePolicy policy, std::stri
         detection::read_alerts(policy,directory,true,false).result != detection::AlertResult::Ok) { return false; }
     alert_directory_ = directory; alert_policy_ = std::move(policy); alert_writable_ = writable;
     return true;
+}
+
+bool LocalIpcServer::enable_stored_detection(std::string_view schedule, std::string_view events, std::string_view audit) {
+    if (listen_fd_ >= 0 || index_store_ || !alert_policy_ || !event_store_ || !detection_identity_.empty() ||
+        event_store_->durability() != storage::Durability::Durable) { return false; }
+    const auto identity = detection::schedule_policy_identity(*alert_policy_);
+    if (!identity) { return false; }
+    detection_paths_ = {std::string(schedule), alert_directory_, std::string(events), std::string(audit)};
+    for (std::size_t i = 0; i < detection_paths_.size(); ++i) {
+        detection_fds_[i] = detection_directory(detection_paths_[i]);
+        struct stat current{};
+        if (detection_fds_[i] < 0 || ::fstat(detection_fds_[i], &current) != 0) { return false; }
+        for (std::size_t j = 0; j < i; ++j) {
+            struct stat prior{};
+            if (::fstat(detection_fds_[j], &prior) != 0 ||
+                (current.st_dev == prior.st_dev && current.st_ino == prior.st_ino)) { return false; }
+        }
+    }
+    detection_identity_ = *identity;
+    return detection_current();
+}
+
+bool LocalIpcServer::detection_current() const noexcept {
+    try {
+        if (detection_identity_.empty()) { return false; }
+        for (std::size_t i = 0; i < detection_paths_.size(); ++i) {
+            const int current = detection_directory(detection_paths_[i]);
+            if (current < 0) { return false; }
+            struct stat observed{}, held{};
+            const bool same = ::fstat(current, &observed) == 0 && ::fstat(detection_fds_[i], &held) == 0 &&
+                observed.st_dev == held.st_dev && observed.st_ino == held.st_ino;
+            ::close(current);
+            if (!same) { return false; }
+        }
+        const auto policy = load_alert_profile(alert_directory_);
+        return policy && detection::schedule_policy_identity(*policy) == detection_identity_;
+    } catch (...) { return false; }
+}
+
+bool LocalIpcServer::detect_stored(AuditLog& audit) noexcept {
+    using namespace detection;
+    try {
+        if (!alert_policy_ || !event_store_ || !audit.persistent() || !detection_current()) { return false; }
+        const auto pending = event_store_->pending(0, std::nullopt, 1);
+        if (pending.status != storage::StoreStatus::Ok || pending.more || !pending.ids.empty()) { return false; }
+        const auto clock = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if (clock <= 0 || !audit.record(AuditEvent::DetectionAuthorized)) { return false; }
+        const auto now = static_cast<std::uint64_t>(clock);
+        const auto report = run_schedule(*alert_policy_, detection_paths_[0], *event_store_, now,
+            true, EvidenceTrust::VerifiedStored, Coverage::Partial);
+        if (report.status != ScheduleStatus::Evaluated && report.status != ScheduleStatus::Replay) { return false; }
+        if (!report.findings.empty()) {
+            if (!detection_current()) { return false; }
+            const auto result = consume_alerts(*alert_policy_, alert_directory_, detection_paths_[0],
+                *event_store_, report.generation, now, true, EvidenceTrust::VerifiedStored);
+            if (result != AlertResult::Ok && result != AlertResult::ExactRetry) { return false; }
+            if (!audit.record(AuditEvent::DetectionPublished) || !detection_current() ||
+                !acknowledge_schedule(*alert_policy_, detection_paths_[0], report.generation)) { return false; }
+        }
+        return audit.record(AuditEvent::DetectionCompleted);
+    } catch (...) { return false; }
 }
 
 void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
@@ -401,16 +491,17 @@ bool LocalIpcServer::set_device(ManagerDevice& device) noexcept {
 }
 
 bool LocalIpcServer::serve(const Lifecycle& lifecycle, HealthTracker& health, AuditLog& audit) noexcept {
-    if (listen_fd_ < 0 || signal_fd_ < 0 || ((index_store_ || ingress_ || device_) && !audit.persistent())) { return false; }
+    if (listen_fd_ < 0 || signal_fd_ < 0 || ((index_store_ || ingress_ || device_ || !detection_identity_.empty()) && !audit.persistent())) { return false; }
     using Clock = std::chrono::steady_clock;
     const auto interval = std::chrono::milliseconds(index_interval_ms);
     auto next_index = Clock::now() + interval;
+    auto next_detection = Clock::now();
     bool stopped = false;
     for (;;) {
         std::array<struct pollfd, 2> ready{{
             {signal_fd_, POLLIN, 0}, {listen_fd_, POLLIN, 0}
         }};
-        const int rc = ::poll(ready.data(), ready.size(), (ingress_ || device_) ? 20 : (index_store_ ? index_interval_ms : -1));
+        const int rc = ::poll(ready.data(), ready.size(), (ingress_ || device_) ? 20 : ((index_store_ || !detection_identity_.empty()) ? index_interval_ms : -1));
         if (rc < 0 && errno == EINTR) { continue; }
         if (rc < 0 || (ready[0].revents & (POLLERR | POLLNVAL | POLLHUP)) != 0 ||
             (ready[1].revents & (POLLERR | POLLNVAL | POLLHUP)) != 0) { break; }
@@ -423,6 +514,14 @@ bool LocalIpcServer::serve(const Lifecycle& lifecycle, HealthTracker& health, Au
                 stopped = true;
             }
             break;
+        }
+        if (!detection_identity_.empty()) {
+            if (!detection_current()) { break; }
+            if (Clock::now() >= next_detection) {
+                if (!detect_stored(audit)) { break; }
+                next_detection = Clock::now() + detection_interval;
+                continue;
+            }
         }
         if (index_store_ && Clock::now() >= next_index) {
             if (!index_pending(audit)) { break; }

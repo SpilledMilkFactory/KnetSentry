@@ -857,10 +857,19 @@ refresh only applies if it differs. The production outbound topology
 policy still rejects virtual links. The isolated fixture verifies actual agent
 refusal, not positive agent delivery. See [LIVE6D.4.3](LIVE_AGENT_DELIVERY_LIVE6D4_3.md).
 
-### LIVE6D.4.4 explicit manager device ingress (candidate)
+### LIVE6D.4.4 explicit manager device ingress (maintainer-reported accepted)
 
 Device-only foreground manager mode, bounded unauthenticated UDP evidence and
 separate durable ledger. No automatic activation or authenticated device claim.
 Full acceptance uses `--full --refresh-installed-manager`: 682 configured CTests,
 105 structural verifiers and 241 expected gates. See
 [LIVE6D.4.4](LIVE_MANAGER_DEVICE_LIVE6D4_4.md). Physical agent delivery remains open.
+
+### LIVE6D.4.5 explicit stored authentication detection (candidate)
+
+Require 106 structural verifiers, 682 configured CTests and 244 expected full
+automated gates (245 with optional GUI review). Use `--full --refresh-installed-manager`.
+The existing alert interface runtime now exercises actual manager-owned stored
+detection, partial coverage, exact replay, metadata exclusion and withdrawal.
+See [LIVE6D.4.5](LIVE_MANAGER_DETECTION_LIVE6D4_5.md). No deployed continuous
+remote detection or independent freshness watchdog is claimed.

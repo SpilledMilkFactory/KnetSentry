@@ -16,7 +16,8 @@ enum class AuditEvent : std::uint8_t {
     AdministrativeDenied, StatusAuthorized, HealthAuthorized, TransportFailed,
     SamplingFailed, AgentsAuthorized, EventsAuthorized, AlertsAuthorized, AlertAcknowledgeAuthorized, AlertAcknowledged,
     PendingIndexAuthorized, PendingIndexed, IngressAuthorized, IngressReceiptAuthorized, IngressReceiptCommitted,
-    DeviceIngressAuthorized, DeviceReceiptAuthorized, DeviceReceiptCommitted
+    DeviceIngressAuthorized, DeviceReceiptAuthorized, DeviceReceiptCommitted,
+    DetectionAuthorized, DetectionCompleted, DetectionPublished
 };
 
 struct AuditActor final {
