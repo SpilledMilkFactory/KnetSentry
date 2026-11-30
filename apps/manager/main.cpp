@@ -10,6 +10,7 @@
 #include <memory>
 #include <filesystem>
 #include <knetsentry/service/manager_ingress.hpp>
+#include <knetsentry/service/manager_device.hpp>
 
 #include <csignal>
 #include <iostream>
@@ -42,7 +43,8 @@ using knetsentry::service::AuditLog;
                       std::string_view audit_dir = {}, std::string_view enrollment_dir = {},
                       std::string_view event_dir = {}, std::string_view alert_dir = {},
                       std::string_view alert_access = {}, bool index_pending = false,
-                      std::string_view ingress_profile = {}) {
+                      std::string_view ingress_profile = {}, std::string_view device_profile = {},
+                      std::string_view device_evidence = {}) {
     // A management service must never accidentally inherit root authority.
     if (geteuid() == 0) {
         std::cerr << "knetsentryd: root execution prohibited\n";
@@ -75,6 +77,20 @@ using knetsentry::service::AuditLog;
                     std::cerr << "knetsentryd: ingress directories must exist and be distinct\n";
                     return 2;
                 }
+            }
+        }
+    }
+    if (!device_profile.empty() || !device_evidence.empty()) {
+        if (device_profile.empty() || device_evidence.empty() || ipc_dir.empty() || audit_dir.empty() ||
+            !event_dir.empty() || !enrollment_dir.empty() || !ingress_profile.empty() || !alert_dir.empty() || index_pending) {
+            std::cerr << "knetsentryd: device ingress requires separate profile, evidence, IPC and audit; device-only mode\n";
+            return 2;
+        }
+        const std::array<std::string_view, 4> paths{device_profile, device_evidence, ipc_dir, audit_dir};
+        for (std::size_t i = 0; i < paths.size(); ++i) {
+            for (std::size_t j = 0; j < i; ++j) {
+                std::error_code error;
+                if (std::filesystem::equivalent(paths[i], paths[j], error) || error) return 2;
             }
         }
     }
@@ -141,6 +157,7 @@ using knetsentry::service::AuditLog;
     // Invalid directories, existing socket entries, and bind errors deny startup.
     std::unique_ptr<knetsentry::storage::SqliteEventStore> event_store;
     knetsentry::service::ManagerIngress ingress;
+    knetsentry::service::ManagerDevice device;
     knetsentry::service::LocalIpcServer ipc;
     if (!event_dir.empty()) {
         try {
@@ -177,6 +194,10 @@ using knetsentry::service::AuditLog;
         if (!ipc.set_ingress(ingress)) { return fail(5); }
     }
 
+    if (!device_profile.empty() && (!device.start(device_profile, device_evidence, audit) || !ipc.set_device(device))) {
+        return fail(5);
+    }
+
     // Readiness means lifecycle operation and optional local IPC/store access;
     // explicitly enabled indexing is local only, not monitoring or network authority.
     if (!lifecycle.mark_ready()) { return fail(1); }
@@ -195,6 +216,7 @@ using knetsentry::service::AuditLog;
            (received == SIGINT || received == SIGTERM))
         : ipc.serve(lifecycle, health, audit);
     ingress.stop();
+    device.stop();
     if (!audit.ok()) { return audit_failure(); }
     if (!completed) {
         static_cast<void>(lifecycle.mark_failed());
@@ -226,7 +248,7 @@ int main(int argc, char* argv[]) {
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
-        std::cout << "Usage: knetsentryd [--help|--version|--config ABS_PATH|--check-config ABS_PATH|--ipc-dir ABS_DIR|--audit-dir ABS_DIR|--enrollment-dir ABS_DIR|--event-store-dir ABS_DIR|--alert-dir ABS_DIR|--alert-access read|ack|--index-pending yes|--ingress-profile ABS_DIR]\n"
+        std::cout << "Usage: knetsentryd [--help|--version|--config ABS_PATH|--check-config ABS_PATH|--ipc-dir ABS_DIR|--audit-dir ABS_DIR|--enrollment-dir ABS_DIR|--event-store-dir ABS_DIR|--alert-dir ABS_DIR|--alert-access read|ack|--index-pending yes|--ingress-profile ABS_DIR|--device-profile ABS_DIR|--device-evidence-dir ABS_DIR]\n"
                      "Run options may be combined once each; audit requires a fresh private directory.\n"
                      "Foreground-only, unprivileged lifecycle foundation.\n"
                      "Explicit pending indexing requires existing event store, IPC and audit; incompatible with alert scope.\n"
@@ -249,7 +271,8 @@ int main(int argc, char* argv[]) {
     std::string_view alert_dir, alert_access;
     bool index_pending = false;
     std::string_view ingress_profile;
-    if (argc <= 19 && argc % 2 == 1) {
+    std::string_view device_profile, device_evidence;
+    if (argc <= 23 && argc % 2 == 1) {
         bool valid = true;
         for (int i = 1; i < argc; i += 2) {
             const std::string_view option(argv[i]);
@@ -264,9 +287,11 @@ int main(int argc, char* argv[]) {
             else if (option == "--alert-access" && alert_access.empty()) { alert_access = value; }
             else if (option == "--index-pending" && !index_pending && value == "yes") { index_pending = true; }
             else if (option == "--ingress-profile" && ingress_profile.empty()) { ingress_profile = value; }
+            else if (option == "--device-profile" && device_profile.empty()) { device_profile = value; }
+            else if (option == "--device-evidence-dir" && device_evidence.empty()) { device_evidence = value; }
             else { valid = false; break; }
         }
-        if (valid) { return run(config_path, ipc_dir, audit_dir, enrollment_dir, event_dir, alert_dir, alert_access, index_pending, ingress_profile); }
+        if (valid) { return run(config_path, ipc_dir, audit_dir, enrollment_dir, event_dir, alert_dir, alert_access, index_pending, ingress_profile, device_profile, device_evidence); }
     }
     std::cerr << "knetsentryd: unsupported argument (see --help)\n";
     return 2;

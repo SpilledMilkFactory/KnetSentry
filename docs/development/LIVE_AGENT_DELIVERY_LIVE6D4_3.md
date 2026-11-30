@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 Chris Sutton
 SPDX-License-Identifier: CC-BY-SA-4.0
 -->
 
-# LIVE6D.4.3 — Explicit foreground agent delivery (candidate)
+# LIVE6D.4.3 — Explicit foreground agent delivery (scoped accepted)
 
 LIVE6D.4.2 was accepted with 236 local gates, 103 structural verifiers, 682
 configured CTests, nine hosted checks on `f025eed`, and maintainer-reported
@@ -109,3 +109,7 @@ agent, including outage/retry, lost ACK, withdrawal and restart, remains require
 before closing the full operational endpoint-delivery objective. Also outstanding:
 operational provisioning, bounded multi-peer scheduling, delivery freshness,
 gateway integration, continuous detection and long-duration qualification.
+
+Maintainer acceptance: 239 local gates, 104 structural verifiers and nine hosted
+checks on `4e690da`, with reported manual review and merge. Physical agent delivery
+remains outstanding independently of [LIVE6D.4.4](LIVE_MANAGER_DEVICE_LIVE6D4_4.md).

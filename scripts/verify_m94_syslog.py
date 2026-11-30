@@ -38,7 +38,9 @@ def main():
             'CTest registration missing')
     for app in ('agent', 'manager', 'desktop'):
         require('SyslogIngestion' not in (ROOT / 'apps' / app / 'CMakeLists.txt').read_text(),
-                'unexpected operational application linkage')
+                'unexpected direct application linkage')
+    require('KnetSentry::SyslogIngestion' in (ROOT / 'src/service/CMakeLists.txt').read_text(),
+            'missing explicitly scoped manager service linkage')
     require('SYSLOG_INGESTION_M94.md' in (ROOT / 'docs/README.md').read_text(), 'Wiki index missing')
     print('M9.4 syslog source contract: PASS (runtime qualification separate)')
 

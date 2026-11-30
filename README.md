@@ -82,5 +82,9 @@ The [LIVE6D.4.2 manager ingress](docs/development/LIVE_MANAGER_INGRESS_LIVE6D4_2
 is explicitly opt-in and scoped to one enrolled peer; ordinary desktop and
 installed service startup do not enable it.
 
-The [LIVE6D.4.3 agent delivery candidate](docs/development/LIVE_AGENT_DELIVERY_LIVE6D4_3.md)
+The [LIVE6D.4.3 agent delivery](docs/development/LIVE_AGENT_DELIVERY_LIVE6D4_3.md)
 is explicitly opt-in; positive physical LAN delivery remains unqualified.
+
+The [LIVE6D.4.4 manager device candidate](docs/development/LIVE_MANAGER_DEVICE_LIVE6D4_4.md)
+adds separately authorized device-only UDP ingress and a private typed ledger;
+no verified device identity or automatic desktop activation is implied.

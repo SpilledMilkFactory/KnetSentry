@@ -43,6 +43,9 @@ struct Code { const char* event; const char* outcome; };
     case AuditEvent::IngressAuthorized: return {"ingress_authorized", "authorized"};
     case AuditEvent::IngressReceiptAuthorized: return {"ingress_receipt_authorized", "authorized"};
     case AuditEvent::IngressReceiptCommitted: return {"ingress_receipt_committed", "success"};
+    case AuditEvent::DeviceIngressAuthorized: return {"device_ingress_authorized", "authorized"};
+    case AuditEvent::DeviceReceiptAuthorized: return {"device_receipt_authorized", "authorized"};
+    case AuditEvent::DeviceReceiptCommitted: return {"device_receipt_committed", "success"};
     case AuditEvent::PendingIndexed: return {"pending_indexed", "success"};
     case AuditEvent::SamplingFailed: return {"sampling_failed", "failure"};
     }

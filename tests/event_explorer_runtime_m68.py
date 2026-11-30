@@ -226,6 +226,25 @@ def main():
             require(not (ipc / 'manager.sock').exists() and not list(profile.iterdir()),
                     'invalid ingress startup left socket or created credentials')
             print('LIVE6D.4.2 executable incomplete ingress authorization refusal: PASS')
+            device_profile = private(base / 'device-profile')
+            device_evidence = private(base / 'device-evidence')
+            device_audit = private(base / 'device-audit')
+            device_args = ['--ipc-dir', ipc, '--audit-dir', device_audit,
+                           '--device-profile', device_profile, '--device-evidence-dir', device_evidence]
+            require(invoke(manager, '--device-profile', device_profile).returncode == 2,
+                    'device without explicit evidence, IPC and audit accepted')
+            require(invoke(manager, *device_args, '--device-profile', device_profile).returncode == 2,
+                    'duplicate device profile accepted')
+            require(invoke(manager, *device_args, '--event-store-dir', index_dir).returncode == 2,
+                    'mixed device and authenticated evidence scope accepted')
+            require(invoke(manager, '--ipc-dir', ipc, '--audit-dir', device_audit,
+                           '--device-profile', device_profile, '--device-evidence-dir', device_profile).returncode == 2,
+                    'aliased device evidence accepted')
+            require(invoke(manager, *device_args).returncode == 5,
+                    'missing device profile accepted')
+            require(not list(device_evidence.iterdir()) and not (ipc / 'manager.sock').exists(),
+                    'invalid device startup mutated evidence or left socket')
+            print('LIVE6D.4.4 executable device configuration refusal: PASS')
 
 
 if __name__ == '__main__':

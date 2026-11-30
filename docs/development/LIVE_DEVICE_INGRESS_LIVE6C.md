@@ -76,3 +76,8 @@ and query/alert integration, gateway qualification and physical-device tests
 remain outstanding. Do not configure real devices or expose this UDP profile
 to the Internet. Existing TB-02/TB-03, TH-004/005/006/019 and
 KS-NET-001/003/005/006/007/031/033/041 remain applicable; no threat closure.
+
+The subsequent [LIVE6D.4.4 candidate](LIVE_MANAGER_DEVICE_LIVE6D4_4.md)
+composes the native owner into an explicitly authorized foreground manager
+device-only lifecycle and separate typed ledger. The original native scope and
+unauthenticated UDP trust classification remain unchanged.

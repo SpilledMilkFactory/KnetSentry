@@ -65,3 +65,7 @@ manager.pin
 
 # Explicit private agent delivery authorization.
 delivery.conf
+
+# Explicit private device ingress policy and unauthenticated device evidence.
+device.conf
+device-observations-v1.bin
