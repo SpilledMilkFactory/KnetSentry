@@ -51,3 +51,14 @@ observations-v1-*.bin
 
 # Private local review transitions; not manager alert records.
 local-reviews-v1.bin
+
+# Explicit private manager ingress profile and credential material.
+ingress.conf
+manager.key
+manager.key.pending
+manager.der
+root.der
+agent.key
+agent.key.pending
+agent.der
+manager.pin

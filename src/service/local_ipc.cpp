@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "knetsentry/service/local_ipc.hpp"
 #include "knetsentry/service/agent_roster.hpp"
+#include <knetsentry/service/manager_ingress.hpp>
 
 #include <array>
 #include <cerrno>
@@ -386,8 +387,14 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
     }
 }
 
+bool LocalIpcServer::set_ingress(ManagerIngress& ingress) noexcept {
+    if (ingress_ || !index_store_ || listen_fd_ < 0 || enrollment_fd_ < 0) { return false; }
+    ingress_ = &ingress;
+    return true;
+}
+
 bool LocalIpcServer::serve(const Lifecycle& lifecycle, HealthTracker& health, AuditLog& audit) noexcept {
-    if (listen_fd_ < 0 || signal_fd_ < 0 || (index_store_ && !audit.persistent())) { return false; }
+    if (listen_fd_ < 0 || signal_fd_ < 0 || ((index_store_ || ingress_) && !audit.persistent())) { return false; }
     using Clock = std::chrono::steady_clock;
     const auto interval = std::chrono::milliseconds(index_interval_ms);
     auto next_index = Clock::now() + interval;
@@ -396,7 +403,7 @@ bool LocalIpcServer::serve(const Lifecycle& lifecycle, HealthTracker& health, Au
         std::array<struct pollfd, 2> ready{{
             {signal_fd_, POLLIN, 0}, {listen_fd_, POLLIN, 0}
         }};
-        const int rc = ::poll(ready.data(), ready.size(), index_store_ ? index_interval_ms : -1);
+        const int rc = ::poll(ready.data(), ready.size(), ingress_ ? 20 : (index_store_ ? index_interval_ms : -1));
         if (rc < 0 && errno == EINTR) { continue; }
         if (rc < 0 || (ready[0].revents & (POLLERR | POLLNVAL | POLLHUP)) != 0 ||
             (ready[1].revents & (POLLERR | POLLNVAL | POLLHUP)) != 0) { break; }
@@ -417,6 +424,7 @@ bool LocalIpcServer::serve(const Lifecycle& lifecycle, HealthTracker& health, Au
             // Recheck shutdown before accepting another client after storage work.
             continue;
         }
+        if (ingress_ && !ingress_->step()) { break; }
         if ((ready[1].revents & POLLIN) != 0) {
             const int client = ::accept4(listen_fd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
             if (client >= 0) {

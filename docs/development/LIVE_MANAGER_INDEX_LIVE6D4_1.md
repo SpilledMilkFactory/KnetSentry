@@ -73,3 +73,9 @@ agent executable delivery and reconnect scheduling, durable typed gateway
 admission, continuous detection, independent freshness reporting, production
 retention and actual physical-LAN and long-duration qualification. M10 remains
 deferred; this increment does not establish production operational collection.
+
+## Subsequent acceptance
+
+Maintainer reported manual review and merge after 234 successful local gates
+and nine hosted checks on `65143e3`. See [LIVE6D.4.2](LIVE_MANAGER_INGRESS_LIVE6D4_2.md)
+for the separate opt-in ingress candidate; indexing-only startup remains unchanged.
