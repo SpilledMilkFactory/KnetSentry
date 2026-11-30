@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
+#include "delivery_profile.hpp"
 #include "knetsentry/agent/lifecycle.hpp"
 #include "knetsentry/agent/journal.hpp"
 #include "knetsentry/agent/fim.hpp"
@@ -68,7 +69,7 @@ namespace {
 }
 int run(std::string_view unit = {}, std::string_view directory = {},
         knetsentry::agent::JournalMode mode = knetsentry::agent::JournalMode::Metadata,
-        std::string_view binding = {}, std::vector<std::string> paths = {}, std::string_view policy = {}, bool status_stream = false) {
+        std::string_view binding = {}, std::vector<std::string> paths = {}, std::string_view policy = {}, bool status_stream = false, std::string_view delivery_path = {}) {
     if (const auto* reason = restrict_privileges(); reason != nullptr) {
         std::cerr << "knetsentry-agent: privilege policy rejected: " << reason << '\n';
         return 3;
@@ -95,8 +96,17 @@ int run(std::string_view unit = {}, std::string_view directory = {},
         return 2;
     }
     const char* status_mode = !paths.empty() && privacy.redact_content ? "fim-metadata" : collector;
-    auto source = unit.empty() ? nullptr : knetsentry::agent::make_journal_source({}, mode, privacy.redact_auth);
+    std::unique_ptr<knetsentry::agent::JournalSource> source;
     std::unique_ptr<knetsentry::agent::JournalCollector> journal;
+    knetsentry::agent::DeliveryProfile delivery;
+    if (!delivery_path.empty() && (mode != knetsentry::agent::JournalMode::Metadata ||
+        unit.empty() || binding.empty() || !paths.empty() ||
+        !delivery.start(delivery_path, directory, unit, binding, privacy.fingerprint))) {
+        std::cerr << "knetsentry-agent: delivery authorization rejected\n";
+        return 2;
+    }
+    source = unit.empty() ? nullptr : knetsentry::agent::make_journal_source({}, mode, privacy.redact_auth);
+    if (!unit.empty() && !source) { return 1; }
     if (source) {
         journal = std::make_unique<knetsentry::agent::JournalCollector>(
             *source, std::string(unit), std::string(directory), mode, std::string(binding), privacy.fingerprint, privacy.redact_auth);
@@ -120,6 +130,8 @@ int run(std::string_view unit = {}, std::string_view directory = {},
         std::cout << (privacy.redact_content ?
             "knetsentry-agent: ready; collectors=1; fim=metadata-only; monitoring=unavailable; network=disabled\n" :
             "knetsentry-agent: ready; collectors=1; fim=local; monitoring=unavailable; network=disabled\n") << std::flush;
+    } else if (journal && !delivery_path.empty()) {
+        std::cout << "knetsentry-agent: ready; collectors=1; journal=local-metadata; monitoring=unavailable; network=explicit-delivery\n" << std::flush;
     } else if (journal) {
         std::cout << (mode == knetsentry::agent::JournalMode::Audit ?
             "knetsentry-agent: ready; collectors=1; journal=local-audit; monitoring=unavailable; network=disabled\n" :
@@ -130,7 +142,35 @@ int run(std::string_view unit = {}, std::string_view directory = {},
         std::cout << "knetsentry-agent: ready; collectors=0; monitoring=unavailable; network=disabled\n" << std::flush;
     }
     if (!std::cout) { return 1; }
-    if (journal) {
+    if (journal && !delivery_path.empty()) {
+        using Clock = std::chrono::steady_clock;
+        auto next_collection = Clock::now();
+        for (;;) {
+            const timespec delay{0, 20'000'000};
+            const int signal = ::sigtimedwait(&signals, nullptr, &delay);
+            if (signal == SIGINT || signal == SIGTERM) { break; }
+            if (signal >= 0 || (errno != EAGAIN && errno != EINTR)) { return 1; }
+            if (errno == EINTR) { continue; }
+            if (!delivery.step(*journal)) {
+                status.publish(status_mode, "failed");
+                std::cerr << "knetsentry-agent: delivery authorization withdrawn\n";
+                return 1;
+            }
+            if (Clock::now() < next_collection) { continue; }
+            const auto previous = journal->count();
+            const bool pumped = journal->pump();
+            const auto queued = static_cast<int>(journal->count());
+            if (!pumped && (!journal->running() || !journal->collection_blocked())) {
+                status.publish(status_mode, "failed");
+                std::cerr << "knetsentry-agent: journal rejected: " << journal->error() << '\n';
+                return 1;
+            }
+            status.publish(status_mode, !pumped ? "blocked" : journal->backpressured() ? "paused" : "active",
+                pumped && journal->count() >= previous ? journal->count() - previous : 0, queued);
+            next_collection = Clock::now() + std::chrono::seconds(1);
+        }
+        delivery.stop();
+    } else if (journal) {
         bool audit_visibility_reported = false;
         bool buffer_status_reported = false;
         if (!binding.empty()) {
@@ -224,7 +264,7 @@ int run(std::string_view unit = {}, std::string_view directory = {},
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
-        std::cout << "Usage: knetsentry-agent --run --schema-version 1 --collectors none\n       knetsentry-agent --run --schema-version 1 --collectors journal --unit NAME.service --state-dir /absolute/private/directory\n       knetsentry-agent --run --schema-version 1 --collectors authentication --unit NAME.service --state-dir /absolute/private/directory\n       knetsentry-agent --run --schema-version 1 --collectors audit --state-dir /absolute/private/directory\n       Append --buffer-for ENDPOINT32_MANAGER64 to a journal, authentication or audit configuration for offline buffering only\n       knetsentry-agent --run --schema-version 1 --collectors fim --path /absolute/file [--path /absolute/file ...]\n       All active collectors require a final --privacy-policy POLICY (see M5.7)\n       Optional prefix --status-stream writes aggregate status to inherited pipe fd 3 (M5.9)\n";
+        std::cout << "Usage: knetsentry-agent --run --schema-version 1 --collectors none\n       knetsentry-agent --run --schema-version 1 --collectors journal --unit NAME.service --state-dir /absolute/private/directory\n       knetsentry-agent --run --schema-version 1 --collectors authentication --unit NAME.service --state-dir /absolute/private/directory\n       knetsentry-agent --run --schema-version 1 --collectors audit --state-dir /absolute/private/directory\n       Append --buffer-for ENDPOINT32MANAGER64 to a journal, authentication or audit configuration for offline buffering (default)\n       Metadata journal buffering may append --delivery-profile /absolute/private/directory before --privacy-policy for explicit LAN delivery\n       knetsentry-agent --run --schema-version 1 --collectors fim --path /absolute/file [--path /absolute/file ...]\n       All active collectors require a final --privacy-policy POLICY (see M5.7)\n       Optional prefix --status-stream writes aggregate status to inherited pipe fd 3 (M5.9)\n";
         return 0;
     }
     const bool status_stream = argc > 1 && std::string_view(argv[1]) == "--status-stream";
@@ -234,6 +274,20 @@ int main(int argc, char** argv) {
         policy = argv[argc - 1];
         if (policy.empty()) { std::cerr << "knetsentry-agent: configuration rejected\n"; return 2; }
         argc -= 2;
+    }
+    std::string_view delivery_path;
+    if (argc >= 8 && std::string_view(argv[argc - 2]) == "--delivery-profile") {
+        delivery_path = argv[argc - 1];
+        if (!knetsentry::agent::valid_journal_directory(delivery_path)) {
+            std::cerr << "knetsentry-agent: configuration rejected\n";
+            return 2;
+        }
+        argc -= 2;
+        if (argc != 12 || std::string_view(argv[5]) != "journal" ||
+            std::string_view(argv[argc - 2]) != "--buffer-for" || policy.empty()) {
+            std::cerr << "knetsentry-agent: configuration rejected\n";
+            return 2;
+        }
     }
     if (argc >= 6 && std::string_view(argv[5]) == "fim") {
         try {
@@ -279,7 +333,7 @@ int main(int argc, char** argv) {
         std::string_view(argv[6]) == "--unit" && std::string_view(argv[8]) == "--state-dir" &&
         knetsentry::agent::valid_journal_unit(argv[7]) && knetsentry::agent::valid_journal_directory(argv[9])) {
         try { return run(argv[7], argv[9], std::string_view(argv[5]) == "authentication" ?
-            knetsentry::agent::JournalMode::Authentication : knetsentry::agent::JournalMode::Metadata, binding, {}, policy, status_stream); }
+            knetsentry::agent::JournalMode::Authentication : knetsentry::agent::JournalMode::Metadata, binding, {}, policy, status_stream, delivery_path); }
         catch (...) { std::cerr << "knetsentry-agent: journal startup failed\n"; return 1; }
     }
     if (!policy.empty() || !binding.empty() || argc != 6 || std::string_view(argv[1]) != "--run") {

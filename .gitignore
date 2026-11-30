@@ -62,3 +62,6 @@ agent.key
 agent.key.pending
 agent.der
 manager.pin
+
+# Explicit private agent delivery authorization.
+delivery.conf

@@ -22,9 +22,12 @@ def main():
                            ('enrollment::revalidate', delivery), ('telemetry_alpn', tls)]:
         if marker not in source:
             raise ValueError('missing M5.5 control: ' + marker)
-    for app in ('manager', 'desktop', 'agent'):
+    for app in ('manager', 'desktop'):
         if 'KnetSentry::AgentDelivery' in (ROOT / f'apps/{app}/CMakeLists.txt').read_text():
             raise ValueError('premature operational delivery linkage')
+    # LIVE6D.4.3 permits the explicitly authorized agent executable only.
+    if 'KnetSentry::AgentDelivery' not in (ROOT / 'apps/agent/CMakeLists.txt').read_text():
+        raise ValueError('missing explicit agent delivery linkage')
     if 'TELEMETRY_DELIVERY_M55.md' not in (ROOT / 'docs/README.md').read_text():
         raise ValueError('missing documentation index')
     print('M5.5 protected outbox and offline authenticated delivery registration: PASS (runtime separate)')

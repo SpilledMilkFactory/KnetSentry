@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Explicit administrator qualification, isolated synthetic TCP/PKI only."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,9 +25,11 @@ from live_device_fixture import ENV, require, ip, isolated, configure, await_byt
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manager', required=True, type=Path)
+    parser.add_argument('--agent', type=Path)
     parser.add_argument('--binary', required=True, type=Path)
     args = parser.parse_args()
     manager, binary = args.manager.resolve(strict=True), args.binary.resolve(strict=True)
+    agent = args.agent.resolve(strict=True) if args.agent else None
     require(os.geteuid() == 0, 'explicit administrator invocation required')
     uid, gid = int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID'])
     require(uid > 0 and gid > 0 and pwd.getpwuid(uid).pw_gid == gid, 'ordinary sudo caller required')
@@ -67,6 +70,22 @@ def main():
                 isolated({'lo', 'ksrecv1'})
                 os.write(ready_w, b'R')
                 await_bytes(go_r, b'S')
+                if agent is not None:
+                    # The production agent must reject veth even with valid PKI and
+                    # an otherwise exact profile. Never add a topology test bypass.
+                    policy = 'v1;collector=journal;allow-unit=fixture.service;permit=journal-identifiers;permit=buffering'
+                    binding = '11000000000000000000000000000000' + (base / 'agent/manager.pin').read_bytes().hex()
+                    config = base / 'agent/delivery.conf'
+                    config.write_text('KSA1 ksrecv1 192.168.253.20 255.255.255.0 35484 192.168.253.10 '
+                                      + binding + ' fixture.service ' + hashlib.sha256(policy.encode()).hexdigest() + '\n')
+                    os.chown(config, uid, gid)
+                    result = invoke(agent, '--run', '--schema-version', '1', '--collectors', 'journal',
+                                    '--unit', 'fixture.service', '--state-dir', base / 'spool', '--buffer-for', binding,
+                                    '--delivery-profile', base / 'agent', '--privacy-policy', policy)
+                    require(result.returncode == 2 and not result.stdout and
+                            result.stderr == b'knetsentry-agent: delivery authorization rejected\n', 'virtual agent attachment not refused')
+                    require(not list((base / 'spool').iterdir()), 'denied agent mutated spool')
+                    config.unlink()
                 # A different numeric source can reach the TCP backlog but must
                 # never be passed to the authenticated application receiver.
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as denied:
@@ -153,6 +172,8 @@ def main():
             except ProcessLookupError:
                 pass
             os.waitpid(child, 0)
+    if agent is not None:
+        print('LIVE6D.4.3 actual agent virtual attachment refusal: PASS')
     print('LIVE6D.4.2 isolated manager TCP TLS receipt, searchable evidence and withdrawal: PASS')
 
 
