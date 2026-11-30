@@ -35,6 +35,8 @@ public:
     EvidenceStore(const EvidenceStore&) = delete;
     EvidenceStore& operator=(const EvidenceStore&) = delete;
     [[nodiscard]] Outcome append_snapshot(const core::live_lan::Snapshot& sample);
+    [[nodiscard]] Outcome append_kernel(const core::live_lan::Counters& counters,
+        std::size_t neighbors, std::size_t tcp);
     [[nodiscard]] Outcome append_passive(const PassiveBatch& batch);
     // Bounded typed read by one-based sequence after the full open-time chain check.
     [[nodiscard]] std::optional<EvidenceRecord> read(std::size_t sequence) const;

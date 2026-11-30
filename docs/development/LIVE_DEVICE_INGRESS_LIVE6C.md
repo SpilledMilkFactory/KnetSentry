@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # LIVE6C — Authorized device ingress owner
 
-**Status:** candidate native listener ownership; no deployed manager service.
+**Status:** accepted scoped native listener ownership; no deployed manager service.
 The accepted [M9.4 adapter](SYSLOG_INGESTION_M94.md) remains responsible for
 kernel metadata, sender allowlist, bounded PRI and opaque body validation.
 The [LIVE6B.2 outbound owner](LIVE_ENDPOINT_OWNER_LIVE6B2.md) is accepted as a
@@ -65,7 +65,7 @@ active generation/consent withdrawal and link withdrawal. The fixture transmits 
 explicit administrator invocation; no persistent service or firewall change.
 
 The native policy tests alone do not establish successful listener operation.
-The full target-host isolated fixture and inherited qualification must pass.
+The full target-host isolated fixture and inherited qualification passed (228 local gates, 98 structural verifiers, nine hosted checks on `6b3c32b`, manual review/merge reported).
 This candidate is not executable-level manager integration. Trusted callers
 must serialize access, avoid competing listeners, supply live consent and
 schedule timely calls; topology checks are sampled, not atomic, and syscall

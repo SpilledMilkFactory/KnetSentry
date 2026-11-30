@@ -22,7 +22,9 @@ or stale list. Stop, manager loss, topology invalidation and shutdown clear
 the projection; unavailable counts are -1, distinct from observed zero.
 The existing two-second sample cadence and topology checks still apply.
 No independent watchdog is added: a blocked desktop event loop can delay
-sampling and withdrawal, as with the existing synchronous evidence writer.
+sampling and withdrawal. [LIVE6D.1](LIVE_BACKGROUND_EVIDENCE_LIVE6D1.md)
+introduces a bounded background evidence writer as a candidate, but does not
+provide an independent freshness watchdog.
 
 Assets presents numeric prefix membership, not proof of physical attachment,
 reachability, ownership, a per-peer connection, device identity or topology.

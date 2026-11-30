@@ -80,9 +80,9 @@ same-UID modification, full-chain rewriting or deletion of complete suffixes.
 The approved directory and its ancestors must be stable and controlled by the
 operator. Existing same-UID trust assumptions and TB-01/TB-03, local scope and
 privacy constraints remain applicable. No protection against a malicious
-kernel or administrator is claimed. File synchronization is synchronous on
-the desktop sampling thread; a stalled storage device may stall the UI. A
-bounded background writer, retention/rotation, stronger evidence anchoring,
+kernel or administrator is claimed. File synchronization was synchronous on the desktop sampling thread in LIVE3.
+[LIVE6D.1](LIVE_BACKGROUND_EVIDENCE_LIVE6D1.md) moves it to a bounded worker
+(candidate); shutdown can still wait on stalled storage. Retention/rotation, stronger evidence anchoring,
 manager-owned integration and long-duration performance qualification remain
 follow-up work. Do not use this development store as the sole evidence vault.
 

@@ -39,6 +39,8 @@ LiveLanModel::LiveLanModel(bool enabled) : enabled_(enabled) {
     evidence_summary_ = tr("Evidence persistence disabled");
     timer_.setInterval(2000);
     connect(&timer_, &QTimer::timeout, this, &LiveLanModel::sample);
+    evidence_timer_.setInterval(100);
+    connect(&evidence_timer_, &QTimer::timeout, this, &LiveLanModel::pollEvidence);
 }
 void LiveLanModel::setManagerReady(bool ready) {
     const bool next = enabled_ && ready;
@@ -73,9 +75,7 @@ void LiveLanModel::approve(int selection, bool passive_requested, bool evidence_
 }
 void LiveLanModel::clear(const QString& reason) {
     timer_.stop();
-    detector_.reset();
-    evidence_.reset();
-    evidence_summary_ = tr("Evidence persistence stopped — previously stored records retained");
+    stopEvidence(tr("Evidence persistence stopped — existing records retained; an in-flight write may finish"));
     stopPassive();
     passive_requested_ = false;
     passive_summary_ = tr("Passive packet sampling disabled");
@@ -118,7 +118,9 @@ void LiveLanModel::sample() {
                 .arg(static_cast<double>(result->counters.received - previous_->received) / seconds / 1024.0, 0, 'f', 1)
                 .arg(static_cast<double>(result->counters.transmitted - previous_->transmitted) / seconds / 1024.0, 0, 'f', 1);
         } else {
-            if (detector_) { detector_->reset_connections(); }
+            if (evidence_pending_ != 0U) {
+                stopEvidence(tr("Evidence stopped — sampling gap with pending evidence; reapprove to retry"));
+            } else if (detector_) { detector_->reset_connections(); }
             rate = tr("Interface traffic rate unavailable — reset or sampling gap");
         }
     }
@@ -134,9 +136,9 @@ void LiveLanModel::sample() {
                   "TCP count: established IPv4 sockets on this host with the selected local address and an in-scope peer. No direction or identity asserted.")
         .arg(label(*binding_), summary_, addresses.isEmpty() ? tr("No qualifying cached entries") : addresses.join(QLatin1Char('\n')))
         .arg(static_cast<qulonglong>(result->counters.received)).arg(static_cast<qulonglong>(result->counters.transmitted));
-    if (evidence_) {
-        try { evidenceResult(evidence_->append_snapshot(*result)); }
-        catch (...) { evidenceResult(storage::live::Outcome::Unavailable); }
+    if (evidence_accepting_ && detector_) {
+        if (evidence_->submit_snapshot(*result)) { ++evidence_pending_; }
+        else { pollEvidence(); if (!active()) { return; } }
     }
     updatePassive();
     Q_EMIT changed();
@@ -164,33 +166,93 @@ void LiveLanModel::startEvidence() {
         evidence_summary_ = tr("Evidence unavailable — scope no longer current");
         return;
     }
+    if (evidence_) {
+        evidence_summary_ = tr("Evidence unavailable — previous writer still closing; stop and reapprove later");
+        return;
+    }
     try {
         const auto directory = QDir::homePath() + QStringLiteral("/.knetsentry-live-evidence");
-        evidence_ = std::make_unique<storage::live::EvidenceStore>(directory.toStdString(), *binding_, true);
-        detector_ = std::make_unique<detection::live::SessionDetector>(*binding_, evidence_->records(), passive_requested_);
-        evidence_summary_ = tr("Evidence ready — %1 previously stored records; awaiting next sample")
-            .arg(static_cast<qulonglong>(evidence_->records()));
+        evidence_ = std::make_unique<storage::live::EvidenceWorker>(directory.toStdString(), *binding_, true);
+        evidence_accepting_ = true;
+        evidence_summary_ = tr("Evidence opening — awaiting private store validation");
+        evidence_timer_.start();
     } catch (...) {
-        detector_.reset();
-        evidence_.reset();
-        evidence_summary_ = tr("Evidence unavailable — private local store refused; no fallback");
+        stopEvidence(tr("Evidence unavailable — private local store refused; no fallback"));
     }
 }
-void LiveLanModel::evidenceResult(storage::live::Outcome result) {
-    if (result == storage::live::Outcome::Stored && evidence_) {
-        evidence_summary_ = tr("Evidence durably written — %1 / 8192 total records")
-            .arg(static_cast<qulonglong>(evidence_->records()));
-        // Evaluate only the readback of the newly durable record, never history.
-        const auto record = evidence_->read(evidence_->records());
-        if (record && detector_ && topology_ && topology_->check_changes() == core::TopologyState::Current &&
-            detector_->consume(*record)) { return; }
-        result = storage::live::Outcome::Unavailable;
-    }
+void LiveLanModel::stopEvidence(const QString& reason) {
     detector_.reset();
-    evidence_.reset();
-    evidence_summary_ = result == storage::live::Outcome::Full
-        ? tr("Evidence stopped — capacity reached; existing records retained")
-        : tr("Evidence stopped — admission or storage failed; last write may be uncertain");
+    evidence_accepting_ = false;
+    evidence_pending_ = 0;
+    if (evidence_) { evidence_->stop(); }
+    evidence_summary_ = reason;
+}
+void LiveLanModel::withdrawPassiveEvidence() {
+    // A pending passive record cannot be evaluated after source withdrawal.
+    // Refuse all pending evidence rather than skip its sequence or revive a finding.
+    if (evidence_pending_ != 0U && detector_ && detector_->passive_available()) {
+        stopEvidence(tr("Evidence stopped — passive source withdrawn with pending evidence; reapprove to retry"));
+    } else if (detector_) { detector_->withdraw_passive(); }
+}
+void LiveLanModel::pollEvidence() {
+    using Worker = storage::live::EvidenceWorker;
+    if (!evidence_) { evidence_timer_.stop(); return; }
+    bool notify = false;
+    for (std::size_t turn = 0; turn < Worker::capacity; ++turn) {
+        const auto update = evidence_->poll();
+        evidence_pending_ = update.pending;
+        if (!evidence_accepting_) {
+            evidence_pending_ = 0;
+            if (update.finished) { evidence_.reset(); evidence_timer_.stop(); }
+            break;
+        }
+        if (update.state == Worker::State::Opening) { break; }
+        if (update.state != Worker::State::Ready) {
+            const auto reason = update.state == Worker::State::Full
+                ? tr("Evidence stopped — capacity reached; existing records retained")
+                : (!detector_ ? tr("Evidence unavailable — private local store refused or timed out; no fallback")
+                             : tr("Evidence stopped — admission, backlog or storage failed; last write may be uncertain"));
+            stopEvidence(reason);
+            if (update.finished) { evidence_.reset(); evidence_timer_.stop(); }
+            notify = true;
+            break;
+        }
+        if (detector_ && !update.record) { break; }
+        if (!ready_ || !binding_ || !topology_ || topology_->check_changes() != core::TopologyState::Current) {
+            clear(tr("Local observations unavailable — topology changed; approve again"));
+            return;
+        }
+        if (!detector_) {
+            try {
+                detector_ = std::make_unique<detection::live::SessionDetector>(*binding_, update.prior_records,
+                    passive_requested_ && passive_elapsed_.isValid());
+                evidence_summary_ = tr("Evidence ready — %1 previously stored records; awaiting next sample")
+                    .arg(static_cast<qulonglong>(update.prior_records));
+                notify = true;
+            } catch (...) {
+                stopEvidence(tr("Evidence stopped — detector initialization failed"));
+                notify = true;
+                break;
+            }
+        }
+        if (!update.record) { break; }
+        if (update.record->kind == storage::live::Kind::PassiveBatch &&
+            (passive_process_.state() == QProcess::NotRunning || !passive_elapsed_.isValid() ||
+             passive_elapsed_.elapsed() > 6000)) {
+            stopEvidence(tr("Evidence stopped — passive source unavailable before durable publication"));
+            notify = true;
+            break;
+        }
+        if (!detector_->consume(*update.record)) {
+            stopEvidence(tr("Evidence stopped — durable readback rejected"));
+            notify = true;
+            break;
+        }
+        evidence_summary_ = tr("Evidence durably written — %1 / 8192 total records")
+            .arg(static_cast<qulonglong>(update.record->sequence));
+        notify = true;
+    }
+    if (notify) { Q_EMIT changed(); }
 }
 bool LiveLanModel::detectionAttention() const noexcept {
     return detector_ && detector_->valid() &&
@@ -215,7 +277,7 @@ QString LiveLanModel::detectionSummary() const {
 }
 void LiveLanModel::startPassive() {
     if (!binding_ || !passive_requested_ || passive_process_.state() != QProcess::NotRunning || !trustedSensorPath()) {
-        if (detector_) { detector_->withdraw_passive(); }
+        withdrawPassiveEvidence();
         passive_summary_ = tr("Passive sampling unavailable — reviewed helper not provisioned or not executable");
         return;
     }
@@ -232,7 +294,7 @@ void LiveLanModel::startPassive() {
         QString::number(binding_->index), QString::number(binding_->address), QString::number(binding_->mask)});
 }
 void LiveLanModel::stopPassive() {
-    if (detector_) { detector_->withdraw_passive(); }
+    withdrawPassiveEvidence();
     if (passive_process_.state() != QProcess::NotRunning) {
         passive_process_.kill();
         (void)passive_process_.waitForFinished(1000);
@@ -266,13 +328,13 @@ void LiveLanModel::updatePassive() {
         }
         const auto accepted = values[0] + values[1] + values[2];
         if (accepted > values[4] || values[3] > accepted) { fail(); return; }
-        if (evidence_) {
+        if (evidence_accepting_ && detector_) {
             if (!topology_ || topology_->check_changes() != core::TopologyState::Current) {
                 clear(tr("Local observations unavailable — topology changed; approve again"));
                 return;
             }
-            try { evidenceResult(evidence_->append_passive({values[0], values[1], values[2], values[3], values[4]})); }
-            catch (...) { evidenceResult(storage::live::Outcome::Unavailable); }
+            if (evidence_->submit_passive({values[0], values[1], values[2], values[3], values[4]})) { ++evidence_pending_; }
+            else { pollEvidence(); if (!active()) { return; } }
         }
         passive_elapsed_.restart();
         passive_summary_ = tr("Passive batch: TCP %1 · UDP %2 · ICMP %3 · outside-prefix %4 · examined %5/256. Loss unknown; not a traffic rate or complete coverage.")

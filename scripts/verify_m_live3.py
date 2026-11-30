@@ -28,7 +28,7 @@ def main():
     require('id: evidenceConsent' in qml and 'evidenceConsent.checked' in qml and 'checked: false' in qml,
             'explicit retention consent missing')
     require('if (evidence_requested) { startEvidence(); }' in model and
-            'evidence_.reset();' in model and 'append_snapshot(*result)' in model and 'append_passive({values[0]' in model,
+            'evidence_->stop();' in model and 'submit_snapshot(*result)' in model and 'submit_passive({values[0]' in model,
             'admission and stop path missing')
     require('knetsentry_live_evidence_contract' in CORE_TESTS, 'native contract not registered')
     require('LIVE_EVIDENCE_ADMISSION_LIVE3.md' in (ROOT / 'docs/README.md').read_text(), 'documentation missing')
