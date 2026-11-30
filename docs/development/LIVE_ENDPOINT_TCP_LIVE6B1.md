@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # LIVE6B.1 — Connected TCP ciphertext transport
 
-**Status:** candidate; [LIVE6A](LIVE_ENDPOINT_RECEIPT_LIVE6A.md) accepted.
+**Status:** accepted; [LIVE6A](LIVE_ENDPOINT_RECEIPT_LIVE6A.md) accepted.
 LIVE6B is split into this connected-socket foundation and subsequent manager /
 agent operational ownership. This is not deployment authorization.
 
@@ -76,7 +76,10 @@ no extra successful gate is counted. The full matrix and expected 225 gates
 (226 with optional synthetic GUI review) are unchanged. No production code,
 transport contract, privileges, tests, or performance limits are changed by
 this documentation-only public follow-up. Full corrected target-host acceptance,
-manual review and hosted CI remain required before merge.
+manual review and hosted CI were subsequently completed. On 2026-11-30 UTC, the
+corrected runner passed 225 gates with zero failures, skips or blocks; all nine
+hosted checks passed on `1a2edaf`, and the maintainer reported manual review
+and merge.
 
 ## Remaining LIVE6B requirements
 
