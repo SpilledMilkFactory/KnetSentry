@@ -67,7 +67,25 @@ bool qualification() {
     if (!count || *count != 1 || lan::parse_tcp(tcp + "0: 00000000:ZZZZ 00000000:0000 01\n", binding) ||
         lan::parse_tcp(tcp + "broken\n", binding)) { return false; }
     const auto empty_tcp = lan::parse_tcp(tcp_header, binding);
-    return empty_tcp && *empty_tcp == 0;
+    if (!empty_tcp || *empty_tcp != 0) { return false; }
+    const lan::Snapshot snapshot{{100, 200}, {peer}, 1};
+    const auto projection = lan::relationships(binding, snapshot, true);
+    if (!projection || projection->network != 0xc0a80100U || projection->prefix != 24 ||
+        projection->cached_addresses != snapshot.neighbors || projection->local_tcp_connections != 1 ||
+        lan::relationships(binding, snapshot, false) ||
+        lan::relationships(lan::Binding{}, snapshot, true)) { return false; }
+    for (const auto& invalid : {lan::Snapshot{{}, {local}, 0}, lan::Snapshot{{}, {peer, peer}, 0},
+            lan::Snapshot{{}, {0xc0a80214U}, 0}, lan::Snapshot{{}, {0xc0a80100U}, 0},
+            lan::Snapshot{{}, {0xc0a801ffU}, 0}, lan::Snapshot{{}, {peer + 1U, peer}, 0},
+            lan::Snapshot{{}, std::vector<std::uint32_t>(129, peer), 0}, lan::Snapshot{{}, {}, 4097}}) {
+        if (lan::relationships(binding, invalid, true)) { return false; }
+    }
+    lan::Snapshot maximum{{}, {}, 4096};
+    for (std::uint32_t offset = 20; offset < 148; ++offset) { maximum.neighbors.push_back(0xc0a80100U + offset); }
+    const auto full = lan::relationships(binding, maximum, true);
+    if (!full || full->cached_addresses.size() != 128 || full->local_tcp_connections != 4096) { return false; }
+    const auto none = lan::relationships(binding, lan::Snapshot{}, true);
+    return none && none->cached_addresses.empty() && none->local_tcp_connections == 0;
 }
 bool kernel_fixture(bool denied) {
     if (::geteuid() == 0) { return false; }
@@ -75,8 +93,13 @@ bool kernel_fixture(bool denied) {
     if (!lan::valid(live) || lan::sample(live, false)) { return false; }
     const auto result = lan::sample(live, true);
     if (denied) { return !result; }
-    return result && result->neighbors.size() == 1 && result->neighbors.front() == 0xc0a8fb1eU &&
-           result->local_tcp_connections == 1;
+    if (!result || result->neighbors.size() != 1 || result->neighbors.front() != 0xc0a8fb1eU ||
+        result->local_tcp_connections != 1) { return false; }
+    const auto projected = lan::relationships(live, *result, true);
+    if (!projected || projected->cached_addresses != result->neighbors || projected->network != 0xc0a8fb00U ||
+        projected->prefix != 24 || projected->local_tcp_connections != 1) { return false; }
+    std::cout << "LIVE5 genuine isolated numeric relationship projection: PASS\n";
+    return true;
 }
 } // namespace
 int main(int argc, char** argv) {
@@ -89,6 +112,7 @@ int main(int argc, char** argv) {
     }
     if (argc != 1) { return 2; }
     if (!qualification()) { std::cerr << "LIVE1 kernel metadata contract: FAIL\n"; return 1; }
-    std::cout << "LIVE1 scope, bounded kernel metadata and no-consent refusal: PASS\n";
+    std::cout << "LIVE1 scope, bounded kernel metadata and no-consent refusal: PASS\n"
+                 "LIVE5 bounded numeric relationships, scope and consent: PASS\n";
     return 0;
 }

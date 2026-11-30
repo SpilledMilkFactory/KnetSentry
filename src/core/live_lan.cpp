@@ -187,6 +187,17 @@ std::optional<std::size_t> parse_tcp(std::string_view text, const Binding& bindi
     }
     return count;
 }
+std::optional<RelationshipSnapshot> relationships(const Binding& binding,
+    const Snapshot& snapshot, bool approved) {
+    if (!approved || !valid(binding) || snapshot.neighbors.size() > max_neighbors ||
+        snapshot.local_tcp_connections > max_rows || !std::ranges::is_sorted(snapshot.neighbors) ||
+        std::adjacent_find(snapshot.neighbors.begin(), snapshot.neighbors.end()) != snapshot.neighbors.end() ||
+        !std::ranges::all_of(snapshot.neighbors, [&](std::uint32_t address) { return peer_in_scope(address, binding); })) {
+        return std::nullopt;
+    }
+    return RelationshipSnapshot{binding.address & binding.mask, prefix_length(binding.mask),
+        snapshot.neighbors, snapshot.local_tcp_connections};
+}
 std::optional<Snapshot> sample(const Binding& binding, bool approved) {
     if (!approved || !valid(binding) || !current(binding)) { return std::nullopt; }
     const auto counters_text = bounded_read("/proc/net/dev");

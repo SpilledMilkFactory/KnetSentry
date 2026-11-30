@@ -24,13 +24,17 @@ def verify_metrics_contract():
     spec.loader.exec_module(module)
     valid = (b'M8.9 metrics: navigation_samples=37 navigation_p95_ms=10 filter_samples=12 filter_p95_ms=1 '
              b'query_samples=24 query_p95_ms=45 frame_samples=100 frame_p95_ms=22 peak_rss_kib=200000 '
-             b'device_pixel_ratio=1.5\n' + module.MARKER + b'\n')
+             b'device_pixel_ratio=1.5\n' + module.MARKER + b'\n' +
+             b''.join(b'LIVE5 navigation: destination=' + route + b' ms=10\n' for route in module.EXPECTED_ROUTES))
     cases = (
         (valid, 0, 1.5, True),
         (valid + module.MARKER + b'\n', 0, 1.5, False),
         (module.MARKER + b'\n', 0, 1.5, False),
         (valid.replace(b'10 filter', b'nan filter'), 0, 1.5, False),
-        (valid.replace(b'10 filter', b'201 filter'), 0, 1.5, False),
+        (valid.replace(b'10 filter', b'201 filter').replace(b'ms=10\n', b'ms=201\n'), 0, 1.5, False),
+        (valid.replace(b'destination=assets', b'destination=private'), 0, 1.5, False),
+        (valid.replace(b'ms=10\n', b'ms=nan\n'), 0, 1.5, False),
+        (valid.replace(b'ms=10\n', b'ms=11\n'), 0, 1.5, False),
         (valid.replace(b'frame_samples=100', b'frame_samples=59'), 0, 1.5, False),
         (valid.replace(b'frame_p95_ms=22', b'frame_p95_ms=51'), 0, 1.5, False),
         (valid.replace(b'200000', b'1048577'), 0, 1.5, False),
@@ -50,7 +54,7 @@ def verify_metrics_contract():
             actual = False
             require('PRIVATE_SENTINEL' not in str(exc), 'raw diagnostic disclosure')
         require(actual == expected and 'PRIVATE_SENTINEL' not in captured.getvalue(), 'metrics parser control')
-    print('M8.9 numeric metrics parser: PASS (one positive, ten negative controls)')
+    print('M8.9 numeric metrics parser: PASS (one positive, thirteen negative controls)')
 
 
 def main():

@@ -177,7 +177,12 @@ bool wallboard_attention_matches(QQmlEngine& engine) {
     };
     return matches(-1, "ALERT ATTENTION UNKNOWN", "#65400c") &&
         matches(0, "NO HIGH / CRITICAL", "#65400c") &&
-        matches(7, "ATTENTION — 7 HIGH / CRITICAL", "#991b2b");
+        matches(7, "ATTENTION — 7 HIGH / CRITICAL", "#991b2b") &&
+        attention->setProperty("localReview", true) && matches(-1, "ALERT ATTENTION UNKNOWN", "#65400c") &&
+        attention->setProperty("localActive", true) && matches(-1, "REVIEW REQUIRED", "#991b2b") &&
+        matches(7, "ATTENTION — 7 HIGH / CRITICAL", "#991b2b") &&
+        attention->setProperty("localReview", false) && matches(0, "NO HIGH / CRITICAL", "#65400c") &&
+        attention->setProperty("localActive", false) && matches(-1, "ALERT ATTENTION UNKNOWN", "#65400c");
 }
 // Startup of the embedded page stack and effective QQuickItem visibility can
 // lag engine.loadFromModule(). Drive the event loop before exercising the
@@ -780,6 +785,7 @@ int main(int argc, char *argv[]) {
         }
         std::cout << "UX4 wallboard responsive layout selection: PASS\n";
         std::cout << "UX4 attention component unknown, zero and positive semantics: PASS\n";
+        std::cout << "LIVE5 local and stored attention separation and withdrawal: PASS\n";
         std::cout << "UX2 exclusive Dashboard tabs and local navigation: PASS\n";
         auto* wideSettings = root->property("wideSettingsNavigationControl").value<QObject*>();
         if (!root->property("wideNavigationVisible").toBool() || !wideSettings ||
@@ -1259,12 +1265,30 @@ int main(int argc, char *argv[]) {
             return static_cast<double>(timer.nsecsElapsed()) / 1000000.0;
         };
         std::vector<double> navigation, filters, queries;
+        QStringList navigationRoutes;
         const auto navigate = [&](const QString& section) {
             QElapsedTimer elapsed;
             elapsed.start();
             const bool changed = root.setProperty("navigationRequest", section);
             QCoreApplication::processEvents();
             navigation.push_back(milliseconds(elapsed));
+            navigationRoutes.append(section);
+            // Check the actual Loader items outside the timed interval. This
+            // fixture has no live consent; optional views must not be created.
+            const auto* current = root.property("currentSectionPage").value<QObject*>();
+            if (!current) { return false; }
+            const auto loader_matches = [current](const QString& loaderName, bool expected) {
+                const auto* loader = current->findChild<QObject*>(loaderName);
+                return loader && loader->property("active").toBool() == expected &&
+                    (loader->property("item").value<QObject*>() != nullptr) == expected;
+            };
+            if (!loader_matches(QStringLiteral("live5ReviewLoader"), false) ||
+                !loader_matches(QStringLiteral("live5DashboardLoader"), false) ||
+                !loader_matches(QStringLiteral("detectionCapabilityLoader"), section == QStringLiteral("detections"))) {
+                return false;
+            }
+            if (section == QStringLiteral("assets") &&
+                !loader_matches(QStringLiteral("live5CachedAddressLoader"), false)) { return false; }
             return changed && root.property("activeSection").toString() == section &&
                 root.property("navigationDepth").toInt() == 1 && !events.busy() && events.rowCount() == 0 &&
                 events.detail().isEmpty();
@@ -1386,6 +1410,11 @@ int main(int argc, char *argv[]) {
                   << " query_samples=" << queries.size() << " query_p95_ms=" << p95(queries)
                   << " frame_samples=" << intervals.size() << " frame_p95_ms=" << frameP95
                   << " peak_rss_kib=" << usage.ru_maxrss << " device_pixel_ratio=" << window->devicePixelRatio() << '\n';
+        if (navigationRoutes.size() != static_cast<qsizetype>(navigation.size())) { return fail("route-inventory"); }
+        for (qsizetype routeIndex = 0; routeIndex < navigationRoutes.size(); ++routeIndex) {
+            std::cout << "LIVE5 navigation: destination=" << navigationRoutes.at(routeIndex).toStdString()
+                      << " ms=" << navigation.at(static_cast<std::size_t>(routeIndex)) << '\n';
+        }
         if (navigation.size() != 37U || filters.size() != 12U || queries.size() != 24U ||
             navigationP95 > 200.0 || filterP95 > 200.0 || frameP95 > 50.0 || usage.ru_maxrss > 1048576L) {
             return fail("budget");
@@ -1868,7 +1897,8 @@ int main(int argc, char *argv[]) {
     if (lifecycle_test) {
         QObject::connect(&lifecycle_deadline, &QTimer::timeout, &app, [&app] { app.exit(1); });
         QObject::connect(&control, &knetsentry::desktop::DaemonControl::changed, &app, [&] {
-            if (control.tone() == 2 && health.available() && !liveLan.active() && !liveLan.detectionAttention() && !lifecycle_verified) {
+            if (control.tone() == 2 && health.available() && !liveLan.active() && !liveLan.detectionAttention() && !liveLan.relationshipsAvailable() &&
+                liveLan.cachedNeighborCount() == -1 && liveLan.scopedTcpCount() == -1 && liveLan.cachedAddresses().isEmpty() && !lifecycle_verified) {
                 lifecycle_verified = true;
                 QTimer::singleShot(0, &app, [window, &app] { if (!window->close()) { app.exit(1); } });
             }
@@ -1884,7 +1914,9 @@ int main(int argc, char *argv[]) {
         return 1;
     }
     if (lifecycle_test) {
-        if (result != 0 || !lifecycle_verified || window->isVisible() || liveLan.active() || liveLan.detectionAttention()) { return 1; }
+        if (result != 0 || !lifecycle_verified || window->isVisible() || liveLan.active() || liveLan.detectionAttention() ||
+            liveLan.relationshipsAvailable() || liveLan.cachedNeighborCount() != -1 || liveLan.scopedTcpCount() != -1 ||
+            !liveLan.cachedAddresses().isEmpty()) { return 1; }
         std::cout << "LIVE1 automatic owned-manager startup and window-close shutdown: PASS\n";
     }
     return result;

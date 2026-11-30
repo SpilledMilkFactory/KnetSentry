@@ -7,12 +7,13 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import io.github.spilledmilkfactory.KnetSentry
 
-// Aggregate-only view over the existing manually authorized Dashboard snapshot.
-// No polling, new transport, persisted evidence, or record details.
+// Separate live local projection and manually authorized stored Dashboard snapshot.
+// No additional polling, transport, evidence writes, or record details.
 ColumnLayout {
     id: board
     objectName: "socWallboard"
     required property real textScale
+    required property LiveLanModel liveLanModel
     required property DashboardModel dashboardModel
     required property ServiceHealthModel healthModel
     readonly property bool wide: width >= 1080 * Math.max(1, textScale)
@@ -51,6 +52,19 @@ ColumnLayout {
         Layout.fillWidth: true
         textScale: board.textScale
         highCritical: board.highCritical
+        localActive: board.liveLanModel.relationshipsAvailable
+        localReview: board.liveLanModel.detectionAttention
+    }
+    Controls.Label {
+        objectName: "live5WallboardLocal"
+        visible: board.liveLanModel.sessionEnabled
+        Layout.fillWidth: true
+        font.pixelSize: Math.round(17 * board.textScale)
+        font.bold: board.liveLanModel.detectionAttention
+        color: Kirigami.Theme.textColor
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+        text: board.liveLanModel.summary + "\n" + board.liveLanModel.passiveSummary + "\n" + board.liveLanModel.detectionSummary
     }
     GridLayout {
         Layout.fillWidth: true
@@ -124,10 +138,10 @@ ColumnLayout {
             Layout.minimumWidth: 0
             Layout.fillHeight: true
             textScale: board.textScale * 1.15
-            heading: qsTr("Asset coverage")
-            metric: qsTr("Unknown")
-            metricCaption: qsTr("Asset coverage")
-            description: qsTr("Verified live inventory unavailable")
+            heading: qsTr("Cached IPv4 addresses")
+            metric: board.liveLanModel.cachedNeighborCount < 0 ? qsTr("Unknown") : String(board.liveLanModel.cachedNeighborCount)
+            metricCaption: qsTr("Cached IPv4 addresses")
+            description: qsTr("Local kernel cache only — verified live inventory unavailable")
         }
     }
     GridLayout {
@@ -188,8 +202,9 @@ ColumnLayout {
             Layout.minimumWidth: 0
             Layout.fillHeight: true
             textScale: board.textScale
-            heading: qsTr("Operational storage health")
-            description: qsTr("Unavailable — directory previews are not operational store health")
+            heading: qsTr("Local evidence admission")
+            description: board.liveLanModel.sessionEnabled ? board.liveLanModel.evidenceSummary
+                : qsTr("Unavailable — directory previews are not operational store health")
         }
     }
     Controls.Label {
@@ -197,6 +212,6 @@ ColumnLayout {
         color: Kirigami.Theme.textColor
         font.pixelSize: Math.round(16 * board.textScale)
         wrapMode: Text.WordWrap
-        text: qsTr("At most eight records per store; pages may be incomplete and are not atomic. Counts are not global totals or live rates. Receiver age is relative to the newest event on this page; the oldest bin is open-ended. No automatic evidence refresh. Snapshots expire within 30 seconds of request and clear on leaving Dashboard.")
+        text: qsTr("At most eight records per store; pages may be incomplete and are not atomic. Counts are not global totals or live rates. Receiver age is relative to the newest event on this page; the oldest bin is open-ended. No automatic evidence refresh of stored pages. Snapshots expire within 30 seconds of request and clear on leaving Dashboard.")
     }
 }

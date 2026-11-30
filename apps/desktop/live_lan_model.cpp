@@ -79,6 +79,7 @@ void LiveLanModel::clear(const QString& reason) {
     stopPassive();
     passive_requested_ = false;
     passive_summary_ = tr("Passive packet sampling disabled");
+    relationships_.reset();
     binding_.reset();
     topology_.reset();
     previous_.reset();
@@ -100,6 +101,11 @@ void LiveLanModel::sample() {
     const auto result = core::live_lan::sample(*binding_, true);
     if (!result || topology_->check_changes() != core::TopologyState::Current) {
         clear(tr("Local observations unavailable — scope or kernel sample failed; approve again"));
+        return;
+    }
+    relationships_ = core::live_lan::relationships(*binding_, *result, true);
+    if (!relationships_) {
+        clear(tr("Local observations unavailable — relationship sample rejected; approve again"));
         return;
     }
     QString rate = tr("Interface traffic rate: collecting baseline");
@@ -134,6 +140,24 @@ void LiveLanModel::sample() {
     }
     updatePassive();
     Q_EMIT changed();
+}
+int LiveLanModel::cachedNeighborCount() const noexcept {
+    return relationshipsAvailable() ? static_cast<int>(relationships_->cached_addresses.size()) : -1;
+}
+int LiveLanModel::scopedTcpCount() const noexcept {
+    return relationshipsAvailable() ? static_cast<int>(relationships_->local_tcp_connections) : -1;
+}
+QString LiveLanModel::relationshipScope() const {
+    return relationshipsAvailable() ? label(*binding_) : QString{};
+}
+QStringList LiveLanModel::cachedAddresses() const {
+    QStringList addresses;
+    if (relationshipsAvailable()) {
+        for (const auto address : relationships_->cached_addresses) {
+            addresses.append(QString::fromStdString(core::live_lan::address_text(address)));
+        }
+    }
+    return addresses;
 }
 void LiveLanModel::startEvidence() {
     if (!binding_ || !ready_ || !topology_ || topology_->check_changes() != core::TopologyState::Current) {

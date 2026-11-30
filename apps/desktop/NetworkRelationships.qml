@@ -7,10 +7,11 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import io.github.spilledmilkfactory.KnetSentry
 
-// Read-only registry projection and isolated, deliberately synthetic examples.
-// The lifecycle manager does not publish a network topology or connection feed.
+// Current numeric cache projection, separate registry and isolated demonstration.
+// No verified device topology or per-peer connection feed.
 ColumnLayout {
     id: panel
+    required property LiveLanModel liveLanModel
     required property ServiceHealthModel healthModel
     required property real textScale
     readonly property bool demoActive: demoToggle.checked
@@ -60,8 +61,47 @@ ColumnLayout {
         Controls.Label {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: qsTr("Registry snapshot only. Monitored assets, observed connections, inferred links and operational network topology are unavailable — not zero.")
+            text: qsTr("Verified monitored assets, per-peer connections and operational network topology are unavailable — not zero. Registry identities and local cached addresses are separate sources.")
             font.pixelSize: tokens.bodySize
+        }
+        SurfaceCard {
+            objectName: "live5RelationshipScope"
+            Layout.fillWidth: true
+            textScale: panel.textScale
+            heading: qsTr("Live local numeric relationships")
+            description: panel.liveLanModel.relationshipsAvailable
+                ? qsTr("Approved scope: %1\n%2 cached IPv4 addresses · %3 scoped established local TCP sockets. Numeric prefix membership only; not physical attachment or per-peer connections.")
+                    .arg(panel.liveLanModel.relationshipScope).arg(panel.liveLanModel.cachedNeighborCount).arg(panel.liveLanModel.scopedTcpCount)
+                : qsTr("Unavailable — approve a local observation session. No relationship is asserted.")
+        }
+        Loader {
+            objectName: "live5CachedAddressLoader"
+            active: !panel.demoActive && panel.liveLanModel.relationshipsAvailable
+            visible: active
+            asynchronous: false
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            sourceComponent: ColumnLayout {
+                spacing: tokens.spaceS
+                Controls.ComboBox {
+                    id: cachedAddressPicker
+                    objectName: "live5CachedAddressPicker"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    enabled: count > 0
+                    Accessible.name: qsTr("Select a cached IPv4 address")
+                    model: panel.demoActive ? [] : panel.liveLanModel.cachedAddresses
+                }
+                SurfaceCard {
+                    Layout.fillWidth: true
+                    textScale: panel.textScale
+                    heading: qsTr("Cached address → approved numeric prefix")
+                    description: cachedAddressPicker.currentIndex < 0 || cachedAddressPicker.count === 0
+                        ? qsTr("No qualifying cached entries in the latest sample.")
+                        : qsTr("%1 belongs numerically to the approved prefix. Kernel cache evidence only; no verified device identity, reachability or connection asserted.")
+                            .arg(cachedAddressPicker.currentText)
+                }
+            }
         }
         GridLayout {
             Layout.fillWidth: true

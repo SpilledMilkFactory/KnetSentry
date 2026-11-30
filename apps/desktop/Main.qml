@@ -454,6 +454,7 @@ Kirigami.ApplicationWindow {
             storageModel: window.storageModel
             timelineModel: window.timelineModel
             workspaceModel: window.workspaceModel
+            liveLanModel: window.liveLanModel
             dashboardModel: window.dashboardModel
             healthModel: window.healthModel
             eventModel: window.eventModel
@@ -476,6 +477,7 @@ Kirigami.ApplicationWindow {
         storageModel: window.storageModel
         timelineModel: window.timelineModel
         workspaceModel: window.workspaceModel
+        liveLanModel: window.liveLanModel
         dashboardModel: window.dashboardModel
         healthModel: window.healthModel
         eventModel: window.eventModel
@@ -841,7 +843,7 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     textFormat: Text.PlainText
-                    text: window.liveLanModel.summary
+                    text: window.wallboardActive && window.liveLanModel.active ? qsTr("Local observations active — see Wallboard") : window.liveLanModel.summary
                     Accessible.name: text
                 }
                 Controls.Button {
@@ -851,7 +853,7 @@ Kirigami.ApplicationWindow {
                 }
             }
             Controls.Label {
-                visible: window.liveLanModel.sessionEnabled && window.liveLanModel.active
+                visible: window.liveLanModel.sessionEnabled && window.liveLanModel.active && !window.wallboardActive
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 textFormat: Text.PlainText

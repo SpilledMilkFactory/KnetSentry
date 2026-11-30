@@ -6,7 +6,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 # KnetSentry — Release Objectives and Acceptance Strategy
 
 **Status:** Release criteria remain prospective; development is accepted through
-LIVE3 (accepted local acquisition, passive sampling and consented aggregate evidence; M9.8 foundations accepted). LIVE4 is a limited local deterministic review candidate without claiming the full operational pipeline. See [current project status](../PROJECT_STATUS.md). Release success requires
+LIVE4 (accepted local acquisition, passive sampling, consented aggregate evidence and deterministic local review; M9.8 foundations accepted). LIVE5 is a partial live presentation candidate without claiming the full operational pipeline. See [current project status](../PROJECT_STATUS.md). Release success requires
 implementation and repeatable evidence against the intended artifacts.
 
 ## 1. Release target
