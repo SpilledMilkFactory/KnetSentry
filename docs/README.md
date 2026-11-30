@@ -118,6 +118,7 @@ qualification targets, not measured results.
 - [LIVE4 — Deterministic local detection and live review findings](development/LIVE_DETECTION_LIVE4.md)
 - [LIVE5 — Partial live presentation and numeric relationships](development/LIVE_PRESENTATION_LIVE5.md)
 - [LIVE6A — Authenticated endpoint receipt integration](development/LIVE_ENDPOINT_RECEIPT_LIVE6A.md)
+- [LIVE6B.1 — Connected TCP ciphertext transport](development/LIVE_ENDPOINT_TCP_LIVE6B1.md)
 - [Benchmark Methodology and Acceptance Plan](development/BENCHMARK_PLAN.md)
 - [Benchmark Evidence Template](development/BENCHMARK_RESULT_TEMPLATE.md)
 - [M1.1 — Build and Source Architecture](development/BUILD_FOUNDATION.md)

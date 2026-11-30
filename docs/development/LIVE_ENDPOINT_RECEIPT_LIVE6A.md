@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # LIVE6A — Authenticated endpoint receipt integration
 
-**Status:** candidate. Accepted baseline: [LIVE5](LIVE_PRESENTATION_LIVE5.md).
+**Status:** accepted (224 local gates, nine hosted checks, reported manual review and merge). Accepted baseline: [LIVE5](LIVE_PRESENTATION_LIVE5.md).
 This is a native integration increment, not deployed endpoint monitoring.
 
 ## Boundary
@@ -56,7 +56,7 @@ absence of automatic endpoint collection in an ordinary launch.
 
 ## Remaining integration sequence
 
-- LIVE6B: explicit manager-owned endpoint transport and agent transport, scoped
+- [LIVE6B.1](LIVE_ENDPOINT_TCP_LIVE6B1.md): bounded connected TCP ciphertext driver and actual loopback integration. Subsequent LIVE6B: explicit manager-owned endpoint transport and agent transport, scoped
   network authorization, credential provisioning, bounded connection/handshake
   budgets, deadlines, revocation and pending-index scheduling.
 - LIVE6C: gateway and agentless device ingress, including separate authorization,
