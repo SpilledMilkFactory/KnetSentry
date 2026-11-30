@@ -759,7 +759,7 @@ five times each in Release and sanitizer lanes. The isolated LIVE1/LIVE2
 fixtures also evaluate actual newly admitted evidence. See
 [LIVE4](LIVE_DETECTION_LIVE4.md) for rule semantics and manual verification.
 
-### LIVE5 partial live presentation (candidate)
+### LIVE5 partial live presentation (accepted)
 
 Retain 682 configured CTests, require 94 structural verifiers and 221 full
 local gates (222 with optional synthetic GUI review). Existing LIVE1 Release
@@ -767,3 +767,14 @@ and sanitizer repeats now require numeric relationship projection coverage;
 the isolated LIVE1 fixture verifies projection of actual kernel data. The
 existing visual-system test exercises stored and local attention separation.
 See [LIVE5](LIVE_PRESENTATION_LIVE5.md) for manual qualification and limits.
+
+### LIVE6A authenticated receipt integration (candidate)
+
+Retain 682 configured CTests, require 95 structural verifiers and 224 full
+local gates (225 with optional synthetic GUI review). The existing M6.9
+`knetsentry_ingestion_recovery_contract` now also exercises the reusable
+SQLite receipt adapter with genuine TLS ciphertext and buffered delivery.
+The local runner repeats this contract five times in Release and five times
+under sanitizers, in addition to the existing qualification. No real LAN
+listener or network-device configuration is required. See
+[LIVE6A](LIVE_ENDPOINT_RECEIPT_LIVE6A.md) for boundaries and remaining work.
