@@ -24,7 +24,7 @@ def main() -> None:
                   'health_.available()', 'QTemporaryDir', 'setAutoRemove(false)'):
         if token not in source:
             raise ValueError('missing controller contract: ' + token)
-    for token in ('header: Controls.ToolBar', 'toolbarTone', 'toolbarPulse', 'media-playback-start',
+    for token in ('footer: Controls.ToolBar', 'toolbarTone', 'toolbarPulse', 'media-playback-start',
                   'media-playback-stop', 'daemonControl.startManager()', 'daemonControl.stopManager()'):
         if token not in qml:
             raise ValueError('missing toolbar binding: ' + token)

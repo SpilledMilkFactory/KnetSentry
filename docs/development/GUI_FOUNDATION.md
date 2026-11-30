@@ -10,7 +10,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 ## Scope and design
 
 - `apps/desktop/main.cpp` uses `QCoreApplication` for `--version`/`--help` without a display, and `QGuiApplication`/`QQmlApplicationEngine` to load the actual window.
-- `apps/desktop/Main.qml` declares `Kirigami.ApplicationWindow`; M1.4 adds the GlobalDrawer and seven honest, non-operational `SectionPage.qml` destinations ([navigation guide](GUI_NAVIGATION.md)).
+- `apps/desktop/Main.qml` declares `Kirigami.ApplicationWindow`; M1.4 introduced seven `SectionPage.qml` destinations; [UX6](UI_REFINEMENT_UX6.md) replaces the historical drawer with responsive primary buttons ([navigation guide](GUI_NAVIGATION.md)).
 - `qt_add_qml_module` embeds the QML files under `io.github.spilledmilkfactory.KnetSentry` with Qt 6's standard resource prefix. There are no loose QML files loaded from an untrusted working directory.
 - The QML is UI-only: no manager privileges, storage, packet capture, outbound network calls, sensor configuration, agent authentication, or fake security telemetry.
 - `packaging/desktop/io.github.spilledmilkfactory.KnetSentry.desktop` is development-stage metadata, **not** an installed package or final icon. Packaging and AppStream validation remain M15.

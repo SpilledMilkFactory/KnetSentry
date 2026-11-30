@@ -5,8 +5,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # M2.9 — Global daemon toolbar and lifecycle controls
 
-The primary window header contains the drawer toggle, active page title, and a
-persistent daemon status dot, activity line and play/stop controls. The colors
+M2.9 originally placed lifecycle controls in the window header.
+[UX6](UI_REFINEMENT_UX6.md) moves the persistent daemon status dot, activity
+line and play/stop controls to the global footer. The colors
 use the platform's negative, neutral and positive semantic text colors. Hover
 text and accessible names explain the meaning independently of color.
 A successful validated HEALTH exchange produces a short (900 ms) waveform;
@@ -59,7 +60,7 @@ test verifies destructor cleanup of a running child (reaped PID and removed
 private endpoint), immediate startup shutdown, idempotence, and preservation of
 unexpected fixture data. Existing sanitized QML startup/navigation coverage and
 third-party leak suppression scope remain unchanged. Run the normal acceptance
-runner and manually inspect the global header on all seven destinations, at
+runner and manually inspect the global footer on all seven destinations, at
 minimum window size, with the daemon running and stopped. Confirm the tooltip,
 icons and pulse (on start and each successful health refresh). Check external
 observation separately if desired. No real network traffic is needed.

@@ -2,9 +2,17 @@
 SPDX-FileCopyrightText: 2026 Chris Sutton
 SPDX-License-Identifier: CC-BY-SA-4.0
 -->
-# LIVE6D.6 — Unified operational integration candidate
+# LIVE6D.6 — Unified operational integration
 
-This is a consolidated pre-M10 candidate, not final LIVE6 acceptance. The previous
+**Status:** delivered implementation accepted and merged, not final LIVE6 acceptance.
+Maintainer qualification on 2026-11-30 UTC: 246 automated gates passed with zero
+failures, skips or blocks, including isolated classified receipt/device composition
+and composed pending indexing/detection/withdrawal; 107 source verifiers and
+682 configured CTests. Nine hosted checks on `7495e03`; manual GUI and merge
+reported. Positive physical agent qualification and extended operation remain
+outstanding. See [UX6](UI_REFINEMENT_UX6.md) for the subsequent UI refinement.
+
+The previous
 LIVE6D.4.5 revision (`2f1a005`, hosted checks; applied working tree based on
 `59085c98b44e47e5e79e8a11df69faaf8ca9f915`) passed 244 automated local gates,
 zero failures/skips/blocks; manual GUI and merge were maintainer-reported. All

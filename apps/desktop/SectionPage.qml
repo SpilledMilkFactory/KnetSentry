@@ -15,6 +15,9 @@ Kirigami.Page {
     required property real textScale
     required property int textScalePercent
     signal textScaleRequested(int percent)
+    required property bool reduceMotion
+    signal reduceMotionRequested(bool reduced)
+    readonly property alias reduceMotionControl: motionToggle
     readonly property NetworkRelationships relationshipPanel: relationshipLoader.item as NetworkRelationships
     readonly property alias keyboardContent: scroller
     readonly property alias eventKeyboardList: eventList
@@ -2080,14 +2083,14 @@ Kirigami.Page {
                     onClicked: page.alertModel.clearNotificationHistory()
                 }
                 Controls.Label {
-                    text: qsTr("Accessibility — text size")
+                    text: qsTr("Accessibility — current session")
                     font.pixelSize: tokens.sectionSize
                     font.weight: Font.DemiBold
                     Accessible.role: Accessible.Heading
                     Layout.fillWidth: true
                 }
                 Controls.Label {
-                    text: qsTr("Magnify the startup platform font for this session. Reduced motion remains available in the toolbar.")
+                    text: qsTr("Magnify the startup platform font for this session.")
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                 }
@@ -2098,6 +2101,22 @@ Kirigami.Page {
                     model: [qsTr("100% — platform default"), qsTr("125%"), qsTr("150%")]
                     currentIndex: page.textScalePercent === 150 ? 2 : page.textScalePercent === 125 ? 1 : 0
                     onActivated: function(index) { page.textScaleRequested(index === 2 ? 150 : index === 1 ? 125 : 100) }
+                }
+                Controls.CheckBox {
+                    id: motionToggle
+                    objectName: "settingsReduceMotion"
+                    Layout.fillWidth: true
+                    text: qsTr("Reduce motion")
+                    Accessible.name: text
+                    checked: page.reduceMotion
+                    onToggled: page.reduceMotionRequested(checked)
+                    Controls.ToolTip.visible: hovered
+                    Controls.ToolTip.text: qsTr("Session only. Platform-disabled motion stays disabled.")
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Reduced motion is enabled by default and resets at restart. Platform-disabled motion stays disabled.")
                 }
                 Controls.Label {
                     text: qsTr("Keyboard: Tab / Shift+Tab moves focus; F6 moves to page content; Shift+F6 moves to navigation. Ctrl+1–7 opens sections. On record lists, Up / Down moves the cursor; Enter inspects the highlighted row. Page Up / Page Down scrolls page content.")

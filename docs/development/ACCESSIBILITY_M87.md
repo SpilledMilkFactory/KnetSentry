@@ -12,7 +12,7 @@ interface, not an operational SIEM. Accessibility must not change authority.
 ## Keyboard and focus contract
 
 - Ctrl+1 through Ctrl+7 retain the existing top-level navigation destinations.
-  F6 focuses the active page content; Shift+F6 focuses the navigation button.
+  F6 focuses the active page content; Shift+F6 focuses the selected primary navigation button (or Wallboard fullscreen exit in [UX6](UI_REFINEMENT_UX6.md)).
   Tab and Shift+Tab traverse native enabled controls. Page Up and Page Down
   scroll focused page content. A page replacement focuses its content rather
   than preserving a stale focused control from a retired page.

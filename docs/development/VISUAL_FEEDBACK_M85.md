@@ -7,7 +7,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 Issue #73. Implemented foundation qualified and merged; broader operational performance and accessibility scope remains outstanding. Presentation-only motion,
 loading feedback and non-modal status notifications. The default is reduced
-motion; the toolbar checkbox allows session-only opt-in. The preference is not
+motion; [UX6](UI_REFINEMENT_UX6.md) relocates the session-only opt-in checkbox to Settings accessibility. The preference is not
 persisted and does not modify the M8.3 layout schema. Startup remains windowed
 1920 × 1080 logical pixels.
 
@@ -16,8 +16,8 @@ persisted and does not modify the M8.3 layout schema. Startup remains windowed
 The Kirigami platform short-duration hint is consulted continuously. A value
 of one millisecond or less disables first-party decorative motion even when
 the user opts in. Otherwise the navigation accent uses the lesser of the hint
-and 120 ms. A single title underline fades after successful top-level page
-replacement. The underline never contains data and is not a transition of
+and 120 ms. A decorative accent over the selected navigation underline fades after successful
+top-level page replacement (UX6; formerly the title underline). The underline never contains data and is not a transition of
 page content. Repeated navigation restarts the same animation. Turning reduced
 motion on cancels the accent and hides it immediately. Minimized or hidden
 windows do not run the added animations. A static focus/hover accent remains
