@@ -777,11 +777,19 @@ also requires actual two-namespace UDP ingress, rate limits and withdrawal via
 the isolated fixture. See [LIVE6C](LIVE_DEVICE_INGRESS_LIVE6C.md). No deployed
 listener, durable device store or authenticated manager ingress is claimed.
 
-### LIVE6D.1 bounded background local evidence (candidate)
+### LIVE6D.1 bounded background local evidence (accepted)
 
 Retain 682 configured CTests; require 99 structural verifiers and 229 full
 automated gates (230 with optional visual fixture). The existing LIVE3
 Release and sanitizer repetitions additionally require the LIVE6D.1 marker.
 The existing isolated LIVE1 and LIVE2 fixtures include background append and
-reopen. See [LIVE6D.1](LIVE_BACKGROUND_EVIDENCE_LIVE6D1.md). Full target-host
-qualification, active retention GUI review and nine hosted checks remain required.
+reopen. See [LIVE6D.1](LIVE_BACKGROUND_EVIDENCE_LIVE6D1.md). Target-host
+qualification, active retention GUI review and nine hosted checks passed.
+
+### LIVE6D.2 bounded segmented evidence (candidate)
+
+Retain 682 configured CTests, require 100 structural verifiers and 230 full
+local gates (231 with optional visual fixture). Existing Release and sanitizer
+evidence repetitions additionally require the LIVE6D.2 marker. See
+[LIVE6D.2](LIVE_EVIDENCE_ROTATION_LIVE6D2.md). Preserve inherited fixtures;
+full target-host qualification and active retention review remain required.

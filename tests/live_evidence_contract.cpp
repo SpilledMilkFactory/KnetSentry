@@ -191,6 +191,91 @@ void worker_contract() {
     }
     std::cout << "LIVE6D.1 bounded background evidence, durable ordering and withdrawal: PASS\n";
 }
+void rotation_contract() {
+    Fixture fixture;
+    const auto& dir = fixture.path;
+    const auto first = dir + "/observations-v1.bin";
+    const auto second = dir + "/observations-v1-1.bin";
+    const auto third = dir + "/observations-v1-2.bin";
+    const knetsentry::core::live_lan::Binding scope{"test0", 2, 0xc0a80102U, 0xffffff00U};
+    const knetsentry::core::live_lan::Snapshot sample{{17, 23}, {}, 32};
+    // Existing single-file stream becomes the first segment without rewriting it.
+    {
+        EvidenceStore store(dir, scope, true, true, 2);
+        check(store.append_snapshot(sample) == Outcome::Stored);
+        check(store.append_snapshot(sample) == Outcome::Stored);
+        check(store.append_snapshot(sample) == Outcome::Full);
+        check(!fs::exists(second));
+    }
+    {
+        EvidenceStore store(dir, scope, true, true, 2, 3);
+        check(store.append_passive({256, 1, 0, 0, 256}) == Outcome::Invalid);
+        check(!fs::exists(second));
+    }
+    // A valid empty final segment models restart after directory entry creation.
+    { std::ofstream tail(second, std::ios::binary); check(static_cast<bool>(tail)); }
+    check(::chmod(second.c_str(), 0600) == 0);
+    {
+        Worker worker(dir, scope, true, true, 2, 3);
+        const auto ready = await_worker(worker, [](const auto& update) { return update.state != Worker::State::Opening; });
+        check(ready.state == Worker::State::Ready && ready.prior_records == 2);
+        knetsentry::detection::live::SessionDetector detector(scope, ready.prior_records, false);
+        for (std::uint64_t seq = 3; seq <= 6; ++seq) {
+            check(worker.submit_snapshot(sample));
+            const auto update = await_worker(worker, [](const auto& value) { return value.record.has_value() || value.state != Worker::State::Ready; });
+            check(update.record && update.record->sequence == seq && detector.consume(*update.record));
+        }
+        check(detector.connections().active && detector.connections().first_sequence == 3 && detector.connections().last_sequence == 6);
+        check(worker.submit_snapshot(sample));
+        const auto full = await_worker(worker, [](const auto& update) { return update.finished; });
+        check(full.state == Worker::State::Full && !full.record);
+    }
+    for (const auto& path : {first, second, third}) {
+        struct stat st{};
+        check(::stat(path.c_str(), &st) == 0 && (st.st_mode & 07777) == 0600 && st.st_nlink == 1);
+        check(fs::file_size(path) == 2 * EvidenceStore::record_bytes);
+    }
+    {
+        EvidenceStore store(dir, scope, true, true, 2, 3);
+        check(store.records() == 6 && !store.read(7));
+        for (std::size_t seq = 1; seq <= 6; ++seq) {
+            const auto record = store.read(seq);
+            check(record && record->sequence == seq && record->values[3] == 32);
+        }
+        check(store.read(1)->session != store.read(3)->session && store.read(3)->session == store.read(6)->session);
+        check(store.append_snapshot(sample) == Outcome::Full);
+        fs::rename(second, dir + "/moved");
+        check(store.append_snapshot(sample) == Outcome::Unavailable && !store.read(1));
+        fs::rename(dir + "/moved", second);
+        check(store.append_snapshot(sample) == Outcome::Unavailable);
+    }
+    rejected([&] { EvidenceStore denied(dir, scope, true, true, 2, 2); });
+    rejected([&] { EvidenceStore denied(dir, scope, true, true, 3, 3); });
+    fs::rename(second, dir + "/moved");
+    rejected([&] { EvidenceStore denied(dir, scope, true, true, 2, 3); });
+    check(!fs::exists(second));
+    fs::rename(dir + "/moved", second);
+    fs::rename(first, dir + "/moved-first");
+    rejected([&] { EvidenceStore denied(dir, scope, true, true, 2, 3); });
+    check(!fs::exists(first));
+    fs::rename(dir + "/moved-first", first);
+    fs::rename(second, dir + "/moved");
+    fs::create_symlink(dir + "/moved", second);
+    rejected([&] { EvidenceStore denied(dir, scope, true, true, 2, 3); });
+    fs::remove(second);
+    fs::rename(dir + "/moved", second);
+    fs::create_hard_link(second, dir + "/alias");
+    rejected([&] { EvidenceStore denied(dir, scope, true, true, 2, 3); });
+    fs::remove(dir + "/alias");
+    { std::ofstream stream(third, std::ios::binary | std::ios::app); stream.put('x'); check(static_cast<bool>(stream)); }
+    rejected([&] { EvidenceStore denied(dir, scope, true, true, 2, 3); });
+    check(fs::file_size(third) == 2 * EvidenceStore::record_bytes + 1);
+    fs::resize_file(third, 2 * EvidenceStore::record_bytes); // fixture only
+    // Break the cross-segment chain while preserving the record length.
+    { std::fstream stream(second, std::ios::binary | std::ios::in | std::ios::out); stream.seekp(100); stream.put('x'); check(static_cast<bool>(stream)); }
+    rejected([&] { EvidenceStore denied(dir, scope, true, true, 2, 3); });
+    std::cout << "LIVE6D.2 segmented evidence, global sequence, bounded retention and recovery: PASS\n";
+}
 void kernel_fixture() {
     check(::geteuid() != 0);
     namespace lan = knetsentry::core::live_lan;
@@ -279,6 +364,7 @@ int main(int argc, char** argv) {
         if (argc != 1) { return 2; }
         run();
         worker_contract();
+        rotation_contract();
     } catch (const std::exception&) { std::cerr << "LIVE3 evidence contract: FAIL\n"; return 1; }
     std::cout << "LIVE3 consent, typed bounds, durable reopen, quota, path and integrity rejection: PASS\n";
     return 0;

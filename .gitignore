@@ -47,3 +47,4 @@ alert-scope-m77.v1
 
 # Private LIVE3 aggregate evidence; never publish real observations.
 observations-v1.bin
+observations-v1-*.bin

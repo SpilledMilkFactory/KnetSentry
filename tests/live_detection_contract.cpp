@@ -78,7 +78,13 @@ void run() {
     check(mixed.consume(baseline));
     bad = baseline; bad.sequence = 2; bad.session = {2, 3}; check(!mixed.consume(bad) && !mixed.valid());
     SessionDetector historical(scope, 3, false); check(!historical.consume(baseline));
-    SessionDetector capacity(scope, live::EvidenceStore::max_records, false); check(!capacity.consume(baseline));
+    SessionDetector rotated(scope, live::EvidenceStore::max_records, false);
+    auto boundary = baseline;
+    boundary.sequence = live::EvidenceStore::max_records + 1U;
+    check(rotated.consume(boundary) && rotated.connections().last_sequence == boundary.sequence);
+    SessionDetector capacity(scope, live::EvidenceStore::max_total_records, false);
+    boundary.sequence = live::EvidenceStore::max_total_records + 1U;
+    check(!capacity.consume(boundary));
 }
 } // namespace
 int main() {

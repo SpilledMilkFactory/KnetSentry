@@ -25,7 +25,8 @@ public:
         bool finished;
     };
     EvidenceWorker(std::string directory, core::live_lan::Binding binding,
-        bool approved, bool test_overlay = false, std::size_t limit = EvidenceStore::max_records);
+        bool approved, bool test_overlay = false, std::size_t limit = EvidenceStore::max_records,
+        std::size_t segments = 1);
     ~EvidenceWorker();
     EvidenceWorker(const EvidenceWorker&) = delete;
     EvidenceWorker& operator=(const EvidenceWorker&) = delete;
@@ -41,7 +42,7 @@ private:
     void terminate_locked(State state);
     void expire_locked();
     void run(const std::string& directory, const core::live_lan::Binding& binding,
-        bool test_overlay, std::size_t limit);
+        bool test_overlay, std::size_t limit, std::size_t segments);
     std::mutex mutex_;
     std::condition_variable wake_;
     State state_{State::Opening};

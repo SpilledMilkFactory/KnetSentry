@@ -172,7 +172,8 @@ void LiveLanModel::startEvidence() {
     }
     try {
         const auto directory = QDir::homePath() + QStringLiteral("/.knetsentry-live-evidence");
-        evidence_ = std::make_unique<storage::live::EvidenceWorker>(directory.toStdString(), *binding_, true);
+        evidence_ = std::make_unique<storage::live::EvidenceWorker>(directory.toStdString(), *binding_, true, false,
+            storage::live::EvidenceStore::max_records, storage::live::EvidenceStore::max_segments);
         evidence_accepting_ = true;
         evidence_summary_ = tr("Evidence opening — awaiting private store validation");
         evidence_timer_.start();
@@ -248,8 +249,9 @@ void LiveLanModel::pollEvidence() {
             notify = true;
             break;
         }
-        evidence_summary_ = tr("Evidence durably written — %1 / 8192 total records")
-            .arg(static_cast<qulonglong>(update.record->sequence));
+        evidence_summary_ = tr("Evidence durably written — %1 / %2 total records")
+            .arg(static_cast<qulonglong>(update.record->sequence))
+            .arg(static_cast<qulonglong>(storage::live::EvidenceStore::max_total_records));
         notify = true;
     }
     if (notify) { Q_EMIT changed(); }

@@ -25,12 +25,16 @@ struct EvidenceRecord {
 };
 class EvidenceStore final {
 public:
-    static constexpr std::size_t max_records = 8192;
+    static constexpr std::size_t max_records = 8192; // per segment
+    static constexpr std::size_t max_segments = 16;
+    static constexpr std::size_t max_total_records = max_records * max_segments;
     static constexpr std::size_t record_bytes = 144;
     // Trusted desktop session owner; explicit approval and dedicated 0700 local
-    // directory. No automatic path creation, fallback, retention or repair.
+    // directory. No automatic directory creation, fallback, deletion or repair.
+    // The segment limit must remain stable for an existing segmented stream.
     EvidenceStore(const std::string& directory, const core::live_lan::Binding& binding,
-        bool approved, bool test_overlay = false, std::size_t limit = max_records);
+        bool approved, bool test_overlay = false, std::size_t limit = max_records,
+        std::size_t segments = 1);
     ~EvidenceStore();
     EvidenceStore(const EvidenceStore&) = delete;
     EvidenceStore& operator=(const EvidenceStore&) = delete;

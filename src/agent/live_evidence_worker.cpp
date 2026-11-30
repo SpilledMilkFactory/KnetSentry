@@ -6,10 +6,10 @@
 
 namespace knetsentry::storage::live {
 EvidenceWorker::EvidenceWorker(std::string directory, core::live_lan::Binding binding,
-    bool approved, bool test_overlay, std::size_t limit) {
+    bool approved, bool test_overlay, std::size_t limit, std::size_t segments) {
     if (!approved || !core::live_lan::valid(binding)) { throw std::runtime_error("evidence worker refused"); }
-    thread_ = std::thread([this, directory = std::move(directory), binding = std::move(binding), test_overlay, limit] {
-        try { run(directory, binding, test_overlay, limit); }
+    thread_ = std::thread([this, directory = std::move(directory), binding = std::move(binding), test_overlay, limit, segments] {
+        try { run(directory, binding, test_overlay, limit, segments); }
         catch (...) {
             const std::lock_guard lock(mutex_);
             if (state_ == State::Opening || state_ == State::Ready) { terminate_locked(State::Failed); }
@@ -66,13 +66,13 @@ EvidenceWorker::Update EvidenceWorker::poll() {
     return {state_, prior_, pending_, record, finished_};
 }
 void EvidenceWorker::run(const std::string& directory, const core::live_lan::Binding& binding,
-    bool test_overlay, std::size_t limit) {
+    bool test_overlay, std::size_t limit, std::size_t segments) {
     {
         const std::lock_guard lock(mutex_);
         expire_locked();
         if (state_ != State::Opening) { return; }
     }
-    EvidenceStore store(directory, binding, true, test_overlay, limit);
+    EvidenceStore store(directory, binding, true, test_overlay, limit, segments);
     {
         const std::lock_guard lock(mutex_);
         expire_locked();
