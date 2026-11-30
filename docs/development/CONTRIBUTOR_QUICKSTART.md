@@ -883,7 +883,7 @@ qualification, and use the explicit installed-manager refresh. Physical
 endpoint and endurance qualification remain separate mandatory closure evidence.
 
 
-### UX6 streamlined navigation and global status controls (candidate)
+### UX6 streamlined navigation and global status controls (accepted)
 
 See [UX6](UI_REFINEMENT_UX6.md). Retain all 682 configured CTests, 108 structural
 verifiers, and 247 full consolidated gates (248 with optional GUI review).
@@ -892,3 +892,11 @@ in the existing visual-system test and focused Analysis, Release and Clazy check
 Use the updated private runner with `--full --refresh-installed-manager`; no
 manager implementation changes or additional authorization are introduced.
 Manual rendered layout and real fullscreen behavior remain separate.
+
+### UX7 consolidated status bar and Local LAN settings (candidate)
+
+See [UX7](UI_REFINEMENT_UX7.md). Retain 682 configured CTests, 109 structural
+verifiers, and 248 full consolidated gates (249 with optional GUI review).
+Require `UX7 footer observations, combined status and denied-session LAN control: PASS`
+in focused visual runs. Positive graphical Local LAN consent remains a manual
+check; no synthetic session is granted monitoring authority.

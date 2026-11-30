@@ -74,10 +74,11 @@ Kirigami.ApplicationWindow {
     required property EventExplorerModel eventModel
     required property DaemonControl daemonControl
     required property LiveLanModel liveLanModel
-    Component.onCompleted: {
+    function openLocalLan(): void {
         if (window.liveLanModel.sessionEnabled)
             liveLanDialog.open()
     }
+    Component.onCompleted: window.openLocalLan()
     Controls.Dialog {
         id: liveLanDialog
         title: qsTr("Local LAN observation — session authorization")
@@ -263,6 +264,13 @@ Kirigami.ApplicationWindow {
     readonly property alias globalStatusBarControl: globalStatusBar
     readonly property alias managerStatusGroup: managerStatusControls
     readonly property alias managerIndicatorControl: indicator
+    readonly property alias localObservationControl: localObservation
+    readonly property bool localLanDialogVisible: liveLanDialog.visible
+    readonly property Controls.Button localLanControl: activeSection === "settings" && currentSectionPage
+        ? currentSectionPage.localLanControl : null
+    readonly property string monitoringStatusText: liveLanModel.active
+        ? qsTr("Local observations active — complete detection and full LAN coverage unavailable")
+        : qsTr("Monitoring is not active — daemon health is not security coverage")
     readonly property alias fullscreenControl: fullscreenButton
     readonly property alias primaryNavigationControl: wideNavigation
     readonly property bool primaryNavigationVisible: wideNavigation.visible
@@ -481,6 +489,7 @@ Kirigami.ApplicationWindow {
             textScalePercent: window.textScalePercent
             reduceMotion: window.reduceMotion
             onReduceMotionRequested: function(reduced) { window.reduceMotion = reduced }
+            onLocalLanRequested: window.openLocalLan()
             onTextScaleRequested: function(percent) { window.applyTextScale(percent) }
             onSearchDestinationRequested: function(destination) { window.navigateTo(destination) }
         }
@@ -493,6 +502,7 @@ Kirigami.ApplicationWindow {
         textScalePercent: window.textScalePercent
         reduceMotion: window.reduceMotion
         onReduceMotionRequested: function(reduced) { window.reduceMotion = reduced }
+        onLocalLanRequested: window.openLocalLan()
         onTextScaleRequested: function(percent) { window.applyTextScale(percent) }
         onSearchDestinationRequested: function(destination) { window.navigateTo(destination) }
         storageModel: window.storageModel
@@ -769,22 +779,6 @@ Kirigami.ApplicationWindow {
                     onClicked: window.navigateTo("settings")
                 }
             }
-            RowLayout {
-                visible: window.liveLanModel.sessionEnabled
-                Layout.fillWidth: true
-                Controls.Label {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    textFormat: Text.PlainText
-                    text: window.wallboardActive && window.liveLanModel.active ? qsTr("Local observations active — see Wallboard") : window.liveLanModel.summary
-                    Accessible.name: text
-                }
-                Controls.Button {
-                    text: qsTr("Local LAN")
-                    Accessible.name: qsTr("Local LAN observation controls and details")
-                    onClicked: liveLanDialog.open()
-                }
-            }
             Controls.Label {
                 visible: window.liveLanModel.sessionEnabled && window.liveLanModel.active && !window.wallboardActive
                 Layout.fillWidth: true
@@ -876,9 +870,15 @@ Kirigami.ApplicationWindow {
                     onClicked: window.toggleWallboardFullscreen()
                 }
                 Controls.Label {
-                    text: window.liveLanModel.active ? qsTr("Local observations active — complete detection and full LAN coverage unavailable") : qsTr("Monitoring is not active — daemon health is not security coverage")
+                    id: localObservation
+                    objectName: "footerLocalObservation"
+                    text: !window.liveLanModel.sessionEnabled ? qsTr("Local observations unavailable in this session")
+                        : window.wallboardActive && window.liveLanModel.active ? qsTr("Local observations active — see Wallboard") : window.liveLanModel.summary
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    Accessible.name: text
                 }
                 Controls.Label {
                     Layout.fillWidth: true
@@ -888,45 +888,34 @@ Kirigami.ApplicationWindow {
                     Accessible.name: text
                 }
                 RowLayout {
+                    id: requestFeedback
                     Layout.fillWidth: true
-                    // Non-modal status notification: actual model text, not a
-                    // synthesized success notification or a transient toast queue.
+                    visible: window.operationPending
+                    spacing: designTokens.spaceS
+                    Rectangle {
+                        id: loadingMarker
+                        Layout.preferredWidth: 12
+                        Layout.preferredHeight: 12
+                        color: "transparent"
+                        border.width: 1
+                        border.color: Kirigami.Theme.textColor
+                        radius: 6
+                        Accessible.ignored: true
+                        Rectangle {
+                            width: 4
+                            height: 4
+                            anchors.top: parent.top
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            color: Kirigami.Theme.textColor
+                        }
+                    }
                     Controls.Label {
-                        text: window.daemonControl.status
+                        id: requestLabel
+                        Layout.maximumWidth: Math.max(120, window.width / 3)
+                        wrapMode: Text.WordWrap
+                        text: qsTr("Stored request in progress…")
                         textFormat: Text.PlainText
                         Accessible.name: text
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                    }
-                    RowLayout {
-                        id: requestFeedback
-                        visible: window.operationPending
-                        spacing: designTokens.spaceS
-                        Rectangle {
-                            id: loadingMarker
-                            Layout.preferredWidth: 12
-                            Layout.preferredHeight: 12
-                            color: "transparent"
-                            border.width: 1
-                            border.color: Kirigami.Theme.textColor
-                            radius: 6
-                            Accessible.ignored: true
-                            Rectangle {
-                                width: 4
-                                height: 4
-                                anchors.top: parent.top
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                color: Kirigami.Theme.textColor
-                            }
-                        }
-                        Controls.Label {
-                            id: requestLabel
-                            Layout.maximumWidth: Math.max(120, window.width / 3)
-                            wrapMode: Text.WordWrap
-                            text: qsTr("Stored request in progress…")
-                            textFormat: Text.PlainText
-                            Accessible.name: text
-                        }
                     }
                 }
             }
@@ -944,10 +933,21 @@ Kirigami.ApplicationWindow {
                     readonly property color stateColor: window.toolbarTone === 2 ? Kirigami.Theme.positiveTextColor
                         : window.toolbarTone === 1 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.negativeTextColor
                     Accessible.role: Accessible.StaticText
-                    Accessible.name: window.daemonControl.status
+                    readonly property string statusDetails: window.monitoringStatusText + "\n" + window.daemonControl.status
+                    activeFocusOnTab: true
+                    Accessible.name: statusDetails
                     HoverHandler { id: indicatorHover }
-                    Controls.ToolTip.visible: indicatorHover.hovered
-                    Controls.ToolTip.text: window.daemonControl.status + qsTr(" — optional pulse: successful health exchange, not monitoring activity")
+                    Controls.ToolTip.visible: indicatorHover.hovered || indicator.activeFocus
+                    Controls.ToolTip.text: indicator.statusDetails + qsTr("\nOptional pulse: successful health exchange, not monitoring activity")
+                    Rectangle {
+                        anchors.fill: parent
+                        color: "transparent"
+                        border.color: Kirigami.Theme.highlightColor
+                        border.width: 1
+                        radius: designTokens.radiusS
+                        visible: indicator.activeFocus
+                        Accessible.ignored: true
+                    }
                     Rectangle {
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter

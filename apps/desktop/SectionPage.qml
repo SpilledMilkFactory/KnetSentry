@@ -17,6 +17,8 @@ Kirigami.Page {
     signal textScaleRequested(int percent)
     required property bool reduceMotion
     signal reduceMotionRequested(bool reduced)
+    signal localLanRequested()
+    readonly property alias localLanControl: localLanButton
     readonly property alias reduceMotionControl: motionToggle
     readonly property NetworkRelationships relationshipPanel: relationshipLoader.item as NetworkRelationships
     readonly property alias keyboardContent: scroller
@@ -1793,8 +1795,19 @@ Kirigami.Page {
                 Kirigami.InlineMessage {
                     visible: true
                     type: Kirigami.MessageType.Information
-                    text: qsTr("Read-only inspection. Default-deny policy is implemented; no operational network scope can be activated here.")
+                    text: qsTr("Read-only manager policy inspection. Local LAN session observation uses its separate explicit authorization dialog.")
                     Layout.fillWidth: true
+                }
+                Controls.Button {
+                    id: localLanButton
+                    objectName: "settingsLocalLanButton"
+                    visible: page.sectionId === "settings" && page.liveLanModel.sessionEnabled
+                    enabled: visible
+                    Layout.alignment: Qt.AlignLeft
+                    Layout.minimumHeight: tokens.touchTarget
+                    text: qsTr("Local LAN")
+                    Accessible.name: qsTr("Local LAN observation controls and details")
+                    onClicked: page.localLanRequested()
                 }
                 GridLayout {
                     Layout.fillWidth: true
@@ -1847,7 +1860,7 @@ Kirigami.Page {
                     }
                     Controls.Label {
                         Layout.columnSpan: page.compactLayout ? 1 : 2
-                        text: qsTr("Runtime information uses the existing verified health snapshot (refreshed every 30 seconds). No configuration writes, network discovery or firewall changes are available from this page.")
+                        text: qsTr("Runtime information uses the existing verified health snapshot (refreshed every 30 seconds). No manager configuration writes, active network scans or firewall changes are available from this page.")
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                     }

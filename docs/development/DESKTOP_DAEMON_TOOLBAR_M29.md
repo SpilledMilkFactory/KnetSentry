@@ -70,3 +70,7 @@ lint. The untracked archive is not source and must not be given a fabricated
 license or excluded by a blanket archive rule. QML static analysis is gated on
 first-party warning-free output; the existing navigation test and scoped LSan
 policy remain enabled.
+
+[UX7](UI_REFINEMENT_UX7.md) combines the monitoring caveat and actual daemon
+status in the footer heartbeat tooltip and accessible name; hover or keyboard
+focus reveals the details. Lifecycle controls and color semantics are unchanged.

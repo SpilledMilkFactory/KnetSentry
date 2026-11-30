@@ -890,6 +890,25 @@ int main(int argc, char *argv[]) {
         if (!footer->isVisible() || !header->isVisible() ||
             managerGroup->mapToItem(footer, QPointF(0, 0)).x() + managerGroup->width() > footer->width() + 1 ||
             primaryNav->mapToItem(header, QPointF(0, 0)).y() + primaryNav->height() > header->height() + 1) { return 1; }
+        const auto* observation = itemProperty("localObservationControl");
+        auto* healthIndicator = itemProperty("managerIndicatorControl");
+        auto* lanButton = itemProperty("localLanControl");
+        const auto expectedStatus = root->property("monitoringStatusText").toString() +
+            QStringLiteral("\n") + control.status();
+        // Self-tests never acquire LAN authority. Verify placement and the actual
+        // denied-session behavior without enabling the model or collecting data.
+        if (!within(observation, footer) || within(observation, header) ||
+            !observation->isVisible() || observation->width() <= 0 ||
+            observation->mapToItem(footer, QPointF(0, 0)).x() + observation->width() >
+                managerGroup->mapToItem(footer, QPointF(0, 0)).x() + 1 ||
+            observation->property("text").toString() != QStringLiteral("Local observations unavailable in this session") ||
+            !healthIndicator || healthIndicator->property("statusDetails").toString() != expectedStatus ||
+            !healthIndicator->activeFocusOnTab() || !focus_control(healthIndicator) ||
+            !within(lanButton, itemProperty("currentSectionPage")) || within(lanButton, header) ||
+            lanButton->isVisible() || lanButton->isEnabled() ||
+            root->property("localLanDialogVisible").toBool() ||
+            !QMetaObject::invokeMethod(lanButton, "clicked") ||
+            root->property("localLanDialogVisible").toBool() || liveLan.active()) { return 1; }
         // All seven actual compact navigation buttons must remain usable at 150%.
         const QStringList destinations{QStringLiteral("dashboard"), QStringLiteral("assets"),
             QStringLiteral("events"), QStringLiteral("detections"), QStringLiteral("alerts"),
@@ -913,11 +932,12 @@ int main(int argc, char *argv[]) {
             !root->property("reduceMotion").toBool() ||
             !apply_search_preset(*root, "textScaleControl", 0) ||
             !root->setProperty("navigationRequest", QStringLiteral("dashboard")) ||
-            itemProperty("reduceMotionControl") ||
+            itemProperty("reduceMotionControl") || itemProperty("localLanControl") ||
             !select_dashboard_tab(*root, "dashboardWallboardTab", 4) ||
             !within(itemProperty("fullscreenControl"), footer) ||
             !itemProperty("fullscreenControl")->isVisible() ||
             !select_dashboard_tab(*root, "dashboardOverviewTab", 0)) { return 1; }
+        std::cout << "UX7 footer observations, combined status and denied-session LAN control: PASS\n";
         std::cout << "UX6 compact navigation, Settings motion and global footer controls: PASS\n";
         std::cout << "UX1 persistent coverage and responsive navigation: PASS\n";
         std::cout << "M8.7 rendered text scale and focus targets: PASS\n";
