@@ -839,3 +839,10 @@ LIVE6D.4.1 marker. See [LIVE6D.4.1](LIVE_MANAGER_INDEX_LIVE6D4_1.md).
 No ordinary GUI or installed service indexing activation; use disposable fixture
 stores. The manager executable changes, so run `--full --refresh-installed-manager`
 for the existing explicitly authorized development installation refresh.
+
+### LIVE6D.4.2 authenticated manager ingress (candidate)
+
+Require 103 structural verifiers, unchanged 682 configured CTests and 236 full
+local gates. Use the explicit installed-manager refresh option and require the
+new isolated manager ingress fixture and incomplete startup denial marker.
+See [LIVE6D.4.2](LIVE_MANAGER_INGRESS_LIVE6D4_2.md).

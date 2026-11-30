@@ -214,6 +214,18 @@ def main():
                     proc.communicate(timeout=5)
             require(not index_events(failed_audit), 'mutation audit on missing store')
             print('LIVE6D.4.1 executable pending indexing, audit, restart and refusal: PASS')
+            withdrawn.rename(index_db)
+            profile = private(base / 'ingress-profile')
+            registry = private(base / 'ingress-registry')
+            denied_audit = private(base / 'ingress-denied-audit')
+            require(invoke(manager, '--ingress-profile', profile).returncode == 2,
+                    'ingress without explicit indexing and registry accepted')
+            require(invoke(manager, *args(denied_audit), '--index-pending', 'yes',
+                           '--enrollment-dir', registry, '--ingress-profile', profile).returncode == 5,
+                    'missing ingress profile accepted')
+            require(not (ipc / 'manager.sock').exists() and not list(profile.iterdir()),
+                    'invalid ingress startup left socket or created credentials')
+            print('LIVE6D.4.2 executable incomplete ingress authorization refusal: PASS')
 
 
 if __name__ == '__main__':

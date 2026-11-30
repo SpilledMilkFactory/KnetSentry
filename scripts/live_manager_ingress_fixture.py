@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Chris Sutton
+# SPDX-License-Identifier: MIT
+"""Explicit administrator qualification, isolated synthetic TCP/PKI only."""
+import argparse
+import json
+import os
+from pathlib import Path
+import pwd
+import select
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import closing
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from live_device_fixture import ENV, require, ip, isolated, configure, await_bytes
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--manager', required=True, type=Path)
+    parser.add_argument('--binary', required=True, type=Path)
+    args = parser.parse_args()
+    manager, binary = args.manager.resolve(strict=True), args.binary.resolve(strict=True)
+    require(os.geteuid() == 0, 'explicit administrator invocation required')
+    uid, gid = int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID'])
+    require(uid > 0 and gid > 0 and pwd.getpwuid(uid).pw_gid == gid, 'ordinary sudo caller required')
+    os.umask(0o077)
+    def invoke(*command):
+        return subprocess.run(list(map(str, command)), user=uid, group=gid, extra_groups=[],
+                              env=ENV, capture_output=True, timeout=22, check=False)
+    with tempfile.TemporaryDirectory(prefix='ks42-', dir='/var/tmp') as name:
+        base = Path(name)
+        os.chown(base, uid, gid)
+        for folder in ('profile', 'agent', 'registry', 'store', 'ipc', 'audit', 'spool'):
+            path = base / folder
+            path.mkdir(mode=0o700)
+            os.chown(path, uid, gid)
+        profile = base / 'profile/ingress.conf'
+        profile.write_text('KSI1 ksrecv0 192.168.253.10 255.255.255.0 35484 192.168.253.20 '
+                           '11000000000000000000000000000000 fixture.service\n')
+        os.chown(profile, uid, gid)
+        require(invoke(binary, '--ingress-fixture-seed', base).returncode == 0, 'disposable PKI/storage seed failed')
+        original = os.stat('/proc/self/ns/net')
+        os.unshare(os.CLONE_NEWNET)
+        current = os.stat('/proc/self/ns/net')
+        require((original.st_dev, original.st_ino) != (current.st_dev, current.st_ino), 'namespace unchanged')
+        isolated({'lo'})
+        ready_r, ready_w = os.pipe()
+        go_r, go_w = os.pipe()
+        child = os.fork()
+        if child == 0:
+            os.close(ready_r)
+            os.close(go_w)
+            try:
+                os.unshare(os.CLONE_NEWNET)
+                isolated({'lo'})
+                os.write(ready_w, b'N')
+                await_bytes(go_r, b'C')
+                configure('ksrecv1', '192.168.253.20/24')
+                ip('address', 'add', '192.168.253.21/24', 'dev', 'ksrecv1')
+                isolated({'lo', 'ksrecv1'})
+                os.write(ready_w, b'R')
+                await_bytes(go_r, b'S')
+                # A different numeric source can reach the TCP backlog but must
+                # never be passed to the authenticated application receiver.
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as denied:
+                    denied.settimeout(5)
+                    denied.bind(('192.168.253.21', 0))
+                    denied.connect(('192.168.253.10', 35484))
+                    try:
+                        require(denied.recv(1) == b'', 'unexpected denied peer data')
+                    except ConnectionResetError:
+                        pass
+                os.write(ready_w, b'D')
+                await_bytes(go_r, b'A')
+                result = invoke(binary, '--ingress-fixture-client', base)
+                require(result.returncode == 0 and b'LIVE6D.4.2 fixture sender authenticated ACK: PASS' in result.stdout,
+                        'approved client failed')
+                os.write(ready_w, b'T')
+                await_bytes(go_r, b'Q')
+                os._exit(0)
+            except BaseException:
+                os._exit(1)
+        os.close(ready_w)
+        os.close(go_r)
+        proc = None
+        try:
+            await_bytes(ready_r, b'N')
+            ip('link', 'add', 'ksrecv0', 'type', 'veth', 'peer', 'name', 'ksrecv1')
+            ip('link', 'set', 'ksrecv1', 'netns', str(child))
+            os.write(go_w, b'C')
+            await_bytes(ready_r, b'R')
+            configure('ksrecv0', '192.168.253.10/24')
+            isolated({'lo', 'ksrecv0'})
+            proc = subprocess.Popen([str(manager), '--ipc-dir', str(base / 'ipc'),
+                '--audit-dir', str(base / 'audit'), '--event-store-dir', str(base / 'store'),
+                '--enrollment-dir', str(base / 'registry'), '--index-pending', 'yes',
+                '--ingress-profile', str(base / 'profile')], user=uid, group=gid, extra_groups=[],
+                env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            data = b''
+            end = time.monotonic() + 10
+            while b'"event":"manager_ready"' not in data:
+                require(time.monotonic() < end and proc.poll() is None and len(data) < 8192, 'manager readiness')
+                if select.select([proc.stderr], [], [], 0.2)[0]:
+                    data += os.read(proc.stderr.fileno(), 1024)
+            def counts():
+                with closing(sqlite3.connect((base / 'store/events-m64.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
+                    return db.execute('SELECT COUNT(*) FROM events').fetchone()[0]
+            os.write(go_w, b'S')
+            await_bytes(ready_r, b'D', 10)
+            require(counts() == 0, 'denied numeric peer mutated evidence')
+            os.write(go_w, b'A')
+            await_bytes(ready_r, b'T', 22)
+            require(counts() == 1, 'authenticated receipt count')
+            # Read actual manager IPC as the ordinary caller. The manager
+            # scheduler must publish the newly admitted evidence, not the test.
+            request = b'KSIPC/1 EVENTS 0123456789abcdef A - - - 0 0 -\n'
+            query_code = ('import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(2); '
+                          's.connect(sys.argv[1]); b=bytes.fromhex(sys.argv[2]); '
+                          's.sendall(len(b).to_bytes(4,"big")+b); f=s.makefile("rb"); '
+                          'n=int.from_bytes(f.read(4),"big"); assert 0<n<=4096; '
+                          'sys.stdout.buffer.write(f.read(n))')
+            end = time.monotonic() + 8
+            while True:
+                result = invoke('/usr/bin/python3', '-I', '-c', query_code, base / 'ipc/manager.sock', request.hex())
+                lines = result.stdout.splitlines()
+                if result.returncode == 0 and len(lines) == 2 and lines[0].split()[3] == b'OK':
+                    break
+                require(time.monotonic() < end, 'new receipt not searchable')
+                time.sleep(0.1)
+            profile.unlink()  # explicitly withdraw this disposable profile
+            proc.communicate(timeout=8)
+            require(proc.returncode == 1 and not (base / 'ipc/manager.sock').exists(), 'withdrawal did not stop manager')
+            events = [json.loads(row)['event'] for row in (base / 'audit/service-audit.jsonl').read_text().splitlines()]
+            require([e for e in events if e.startswith('ingress_')] ==
+                    ['ingress_authorized', 'ingress_receipt_authorized', 'ingress_receipt_committed'], 'receipt audit ordering')
+            require(events.count('pending_indexed') == 1 and counts() == 1, 'index or evidence duplication')
+            os.write(go_w, b'Q')
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=5)
+            os.close(ready_r)
+            os.close(go_w)
+            try:
+                os.kill(child, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitpid(child, 0)
+    print('LIVE6D.4.2 isolated manager TCP TLS receipt, searchable evidence and withdrawal: PASS')
+
+
+if __name__ == '__main__':
+    main()

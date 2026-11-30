@@ -227,3 +227,7 @@ A strict versioned schema-v1 config reader, owner-only file gate, and
 fail-closed manager integration are implemented. They cannot activate any
 operational network or security-monitoring capability. See the
 [M2.2 configuration contract](MANAGER_CONFIGURATION_M22.md).
+
+LIVE6D.4.1 indexing is accepted; [LIVE6D.4.2](LIVE_MANAGER_INGRESS_LIVE6D4_2.md)
+is the scoped single-peer foreground ingress candidate, not deployed agent
+collection or complete LIVE6 qualification.

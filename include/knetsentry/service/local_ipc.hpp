@@ -13,6 +13,7 @@
 #include <sys/types.h>
 
 namespace knetsentry::service {
+class ManagerIngress;
 
 // Authorization is separate from SO_PEERCRED channel authentication. The
 // Role matrix: same-UID/GID only; alert acknowledgement also needs explicit server opt-in and persistent audit.
@@ -41,6 +42,7 @@ public:
     [[nodiscard]] bool set_alert_scope(detection::SchedulePolicy policy, std::string_view directory, bool writable);
     // SIGINT/SIGTERM must be blocked by the calling thread before this call.
     // Returns true only after a supported shutdown signal is consumed.
+    [[nodiscard]] bool set_ingress(ManagerIngress& ingress) noexcept;
     [[nodiscard]] bool serve(const Lifecycle& lifecycle, HealthTracker& health, AuditLog& audit) noexcept;
 
 private:
@@ -53,6 +55,7 @@ private:
     bool alert_writable_{};
     const storage::EventStore* event_store_{};
     storage::EventStore* index_store_{};
+    ManagerIngress* ingress_{};
     std::array<char, 32> event_session_{};
     int enrollment_fd_{-1};
     int listen_fd_{-1};
