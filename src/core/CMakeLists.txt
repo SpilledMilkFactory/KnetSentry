@@ -34,7 +34,7 @@ target_link_libraries(knetsentry_identity PUBLIC OpenSSL::Crypto)
 knetsentry_apply_project_options(knetsentry_identity)
 
 # M4.3: isolated TLS state machine; no production socket or service linkage.
-add_library(knetsentry_tls STATIC tls_transport.cpp)
+add_library(knetsentry_tls STATIC tls_transport.cpp tcp_ciphertext.cpp)
 add_library(KnetSentry::Tls ALIAS knetsentry_tls)
 target_compile_features(knetsentry_tls PUBLIC cxx_std_23)
 target_include_directories(knetsentry_tls PUBLIC "${PROJECT_SOURCE_DIR}/include")

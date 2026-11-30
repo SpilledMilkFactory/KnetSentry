@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include <knetsentry/core/tls_transport.hpp>
+#include <knetsentry/core/tcp_ciphertext.hpp>
 #include <knetsentry/agent/delivery.hpp>
 #include <knetsentry/core/enrollment.hpp>
 #include <knetsentry/core/asset_inventory.hpp>
@@ -14,6 +15,9 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <utility>
 #include <cstdlib>
 #include <cerrno>
 #include <algorithm>
@@ -1654,6 +1658,138 @@ void live6_receipt(Fixture& f) {
     }
     std::cout << "LIVE6A authenticated durable receipt, lost ACK restart, explicit index and denial: PASS\n";
 }
+// LIVE6B.1: disposable loopback TCP, not a deployed listener.
+struct FixtureFd final {
+    int fd{-1};
+    explicit FixtureFd(int value) : fd(value) {}
+    ~FixtureFd() { if (fd >= 0) { ::close(fd); } }
+    FixtureFd(const FixtureFd&) = delete;
+    FixtureFd& operator=(const FixtureFd&) = delete;
+    [[nodiscard]] int release() noexcept { return std::exchange(fd, -1); }
+};
+struct TcpFixture final {
+    FixtureFd listener{::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP)};
+    FixtureFd client{::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP)};
+    FixtureFd server{-1};
+    TcpEndpoint client_address{}, server_address{};
+    static TcpEndpoint local(int fd) {
+        sockaddr_in addr{}; socklen_t size = sizeof(addr);
+        require(::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &size) == 0 &&
+            size == sizeof(addr) && addr.sin_family == AF_INET, "LIVE6B fixture local tuple");
+        return {ntohl(addr.sin_addr.s_addr), ntohs(addr.sin_port)};
+    }
+    TcpFixture() {
+        sockaddr_in address{}; address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        require(listener.fd >= 0 && client.fd >= 0 &&
+            ::bind(listener.fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0 &&
+            ::listen(listener.fd, 1) == 0, "LIVE6B loopback listener");
+        server_address = local(listener.fd);
+        address.sin_port = htons(server_address.port);
+        require(::connect(client.fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0,
+            "LIVE6B loopback connect");
+        server.fd = ::accept4(listener.fd, nullptr, nullptr, SOCK_CLOEXEC);
+        require(server.fd >= 0, "LIVE6B loopback accept");
+        client_address = local(client.fd);
+        require(local(server.fd) == server_address, "LIVE6B accepted tuple");
+        ::close(listener.release());
+    }
+};
+void live6_tcp(Fixture& f) {
+    using namespace knetsentry::storage;
+    Store registry, spool, database("/var/tmp/ks-live6b-XXXXXX");
+    enroll::EndpointId id{}; id[0] = 17;
+    require(enroll::initialize(registry.fd) == E::Ok && enroll::approve(registry.fd, id, f.agent_pin) == E::Ok,
+        "LIVE6B registry");
+    const auto binding = telemetry::delivery_binding(id, f.manager_pin);
+    DeliverySource source; source.total = 2;
+    telemetry::JournalCollector queue(source, "fixture.service", spool.path.data(), telemetry::JournalMode::Metadata, binding);
+    require(queue.start() && queue.pump() && queue.count() == 2, "LIVE6B queue");
+    SqliteEventStore store(database.path.data(), LegacyIntegrityPolicy::Reject);
+    SqliteReceiptSink sink(store, id, f.manager_pin, telemetry::JournalMode::Metadata, "fixture.service");
+    telemetry::IngestionPipeline pipeline(id, f.manager_pin, telemetry::JournalMode::Metadata, "fixture.service", sink);
+    for (const bool authorized : {false, true}) {
+        TcpFixture wire;
+        auto a = Session::create(f.a(Protocol::Telemetry)); require(a != nullptr, "LIVE6B TLS setup");
+        auto peer = wire.server_address;
+        if (authorized) { peer.address = 0x7f000002U; }
+        TcpCiphertext transport(wire.client.release(), *a, wire.client_address, peer, authorized);
+        require(!transport.active() && !transport.step(true) && a->state() == State::Failed,
+            "LIVE6B refused socket became usable");
+    }
+    {
+        TcpFixture wire;
+        auto a = Session::create(f.a(Protocol::Ksap)); require(a != nullptr, "LIVE6B wrong protocol setup");
+        TcpCiphertext transport(wire.client.release(), *a, wire.client_address, wire.server_address, true);
+        require(!transport.active() && a->state() == State::Failed, "LIVE6B non-telemetry socket accepted");
+    }
+    const auto exchange = [&](bool withdraw, bool revoked, bool lose_ack) {
+        TcpFixture wire;
+        auto a = Session::create(f.a(Protocol::Telemetry)); auto m = Session::create(f.m(Protocol::Telemetry));
+        require(a && m, "LIVE6B TLS setup");
+        TcpCiphertext client(wire.client.release(), *a, wire.client_address, wire.server_address, true);
+        TcpCiphertext server(wire.server.release(), *m, wire.server_address, wire.client_address, true);
+        for (int turn = 0; turn < 2000 && (a->state() != State::Trusted || m->state() != State::Trusted); ++turn) {
+            require(client.step(true) && server.step(true), "LIVE6B TCP handshake");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        require(a->state() == State::Trusted && m->state() == State::Trusted, "LIVE6B TLS handshake deadline");
+        const auto count = queue.count();
+        if (withdraw) {
+            require(!client.step(false) && !client.active() && !client.step(true), "LIVE6B sticky withdrawal");
+            for (int turn = 0; turn < 2000 && server.active(); ++turn) {
+                (void)server.step(true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            require(!server.active() && queue.count() == count, "LIVE6B EOF or queue invariance");
+            return;
+        }
+        telemetry::DeliverySender sender(queue, *a, id, f.manager_pin);
+        telemetry::DeliveryReceiver receiver(*m, registry.fd, pipeline);
+        D sent = D::Pending, received = D::Pending;
+        const auto start = std::chrono::steady_clock::now();
+        for (int turn = 0; turn < 2000; ++turn) {
+            const auto now = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start).count());
+            if (sent == D::Pending) { sent = sender.step(f.manager_pin, true, now); }
+            if (sent == D::Complete) { break; }
+            require(sent == D::Pending && client.step(true) && server.step(true), "LIVE6B TCP delivery");
+            if (received == D::Pending) { received = receiver.step(true, now); }
+            if (lose_ack && received == D::Complete) {
+                server.stop(); // abort before ACK ciphertext is drained
+                require(queue.count() == count && receiver.normalized_event(), "LIVE6B lost ACK dequeued");
+                return;
+            }
+            if (revoked && received == D::Failed) { break; }
+            require(received != D::Failed, "LIVE6B receipt unexpectedly denied");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (revoked) {
+            require(received == D::Failed && queue.count() == count && !receiver.normalized_event(), "LIVE6B revocation");
+        } else {
+            require(received == D::Complete && sent == D::Complete && queue.count() + 1 == count &&
+                receiver.normalized_event().has_value(), "LIVE6B authenticated TCP receipt");
+        }
+    };
+    exchange(true, false, false);
+    require(store.pending(0, {}, 32).ids.empty(), "LIVE6B withdrawal admitted evidence");
+    exchange(false, false, true);
+    const auto first = store.raw(1);
+    require(first.value && first.value->integrity && queue.count() == 2, "LIVE6B lost ACK evidence");
+    exchange(false, false, false);
+    const auto retry = store.raw(1);
+    require(retry.value && retry.value->received_ms == first.value->received_ms &&
+        retry.value->canonical_row == first.value->canonical_row, "LIVE6B retry changed evidence");
+    require(store.pending(0, {}, 32).ids == std::vector<EventId>{1} && store.search({}).events.empty(),
+        "LIVE6B durable receipt or pending index");
+    require(store.index(1).durability == Durability::Durable && store.search({}).events.size() == 1,
+        "LIVE6B index publication");
+    require(enroll::revoke(registry.fd, id, f.agent_pin) == E::Ok, "LIVE6B revoke");
+    exchange(false, true, false);
+    require(store.pending(0, {}, 32).ids.empty() && store.search({}).events.size() == 1 && queue.count() == 1,
+        "LIVE6B denied receipt mutated evidence");
+    std::cout << "LIVE6B.1 real TCP TLS receipt, lost ACK retry, tuple denial, withdrawal, EOF and revocation: PASS\n";
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
@@ -1671,7 +1807,7 @@ int main(int argc, char** argv) {
         } else if (argc == 2 && std::string_view(argv[1]) == "--ingestion") {
             ingestion_pipeline(fixture);
         } else if (argc == 2 && std::string_view(argv[1]) == "--ingestion-recovery") {
-            ingestion_recovery(fixture); live6_receipt(fixture);
+            ingestion_recovery(fixture); live6_receipt(fixture); live6_tcp(fixture);
         } else if (argc == 2 && std::string_view(argv[1]) == "--telemetry-delivery") {
             telemetry_delivery(fixture);
         } else if (argc == 1) {

@@ -768,7 +768,7 @@ the isolated LIVE1 fixture verifies projection of actual kernel data. The
 existing visual-system test exercises stored and local attention separation.
 See [LIVE5](LIVE_PRESENTATION_LIVE5.md) for manual qualification and limits.
 
-### LIVE6A authenticated receipt integration (candidate)
+### LIVE6A authenticated receipt integration (accepted)
 
 Retain 682 configured CTests, require 95 structural verifiers and 224 full
 local gates (225 with optional synthetic GUI review). The existing M6.9
@@ -778,3 +778,11 @@ The local runner repeats this contract five times in Release and five times
 under sanitizers, in addition to the existing qualification. No real LAN
 listener or network-device configuration is required. See
 [LIVE6A](LIVE_ENDPOINT_RECEIPT_LIVE6A.md) for boundaries and remaining work.
+
+### LIVE6B.1 connected TCP transport (candidate)
+
+Retain 682 configured CTests, 96 structural verifiers and 225 full local
+gates (226 with optional synthetic GUI review). The existing repeated M6.9 /
+LIVE6A receipt contract now also requires the LIVE6B.1 actual loopback TCP
+completion marker. No real LAN listener is installed. See
+[LIVE6B.1](LIVE_ENDPOINT_TCP_LIVE6B1.md) for ownership and remaining scope.
