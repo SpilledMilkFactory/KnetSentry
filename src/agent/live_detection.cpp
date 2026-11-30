@@ -29,7 +29,7 @@ void evaluate(Finding& finding, bool high, bool low, std::uint64_t sequence) noe
 } // namespace
 SessionDetector::SessionDetector(const core::live_lan::Binding& binding, std::size_t prior_records, bool passive_requested)
     : index_(binding.index), address_(binding.address), mask_(binding.mask),
-      next_(prior_records <= storage::live::EvidenceStore::max_records ? prior_records + 1U : 0U),
+      next_(prior_records <= storage::live::EvidenceStore::max_total_records ? prior_records + 1U : 0U),
       valid_(core::live_lan::valid(binding) && next_ != 0U), passive_available_(valid_ && passive_requested) {}
 
 void SessionDetector::invalidate() noexcept {
@@ -44,7 +44,7 @@ void SessionDetector::withdraw_passive() noexcept {
 bool SessionDetector::consume(const storage::live::EvidenceRecord& record) noexcept {
     using storage::live::Kind;
     const auto& values = record.values;
-    if (!valid_ || record.sequence != next_ || next_ > storage::live::EvidenceStore::max_records ||
+    if (!valid_ || record.sequence != next_ || next_ > storage::live::EvidenceStore::max_total_records ||
         record.received_ms == 0 || (record.session[0] == 0 && record.session[1] == 0) ||
         record.interface_index != index_ || record.local_address != address_ || record.mask != mask_ ||
         ((session_[0] != 0 || session_[1] != 0) && session_ != record.session)) {

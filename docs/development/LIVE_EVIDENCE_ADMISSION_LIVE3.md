@@ -82,7 +82,7 @@ operator. Existing same-UID trust assumptions and TB-01/TB-03, local scope and
 privacy constraints remain applicable. No protection against a malicious
 kernel or administrator is claimed. File synchronization was synchronous on the desktop sampling thread in LIVE3.
 [LIVE6D.1](LIVE_BACKGROUND_EVIDENCE_LIVE6D1.md) moves it to a bounded worker
-(candidate); shutdown can still wait on stalled storage. Retention/rotation, stronger evidence anchoring,
+(accepted); shutdown can still wait on stalled storage. [LIVE6D.2](LIVE_EVIDENCE_ROTATION_LIVE6D2.md) introduces candidate bounded segmented rotation with the same record format and global sequence. Controlled expiration, stronger evidence anchoring,
 manager-owned integration and long-duration performance qualification remain
 follow-up work. Do not use this development store as the sole evidence vault.
 

@@ -17,6 +17,7 @@
 #include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <vector>
 
 namespace knetsentry::storage::live {
 namespace {
@@ -100,67 +101,124 @@ bool valid_words(const Words& words, std::size_t sequence) {
 }
 } // namespace
 struct EvidenceStore::Impl {
-    Descriptor directory, file;
+    struct Segment {
+        Descriptor file;
+        std::string name;
+        std::size_t count{};
+        Digest anchor{};
+    };
+    Descriptor directory;
+    std::vector<std::unique_ptr<Segment>> segments;
+    std::array<std::string, max_segments> names;
     std::string path;
     core::live_lan::Binding binding;
     std::array<std::uint64_t, 2> session{};
     Digest previous{};
-    std::size_t count{}, limit{};
+    std::size_t count{}, limit{}, segment_limit{}, segment_ceiling{};
     bool failed{}, test_overlay{};
     bool current() const {
         Descriptor reopened;
         reopened.value = open_directory(path);
-        struct stat dir{}, now{}, opened{}, named{};
-        return reopened.value >= 0 && ::fstat(directory.value, &dir) == 0 &&
-            ::fstat(reopened.value, &now) == 0 && directory_ok(now) && same(dir, now) &&
-            filesystem_ok(reopened.value, test_overlay) && ::fstat(file.value, &opened) == 0 && file_ok(opened) &&
-            ::fstatat(directory.value, filename, &named, AT_SYMLINK_NOFOLLOW) == 0 && file_ok(named) &&
-            same(opened, named) && opened.st_dev == dir.st_dev && filesystem_ok(file.value, test_overlay) &&
-            opened.st_size == static_cast<off_t>(count * record_bytes);
+        struct stat dir{}, now{};
+        if (reopened.value < 0 || ::fstat(directory.value, &dir) != 0 ||
+            ::fstat(reopened.value, &now) != 0 || !directory_ok(now) || !same(dir, now) ||
+            !filesystem_ok(reopened.value, test_overlay)) { return false; }
+        for (const auto& segment : segments) {
+            struct stat opened{}, named{};
+            if (::fstat(segment->file.value, &opened) != 0 || !file_ok(opened) ||
+                ::fstatat(directory.value, segment->name.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0 ||
+                !file_ok(named) || !same(opened, named) || opened.st_dev != dir.st_dev ||
+                !filesystem_ok(segment->file.value, test_overlay) ||
+                opened.st_size != static_cast<off_t>(segment->count * record_bytes)) { return false; }
+        }
+        // Unexpected numbered segments are not silently adopted by a live writer.
+        for (std::size_t i = segments.size(); i < names.size(); ++i) {
+            struct stat named{};
+            if (::fstatat(directory.value, names.at(i).c_str(), &named, AT_SYMLINK_NOFOLLOW) == 0 ||
+                errno != ENOENT) { return false; }
+        }
+        return true;
+    }
+    void add_segment(bool create) {
+        auto segment = std::make_unique<Segment>();
+        segment->name = names.at(segments.size());
+        segment->anchor = previous;
+        constexpr int flags = O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+        if (!create) {
+            struct stat existing{};
+            if (::fstatat(directory.value, segment->name.c_str(), &existing, AT_SYMLINK_NOFOLLOW) != 0 ||
+                !file_ok(existing)) { refuse(); }
+        }
+        segment->file.value = ::openat(directory.value, segment->name.c_str(),
+            create ? flags | O_CREAT | O_EXCL : flags, 0600);
+        struct stat st{}, dir{}, named{};
+        if (segment->file.value < 0 || ::fstat(segment->file.value, &st) != 0 || !file_ok(st) ||
+            ::fstat(directory.value, &dir) != 0 || st.st_dev != dir.st_dev ||
+            !filesystem_ok(segment->file.value, test_overlay) ||
+            ::fstatat(directory.value, segment->name.c_str(), &named, AT_SYMLINK_NOFOLLOW) != 0 ||
+            !file_ok(named) || !same(st, named) || st.st_size < 0 ||
+            st.st_size > static_cast<off_t>(segment_limit * record_bytes) ||
+            st.st_size % static_cast<off_t>(record_bytes) != 0 || (create && st.st_size != 0)) { refuse(); }
+        segment->count = static_cast<std::size_t>(st.st_size) / record_bytes;
+        for (std::size_t index = 0; index < segment->count; ++index) {
+            Record record{};
+            Digest expected{};
+            if (::pread(segment->file.value, record.data(), record.size(), static_cast<off_t>(index * record_bytes)) !=
+                static_cast<ssize_t>(record.size()) || !valid_words(decode(record), count + 1) ||
+                !digest(record, previous, expected) || !std::equal(expected.begin(), expected.end(), record.begin() + payload_bytes)) { refuse(); }
+            previous = expected;
+            ++count;
+        }
+        // Persist the directory entry before acknowledging any record in a new segment.
+        if (::fdatasync(segment->file.value) != 0 || ::fsync(directory.value) != 0) { refuse(); }
+        segments.push_back(std::move(segment));
     }
     void open(const std::string& location, const core::live_lan::Binding& scope, bool approved,
-              bool overlay, std::size_t ceiling) {
-        if (!approved || !core::live_lan::valid(scope) || ceiling == 0 || ceiling > max_records) { refuse(); }
-        path = location; binding = scope; limit = ceiling; test_overlay = overlay;
+              bool overlay, std::size_t ceiling, std::size_t segment_count) {
+        if (!approved || !core::live_lan::valid(scope) || ceiling == 0 || ceiling > max_records ||
+            segment_count == 0 || segment_count > max_segments) { refuse(); }
+        path = location; binding = scope; segment_limit = ceiling; segment_ceiling = segment_count;
+        limit = ceiling * segment_count; test_overlay = overlay;
+        names.at(0) = filename;
+        for (std::size_t i = 1; i < names.size(); ++i) {
+            names.at(i) = "observations-v1-" + std::to_string(i) + ".bin";
+        }
+        segments.reserve(segment_count);
         directory.value = open_directory(path);
         struct stat dir{};
         if (directory.value < 0 || ::fstat(directory.value, &dir) != 0 || !directory_ok(dir) ||
             !filesystem_ok(directory.value, test_overlay) || ::flock(directory.value, LOCK_EX | LOCK_NB) != 0) { refuse(); }
-        constexpr int flags = O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
-        file.value = ::openat(directory.value, filename, flags | O_CREAT | O_EXCL, 0600);
-        if (file.value < 0 && errno == EEXIST) {
-            // Reject devices, FIFOs, links and nonprivate files before opening.
+        bool missing = false;
+        std::size_t existing_count = 0;
+        for (const auto& name : names) {
             struct stat existing{};
-            if (::fstatat(directory.value, filename, &existing, AT_SYMLINK_NOFOLLOW) != 0 || !file_ok(existing)) { refuse(); }
-            file.value = ::openat(directory.value, filename, flags);
+            if (::fstatat(directory.value, name.c_str(), &existing, AT_SYMLINK_NOFOLLOW) != 0) {
+                if (errno != ENOENT) { refuse(); }
+                missing = true;
+                continue;
+            }
+            if (missing || !file_ok(existing) || existing_count == segment_ceiling) { refuse(); }
+            ++existing_count;
         }
-        struct stat st{};
-        if (file.value < 0 || ::fstat(file.value, &st) != 0 || !file_ok(st) || st.st_size < 0 ||
-            st.st_size > static_cast<off_t>(limit * record_bytes) ||
-            st.st_size % static_cast<off_t>(record_bytes) != 0) { refuse(); }
-        count = static_cast<std::size_t>(st.st_size) / record_bytes;
-        if (!current()) { refuse(); }
-        for (std::size_t index = 0; index < count; ++index) {
-            Record record{};
-            Digest expected{};
-            if (::pread(file.value, record.data(), record.size(), static_cast<off_t>(index * record_bytes)) !=
-                static_cast<ssize_t>(record.size()) || !valid_words(decode(record), index + 1) ||
-                !digest(record, previous, expected) || !std::equal(expected.begin(), expected.end(), record.begin() + payload_bytes)) { refuse(); }
-            previous = expected;
+        for (std::size_t i = 0; i < existing_count; ++i) {
+            if (!segments.empty() && segments.back()->count != segment_limit) { refuse(); }
+            add_segment(false);
         }
-        if (!current() || ::fdatasync(file.value) != 0 || ::fsync(directory.value) != 0 ||
-            ::getrandom(session.data(), sizeof(session), GRND_NONBLOCK) != static_cast<ssize_t>(sizeof(session)) ||
-            (session[0] == 0 && session[1] == 0)) { refuse(); }
+        if (segments.empty()) { add_segment(true); }
+        if (!current() || ::getrandom(session.data(), sizeof(session), GRND_NONBLOCK) !=
+            static_cast<ssize_t>(sizeof(session)) || (session[0] == 0 && session[1] == 0)) { refuse(); }
     }
     std::optional<EvidenceRecord> read(std::size_t sequence) const {
         if (failed || sequence == 0 || sequence > count || !current()) { return std::nullopt; }
+        const auto& segment = *segments.at((sequence - 1) / segment_limit);
+        const auto offset = (sequence - 1) % segment_limit;
         Record record{};
-        Digest prior{}, expected{};
-        if (sequence > 1 && ::pread(file.value, prior.data(), prior.size(),
-                static_cast<off_t>((sequence - 2) * record_bytes + payload_bytes)) != static_cast<ssize_t>(prior.size())) {
+        Digest prior = segment.anchor, expected{};
+        if (offset > 0 && ::pread(segment.file.value, prior.data(), prior.size(),
+                static_cast<off_t>((offset - 1) * record_bytes + payload_bytes)) != static_cast<ssize_t>(prior.size())) {
             return std::nullopt;
         }
-        if (::pread(file.value, record.data(), record.size(), static_cast<off_t>((sequence - 1) * record_bytes)) !=
+        if (::pread(segment.file.value, record.data(), record.size(), static_cast<off_t>(offset * record_bytes)) !=
             static_cast<ssize_t>(record.size()) || !digest(record, prior, expected) ||
             !std::equal(expected.begin(), expected.end(), record.begin() + payload_bytes) || !current()) { return std::nullopt; }
         const auto words = decode(record);
@@ -183,12 +241,20 @@ struct EvidenceStore::Impl {
         encode(words, record);
         if (!digest(record, previous, next)) { failed = true; return Outcome::Unavailable; }
         std::copy(next.begin(), next.end(), record.begin() + payload_bytes);
+        if (segments.back()->count == segment_limit) {
+            if (segments.size() >= segment_ceiling) { failed = true; return Outcome::Unavailable; }
+            try { add_segment(true); }
+            catch (...) { failed = true; return Outcome::Unavailable; }
+            if (!current()) { failed = true; return Outcome::Unavailable; }
+        }
+        auto& segment = *segments.back();
         // An interrupted/short write or failed sync is ambiguous; preserve the
         // bytes, latch failure, and never silently truncate or claim success.
-        if (::pwrite(file.value, record.data(), record.size(), static_cast<off_t>(count * record_bytes)) !=
-            static_cast<ssize_t>(record.size()) || ::fdatasync(file.value) != 0) {
+        if (::pwrite(segment.file.value, record.data(), record.size(), static_cast<off_t>(segment.count * record_bytes)) !=
+            static_cast<ssize_t>(record.size()) || ::fdatasync(segment.file.value) != 0) {
             failed = true; return Outcome::Unavailable;
         }
+        ++segment.count;
         ++count;
         previous = next;
         if (!current()) { failed = true; return Outcome::Unavailable; }
@@ -196,8 +262,8 @@ struct EvidenceStore::Impl {
     }
 };
 EvidenceStore::EvidenceStore(const std::string& directory, const core::live_lan::Binding& binding,
-    bool approved, bool test_overlay, std::size_t limit) : impl_(std::make_unique<Impl>()) {
-    impl_->open(directory, binding, approved, test_overlay, limit);
+    bool approved, bool test_overlay, std::size_t limit, std::size_t segments) : impl_(std::make_unique<Impl>()) {
+    impl_->open(directory, binding, approved, test_overlay, limit, segments);
 }
 EvidenceStore::~EvidenceStore() = default;
 Outcome EvidenceStore::append_snapshot(const core::live_lan::Snapshot& sample) {

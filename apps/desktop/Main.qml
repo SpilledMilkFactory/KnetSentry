@@ -121,7 +121,7 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     visible: !window.liveLanModel.active && evidenceConsent.checked
                     wrapMode: Text.WordWrap
-                    text: qsTr("Requires an existing private local directory (0700). Retains selected local IPv4 scope, timestamps and aggregate counts after Stop; enables limited session-only review rules. No peer addresses or payloads. Stops writing at 8192 records; no automatic deletion.")
+                    text: qsTr("Requires an existing private local directory (0700). Retains selected local IPv4 scope, timestamps and aggregate counts after Stop; enables limited session-only review rules. No peer addresses or payloads. Rotates after 8192 records per segment; stops at 131072 total records. No automatic deletion.")
                 }
                 RowLayout {
                     Layout.fillWidth: true

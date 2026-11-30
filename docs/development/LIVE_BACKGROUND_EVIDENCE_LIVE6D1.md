@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # LIVE6D.1 — Bounded background local evidence execution
 
-**Status:** candidate; no new manager or agent network service is activated.
+**Status:** accepted (229 local gates, both isolated background fixtures, nine hosted checks on `179d387` and maintainer-reported manual review/merge); no new manager or agent network service is activated.
 
 LIVE6C scoped native device ingress was accepted on 2026-11-30 UTC: 228
 local gates, 682 configured CTests, 98 structural verifiers, actual isolated
@@ -61,7 +61,7 @@ observations continue unless their own authorization becomes unavailable. This
 conservative behavior may stop kernel persistence even when pending records
 were kernel-only. Renewed consent is required to retry.
 
-The original LIVE3 fixed 8192-record limit, private filesystem restrictions,
+At LIVE6D.1 acceptance the original LIVE3 fixed 8192-record limit, private filesystem restrictions,
 SHA-256 chain, same-UID trust assumptions, no automatic rotation and TB-01/TB-03
 privacy boundary remain. A blocked desktop event loop can still delay sampling,
 consent processing and presentation. Current topology is checked on the desktop,
@@ -83,7 +83,7 @@ Manual target-host GUI tests must check opening, durable count, Stop/reapproval,
 no stale review, and responsiveness with active retention. Ordinary navigation
 benchmarks do not measure a deliberately stalled filesystem.
 
-Remaining LIVE6D work: production retention/rotation and recovery (D.2), durable
+[LIVE6D.2](LIVE_EVIDENCE_ROTATION_LIVE6D2.md) adds bounded segmented rotation as a candidate. Remaining LIVE6D work: production retention and recovery qualification (D.2), durable
 alert identity/publication and acknowledgement (D.3), executable transport and
 manager ownership, pending-index/detection scheduling, freshness, physical LAN
 and long-duration qualification (D.4, subdivide as needed). Durable typed UDP
