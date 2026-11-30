@@ -31,7 +31,8 @@ public:
     Fixture& operator=(const Fixture&) = delete;
     std::string directory;
 };
-void populate(EventStore& store, std::uint64_t count = 21, bool leave_pending = true) {
+void populate(EventStore& store, std::uint64_t count = 21, bool leave_pending = true,
+              std::uint64_t pending_count = 1) {
     const std::string binding(96, 'a');
     for (std::uint64_t i = 1; i <= count; ++i) {
         const bool success = i % 2 == 1;
@@ -40,7 +41,7 @@ void populate(EventStore& store, std::uint64_t count = 21, bool leave_pending = 
             std::string(32, 'c') + '\t' + std::string(32, 'd') + '\t' + unit + (success ? "\tssh-accepted\n" : "\tssh-failed\n");
         const auto result = store.append({binding, unit, wire, JournalMode::Authentication, 1795000000000ULL + i});
         require(result.status == StoreStatus::Ok && result.id == i, "admission");
-        if (!leave_pending || i != count) { require(store.index(i).status == StoreStatus::Ok, "index"); }
+        if (!leave_pending || i <= count - pending_count) { require(store.index(i).status == StoreStatus::Ok, "index"); }
     }
 }
 EventPage fetch(const EventStore& store, const EventQuery& q) {
@@ -110,6 +111,11 @@ int main(int argc, char** argv) try {
         require(std::filesystem::is_empty(argv[2]), "fixture requires a new empty private directory");
         SqliteEventStore store(argv[2]); populate(store);
         std::cout << "M6.8 synthetic persistent fixture: PASS\n"; return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--seed-index") {
+        require(std::filesystem::is_empty(argv[2]), "index fixture requires an empty private directory");
+        SqliteEventStore store(argv[2]); populate(store, 3, true, 3);
+        std::cout << "LIVE6D.4.1 pending evidence fixture: PASS\n"; return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "--seed-performance") {
         // Full current development capacity, not the future W-05 production store.

@@ -822,10 +822,20 @@ evidence repetitions additionally require the LIVE6D.2 marker. See
 [LIVE6D.2](LIVE_EVIDENCE_ROTATION_LIVE6D2.md). Preserve inherited fixtures;
 full target-host qualification and active retention review passed.
 
-### LIVE6D.3 durable local review journal (candidate)
+### LIVE6D.3 durable local review journal (accepted)
 
 Retain 682 configured CTests, require 101 structural verifiers and 231 full
 local gates (232 with optional visual fixture). Existing Release and sanitizer
 evidence repetitions additionally require the LIVE6D.3 marker. See
 [LIVE6D.3](LIVE_REVIEW_JOURNAL_LIVE6D3.md). Preserve inherited fixtures;
-full target-host qualification and review acknowledgement GUI review are required.
+full target-host qualification passed; manual review/merge reported. Positive GUI acknowledgement opportunity not separately reported.
+
+### LIVE6D.4.1 manager-owned pending indexing (candidate)
+
+Retain 682 configured CTests and require 102 structural verifiers and 234 full
+local gates (235 with optional visual review). Require five repeated Release
+and five repeated sanitizer M6.8 manager runtime executions with the new
+LIVE6D.4.1 marker. See [LIVE6D.4.1](LIVE_MANAGER_INDEX_LIVE6D4_1.md).
+No ordinary GUI or installed service indexing activation; use disposable fixture
+stores. The manager executable changes, so run `--full --refresh-installed-manager`
+for the existing explicitly authorized development installation refresh.

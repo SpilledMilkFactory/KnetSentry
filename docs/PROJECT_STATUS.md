@@ -5,9 +5,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # Project status
 
-**Accepted baseline: LIVE6D.2 segmented evidence rotation (LIVE1–LIVE6A, LIVE6B.1, LIVE6B.2 outbound and LIVE6C scoped foundations accepted).**
+**Accepted baseline: LIVE6D.3 durable local review journal (LIVE1–LIVE6A, LIVE6B.1, LIVE6B.2 outbound and LIVE6C scoped foundations accepted).**
 
-**Current candidate: LIVE6D.3 — durable local review journal and acknowledgement (pre-M10 integration; authenticated manager ingress and executable integration outstanding).**
+**Current candidate: LIVE6D.4.1 — explicitly authorized manager-owned pending indexing (pre-M10 integration; remote ingress and complete operational qualification outstanding).**
 Milestones 0–3 are complete. M4.7's implemented read-only scope is qualified and
 merged; issue #40's remaining operational GUI capabilities remain outstanding.
 M4.8 and M5.1–M5.8 are merged (M5.5 offline foundation only). M5.9 local aggregate agent status in Dashboard and Assets is qualified and merged. Multi-endpoint authenticated status integration remains outstanding (#50).
@@ -101,6 +101,7 @@ LIVE6C maintainer acceptance (2026-11-30 UTC, hosted checks on `6b3c32b`): 228 l
 LIVE6D.1 maintainer acceptance (2026-11-30 UTC, hosted checks on `179d387`): 229 local gates, 682 configured CTests, 99 structural verifiers, both isolated background admission fixtures, nine hosted checks and reported manual review/merge. [LIVE6D.2](development/LIVE_EVIDENCE_ROTATION_LIVE6D2.md) adds bounded segmented rotation without automatic deletion; production retention remains open.
 
 LIVE6D.2 maintainer acceptance (2026-11-30 UTC, hosted checks on `0a7cb43`): 230 local gates, 682 configured CTests, 100 structural verifiers, nine hosted checks and reported manual review/merge. [LIVE6D.3](development/LIVE_REVIEW_JOURNAL_LIVE6D3.md) integrates a bounded local review journal with the desktop detector and evidence worker; manager alert integration remains open.
+LIVE6D.3 maintainer acceptance (2026-11-30 UTC, hosted checks on `b3908b6`): 231 local gates, 682 configured CTests, 101 structural verifiers, nine hosted checks and reported manual review/merge. Positive GUI acknowledgement opportunity was not separately reported. [LIVE6D.4.1](development/LIVE_MANAGER_INDEX_LIVE6D4_1.md) introduces scoped manager-owned pending indexing; remote ingress remains open.
 
 LIVE4 maintainer acceptance (2026-11-30 UTC, working tree based on `36b52eb`; hosted checks on `00f3131`): 220 local gates, 682 configured CTests, 93 structural verifiers, both isolated acquisition-to-detection fixtures, nine hosted checks and reported manual operational review/merge. LIVE5 presents existing local sources without new collection or verified identity claims. See [LIVE5](development/LIVE_PRESENTATION_LIVE5.md).
 
@@ -381,7 +382,7 @@ and [evidence guide](development/VERIFICATION_EVIDENCE.md).
 | M3 — LAN scope policy, firewall, isolated tests and GUI inspection | Complete through M3.8 |
 | M4 — identity, PKI and secure agent enrollment | M4.8 accepted; issue #40 remaining capabilities open |
 | M5–M7 — functional SIEM foundations | M7.9 mapping accepted; #63/#64/#65/#66 remaining scope open; persistent volume approval and operational integration outstanding |
-| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX5 accepted; M9.1 native inventory accepted; M9.2 correlation foundation accepted; M9.3 connection telemetry foundation accepted; M9.4 syslog adapter accepted; M9.5 passive sensor foundation accepted; M9.6 relationship presentation accepted; M9.7 offline network detection accepted; M9.8 network intelligence regression accepted; LIVE1 local observation accepted; LIVE2 passive acquisition accepted; LIVE3 local aggregate evidence accepted; LIVE4 local review accepted; LIVE5 live presentation accepted; LIVE6A receipt adapter accepted; LIVE6B.1 connected TCP accepted; LIVE6B.2 outbound owner accepted (scoped); LIVE6C device ingress owner accepted (scoped); LIVE6D.1 background evidence accepted; LIVE6D.2 segmented rotation accepted; LIVE6D.3 local review journal candidate; operational transports and long-duration qualification planned |
+| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX5 accepted; M9.1 native inventory accepted; M9.2 correlation foundation accepted; M9.3 connection telemetry foundation accepted; M9.4 syslog adapter accepted; M9.5 passive sensor foundation accepted; M9.6 relationship presentation accepted; M9.7 offline network detection accepted; M9.8 network intelligence regression accepted; LIVE1 local observation accepted; LIVE2 passive acquisition accepted; LIVE3 local aggregate evidence accepted; LIVE4 local review accepted; LIVE5 live presentation accepted; LIVE6A receipt adapter accepted; LIVE6B.1 connected TCP accepted; LIVE6B.2 outbound owner accepted (scoped); LIVE6C device ingress owner accepted (scoped); LIVE6D.1 background evidence accepted; LIVE6D.2 segmented rotation accepted; LIVE6D.3 local review journal accepted; LIVE6D.4.1 manager indexing candidate; operational transports and long-duration qualification planned |
 | M13–M15 — qualification, packaging and v1.0.0 | Planned |
 | M16 — possible KDE community adoption | Post-v1.0 aspiration |
 

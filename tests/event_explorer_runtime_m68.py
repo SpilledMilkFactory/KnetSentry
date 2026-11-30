@@ -9,6 +9,8 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
+from contextlib import closing
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 from check_m25_audit_runtime import DROP, UID, GID, private, ready, start, require
@@ -122,6 +124,96 @@ def main():
         print('M6.8 real SQLite manager, native IPC, opt-in, audit, restart and integrity refusal: PASS')
         if desktop:
             print('M6.8 rendered event explorer: PASS')
+        else:
+            index_dir = private(base / 'index-store')
+            index_db = index_dir / db.name
+            require(invoke(probe, '--seed-index', index_dir).returncode == 0, 'index fixture seed')
+
+            def args(audit_path):
+                return ['--ipc-dir', str(ipc), '--audit-dir', str(audit_path),
+                        '--event-store-dir', str(index_dir)]
+
+            def evidence():
+                with closing(sqlite3.connect(index_db)) as conn:
+                    return (conn.execute('SELECT id,binding,unit,wire,mode,received,endpoint,cursor FROM events ORDER BY id').fetchall(),
+                            conn.execute('SELECT * FROM evidence_integrity ORDER BY id').fetchall())
+
+            def index_events(audit_path):
+                rows = [json.loads(line) for line in (audit_path / 'service-audit.jsonl').read_text().splitlines()]
+                return [row['event'] for row in rows if row['event'].startswith('pending_index')]
+
+            def wait_for_count(count):
+                end = time.monotonic() + 10
+                while time.monotonic() < end:
+                    page = exchange(REQUEST).splitlines()
+                    require(bool(page) and page[0].split()[3] == b'OK', 'index query failed')
+                    if len(page) - 1 >= count:
+                        return
+                    time.sleep(0.1)
+                raise RuntimeError('pending index did not become searchable')
+
+            before = evidence()
+            require(len(before[0]) == 3, 'pending seed count')
+            require(invoke(manager, '--index-pending', 'yes').returncode == 2, 'missing store consent accepted')
+            require(invoke(manager, '--ipc-dir', ipc, '--event-store-dir', index_dir,
+                           '--index-pending', 'yes').returncode == 2, 'unaudited indexing accepted')
+            require(invoke(manager, '--index-pending', 'no').returncode == 2, 'invalid indexing option')
+            conflicting = private(base / 'index-conflicting-audit')
+            require(invoke(manager, *args(conflicting), '--index-pending', 'yes',
+                           '--alert-dir', missing, '--alert-access', 'read').returncode == 2,
+                    'combined alert scope and indexing accepted')
+            require(not list(conflicting.iterdir()), 'invalid configuration created audit state')
+            unsafe_audit = private(base / 'index-unsafe-audit')
+            unsafe_audit.chmod(0o755)
+            require(invoke(manager, *args(unsafe_audit), '--index-pending', 'yes').returncode == 6,
+                    'unsafe audit directory accepted')
+            require(evidence() == before and not list(unsafe_audit.iterdir()), 'refused startup mutated evidence')
+            require(invoke(manager, '--index-pending', 'yes', '--index-pending', 'yes').returncode == 2,
+                    'duplicate indexing option')
+            default_audit = private(base / 'index-default-audit')
+            original_index = index_db.read_bytes()
+            proc = start(manager, args(default_audit))
+            try:
+                ready(proc)
+                time.sleep(1.2)
+                require(len(exchange(REQUEST).splitlines()) == 1, 'default manager indexed evidence')
+            finally:
+                stop(proc)
+            require(index_db.read_bytes() == original_index and not index_events(default_audit), 'default store mutated')
+            first_audit = private(base / 'index-audit1')
+            proc = start(manager, args(first_audit) + ['--index-pending', 'yes'])
+            try:
+                ready(proc)
+                wait_for_count(1)
+            finally:
+                stop(proc)
+            second_audit = private(base / 'index-audit2')
+            proc = start(manager, args(second_audit) + ['--index-pending', 'yes'])
+            try:
+                ready(proc)
+                wait_for_count(3)
+                time.sleep(1.2)
+                page = exchange(REQUEST).splitlines()
+                require([int(row.split()[0]) for row in page[1:]] == [1, 2, 3], 'index order or identity')
+            finally:
+                stop(proc)
+            require(evidence() == before, 'indexing changed raw evidence or integrity commitments')
+            require(index_events(first_audit) + index_events(second_audit) ==
+                    ['pending_index_authorized', 'pending_indexed'] * 3, 'missing or duplicate index audit')
+            failed_audit = private(base / 'index-failure-audit')
+            proc = start(manager, args(failed_audit) + ['--index-pending', 'yes'])
+            withdrawn = index_dir / 'withdrawn.sqlite3'
+            try:
+                ready(proc)
+                index_db.rename(withdrawn)
+                proc.communicate(timeout=8)
+                require(proc.returncode == 1 and not index_db.exists(), 'withdrawn store not refused')
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate(timeout=5)
+            require(not index_events(failed_audit), 'mutation audit on missing store')
+            print('LIVE6D.4.1 executable pending indexing, audit, restart and refusal: PASS')
 
 
 if __name__ == '__main__':

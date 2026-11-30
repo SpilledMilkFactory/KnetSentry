@@ -21,6 +21,7 @@ namespace knetsentry::service {
 namespace {
 constexpr std::uint32_t max_frame_size = 64;
 constexpr int client_deadline_ms = 250;
+constexpr int index_interval_ms = 1000;
 constexpr std::string_view prefix = "KSIPC/1 STATUS ";
 constexpr std::string_view health_prefix = "KSIPC/1 HEALTH ";
 constexpr std::string_view agents_prefix = "KSIPC/1 AGENTS ";
@@ -212,8 +213,29 @@ bool LocalIpcServer::set_event_store(const storage::EventStore& store) noexcept 
     event_store_ = &store; return true;
 }
 
+bool LocalIpcServer::enable_pending_index(storage::EventStore& store) noexcept {
+    if (listen_fd_ >= 0 || index_store_ || event_store_ != &store || alert_policy_ ||
+        store.durability() != storage::Durability::Durable) { return false; }
+    index_store_ = &store;
+    return true;
+}
+
+bool LocalIpcServer::index_pending(AuditLog& audit) noexcept {
+    using namespace storage;
+    if (!index_store_ || !audit.persistent()) { return false; }
+    try {
+        const auto page = index_store_->pending(0, std::nullopt, 1);
+        if (page.status != StoreStatus::Ok || page.ids.size() > 1U) { return false; }
+        if (page.ids.empty()) { return !page.more; }
+        if (page.ids.front() == 0 || !audit.record(AuditEvent::PendingIndexAuthorized)) { return false; }
+        const auto result = index_store_->index(page.ids.front());
+        if (result.status != StoreStatus::Ok || result.durability != Durability::Durable) { return false; }
+        return audit.record(AuditEvent::PendingIndexed);
+    } catch (...) { return false; }
+}
+
 bool LocalIpcServer::set_alert_scope(detection::SchedulePolicy policy, std::string_view directory, bool writable) {
-    if (alert_policy_ || !event_store_ || !valid_directory(directory) ||
+    if (alert_policy_ || index_store_ || !event_store_ || !valid_directory(directory) ||
         detection::read_alerts(policy,directory,true,false).result != detection::AlertResult::Ok) { return false; }
     alert_directory_ = directory; alert_policy_ = std::move(policy); alert_writable_ = writable;
     return true;
@@ -365,15 +387,18 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
 }
 
 bool LocalIpcServer::serve(const Lifecycle& lifecycle, HealthTracker& health, AuditLog& audit) noexcept {
-    if (listen_fd_ < 0 || signal_fd_ < 0) { return false; }
+    if (listen_fd_ < 0 || signal_fd_ < 0 || (index_store_ && !audit.persistent())) { return false; }
+    using Clock = std::chrono::steady_clock;
+    const auto interval = std::chrono::milliseconds(index_interval_ms);
+    auto next_index = Clock::now() + interval;
     bool stopped = false;
     for (;;) {
         std::array<struct pollfd, 2> ready{{
             {signal_fd_, POLLIN, 0}, {listen_fd_, POLLIN, 0}
         }};
-        const int rc = ::poll(ready.data(), ready.size(), -1);
+        const int rc = ::poll(ready.data(), ready.size(), index_store_ ? index_interval_ms : -1);
         if (rc < 0 && errno == EINTR) { continue; }
-        if (rc <= 0 || (ready[0].revents & (POLLERR | POLLNVAL | POLLHUP)) != 0 ||
+        if (rc < 0 || (ready[0].revents & (POLLERR | POLLNVAL | POLLHUP)) != 0 ||
             (ready[1].revents & (POLLERR | POLLNVAL | POLLHUP)) != 0) { break; }
         // Always prioritize shutdown over accepting a pending client.
         if ((ready[0].revents & POLLIN) != 0) {
@@ -384,6 +409,13 @@ bool LocalIpcServer::serve(const Lifecycle& lifecycle, HealthTracker& health, Au
                 stopped = true;
             }
             break;
+        }
+        if (index_store_ && Clock::now() >= next_index) {
+            if (!index_pending(audit)) { break; }
+            // No catch-up bursts after slow storage or IPC work.
+            next_index = Clock::now() + interval;
+            // Recheck shutdown before accepting another client after storage work.
+            continue;
         }
         if ((ready[1].revents & POLLIN) != 0) {
             const int client = ::accept4(listen_fd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
