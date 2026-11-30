@@ -1336,7 +1336,7 @@ Kirigami.Page {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     textFormat: Text.PlainText
-                    text: qsTr("Manager (not coverage): %1").arg(page.healthModel.status)
+                    text: qsTr("Manager (not coverage): %1").arg(page.healthModel.status) + (page.healthModel.operationalHealthEnabled ? "\n" + page.healthModel.operationalStatus : "")
                     color: Kirigami.Theme.textColor
                 }
             }

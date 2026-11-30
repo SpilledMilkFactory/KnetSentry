@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <fcntl.h>
 #include <linux/magic.h>
 #include <net/if.h>
@@ -169,6 +170,20 @@ struct Ledger final {
         }
         return ::fdatasync(file.value) == 0 && ::fsync(directory.value) == 0 && current();
     }
+    std::optional<std::array<std::uint64_t, 12>> observation(std::uint64_t seq) const {
+        if (!current() || seq == 0 || seq > count) return std::nullopt;
+        Record record{};
+        const auto offset = static_cast<off_t>((seq - 1) * record.size());
+        Digest prior{};
+        if (seq > 1 && ::pread(file.value, prior.data(), prior.size(), offset - 32) != static_cast<ssize_t>(prior.size())) return std::nullopt;
+        if (::pread(file.value, record.data(), record.size(), offset) != static_cast<ssize_t>(record.size()) ||
+            !valid_record(record, static_cast<std::size_t>(seq))) return std::nullopt;
+        auto expected = record;
+        if (!seal(expected, prior) || expected != record || !current()) return std::nullopt;
+        std::array<std::uint64_t, 12> result{};
+        for (std::size_t i = 0; i < result.size(); ++i) result[i] = get(record, i);
+        return result;
+    }
     bool append(const Event& event) {
         if (count >= capacity || !current() || event.trust != Trust::UnauthenticatedUdp || event.text_size != 0U ||
             std::ranges::any_of(event.text, [](char c) { return c != '\0'; })) return false;
@@ -197,6 +212,7 @@ struct ManagerDevice::Impl final {
     DeviceIngress ingress;
     Ledger ledger;
     AuditLog& audit;
+    std::optional<std::chrono::steady_clock::time_point> last;
     std::uint64_t generation{};
     core::live_lan::Binding binding;
     std::uint16_t port{};
@@ -259,12 +275,14 @@ struct ManagerDevice::Impl final {
         if (result.status != Status::Accepted) return !result.event;
         if (!result.event) return false;
         const auto& event = *result.event;
-        return event.policy_generation == generation && event.interface_index == binding.index &&
+        const bool committed = event.policy_generation == generation && event.interface_index == binding.index &&
             numeric(event.destination) == binding.address && event.destination_port == port &&
             std::ranges::find(senders, numeric(event.sender)) != senders.end() &&
             current() && topology() && audit.record(AuditEvent::DeviceReceiptAuthorized) &&
             current() && topology() && ledger.append(event) &&
             audit.record(AuditEvent::DeviceReceiptCommitted) && current() && topology();
+        if (committed) last = std::chrono::steady_clock::now();
+        return committed;
     }
 };
 ManagerDevice::ManagerDevice() = default;
@@ -283,5 +301,15 @@ bool ManagerDevice::step() noexcept {
     try { if (impl_ && impl_->step()) return true; } catch (...) {}
     stop(); return false;
 }
+std::optional<std::array<std::uint64_t, 12>> ManagerDevice::observation(std::uint64_t sequence) const noexcept {
+    try { if (impl_ && impl_->current() && impl_->topology()) return impl_->ledger.observation(sequence); }
+    catch (...) {}
+    return std::nullopt;
+}
+std::optional<std::uint64_t> ManagerDevice::receipt_age_ms() const noexcept {
+    if (!impl_ || !impl_->last) return std::nullopt;
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - *impl_->last).count());
+}
+std::size_t ManagerDevice::record_count() const noexcept { return impl_ ? impl_->ledger.count : 0; }
 void ManagerDevice::stop() noexcept { attempted_ = true; impl_.reset(); }
 } // namespace knetsentry::service

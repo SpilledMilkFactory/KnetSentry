@@ -89,6 +89,10 @@ The [LIVE6D.4.4 manager device](docs/development/LIVE_MANAGER_DEVICE_LIVE6D4_4.m
 adds separately authorized device-only UDP ingress and a private typed ledger;
 no verified device identity or automatic desktop activation is implied.
 
-The [LIVE6D.4.5 stored detection candidate](docs/development/LIVE_MANAGER_DETECTION_LIVE6D4_5.md)
+The [LIVE6D.4.5 stored detection](docs/development/LIVE_MANAGER_DETECTION_LIVE6D4_5.md)
 adds explicit continuous evaluation of existing classified authentication evidence
 and durable alert publication; it does not interpret metadata-only records as attacks.
+
+The [LIVE6D.6 unified operational candidate](docs/development/LIVE_UNIFIED_OPERATION_LIVE6D6.md)
+adds explicitly composed foreground execution, classified delivery profiles, typed device queries,
+operational status and bounded audit rotation. Physical LAN and extended qualification remain required.

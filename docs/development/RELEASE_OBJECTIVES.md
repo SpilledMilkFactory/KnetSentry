@@ -258,3 +258,11 @@ The existing alert interface runtime now exercises actual manager-owned stored
 detection, partial coverage, exact replay, metadata exclusion and withdrawal.
 See [LIVE6D.4.5](LIVE_MANAGER_DETECTION_LIVE6D4_5.md). No deployed continuous
 remote detection or independent freshness watchdog is claimed.
+
+
+### LIVE6D.6 unified operational integration (candidate)
+
+See [LIVE6D.6](LIVE_UNIFIED_OPERATION_LIVE6D6.md). Retain the inherited full
+qualification matrix, add composed runtime and isolated classified/device
+qualification, and use the explicit installed-manager refresh. Physical
+endpoint and endurance qualification remain separate mandatory closure evidence.

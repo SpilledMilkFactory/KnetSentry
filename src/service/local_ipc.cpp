@@ -8,6 +8,7 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <charconv>
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
@@ -243,8 +244,14 @@ bool LocalIpcServer::set_event_store(const storage::EventStore& store) noexcept 
     event_store_ = &store; return true;
 }
 
+bool LocalIpcServer::enable_operational() noexcept {
+    if (listen_fd_ >= 0 || operational_ || event_store_ || index_store_ || alert_policy_) return false;
+    operational_ = true;
+    return true;
+}
+
 bool LocalIpcServer::enable_pending_index(storage::EventStore& store) noexcept {
-    if (listen_fd_ >= 0 || index_store_ || event_store_ != &store || alert_policy_ ||
+    if (listen_fd_ >= 0 || index_store_ || event_store_ != &store || (!operational_ && alert_policy_) ||
         store.durability() != storage::Durability::Durable) { return false; }
     index_store_ = &store;
     return true;
@@ -260,19 +267,21 @@ bool LocalIpcServer::index_pending(AuditLog& audit) noexcept {
         if (page.ids.front() == 0 || !audit.record(AuditEvent::PendingIndexAuthorized)) { return false; }
         const auto result = index_store_->index(page.ids.front());
         if (result.status != StoreStatus::Ok || result.durability != Durability::Durable) { return false; }
-        return audit.record(AuditEvent::PendingIndexed);
+        if (!audit.record(AuditEvent::PendingIndexed)) return false;
+        indexed_ = std::chrono::steady_clock::now();
+        return true;
     } catch (...) { return false; }
 }
 
 bool LocalIpcServer::set_alert_scope(detection::SchedulePolicy policy, std::string_view directory, bool writable) {
-    if (alert_policy_ || index_store_ || !event_store_ || !valid_directory(directory) ||
+    if (alert_policy_ || (!operational_ && index_store_) || !event_store_ || !valid_directory(directory) ||
         detection::read_alerts(policy,directory,true,false).result != detection::AlertResult::Ok) { return false; }
     alert_directory_ = directory; alert_policy_ = std::move(policy); alert_writable_ = writable;
     return true;
 }
 
 bool LocalIpcServer::enable_stored_detection(std::string_view schedule, std::string_view events, std::string_view audit) {
-    if (listen_fd_ >= 0 || index_store_ || !alert_policy_ || !event_store_ || !detection_identity_.empty() ||
+    if (listen_fd_ >= 0 || (!operational_ && index_store_) || !alert_policy_ || !event_store_ || !detection_identity_.empty() ||
         event_store_->durability() != storage::Durability::Durable) { return false; }
     const auto identity = detection::schedule_policy_identity(*alert_policy_);
     if (!identity) { return false; }
@@ -313,7 +322,11 @@ bool LocalIpcServer::detect_stored(AuditLog& audit) noexcept {
     try {
         if (!alert_policy_ || !event_store_ || !audit.persistent() || !detection_current()) { return false; }
         const auto pending = event_store_->pending(0, std::nullopt, 1);
-        if (pending.status != storage::StoreStatus::Ok || pending.more || !pending.ids.empty()) { return false; }
+        if (pending.status != storage::StoreStatus::Ok) return false;
+        // Index publication may be in progress in the composed lifecycle. Do not
+        // move the detection checkpoint across unindexed evidence or claim completion.
+        detection_backlog_ = pending.more || !pending.ids.empty();
+        if (detection_backlog_) return operational_;
         const auto clock = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         if (clock <= 0 || !audit.record(AuditEvent::DetectionAuthorized)) { return false; }
@@ -328,8 +341,11 @@ bool LocalIpcServer::detect_stored(AuditLog& audit) noexcept {
             if (result != AlertResult::Ok && result != AlertResult::ExactRetry) { return false; }
             if (!audit.record(AuditEvent::DetectionPublished) || !detection_current() ||
                 !acknowledge_schedule(*alert_policy_, detection_paths_[0], report.generation)) { return false; }
+            published_ = std::chrono::steady_clock::now();
         }
-        return audit.record(AuditEvent::DetectionCompleted);
+        if (!audit.record(AuditEvent::DetectionCompleted)) return false;
+        detected_ = std::chrono::steady_clock::now();
+        return true;
     } catch (...) { return false; }
 }
 
@@ -377,6 +393,55 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
         return;
     }
     const std::string_view payload(request.data(), size);
+    constexpr std::string_view ops_prefix = "KSIPC/1 OPS ";
+    constexpr std::string_view device_prefix = "KSIPC/1 DEVICE ";
+    if (payload.starts_with(ops_prefix) || payload.starts_with(device_prefix)) {
+        try {
+            const bool ops = payload.starts_with(ops_prefix);
+            const auto start = ops ? ops_prefix : device_prefix;
+            const auto id = payload.substr(start.size(), 16);
+            if (!operational_ || !audit.persistent() || !hex_id(id) || payload.back() != '\n' ||
+                !detection_current() || (ops && payload.size() != start.size() + 17)) {
+                report(HealthError::Rejected, AuditEvent::RequestRejected); return;
+            }
+            std::string response = std::string(start) + std::string(id);
+            if (ops) {
+                if (!audit.record(AuditEvent::OperationalAuthorized, actor)) return;
+                const auto usage = event_store_->usage();
+                if (usage.status != storage::StoreStatus::Ok || !usage.value) {
+                    report(HealthError::Sampling, AuditEvent::SamplingFailed); return;
+                }
+                const auto age = [](const std::optional<std::chrono::steady_clock::time_point>& value) -> std::optional<std::uint64_t> {
+                    if (!value) return std::nullopt;
+                    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - *value).count());
+                };
+                const auto field = [&](std::optional<std::uint64_t> n) { response += ' '; response += n ? std::to_string(*n) : "NA"; };
+                // Fixed fields: enabled flags, current-session ages, backlog, capacity.
+                field(ingress_ ? 1U : 0U); field(device_ ? 1U : 0U);
+                field(ingress_ ? ingress_->receipt_age_ms() : std::nullopt);
+                field(device_ ? device_->receipt_age_ms() : std::nullopt);
+                field(age(indexed_)); field(age(detected_)); field(age(published_));
+                field(usage.value->pending); field(usage.value->records); field(event_store_->policy().record_limit);
+                field(device_ ? std::optional<std::uint64_t>(device_->record_count()) : std::nullopt);
+                field(detection_backlog_ ? 1U : 0U);
+            } else {
+                if (!device_ || payload.size() <= start.size() + 18 || payload[start.size() + 16] != ' ') {
+                    report(HealthError::Rejected, AuditEvent::RequestRejected); return;
+                }
+                const auto text = payload.substr(start.size() + 17, payload.size() - start.size() - 18);
+                std::uint64_t sequence{};
+                const auto parsed = std::from_chars(text.data(), text.data() + text.size(), sequence);
+                if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || sequence == 0 || sequence > 8192 ||
+                    !audit.record(AuditEvent::DeviceQueryAuthorized, actor)) return;
+                const auto record = device_->observation(sequence);
+                response += record ? " UNAUTHENTICATED_UDP" : " UNAVAILABLE";
+                if (record) for (std::size_t i = 1; i < record->size(); ++i) response += ' ' + std::to_string((*record)[i]);
+            }
+            response += '\n';
+            if (!send_frame(client, response, 512)) report(HealthError::Transport, AuditEvent::TransportFailed);
+        } catch (...) { report(HealthError::Sampling, AuditEvent::SamplingFailed); }
+        return;
+    }
     constexpr std::string_view alerts_prefix = "KSIPC/1 ALERTS ";
     if (payload.starts_with(alerts_prefix)) {
         const auto id = payload.substr(alerts_prefix.size(), 16);
@@ -479,13 +544,13 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
 }
 
 bool LocalIpcServer::set_ingress(ManagerIngress& ingress) noexcept {
-    if (device_ || ingress_ || !index_store_ || listen_fd_ < 0 || enrollment_fd_ < 0) { return false; }
+    if ((!operational_ && device_) || ingress_ || !index_store_ || listen_fd_ < 0 || enrollment_fd_ < 0) { return false; }
     ingress_ = &ingress;
     return true;
 }
 
 bool LocalIpcServer::set_device(ManagerDevice& device) noexcept {
-    if (device_ || ingress_ || event_store_ || listen_fd_ < 0 || enrollment_fd_ >= 0) return false;
+    if (device_ || (!operational_ && (ingress_ || event_store_ || enrollment_fd_ >= 0)) || listen_fd_ < 0) return false;
     device_ = &device;
     return true;
 }

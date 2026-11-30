@@ -18,6 +18,12 @@ namespace knetsentry::service {
 [[nodiscard]] std::optional<HealthSnapshot> decode_health(
     std::string_view payload, std::string_view request_id) noexcept;
 
+// Fixed numeric operational snapshot; NA is not a successful receipt.
+struct OperationalSnapshot final {
+    std::array<std::optional<std::uint64_t>, 12> fields{};
+};
+[[nodiscard]] std::optional<OperationalSnapshot> decode_operational(std::string_view payload, std::string_view id) noexcept;
+
 enum class HealthQueryState { Idle, Pending, Available, Unavailable, Invalid };
 
 // One nonblocking Unix-domain exchange. No worker threads, network sockets,
@@ -29,6 +35,8 @@ public:
     HealthClient(const HealthClient&) = delete;
     HealthClient& operator=(const HealthClient&) = delete;
     void begin(std::string_view directory, std::string_view request_id) noexcept;
+    void begin_operational(std::string_view directory, std::string_view request_id) noexcept;
+    [[nodiscard]] const std::optional<OperationalSnapshot>& operational() const noexcept { return operational_; }
     void begin_agents(std::string_view directory, std::string_view request_id) noexcept;
     void begin_events(std::string_view directory, std::string_view request_id, const EventQuery& query) noexcept;
     [[nodiscard]] const std::optional<EventPage>& events() const noexcept { return events_; }
@@ -40,7 +48,7 @@ public:
     [[nodiscard]] const std::optional<HealthSnapshot>& snapshot() const noexcept { return snapshot_; }
     [[nodiscard]] const std::optional<enrollment::Roster>& roster() const noexcept { return roster_; }
 private:
-    void begin_query(std::string_view directory, std::string_view request_id, bool agents, const EventQuery* query = nullptr, const AlertQuery* alert = nullptr) noexcept;
+    void begin_query(std::string_view directory, std::string_view request_id, bool agents, const EventQuery* query = nullptr, const AlertQuery* alert = nullptr, bool operational = false) noexcept;
     void finish(HealthQueryState state) noexcept;
     [[nodiscard]] bool verify_peer() const noexcept;
     enum class Phase { Connect, Send, Receive };
@@ -58,6 +66,8 @@ private:
     std::optional<HealthSnapshot> snapshot_{};
     std::optional<enrollment::Roster> roster_{};
     bool agents_{};
+    bool operational_request_{};
+    std::optional<OperationalSnapshot> operational_;
     bool event_request_{};
     bool alert_request_{};
     AlertQuery alert_query_;

@@ -99,9 +99,10 @@ int run(std::string_view unit = {}, std::string_view directory = {},
     std::unique_ptr<knetsentry::agent::JournalSource> source;
     std::unique_ptr<knetsentry::agent::JournalCollector> journal;
     knetsentry::agent::DeliveryProfile delivery;
-    if (!delivery_path.empty() && (mode != knetsentry::agent::JournalMode::Metadata ||
+    if (!delivery_path.empty() && ((mode != knetsentry::agent::JournalMode::Metadata &&
+        (mode != knetsentry::agent::JournalMode::Authentication || privacy.redact_auth)) ||
         unit.empty() || binding.empty() || !paths.empty() ||
-        !delivery.start(delivery_path, directory, unit, binding, privacy.fingerprint))) {
+        !delivery.start(delivery_path, directory, unit, binding, privacy.fingerprint, mode))) {
         std::cerr << "knetsentry-agent: delivery authorization rejected\n";
         return 2;
     }
@@ -131,7 +132,9 @@ int run(std::string_view unit = {}, std::string_view directory = {},
             "knetsentry-agent: ready; collectors=1; fim=metadata-only; monitoring=unavailable; network=disabled\n" :
             "knetsentry-agent: ready; collectors=1; fim=local; monitoring=unavailable; network=disabled\n") << std::flush;
     } else if (journal && !delivery_path.empty()) {
-        std::cout << "knetsentry-agent: ready; collectors=1; journal=local-metadata; monitoring=unavailable; network=explicit-delivery\n" << std::flush;
+        std::cout << (mode == knetsentry::agent::JournalMode::Authentication ?
+            "knetsentry-agent: ready; collectors=1; journal=local-authentication; monitoring=unavailable; network=explicit-delivery\n" :
+            "knetsentry-agent: ready; collectors=1; journal=local-metadata; monitoring=unavailable; network=explicit-delivery\n") << std::flush;
     } else if (journal) {
         std::cout << (mode == knetsentry::agent::JournalMode::Audit ?
             "knetsentry-agent: ready; collectors=1; journal=local-audit; monitoring=unavailable; network=disabled\n" :
@@ -264,7 +267,7 @@ int run(std::string_view unit = {}, std::string_view directory = {},
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
-        std::cout << "Usage: knetsentry-agent --run --schema-version 1 --collectors none\n       knetsentry-agent --run --schema-version 1 --collectors journal --unit NAME.service --state-dir /absolute/private/directory\n       knetsentry-agent --run --schema-version 1 --collectors authentication --unit NAME.service --state-dir /absolute/private/directory\n       knetsentry-agent --run --schema-version 1 --collectors audit --state-dir /absolute/private/directory\n       Append --buffer-for ENDPOINT32MANAGER64 to a journal, authentication or audit configuration for offline buffering (default)\n       Metadata journal buffering may append --delivery-profile /absolute/private/directory before --privacy-policy for explicit LAN delivery\n       knetsentry-agent --run --schema-version 1 --collectors fim --path /absolute/file [--path /absolute/file ...]\n       All active collectors require a final --privacy-policy POLICY (see M5.7)\n       Optional prefix --status-stream writes aggregate status to inherited pipe fd 3 (M5.9)\n";
+        std::cout << "Usage: knetsentry-agent --run --schema-version 1 --collectors none\n       knetsentry-agent --run --schema-version 1 --collectors journal --unit NAME.service --state-dir /absolute/private/directory\n       knetsentry-agent --run --schema-version 1 --collectors authentication --unit NAME.service --state-dir /absolute/private/directory\n       knetsentry-agent --run --schema-version 1 --collectors audit --state-dir /absolute/private/directory\n       Append --buffer-for ENDPOINT32MANAGER64 to a journal, authentication or audit configuration for offline buffering (default)\n       Metadata journal or explicitly classified authentication buffering may append --delivery-profile /absolute/private/directory before --privacy-policy for explicit LAN delivery\n       knetsentry-agent --run --schema-version 1 --collectors fim --path /absolute/file [--path /absolute/file ...]\n       All active collectors require a final --privacy-policy POLICY (see M5.7)\n       Optional prefix --status-stream writes aggregate status to inherited pipe fd 3 (M5.9)\n";
         return 0;
     }
     const bool status_stream = argc > 1 && std::string_view(argv[1]) == "--status-stream";
@@ -283,7 +286,7 @@ int main(int argc, char** argv) {
             return 2;
         }
         argc -= 2;
-        if (argc != 12 || std::string_view(argv[5]) != "journal" ||
+        if (argc != 12 || (std::string_view(argv[5]) != "journal" && std::string_view(argv[5]) != "authentication") ||
             std::string_view(argv[argc - 2]) != "--buffer-for" || policy.empty()) {
             std::cerr << "knetsentry-agent: configuration rejected\n";
             return 2;

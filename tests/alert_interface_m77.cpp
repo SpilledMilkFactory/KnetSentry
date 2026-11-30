@@ -39,7 +39,7 @@ void seed(const std::string& db,const std::string& scheduler,const std::string& 
 }
 // No offline alert publication in the normal fixture. The replay variant
 // deliberately leaves a committed generation unacknowledged.
-void seed_stored(const std::string& db, const std::string& scheduler, const std::string& alerts, bool replay) {
+void seed_stored(const std::string& db, const std::string& scheduler, const std::string& alerts, bool replay, bool pending = false) {
     const auto p = policy();
     for (const auto* dir : {&db, &scheduler, &alerts}) { require(std::filesystem::is_empty(*dir), "new empty fixture required"); }
     require(initialize_schedule(p, scheduler) && initialize_alerts(p, alerts, true), "initialize stored detection");
@@ -52,7 +52,7 @@ void seed_stored(const std::string& db, const std::string& scheduler, const std:
         const auto row = "live-fixture-" + std::to_string(i) + "\t1795000000123456\t42\t" + std::string(32,'c') + '\t' + std::string(32,'d') + "\tssh.service" + (i == 3 ? "\n" : "\tssh-failed\n");
         const auto mode = i == 3 ? knetsentry::agent::JournalMode::Metadata : knetsentry::agent::JournalMode::Authentication;
         const auto result = store.append({p.binding, "ssh.service", row, mode, now - 1000 + i});
-        require(result.status == StoreStatus::Ok && store.index(result.id).status == StoreStatus::Ok, "stored admission");
+        require(result.status == StoreStatus::Ok && (pending || store.index(result.id).status == StoreStatus::Ok), "stored admission");
     }
     if (replay) {
         const auto batch = run_schedule(p, scheduler, store, now, true, EvidenceTrust::VerifiedStored, Coverage::Partial);
@@ -68,6 +68,9 @@ public:
     std::string path;
 };
 void verify() {
+    require(decode_operational("KSIPC/1 OPS 0123456789abcdef 0 0 NA NA 4 5 6 0 3 128 NA 0\n",id).has_value(), "operational codec");
+    require(!decode_operational("KSIPC/1 OPS 0123456789abcdef 0 0 1 NA 4 5 6 0 3 128 NA 0\n",id), "disabled receipt age refusal");
+    require(!decode_operational("KSIPC/1 OPS 0123456789abcdef 0 0 NA NA 4 5 6 4 3 128 NA 0\n",id), "backlog bounds");
     Fixture db, scheduler, alerts; seed(db.path,scheduler.path,alerts.path);
     const auto p = policy(); SqliteEventStore store(db.path,LegacyIntegrityPolicy::Reject,{},StorageOpenMode::ExistingV4);
     const auto scope = alerts.path + "/alert-scope-m77.v1";
@@ -113,6 +116,27 @@ int main(int argc,char** argv) try {
     ::umask(0077);
     if (argc == 5 && std::string_view(argv[1]) == "--seed") { seed(argv[2],argv[3],argv[4]); return 0; }
     if (argc == 5 && (std::string_view(argv[1]) == "--seed-stored" || std::string_view(argv[1]) == "--seed-replay")) { seed_stored(argv[2], argv[3], argv[4], std::string_view(argv[1]) == "--seed-replay"); return 0; }
+    if (argc == 5 && std::string_view(argv[1]) == "--seed-pending") { seed_stored(argv[2], argv[3], argv[4], false, true); return 0; }
+    if (argc == 6 && std::string_view(argv[1]) == "--initialize-operational") {
+        auto p = alert_profile(std::string(64,'e') + ':' + argv[5]);
+        require(p && std::filesystem::is_empty(argv[3]) && std::filesystem::is_empty(argv[4]), "new operational state");
+        SqliteEventStore store(argv[2],LegacyIntegrityPolicy::Reject,{},StorageOpenMode::ExistingV4);
+        require(store.usage().value && store.usage().value->records == 0, "empty operational fixture store");
+        require(initialize_schedule(*p,argv[3]) && initialize_alerts(*p,argv[4],true), "operational initialization");
+        std::ofstream scope(std::string(argv[4]) + "/alert-scope-m77.v1");
+        scope << p->store_identity << ':' << p->binding << '\n'; scope.close();
+        require(scope.good() && load_alert_profile(argv[4]).has_value(), "operational scope");
+        return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--ops-client") {
+        HealthClient c; c.begin_operational(argv[2],id);
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (c.state() == HealthQueryState::Pending && std::chrono::steady_clock::now() < end) { c.advance(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        require(c.state() == HealthQueryState::Available && c.operational(), "native operational client");
+        const auto& f = c.operational()->fields;
+        require(f[5] && f[6] && f[7] == 0 && f[8] == 3 && f[9] == 128, "native operational snapshot");
+        return 0;
+    }
     if (argc == 3 && std::string_view(argv[1]) == "--client") { client(argv[2]); return 0; }
     require(argc == 1,"arguments"); verify(); return 0;
 } catch (const std::exception& e) { std::cerr << "M7.7 test failure: " << e.what() << '\n'; return 1; }

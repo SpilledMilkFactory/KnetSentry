@@ -65,6 +65,8 @@ void configure_parser(QCommandLineParser &parser) {
     parser.addHelpOption();
     parser.addOption(QCommandLineOption(QStringLiteral("agent-status-stdin"),
         QStringLiteral("Read aggregate local agent status from an explicitly inherited pipe on stdin.")));
+    parser.addOption(QCommandLineOption(QStringLiteral("operational-health"),
+        QStringLiteral("Query explicitly configured operational manager health; requires --ipc-dir.")));
     parser.addVersionOption();
     parser.addOption(QCommandLineOption(QStringLiteral("ipc-dir"),
         QStringLiteral("Explicit private manager IPC directory for health, enrollment, opted-in event and alert inspection and acknowledgement."),
@@ -504,6 +506,10 @@ int main(int argc, char *argv[]) {
 
     // The model outlives QML and is not a management authority.
     knetsentry::desktop::ServiceHealthModel health(parser.value(QStringLiteral("ipc-dir")));
+    if (parser.isSet(QStringLiteral("operational-health"))) {
+        if (!parser.isSet(QStringLiteral("ipc-dir"))) return 2;
+        health.enableOperationalHealth();
+    }
     if (parser.isSet(QStringLiteral("agent-status-stdin")) && !health.attachTelemetry(STDIN_FILENO)) {
         std::cerr << "KnetSentry: local status pipe rejected.\n";
         return 2;

@@ -59,6 +59,26 @@ int main() {
         require(!log.record(AuditEvent::Stopped) && std::filesystem::file_size(file) == size,
             "no writes after capacity failure");
     }
+    std::filesystem::remove(file);
+    {
+        AuditLog log;
+        require(log.enable_rotation() && log.open(path.data()), "segmented audit open");
+        const auto second = dir / "service-audit-1.jsonl";
+        std::size_t count = 0;
+        while (count < 10000 && !std::filesystem::exists(second) && log.record(AuditEvent::RequestRejected)) ++count;
+        require(std::filesystem::exists(second) && count > 0 && log.ok(), "actual audit rotation");
+        const auto size = std::filesystem::file_size(file);
+        require(size <= AuditLog::max_bytes && log.record(AuditEvent::Stopped) && std::filesystem::file_size(file) == size,
+            "completed segment preserved");
+        std::ifstream first(file), tail(second);
+        std::string line, last, next;
+        while (std::getline(first, line)) last = line;
+        std::getline(tail, next);
+        require(last.find("\"sequence\":" + std::to_string(count - 1) + ',') != std::string::npos &&
+            next.find("\"sequence\":" + std::to_string(count) + ',') != std::string::npos, "rotation sequence");
+        std::filesystem::rename(second, dir / "withdrawn");
+        require(!log.record(AuditEvent::Stopped) && !log.ok(), "audit withdrawal refusal");
+    }
     std::filesystem::remove_all(dir);
     return passed ? 0 : 1;
 }

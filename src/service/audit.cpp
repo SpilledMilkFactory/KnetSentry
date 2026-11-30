@@ -46,6 +46,8 @@ struct Code { const char* event; const char* outcome; };
     case AuditEvent::DeviceIngressAuthorized: return {"device_ingress_authorized", "authorized"};
     case AuditEvent::DeviceReceiptAuthorized: return {"device_receipt_authorized", "authorized"};
     case AuditEvent::DeviceReceiptCommitted: return {"device_receipt_committed", "success"};
+    case AuditEvent::OperationalAuthorized: return {"operational_authorized", "authorized"};
+    case AuditEvent::DeviceQueryAuthorized: return {"device_query_authorized", "authorized"};
     case AuditEvent::DetectionAuthorized: return {"detection_authorized", "authorized"};
     case AuditEvent::DetectionCompleted: return {"detection_completed", "success"};
     case AuditEvent::DetectionPublished: return {"detection_published", "success"};
@@ -96,6 +98,44 @@ struct Code { const char* event; const char* outcome; };
 
 AuditLog::~AuditLog() noexcept {
     if (fd_ >= 0) { static_cast<void>(::close(fd_)); }
+    if (directory_fd_ >= 0) { static_cast<void>(::close(directory_fd_)); }
+}
+
+bool AuditLog::enable_rotation() noexcept {
+    if (fd_ >= 0 || failed_ || rotating_) return false;
+    rotating_ = true;
+    return true;
+}
+
+bool AuditLog::current() const noexcept {
+    if (!safe_file(fd_, bytes_) || directory_fd_ < 0) return false;
+    const int dir = private_directory(directory_);
+    if (dir < 0) return false;
+    struct stat a{}, b{}, held{}, named{};
+    const bool same = ::fstat(dir, &a) == 0 && ::fstat(directory_fd_, &b) == 0 &&
+        a.st_dev == b.st_dev && a.st_ino == b.st_ino && ::fstat(fd_, &held) == 0 &&
+        ::fstatat(dir, filename_.data(), &named, AT_SYMLINK_NOFOLLOW) == 0 &&
+        held.st_dev == named.st_dev && held.st_ino == named.st_ino && held.st_size == named.st_size;
+    static_cast<void>(::close(dir));
+    return same;
+}
+
+bool AuditLog::rotate() noexcept {
+    // Bounded, nondeleting segments. Never reopen an existing session or
+    // recycle a completed filename. Global sequence/session continue.
+    if (!rotating_ || segment_ >= 31 || !current() || ::fsync(fd_) != 0) return false;
+    std::array<char, 64> next{};
+    const int n = std::snprintf(next.data(), next.size(), "service-audit-%zu.jsonl", segment_ + 1);
+    if (n <= 0 || static_cast<std::size_t>(n) >= next.size()) return false;
+    const int fresh = ::openat(directory_fd_, next.data(), O_WRONLY | O_CREAT | O_EXCL |
+        O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
+    if (fresh < 0) return false;
+    if (!safe_file(fresh, 0) || ::fsync(fresh) != 0 || ::fsync(directory_fd_) != 0 || !current()) {
+        static_cast<void>(::close(fresh)); return false;
+    }
+    static_cast<void>(::close(fd_));
+    fd_ = fresh; filename_ = next; ++segment_; bytes_ = 0;
+    return current();
 }
 
 bool AuditLog::open(std::string_view directory) noexcept {
@@ -109,22 +149,34 @@ bool AuditLog::open(std::string_view directory) noexcept {
         session_[2 * i] = hex[random[i] >> 4U];
         session_[2 * i + 1] = hex[random[i] & 0x0fU];
     }
+    try { directory_ = directory; } catch (...) { return false; }
     const int dir = private_directory(directory);
     if (dir < 0) { return false; }
+    directory_fd_ = dir;
+    std::memcpy(filename_.data(), "service-audit.jsonl", sizeof("service-audit.jsonl"));
+    // Reject leftovers from another segmented session before opening.
+    if (rotating_) {
+        for (std::size_t i = 1; i <= 31; ++i) {
+            std::array<char, 64> candidate{};
+            const int n = std::snprintf(candidate.data(), candidate.size(), "service-audit-%zu.jsonl", i);
+            struct stat info{};
+            if (n <= 0 || static_cast<std::size_t>(n) >= candidate.size() ||
+                ::fstatat(dir, candidate.data(), &info, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT) return false;
+        }
+    }
     // Never reopen, truncate, replace or remove an existing audit file.
     fd_ = ::openat(dir, "service-audit.jsonl", O_WRONLY | O_CREAT | O_EXCL |
         O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
     const bool valid = fd_ >= 0 && safe_file(fd_, 0) && ::fsync(dir) == 0;
-    static_cast<void>(::close(dir));
-    failed_ = !valid;
-    return valid;
+    failed_ = !valid || !current();
+    return !failed_;
 }
 
 bool AuditLog::record(AuditEvent event, std::optional<AuditActor> actor) noexcept {
     if (failed_) { return false; }
     if (fd_ < 0) { return true; } // explicit lifecycle-only compatibility mode
     const auto labels = code(event);
-    if (labels.event == nullptr || (actor && actor->pid <= 0) || !safe_file(fd_, bytes_)) {
+    if (labels.event == nullptr || (actor && actor->pid <= 0) || !current()) {
         failed_ = true; return false;
     }
     const auto time = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -146,7 +198,7 @@ bool AuditLog::record(AuditEvent event, std::optional<AuditActor> actor) noexcep
         static_cast<std::intmax_t>(::getpid()), static_cast<std::uintmax_t>(::geteuid()),
         static_cast<std::uintmax_t>(::getegid()), labels.event, labels.outcome, identity.data());
     if (count <= 0 || static_cast<std::size_t>(count) >= line.size() ||
-        static_cast<std::uint64_t>(count) > max_bytes - bytes_) {
+        (static_cast<std::uint64_t>(count) > max_bytes - bytes_ && !rotate())) {
         failed_ = true; return false;
     }
     // A short write is an audit gap, not a successful record. Preserve partial
@@ -155,6 +207,7 @@ bool AuditLog::record(AuditEvent event, std::optional<AuditActor> actor) noexcep
     if (written != count || ::fsync(fd_) != 0) { failed_ = true; return false; }
     bytes_ += static_cast<std::uint64_t>(count);
     ++sequence_;
+    if (!current()) { failed_ = true; return false; }
     return true;
 }
 } // namespace knetsentry::service

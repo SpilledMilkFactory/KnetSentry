@@ -21,6 +21,8 @@ class ServiceHealthModel : public QObject {
     QML_ELEMENT
     QML_UNCREATABLE("The desktop owns the service health model")
     Q_PROPERTY(QString status READ status NOTIFY changed FINAL)
+    Q_PROPERTY(bool operationalHealthEnabled READ operationalHealthEnabled CONSTANT FINAL)
+    Q_PROPERTY(QString operationalStatus READ operationalStatus NOTIFY changed FINAL)
     Q_PROPERTY(QString components READ components NOTIFY changed FINAL)
     Q_PROPERTY(QString resources READ resources NOTIFY changed FINAL)
     Q_PROPERTY(QString errors READ errors NOTIFY changed FINAL)
@@ -45,6 +47,9 @@ class ServiceHealthModel : public QObject {
 public:
     explicit ServiceHealthModel(const QString& directory, QObject* parent = nullptr);
     [[nodiscard]] QString status() const;
+    [[nodiscard]] QString operationalStatus() const;
+    [[nodiscard]] bool operationalHealthEnabled() const noexcept { return operational_enabled_; }
+    void enableOperationalHealth() noexcept { operational_enabled_ = true; }
     [[nodiscard]] QString components() const;
     [[nodiscard]] QString resources() const;
     [[nodiscard]] QString errors() const;
@@ -80,6 +85,8 @@ private:
     QByteArray directory_;
     service::HealthClient client_;
     service::HealthClient agent_client_;
+    service::HealthClient operational_client_;
+    bool operational_enabled_{};
     QTimer refresh_timer_;
     QTimer exchange_timer_;
     agent::StatusReader telemetry_reader_;

@@ -129,6 +129,51 @@ def stored_detection(manager, probe):
     print('LIVE6D.4.5 executable stored detection, exact replay, partial coverage and withdrawal: PASS')
 
 
+def composed_detection(manager, probe):
+    with tempfile.TemporaryDirectory(prefix='ks6d6-', dir='/var/tmp') as name:
+        base = Path(name)
+        if DROP:
+            os.chown(base, UID, GID)
+        ipc, store, scheduler, alerts = (private(base / part) for part in ('ipc', 'store', 'schedule', 'alerts'))
+        def invoke(*args):
+            return subprocess.run([str(probe), *map(str,args)], capture_output=True, timeout=25,
+                                  preexec_fn=unprivileged if DROP else None, check=False)
+        require(invoke('--seed-pending', store, scheduler, alerts).returncode == 0, 'pending seed')
+        common = ['--ipc-dir', str(ipc), '--event-store-dir', str(store), '--alert-dir', str(alerts),
+                  '--alert-access', 'read', '--index-pending', 'yes', '--schedule-dir', str(scheduler)]
+        denied = start(manager, [*common, '--audit-dir', str(private(base/'audit-denied'))])
+        denied.communicate(timeout=8)
+        require(denied.returncode != 0 and not (ipc/'manager.sock').exists(), 'composition default denial')
+        audit = private(base/'audit-operational')
+        proc = start(manager, [*common, '--audit-dir', str(audit), '--operational', 'yes'])
+        try:
+            ready(proc)
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                require(proc.poll() is None, 'composed manager terminated')
+                events = [json.loads(x)['event'] for x in (audit/'service-audit.jsonl').read_text().splitlines()]
+                if 'detection_completed' in events:
+                    break
+                time.sleep(0.1)
+            else:
+                raise ValueError('composed detection timeout')
+            require(events.count('pending_indexed') == 3 and events.index('detection_authorized') >
+                    max(i for i,e in enumerate(events) if e == 'pending_indexed'), 'index before detection')
+            reply = query(ipc/'manager.sock', frame(LIST), DROP)
+            lines = reply[4:].splitlines()
+            require(len(lines) == 2 and lines[1].split()[10:] == [b'1', b'2'], 'exact composed alert')
+            require(invoke('--ops-client', ipc).returncode == 0, 'operational client')
+            # No device capability was granted, even though the composed mode is enabled.
+            require(not query(ipc/'manager.sock', frame(b'KSIPC/1 DEVICE 0123456789abcdef 1\n'), DROP), 'implicit device query')
+            (alerts/'alert-scope-m77.v1').rename(alerts/'withdrawn-scope')
+            proc.communicate(timeout=8)
+            require(proc.returncode != 0 and not (ipc/'manager.sock').exists(), 'composed authority withdrawal')
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.communicate(timeout=8)
+    print('LIVE6D.6 composed pending indexing, detection, operational snapshot and withdrawal: PASS')
+
+
 def main():
     os.umask(0o077)
     manager, probe = (Path(arg).resolve() for arg in sys.argv[1:3])
@@ -252,6 +297,7 @@ def main():
         print('M7.7 manager IPC, default denial, read-only policy, audit, revision and restart: PASS')
     if desktop is None:
         stored_detection(manager, probe)
+        composed_detection(manager, probe)
 
 
 if __name__ == '__main__':
