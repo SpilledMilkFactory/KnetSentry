@@ -39,6 +39,8 @@ struct Code { const char* event; const char* outcome; };
     case AuditEvent::AlertAcknowledged: return {"alert_acknowledged", "success"};
     case AuditEvent::EventsAuthorized: return {"events_authorized", "authorized"};
     case AuditEvent::TransportFailed: return {"transport_failed", "failure"};
+    case AuditEvent::PendingIndexAuthorized: return {"pending_index_authorized", "authorized"};
+    case AuditEvent::PendingIndexed: return {"pending_indexed", "success"};
     case AuditEvent::SamplingFailed: return {"sampling_failed", "failure"};
     }
     return {nullptr, nullptr};

@@ -28,7 +28,10 @@ its transaction and recovery machinery; the manager exposes only a const search
 interface, not a filesystem-enforced read-only database connection. The query
 client never opens a database. Same-UID peers are one OS trust domain: this does
 not isolate files from a compromised same-UID process or implement production
-operator roles. A dedicated systemd manager is not configured for event access.
+operator roles. A dedicated systemd manager is not configured for event access. The later
+[LIVE6D.4.1 candidate](LIVE_MANAGER_INDEX_LIVE6D4_1.md) permits explicit startup-only
+pending indexing; ordinary M6.8 inspection remains read-only and no IPC mutation
+command is added.
 
 ## Protocol and bounded search
 

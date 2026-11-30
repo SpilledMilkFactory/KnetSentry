@@ -36,12 +36,15 @@ public:
     // Explicit private registry; no initialization or mutation.
     [[nodiscard]] bool set_enrollment_directory(std::string_view directory) noexcept;
     [[nodiscard]] bool set_event_store(const storage::EventStore& store) noexcept;
+    // Explicit startup-only authority for the same serialized durable store.
+    [[nodiscard]] bool enable_pending_index(storage::EventStore& store) noexcept;
     [[nodiscard]] bool set_alert_scope(detection::SchedulePolicy policy, std::string_view directory, bool writable);
     // SIGINT/SIGTERM must be blocked by the calling thread before this call.
     // Returns true only after a supported shutdown signal is consumed.
     [[nodiscard]] bool serve(const Lifecycle& lifecycle, HealthTracker& health, AuditLog& audit) noexcept;
 
 private:
+    [[nodiscard]] bool index_pending(AuditLog& audit) noexcept;
     void close_all() noexcept;
     void handle_client(int client, const Lifecycle& lifecycle, HealthTracker& health, AuditLog& audit) noexcept;
 
@@ -49,6 +52,7 @@ private:
     std::string alert_directory_;
     bool alert_writable_{};
     const storage::EventStore* event_store_{};
+    storage::EventStore* index_store_{};
     std::array<char, 32> event_session_{};
     int enrollment_fd_{-1};
     int listen_fd_{-1};

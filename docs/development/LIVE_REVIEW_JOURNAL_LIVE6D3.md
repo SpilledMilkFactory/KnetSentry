@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # LIVE6D.3 — Durable local review journal and acknowledgement
 
-**Status:** candidate; desktop local review history, not manager alert ledger
+**Status:** accepted; desktop local review history, not manager alert ledger
 integration or a completed operational SIEM. LIVE6D.2 passed 230 local gates,
 682 configured CTests, 100 structural verifiers, nine hosted checks on
 `0a7cb43`, and maintainer-reported manual review and merge.
@@ -93,8 +93,9 @@ activation, unsafe links, withdrawal, partial and corrupted records and
 oversized journal refusal. All existing CTest inventories and performance
 budgets remain unchanged. The private runner requires 101 structural verifiers,
 231 full gates and the new marker in five Release and five sanitizer runs.
-Target-host desktop rendering, actual GUI acknowledgement, complete CI and
-inherited privileged qualification remain required. A native test uses synthetic
+Maintainer acceptance: 231 automated gates, nine hosted checks on `b3908b6`
+and reported manual review/merge; positive GUI acknowledgement opportunity
+not separately reported. A native test uses synthetic
 aggregate evidence only; do not generate excessive traffic to force a review.
 
 The 512-transition quota is an initial nondeleting policy, not a rolling

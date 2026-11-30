@@ -39,7 +39,7 @@ using knetsentry::service::AuditLog;
 [[nodiscard]] int run(std::string_view configuration_path, std::string_view ipc_dir = {},
                       std::string_view audit_dir = {}, std::string_view enrollment_dir = {},
                       std::string_view event_dir = {}, std::string_view alert_dir = {},
-                      std::string_view alert_access = {}) {
+                      std::string_view alert_access = {}, bool index_pending = false) {
     // A management service must never accidentally inherit root authority.
     if (geteuid() == 0) {
         std::cerr << "knetsentryd: root execution prohibited\n";
@@ -52,6 +52,10 @@ using knetsentry::service::AuditLog;
         (alert_dir.empty() || event_dir.empty() || alert_dir == event_dir || alert_dir == ipc_dir ||
          alert_dir == audit_dir || alert_dir == enrollment_dir || (alert_access != "read" && alert_access != "ack"))) {
         std::cerr << "knetsentryd: alert inspection requires explicit separate state and access policy\n"; return 2;
+    }
+    if (index_pending && (event_dir.empty() || ipc_dir.empty() || audit_dir.empty() || !alert_dir.empty())) {
+        std::cerr << "knetsentryd: pending indexing requires explicit event store, IPC and audit; no alert scope\n";
+        return 2;
     }
     DiagnosticLogger logger(std::cerr);
     Lifecycle lifecycle;
@@ -120,7 +124,8 @@ using knetsentry::service::AuditLog;
         try {
             using namespace knetsentry::storage;
             event_store = std::make_unique<SqliteEventStore>(std::string(event_dir), LegacyIntegrityPolicy::Reject, StoragePolicy{}, StorageOpenMode::ExistingV4);
-            if (!ipc.set_event_store(*event_store)) { return fail(1); }
+            if (!ipc.set_event_store(*event_store) ||
+                (index_pending && !ipc.enable_pending_index(*event_store))) { return fail(1); }
         } catch (...) { std::cerr << "knetsentryd: event store unavailable (no fallback)\n"; return fail(1); }
     }
     if (!alert_dir.empty()) {
@@ -145,8 +150,8 @@ using knetsentry::service::AuditLog;
     }
     if (!ipc_dir.empty() && !audit.record(AuditEvent::IpcReady)) { return audit_failure(); }
 
-    // Readiness means lifecycle operation and optional local IPC only; there
-    // is no monitoring, database, remote listener or privileged authority.
+    // Readiness means lifecycle operation and optional local IPC/store access;
+    // explicitly enabled indexing is local only, not monitoring or network authority.
     if (!lifecycle.mark_ready()) { return fail(1); }
     if (!audit.record(AuditEvent::Ready)) { return audit_failure(); }
     if (!publish(logger, DiagnosticLevel::Info, DiagnosticEvent::ManagerReady,
@@ -193,9 +198,10 @@ int main(int argc, char* argv[]) {
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
-        std::cout << "Usage: knetsentryd [--help|--version|--config ABS_PATH|--check-config ABS_PATH|--ipc-dir ABS_DIR|--audit-dir ABS_DIR|--enrollment-dir ABS_DIR|--event-store-dir ABS_DIR|--alert-dir ABS_DIR|--alert-access read|ack]\n"
+        std::cout << "Usage: knetsentryd [--help|--version|--config ABS_PATH|--check-config ABS_PATH|--ipc-dir ABS_DIR|--audit-dir ABS_DIR|--enrollment-dir ABS_DIR|--event-store-dir ABS_DIR|--alert-dir ABS_DIR|--alert-access read|ack|--index-pending yes]\n"
                      "Run options may be combined once each; audit requires a fresh private directory.\n"
                      "Foreground-only, unprivileged lifecycle foundation.\n"
+                     "Explicit pending indexing requires existing event store, IPC and audit; incompatible with alert scope.\n"
                      "Stop with SIGTERM or SIGINT; no monitoring or remote listeners.\n";
         return 0;
     }
@@ -213,7 +219,8 @@ int main(int argc, char* argv[]) {
     std::string_view enrollment_dir;
     std::string_view event_dir;
     std::string_view alert_dir, alert_access;
-    if (argc <= 15 && argc % 2 == 1) {
+    bool index_pending = false;
+    if (argc <= 17 && argc % 2 == 1) {
         bool valid = true;
         for (int i = 1; i < argc; i += 2) {
             const std::string_view option(argv[i]);
@@ -226,9 +233,10 @@ int main(int argc, char* argv[]) {
             else if (option == "--event-store-dir" && event_dir.empty()) { event_dir = value; }
             else if (option == "--alert-dir" && alert_dir.empty()) { alert_dir = value; }
             else if (option == "--alert-access" && alert_access.empty()) { alert_access = value; }
+            else if (option == "--index-pending" && !index_pending && value == "yes") { index_pending = true; }
             else { valid = false; break; }
         }
-        if (valid) { return run(config_path, ipc_dir, audit_dir, enrollment_dir, event_dir, alert_dir, alert_access); }
+        if (valid) { return run(config_path, ipc_dir, audit_dir, enrollment_dir, event_dir, alert_dir, alert_access, index_pending); }
     }
     std::cerr << "knetsentryd: unsupported argument (see --help)\n";
     return 2;
