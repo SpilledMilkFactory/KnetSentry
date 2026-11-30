@@ -786,10 +786,18 @@ The existing isolated LIVE1 and LIVE2 fixtures include background append and
 reopen. See [LIVE6D.1](LIVE_BACKGROUND_EVIDENCE_LIVE6D1.md). Target-host
 qualification, active retention GUI review and nine hosted checks passed.
 
-### LIVE6D.2 bounded segmented evidence (candidate)
+### LIVE6D.2 bounded segmented evidence (accepted)
 
 Retain 682 configured CTests, require 100 structural verifiers and 230 full
 local gates (231 with optional visual fixture). Existing Release and sanitizer
 evidence repetitions additionally require the LIVE6D.2 marker. See
 [LIVE6D.2](LIVE_EVIDENCE_ROTATION_LIVE6D2.md). Preserve inherited fixtures;
-full target-host qualification and active retention review remain required.
+full target-host qualification and active retention review passed.
+
+### LIVE6D.3 durable local review journal (candidate)
+
+Retain 682 configured CTests, require 101 structural verifiers and 231 full
+local gates (232 with optional visual fixture). Existing Release and sanitizer
+evidence repetitions additionally require the LIVE6D.3 marker. See
+[LIVE6D.3](LIVE_REVIEW_JOURNAL_LIVE6D3.md). Preserve inherited fixtures;
+full target-host qualification and review acknowledgement GUI review are required.

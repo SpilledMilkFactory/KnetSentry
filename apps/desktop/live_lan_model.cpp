@@ -75,7 +75,7 @@ void LiveLanModel::approve(int selection, bool passive_requested, bool evidence_
 }
 void LiveLanModel::clear(const QString& reason) {
     timer_.stop();
-    stopEvidence(tr("Evidence persistence stopped — existing records retained; an in-flight write may finish"));
+    stopEvidence(tr("Evidence persistence stopped — existing records and reviews retained; an in-flight write may finish"));
     stopPassive();
     passive_requested_ = false;
     passive_summary_ = tr("Passive packet sampling disabled");
@@ -120,7 +120,7 @@ void LiveLanModel::sample() {
         } else {
             if (evidence_pending_ != 0U) {
                 stopEvidence(tr("Evidence stopped — sampling gap with pending evidence; reapprove to retry"));
-            } else if (detector_) { detector_->reset_connections(); }
+            } else if (detector_) { detector_->reset_connections(); kernel_review_ = {}; }
             rate = tr("Interface traffic rate unavailable — reset or sampling gap");
         }
     }
@@ -183,6 +183,8 @@ void LiveLanModel::startEvidence() {
 }
 void LiveLanModel::stopEvidence(const QString& reason) {
     detector_.reset();
+    kernel_review_ = {};
+    passive_review_ = {};
     evidence_accepting_ = false;
     evidence_pending_ = 0;
     if (evidence_) { evidence_->stop(); }
@@ -193,7 +195,7 @@ void LiveLanModel::withdrawPassiveEvidence() {
     // Refuse all pending evidence rather than skip its sequence or revive a finding.
     if (evidence_pending_ != 0U && detector_ && detector_->passive_available()) {
         stopEvidence(tr("Evidence stopped — passive source withdrawn with pending evidence; reapprove to retry"));
-    } else if (detector_) { detector_->withdraw_passive(); }
+    } else if (detector_) { detector_->withdraw_passive(); passive_review_ = {}; }
 }
 void LiveLanModel::pollEvidence() {
     using Worker = storage::live::EvidenceWorker;
@@ -211,14 +213,16 @@ void LiveLanModel::pollEvidence() {
         if (update.state != Worker::State::Ready) {
             const auto reason = update.state == Worker::State::Full
                 ? tr("Evidence stopped — capacity reached; existing records retained")
-                : (!detector_ ? tr("Evidence unavailable — private local store refused or timed out; no fallback")
-                             : tr("Evidence stopped — admission, backlog or storage failed; last write may be uncertain"));
+                : (update.state == Worker::State::ReviewFailed
+                    ? tr("Evidence stopped — local review journal refused, full or failed; no fallback")
+                    : (!detector_ ? tr("Evidence unavailable — private local store refused or timed out; no fallback")
+                                  : tr("Evidence stopped — admission, backlog or storage failed; last write may be uncertain")));
             stopEvidence(reason);
             if (update.finished) { evidence_.reset(); evidence_timer_.stop(); }
             notify = true;
             break;
         }
-        if (detector_ && !update.record) { break; }
+        if (detector_ && !update.record && !update.review) { break; }
         if (!ready_ || !binding_ || !topology_ || topology_->check_changes() != core::TopologyState::Current) {
             clear(tr("Local observations unavailable — topology changed; approve again"));
             return;
@@ -236,6 +240,23 @@ void LiveLanModel::pollEvidence() {
                 break;
             }
         }
+        if (update.review) {
+            auto& slot = update.review->kind == storage::live::Kind::KernelSnapshot ? kernel_review_ : passive_review_;
+            if (slot.activation == update.review->activation) {
+                if (update.review->kind == storage::live::Kind::PassiveBatch &&
+                    (passive_process_.state() == QProcess::NotRunning || !passive_elapsed_.isValid() ||
+                     passive_elapsed_.elapsed() > 6000)) {
+                    stopEvidence(tr("Evidence stopped — passive source unavailable before review publication"));
+                    notify = true;
+                    break;
+                }
+                slot.durable = update.review;
+                if (update.review->action == storage::live::ReviewAction::Acknowledge) { slot.acknowledging = false; }
+                if (update.review->action == storage::live::ReviewAction::Recover) { slot.recovering = false; }
+            }
+            notify = true;
+            continue;
+        }
         if (!update.record) { break; }
         if (update.record->kind == storage::live::Kind::PassiveBatch &&
             (passive_process_.state() == QProcess::NotRunning || !passive_elapsed_.isValid() ||
@@ -244,10 +265,26 @@ void LiveLanModel::pollEvidence() {
             notify = true;
             break;
         }
+        const bool is_kernel = update.record->kind == storage::live::Kind::KernelSnapshot;
+        auto& slot = is_kernel ? kernel_review_ : passive_review_;
+        const bool was_active = is_kernel ? detector_->connections().active : detector_->sampling_limit().active;
         if (!detector_->consume(*update.record)) {
             stopEvidence(tr("Evidence stopped — durable readback rejected"));
             notify = true;
             break;
+        }
+        const bool now_active = is_kernel ? detector_->connections().active : detector_->sampling_limit().active;
+        if (!was_active && now_active) {
+            slot = {};
+            slot.activation = update.record->sequence;
+            if (!queueReview({storage::live::ReviewAction::Activate, update.record->kind,
+                    slot.activation, update.record->sequence, 0})) { notify = true; break; }
+        } else if (was_active && !now_active) {
+            const auto activation = slot.activation;
+            slot.acknowledging = false;
+            slot.recovering = true;
+            if (activation != 0 && !queueReview({storage::live::ReviewAction::Recover, update.record->kind,
+                    activation, update.record->sequence, 0})) { notify = true; break; }
         }
         evidence_summary_ = tr("Evidence durably written — %1 / %2 total records")
             .arg(static_cast<qulonglong>(update.record->sequence))
@@ -255,6 +292,42 @@ void LiveLanModel::pollEvidence() {
         notify = true;
     }
     if (notify) { Q_EMIT changed(); }
+}
+bool LiveLanModel::queueReview(const storage::live::ReviewCommand& command) {
+    if (evidence_accepting_ && evidence_ && evidence_->submit_review(command)) {
+        ++evidence_pending_;
+        return true;
+    }
+    stopEvidence(tr("Evidence stopped — local review ledger admission failed"));
+    return false;
+}
+bool LiveLanModel::canAcknowledgeKernel() const noexcept {
+    return evidence_accepting_ && detector_ && detector_->connections().active && kernel_review_.durable &&
+        kernel_review_.durable->action == storage::live::ReviewAction::Activate && !kernel_review_.acknowledging;
+}
+bool LiveLanModel::canAcknowledgePassive() const noexcept {
+    return evidence_accepting_ && detector_ && detector_->sampling_limit().active && passive_review_.durable &&
+        passive_review_.durable->action == storage::live::ReviewAction::Activate && !passive_review_.acknowledging;
+}
+void LiveLanModel::acknowledgeReview(bool passive) {
+    if (!(passive ? canAcknowledgePassive() : canAcknowledgeKernel())) { return; }
+    if (!ready_ || !binding_ || !topology_ || topology_->check_changes() != core::TopologyState::Current) {
+        clear(tr("Local observations unavailable — topology changed; approve again"));
+        return;
+    }
+    if (passive && (passive_process_.state() == QProcess::NotRunning || !passive_elapsed_.isValid() ||
+                    passive_elapsed_.elapsed() > 6000)) {
+        stopEvidence(tr("Evidence stopped — passive source unavailable before acknowledgement"));
+        Q_EMIT changed();
+        return;
+    }
+    auto& slot = passive ? passive_review_ : kernel_review_;
+    const auto& entry = *slot.durable;
+    const storage::live::ReviewCommand command{storage::live::ReviewAction::Acknowledge, entry.kind,
+        entry.activation, entry.last, entry.revision};
+    slot.acknowledging = true;
+    (void)queueReview(command);
+    Q_EMIT changed();
 }
 bool LiveLanModel::detectionAttention() const noexcept {
     return detector_ && detector_->valid() &&
@@ -275,7 +348,17 @@ QString LiveLanModel::detectionSummary() const {
     const auto passive = detector_->passive_available()
         ? describe(detector_->sampling_limit(), tr("Repeated passive batch limit"))
         : tr("Passive review unavailable — source inactive");
-    return connections + QLatin1Char('\n') + passive;
+    const auto journal = [](const ReviewSlot& slot) {
+        if (slot.activation == 0) { return QString{}; }
+        if (slot.recovering) { return tr(" — recovery journal pending"); }
+        if (slot.acknowledging) { return tr(" — acknowledgement pending"); }
+        if (!slot.durable) { return tr(" — journal pending"); }
+        if (slot.durable->action == storage::live::ReviewAction::Recover) { return tr(" — recovery durably recorded"); }
+        return slot.durable->action == storage::live::ReviewAction::Acknowledge
+            ? tr(" — review #%1 durably acknowledged (still requires review)").arg(static_cast<qulonglong>(slot.activation))
+            : tr(" — review #%1 durably recorded").arg(static_cast<qulonglong>(slot.activation));
+    };
+    return connections + journal(kernel_review_) + QLatin1Char('\n') + passive + journal(passive_review_);
 }
 void LiveLanModel::startPassive() {
     if (!binding_ || !passive_requested_ || passive_process_.state() != QProcess::NotRunning || !trustedSensorPath()) {

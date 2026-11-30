@@ -22,6 +22,7 @@
 namespace knetsentry::storage::live {
 namespace {
 constexpr char filename[] = "observations-v1.bin";
+constexpr char review_filename[] = "local-reviews-v1.bin";
 using Words = std::array<std::uint64_t, 14>;
 using Digest = std::array<unsigned char, 32>;
 using Record = std::array<unsigned char, EvidenceStore::record_bytes>;
@@ -116,6 +117,10 @@ struct EvidenceStore::Impl {
     Digest previous{};
     std::size_t count{}, limit{}, segment_limit{}, segment_ceiling{};
     bool failed{}, test_overlay{};
+    Descriptor review_file;
+    std::vector<ReviewRecord> reviews;
+    Digest review_previous{};
+    bool review_loaded{}, review_failed{};
     bool current() const {
         Descriptor reopened;
         reopened.value = open_directory(path);
@@ -209,7 +214,8 @@ struct EvidenceStore::Impl {
             static_cast<ssize_t>(sizeof(session)) || (session[0] == 0 && session[1] == 0)) { refuse(); }
     }
     std::optional<EvidenceRecord> read(std::size_t sequence) const {
-        if (failed || sequence == 0 || sequence > count || !current()) { return std::nullopt; }
+        if (failed || review_failed || sequence == 0 || sequence > count || !current() ||
+            (review_loaded && !review_current())) { return std::nullopt; }
         const auto& segment = *segments.at((sequence - 1) / segment_limit);
         const auto offset = (sequence - 1) % segment_limit;
         Record record{};
@@ -227,8 +233,149 @@ struct EvidenceStore::Impl {
             static_cast<unsigned int>(words[6]), static_cast<std::uint32_t>(words[7]), static_cast<std::uint32_t>(words[8]),
             {words[9], words[10], words[11], words[12], words[13]}};
     }
+    bool review_current() const {
+        if (!current()) { return false; }
+        struct stat named{}, opened{}, dir{};
+        const auto result = ::fstatat(directory.value, review_filename, &named, AT_SYMLINK_NOFOLLOW);
+        if (review_file.value < 0) { return result != 0 && errno == ENOENT; }
+        return result == 0 && ::fstat(review_file.value, &opened) == 0 && ::fstat(directory.value, &dir) == 0 &&
+            file_ok(named) && file_ok(opened) && same(named, opened) && opened.st_dev == dir.st_dev &&
+            filesystem_ok(review_file.value, test_overlay) &&
+            opened.st_size == static_cast<off_t>(reviews.size() * record_bytes);
+    }
+    std::optional<ReviewRecord> review_candidate(const ReviewCommand& command, std::uint64_t now, bool historical) const {
+        if (now == 0 || (command.kind != Kind::KernelSnapshot && command.kind != Kind::PassiveBatch) ||
+            command.activation == 0 || command.activation > count) { return std::nullopt; }
+        const auto previous_review = std::find_if(reviews.rbegin(), reviews.rend(), [&](const auto& item) {
+            return item.activation == command.activation;
+        });
+        if (command.action == ReviewAction::Acknowledge) {
+            if (previous_review == reviews.rend() || previous_review->kind != command.kind ||
+                previous_review->action != ReviewAction::Activate || command.expected_revision != previous_review->revision ||
+                command.last != previous_review->last) { return std::nullopt; }
+            auto entry = *previous_review;
+            entry.action = command.action; ++entry.revision; entry.time_ms = now;
+            return entry;
+        }
+        const bool activation = command.action == ReviewAction::Activate;
+        if ((!activation && command.action != ReviewAction::Recover) || command.last == 0 || command.last > count ||
+            (activation && (command.activation != command.last || command.expected_revision != 0 ||
+                previous_review != reviews.rend())) ||
+            (!activation && (previous_review == reviews.rend() || previous_review->kind != command.kind ||
+                previous_review->action == ReviewAction::Recover || command.expected_revision != 0 ||
+                command.last <= previous_review->last))) { return std::nullopt; }
+        const auto last = read(static_cast<std::size_t>(command.last));
+        if (!last || last->kind != command.kind || (!historical && last->session != session) ||
+            (!activation && last->session != previous_review->session)) { return std::nullopt; }
+        // Three consecutive observations of the same kind, possibly interleaved with
+        // the other kind. Never infer a recovery from Stop, a gap or source loss.
+        unsigned int matches = 0;
+        for (std::uint64_t offset = 0; offset < max_review_span && offset < command.last; ++offset) {
+            const auto sequence = command.last - offset;
+            const auto record = read(static_cast<std::size_t>(sequence));
+            if (!record || record->session != last->session || record->interface_index != last->interface_index ||
+                record->local_address != last->local_address || record->mask != last->mask ||
+                (!activation && sequence <= command.activation)) { return std::nullopt; }
+            if (record->kind != command.kind) { continue; }
+            const auto value = record->values[command.kind == Kind::KernelSnapshot ? 3U : 4U];
+            const bool qualifies = command.kind == Kind::KernelSnapshot
+                ? (activation ? value >= 32U : value <= 24U) : (activation ? value == 256U : value <= 128U);
+            if (!qualifies) { return std::nullopt; }
+            if (++matches == 3U) {
+                // The caller must not replay an older activation or reuse its proof.
+                if (activation && std::any_of(reviews.begin(), reviews.end(), [&](const auto& item) {
+                    return item.action == ReviewAction::Activate && item.kind == command.kind &&
+                        item.activation >= sequence;
+                })) { return std::nullopt; }
+                return ReviewRecord{command.action, command.kind, command.activation,
+                    activation ? 1U : previous_review->revision + 1U, sequence, command.last, now, last->session};
+            }
+        }
+        return std::nullopt;
+    }
+    static Words review_words(const ReviewRecord& entry, std::size_t ordinal) {
+        return {2, ordinal, entry.time_ms, static_cast<std::uint64_t>(entry.kind),
+            static_cast<std::uint64_t>(entry.action), entry.activation, entry.revision, entry.first, entry.last,
+            entry.session[0], entry.session[1], 0, 0, 0};
+    }
+    bool load_reviews() {
+        if (review_failed || failed) { return false; }
+        if (review_loaded) { return review_current(); }
+        if (!current()) { return false; }
+        struct stat named{}, opened{}, dir{};
+        if (::fstatat(directory.value, review_filename, &named, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (errno != ENOENT) { return false; }
+            review_loaded = true;
+            return review_current();
+        }
+        if (!file_ok(named)) { return false; }
+        review_file.value = ::openat(directory.value, review_filename, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (review_file.value < 0 || ::fstat(review_file.value, &opened) != 0 || ::fstat(directory.value, &dir) != 0 ||
+            !file_ok(opened) || !same(opened, named) || opened.st_dev != dir.st_dev ||
+            !filesystem_ok(review_file.value, test_overlay) || opened.st_size < 0 ||
+            opened.st_size > static_cast<off_t>(max_review_transitions * record_bytes) ||
+            opened.st_size % static_cast<off_t>(record_bytes) != 0) { return false; }
+        const auto entries = static_cast<std::size_t>(opened.st_size) / record_bytes;
+        reviews.reserve(max_review_transitions);
+        for (std::size_t i = 0; i < entries; ++i) {
+            Record record{};
+            Digest expected{};
+            if (::pread(review_file.value, record.data(), record.size(), static_cast<off_t>(i * record_bytes)) !=
+                static_cast<ssize_t>(record.size()) || !digest(record, review_previous, expected) ||
+                !std::equal(expected.begin(), expected.end(), record.begin() + payload_bytes)) { return false; }
+            const auto words = decode(record);
+            const auto action = static_cast<ReviewAction>(words[4]);
+            if (action == ReviewAction::Acknowledge && words[6] == 0) { return false; }
+            const ReviewCommand command{action, static_cast<Kind>(words[3]), words[5], words[8],
+                action == ReviewAction::Acknowledge ? words[6] - 1U : 0U};
+            const auto entry = review_candidate(command, words[2], true);
+            if (!entry || review_words(*entry, i + 1U) != words) { return false; }
+            reviews.push_back(*entry);
+            review_previous = expected;
+        }
+        if (!review_current() || review_file.value < 0 || directory.value < 0 ||
+            ::fdatasync(review_file.value) != 0 || ::fsync(directory.value) != 0) { return false; }
+        review_loaded = true;
+        return true;
+    }
+    std::optional<ReviewRecord> record_review(const ReviewCommand& command) {
+        if (!load_reviews()) { review_failed = true; return std::nullopt; }
+        if (reviews.size() == max_review_transitions) { return std::nullopt; }
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if (now <= 0) { return std::nullopt; }
+        const auto entry = review_candidate(command, static_cast<std::uint64_t>(now), false);
+        if (!entry) { return std::nullopt; }
+        if (review_file.value < 0) {
+            reviews.reserve(max_review_transitions);
+            review_file.value = ::openat(directory.value, review_filename,
+                O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_CREAT | O_EXCL, 0600);
+            if (review_file.value < 0 || !review_current() || ::fdatasync(review_file.value) != 0 ||
+                ::fsync(directory.value) != 0) { review_failed = true; return std::nullopt; }
+        }
+        Record record{};
+        Digest next{};
+        encode(review_words(*entry, reviews.size() + 1U), record);
+        if (!digest(record, review_previous, next)) { review_failed = true; return std::nullopt; }
+        std::copy(next.begin(), next.end(), record.begin() + payload_bytes);
+        const auto offset = static_cast<off_t>(reviews.size() * record_bytes);
+        if (!review_current() || ::pwrite(review_file.value, record.data(), record.size(), offset) !=
+            static_cast<ssize_t>(record.size()) || ::fdatasync(review_file.value) != 0) {
+            review_failed = true; return std::nullopt;
+        }
+        reviews.push_back(*entry);
+        review_previous = next;
+        Record readback{};
+        if (!review_current() || ::pread(review_file.value, readback.data(), readback.size(), offset) !=
+            static_cast<ssize_t>(readback.size()) || readback != record || !review_current()) {
+            review_failed = true; return std::nullopt;
+        }
+        return entry;
+    }
     Outcome append(std::uint64_t kind, const std::array<std::uint64_t, 5>& values) {
-        if (failed || !current()) { failed = true; return Outcome::Unavailable; }
+        if (failed || review_failed || !current() || (review_loaded && !review_current())) {
+            failed = true; return Outcome::Unavailable;
+        }
         if (count == limit) { return Outcome::Full; }
         const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
@@ -277,4 +424,12 @@ Outcome EvidenceStore::append_passive(const PassiveBatch& batch) {
 }
 std::optional<EvidenceRecord> EvidenceStore::read(std::size_t sequence) const { return impl_->read(sequence); }
 std::size_t EvidenceStore::records() const noexcept { return impl_->count; }
+std::optional<std::vector<ReviewRecord>> EvidenceStore::review_history(bool approved) {
+    if (!approved) { return std::nullopt; }
+    if (!impl_->load_reviews()) { impl_->review_failed = true; return std::nullopt; }
+    return impl_->reviews;
+}
+std::optional<ReviewRecord> EvidenceStore::record_review(const ReviewCommand& command, bool approved) {
+    return approved ? impl_->record_review(command) : std::nullopt;
+}
 } // namespace knetsentry::storage::live

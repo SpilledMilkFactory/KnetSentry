@@ -276,6 +276,109 @@ void rotation_contract() {
     rejected([&] { EvidenceStore denied(dir, scope, true, true, 2, 3); });
     std::cout << "LIVE6D.2 segmented evidence, global sequence, bounded retention and recovery: PASS\n";
 }
+void review_contract() {
+    namespace live = knetsentry::storage::live;
+    using live::ReviewAction;
+    Fixture fixture;
+    const auto& dir = fixture.path;
+    const auto ledger = dir + "/local-reviews-v1.bin";
+    const knetsentry::core::live_lan::Binding scope{"test0", 2, 0xc0a80102U, 0xffffff00U};
+    const knetsentry::core::live_lan::Snapshot high{{17, 23}, {}, 32}, low{{18, 24}, {}, 24};
+    std::vector<live::ReviewRecord> committed;
+    {
+        // Denied command must not create a journal or publish a completion.
+        Worker worker(dir, scope, true, true, 4, 4);
+        const auto ready = await_worker(worker, [](const auto& update) { return update.state != Worker::State::Opening; });
+        check(ready.state == Worker::State::Ready);
+        check(worker.submit_review({ReviewAction::Activate, Kind::KernelSnapshot, 1, 1, 0}));
+        const auto denied = await_worker(worker, [](const auto& update) { return update.finished; });
+        check(denied.state == Worker::State::ReviewFailed && !denied.review && !denied.record);
+        check(!worker.submit_review({ReviewAction::Activate, Kind::KernelSnapshot, 1, 1, 0}));
+        check(!fs::exists(ledger));
+    }
+    {
+        Worker worker(dir, scope, true, true, 4, 4);
+        const auto ready = await_worker(worker, [](const auto& update) { return update.state != Worker::State::Opening; });
+        check(ready.state == Worker::State::Ready && ready.prior_records == 0);
+        knetsentry::detection::live::SessionDetector detector(scope, 0, true);
+        const auto observe = [&](bool kernel, bool elevated) {
+            check(kernel ? worker.submit_snapshot(elevated ? high : low) :
+                worker.submit_passive({1, 0, 0, 0, elevated ? 256U : 128U}));
+            const auto update = await_worker(worker, [](const auto& value) { return value.record.has_value() || value.state != Worker::State::Ready; });
+            check(update.record && !update.review && detector.consume(*update.record));
+        };
+        const auto transition = [&](live::ReviewCommand command) {
+            check(worker.submit_review(command));
+            const auto update = await_worker(worker, [](const auto& value) { return value.review.has_value() || value.state != Worker::State::Ready; });
+            check(update.review && !update.record && update.review->action == command.action);
+            committed.push_back(*update.review);
+        };
+        for (int i = 0; i < 3; ++i) { observe(true, true); observe(false, true); }
+        check(detector.connections().active && detector.sampling_limit().active);
+        transition({ReviewAction::Activate, Kind::KernelSnapshot, 5, 5, 0});
+        transition({ReviewAction::Activate, Kind::PassiveBatch, 6, 6, 0});
+        check(committed.at(0).first == 1 && committed.at(1).first == 2);
+        transition({ReviewAction::Acknowledge, Kind::KernelSnapshot, 5, 5, 1});
+        check(committed.back().revision == 2 && detector.connections().active);
+        for (int i = 0; i < 3; ++i) { observe(true, false); }
+        check(!detector.connections().active && detector.sampling_limit().active);
+        transition({ReviewAction::Recover, Kind::KernelSnapshot, 5, 9, 0});
+        check(committed.back().revision == 3 && committed.back().first == 7);
+        worker.stop();
+        check(await_worker(worker, [](const auto& value) { return value.finished; }).state == Worker::State::Stopped);
+    }
+    {
+        EvidenceStore store(dir, scope, true, true, 4, 4);
+        check(!store.review_history(false));
+        const auto history = store.review_history(true);
+        check(history && *history == committed && store.records() == 9);
+        check(!store.record_review({ReviewAction::Acknowledge, Kind::PassiveBatch, 6, 6, 1}, false));
+        check(!store.record_review({ReviewAction::Acknowledge, Kind::PassiveBatch, 6, 6, 2}, true));
+        check(!store.record_review({ReviewAction::Acknowledge, Kind::KernelSnapshot, 5, 5, 3}, true));
+        check(!store.record_review({ReviewAction::Activate, Kind::PassiveBatch, 6, 6, 0}, true));
+        check(!store.record_review({ReviewAction::Recover, Kind::PassiveBatch, 6, 9, 0}, true));
+        check(!store.record_review({ReviewAction::Activate, Kind::KernelSnapshot, 9, 9, 0}, true));
+        const auto acknowledged = store.record_review({ReviewAction::Acknowledge, Kind::PassiveBatch, 6, 6, 1}, true);
+        check(acknowledged && acknowledged->revision == 2);
+        committed.push_back(*acknowledged);
+        check(!store.record_review({ReviewAction::Acknowledge, Kind::PassiveBatch, 6, 6, 2}, true));
+        check(store.append_snapshot(high) == Outcome::Stored);
+        check(!store.record_review({ReviewAction::Activate, Kind::KernelSnapshot, 10, 10, 0}, true));
+        check(store.review_history(true) == committed);
+        fs::rename(ledger, dir + "/moved-review");
+        check(!store.review_history(true));
+        check(store.append_snapshot(high) == Outcome::Unavailable);
+        fs::rename(dir + "/moved-review", ledger);
+        check(!store.review_history(true));
+    }
+    struct stat st{};
+    check(::stat(ledger.c_str(), &st) == 0 && (st.st_mode & 07777) == 0600 && st.st_nlink == 1);
+    check(fs::file_size(ledger) == committed.size() * EvidenceStore::record_bytes);
+    const auto refused = [&] {
+        EvidenceStore store(dir, scope, true, true, 4, 4);
+        check(!store.review_history(true));
+    };
+    fs::create_hard_link(ledger, dir + "/alias"); refused(); fs::remove(dir + "/alias");
+    fs::rename(ledger, dir + "/moved-review");
+    fs::create_symlink(dir + "/moved-review", ledger); refused();
+    fs::remove(ledger); fs::rename(dir + "/moved-review", ledger);
+    { std::ofstream stream(ledger, std::ios::binary | std::ios::app); stream.put('x'); check(static_cast<bool>(stream)); }
+    refused();
+    check(fs::file_size(ledger) == committed.size() * EvidenceStore::record_bytes + 1U);
+    fs::resize_file(ledger, committed.size() * EvidenceStore::record_bytes); // fixture only
+    { std::fstream stream(ledger, std::ios::binary | std::ios::in | std::ios::out); stream.seekp(100); stream.put('x'); check(static_cast<bool>(stream)); }
+    refused();
+    // Refuse a file beyond the bounded transition inventory before replay.
+    fs::resize_file(ledger, (EvidenceStore::max_review_transitions + 1U) * EvidenceStore::record_bytes);
+    refused();
+    check(fs::file_size(ledger) == (EvidenceStore::max_review_transitions + 1U) * EvidenceStore::record_bytes);
+    {
+        Worker worker(dir, scope, true, true, 4, 4);
+        const auto failed = await_worker(worker, [](const auto& update) { return update.finished; });
+        check(failed.state == Worker::State::ReviewFailed && !failed.review && !failed.record);
+    }
+    std::cout << "LIVE6D.3 local review journal, durable acknowledgement and recovery: PASS\n";
+}
 void kernel_fixture() {
     check(::geteuid() != 0);
     namespace lan = knetsentry::core::live_lan;
@@ -365,6 +468,7 @@ int main(int argc, char** argv) {
         run();
         worker_contract();
         rotation_contract();
+        review_contract();
     } catch (const std::exception&) { std::cerr << "LIVE3 evidence contract: FAIL\n"; return 1; }
     std::cout << "LIVE3 consent, typed bounds, durable reopen, quota, path and integrity rejection: PASS\n";
     return 0;

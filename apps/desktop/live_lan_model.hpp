@@ -29,6 +29,8 @@ class LiveLanModel : public QObject {
     Q_PROPERTY(QString evidenceSummary READ evidenceSummary NOTIFY changed FINAL)
     Q_PROPERTY(QString detectionSummary READ detectionSummary NOTIFY changed FINAL)
     Q_PROPERTY(bool detectionAttention READ detectionAttention NOTIFY changed FINAL)
+    Q_PROPERTY(bool canAcknowledgeKernel READ canAcknowledgeKernel NOTIFY changed FINAL)
+    Q_PROPERTY(bool canAcknowledgePassive READ canAcknowledgePassive NOTIFY changed FINAL)
     Q_PROPERTY(bool relationshipsAvailable READ relationshipsAvailable NOTIFY changed FINAL)
     Q_PROPERTY(int cachedNeighborCount READ cachedNeighborCount NOTIFY changed FINAL)
     Q_PROPERTY(int scopedTcpCount READ scopedTcpCount NOTIFY changed FINAL)
@@ -56,6 +58,9 @@ public:
     Q_INVOKABLE void refreshChoices();
     Q_INVOKABLE void approve(int selection, bool passive_requested, bool evidence_requested);
     Q_INVOKABLE void stop();
+    [[nodiscard]] bool canAcknowledgeKernel() const noexcept;
+    [[nodiscard]] bool canAcknowledgePassive() const noexcept;
+    Q_INVOKABLE void acknowledgeReview(bool passive);
 Q_SIGNALS:
     void changed();
 private:
@@ -63,6 +68,13 @@ private:
     void startEvidence();
     void pollEvidence();
     void stopEvidence(const QString& reason);
+    bool queueReview(const storage::live::ReviewCommand& command);
+    struct ReviewSlot {
+        std::uint64_t activation{};
+        std::optional<storage::live::ReviewRecord> durable;
+        bool acknowledging{}, recovering{};
+    };
+    ReviewSlot kernel_review_, passive_review_;
     void withdrawPassiveEvidence();
     void startPassive();
     void stopPassive();

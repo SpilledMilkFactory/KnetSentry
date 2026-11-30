@@ -121,7 +121,7 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     visible: !window.liveLanModel.active && evidenceConsent.checked
                     wrapMode: Text.WordWrap
-                    text: qsTr("Requires an existing private local directory (0700). Retains selected local IPv4 scope, timestamps and aggregate counts after Stop; enables limited session-only review rules. No peer addresses or payloads. Rotates after 8192 records per segment; stops at 131072 total records. No automatic deletion.")
+                    text: qsTr("Requires an existing private local directory (0700). Retains selected local IPv4 scope, timestamps and aggregate counts after Stop; enables limited local review rules and a private journal of transitions (stops on quota refusal at 512). No peer addresses or payloads. Rotates after 8192 records per segment; stops at 131072 total records. No automatic deletion.")
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -175,6 +175,16 @@ Kirigami.ApplicationWindow {
                     font.bold: window.liveLanModel.detectionAttention
                     text: window.liveLanModel.detectionSummary
                     Accessible.name: text
+                }
+                Controls.Button {
+                    visible: window.liveLanModel.canAcknowledgeKernel
+                    text: qsTr("Acknowledge current TCP review")
+                    onClicked: window.liveLanModel.acknowledgeReview(false)
+                }
+                Controls.Button {
+                    visible: window.liveLanModel.canAcknowledgePassive
+                    text: qsTr("Acknowledge current passive review")
+                    onClicked: window.liveLanModel.acknowledgeReview(true)
                 }
                 Controls.Label {
                     Layout.fillWidth: true
