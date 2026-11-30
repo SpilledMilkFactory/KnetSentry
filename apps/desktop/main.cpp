@@ -1265,12 +1265,30 @@ int main(int argc, char *argv[]) {
             return static_cast<double>(timer.nsecsElapsed()) / 1000000.0;
         };
         std::vector<double> navigation, filters, queries;
+        QStringList navigationRoutes;
         const auto navigate = [&](const QString& section) {
             QElapsedTimer elapsed;
             elapsed.start();
             const bool changed = root.setProperty("navigationRequest", section);
             QCoreApplication::processEvents();
             navigation.push_back(milliseconds(elapsed));
+            navigationRoutes.append(section);
+            // Check the actual Loader items outside the timed interval. This
+            // fixture has no live consent; optional views must not be created.
+            const auto* current = root.property("currentSectionPage").value<QObject*>();
+            if (!current) { return false; }
+            const auto loader_matches = [current](const QString& loaderName, bool expected) {
+                const auto* loader = current->findChild<QObject*>(loaderName);
+                return loader && loader->property("active").toBool() == expected &&
+                    (loader->property("item").value<QObject*>() != nullptr) == expected;
+            };
+            if (!loader_matches(QStringLiteral("live5ReviewLoader"), false) ||
+                !loader_matches(QStringLiteral("live5DashboardLoader"), false) ||
+                !loader_matches(QStringLiteral("detectionCapabilityLoader"), section == QStringLiteral("detections"))) {
+                return false;
+            }
+            if (section == QStringLiteral("assets") &&
+                !loader_matches(QStringLiteral("live5CachedAddressLoader"), false)) { return false; }
             return changed && root.property("activeSection").toString() == section &&
                 root.property("navigationDepth").toInt() == 1 && !events.busy() && events.rowCount() == 0 &&
                 events.detail().isEmpty();
@@ -1392,6 +1410,11 @@ int main(int argc, char *argv[]) {
                   << " query_samples=" << queries.size() << " query_p95_ms=" << p95(queries)
                   << " frame_samples=" << intervals.size() << " frame_p95_ms=" << frameP95
                   << " peak_rss_kib=" << usage.ru_maxrss << " device_pixel_ratio=" << window->devicePixelRatio() << '\n';
+        if (navigationRoutes.size() != static_cast<qsizetype>(navigation.size())) { return fail("route-inventory"); }
+        for (qsizetype routeIndex = 0; routeIndex < navigationRoutes.size(); ++routeIndex) {
+            std::cout << "LIVE5 navigation: destination=" << navigationRoutes.at(routeIndex).toStdString()
+                      << " ms=" << navigation.at(static_cast<std::size_t>(routeIndex)) << '\n';
+        }
         if (navigation.size() != 37U || filters.size() != 12U || queries.size() != 24U ||
             navigationP95 > 200.0 || filterP95 > 200.0 || frameP95 > 50.0 || usage.ru_maxrss > 1048576L) {
             return fail("budget");

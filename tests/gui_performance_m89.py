@@ -23,6 +23,10 @@ METRICS = re.compile(
     rb'M8[.]9 metrics: navigation_samples=(\d+) navigation_p95_ms=([^ ]+) '
     rb'filter_samples=(\d+) filter_p95_ms=([^ ]+) query_samples=(\d+) query_p95_ms=([^ ]+) '
     rb'frame_samples=(\d+) frame_p95_ms=([^ ]+) peak_rss_kib=(\d+) device_pixel_ratio=([^ ]+)')
+ROUTE = re.compile(rb'LIVE5 navigation: destination=([a-z]+) ms=([^ ]+)')
+ROUTES = (b'dashboard', b'assets', b'detections', b'alerts', b'investigations')
+EXPECTED_ROUTES = tuple(route for cycle in range(12)
+                        for route in (ROUTES[cycle % len(ROUTES)], b'settings', b'events')) + (b'dashboard',)
 
 
 def verify_result(result, scale):
@@ -44,6 +48,19 @@ def verify_result(result, scale):
           f'frame_samples={frames} frame_p95_ms={frame_ms:.6g} peak_rss_kib={rss} device_pixel_ratio={dpr:.6g}',
           flush=True)
     require((nav, filters, queries) == (37, 12, 24) and 60 <= frames <= 512, 'M8.9 metric inventory')
+    route_matches = [match for line in lines if (match := ROUTE.fullmatch(line))]
+    require(tuple(match[1] for match in route_matches) == EXPECTED_ROUTES, 'LIVE5 navigation route inventory')
+    try:
+        route_ms = [float(match[2]) for match in route_matches]
+    except ValueError:
+        raise ValueError('LIVE5 invalid navigation timing') from None
+    require(all(math.isfinite(value) and value >= 0 for value in route_ms), 'LIVE5 invalid navigation timing')
+    require(math.isclose(sorted(route_ms)[35], nav_ms, rel_tol=1e-5, abs_tol=1e-5),
+            'LIVE5 navigation trace disagrees with aggregate p95')
+    for route in dict.fromkeys(EXPECTED_ROUTES):
+        samples = [value for name, value in zip(EXPECTED_ROUTES, route_ms) if name == route]
+        print(f'LIVE5 navigation: destination={route.decode("ascii")} samples={len(samples)} '
+              f'max_ms={max(samples):.6g}', flush=True)
     require(abs(dpr - scale) < 0.01, 'M8.9 requested display scale not applied')
     require(nav_ms <= 200 and filter_ms <= 200 and query_ms <= 3000 and frame_ms <= 50 and 0 < rss <= 1048576,
             'M8.9 responsiveness or memory budget')

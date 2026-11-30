@@ -74,25 +74,34 @@ ColumnLayout {
                     .arg(panel.liveLanModel.relationshipScope).arg(panel.liveLanModel.cachedNeighborCount).arg(panel.liveLanModel.scopedTcpCount)
                 : qsTr("Unavailable — approve a local observation session. No relationship is asserted.")
         }
-        Controls.ComboBox {
-            id: cachedAddressPicker
-            objectName: "live5CachedAddressPicker"
+        Loader {
+            objectName: "live5CachedAddressLoader"
+            active: !panel.demoActive && panel.liveLanModel.relationshipsAvailable
+            visible: active
+            asynchronous: false
             Layout.fillWidth: true
             Layout.minimumWidth: 0
-            visible: panel.liveLanModel.relationshipsAvailable
-            enabled: visible && count > 0
-            Accessible.name: qsTr("Select a cached IPv4 address")
-            model: panel.demoActive ? [] : panel.liveLanModel.cachedAddresses
-        }
-        SurfaceCard {
-            Layout.fillWidth: true
-            textScale: panel.textScale
-            visible: panel.liveLanModel.relationshipsAvailable
-            heading: qsTr("Cached address → approved numeric prefix")
-            description: cachedAddressPicker.currentIndex < 0 || cachedAddressPicker.count === 0
-                ? qsTr("No qualifying cached entries in the latest sample.")
-                : qsTr("%1 belongs numerically to the approved prefix. Kernel cache evidence only; no verified device identity, reachability or connection asserted.")
-                    .arg(cachedAddressPicker.currentText)
+            sourceComponent: ColumnLayout {
+                spacing: tokens.spaceS
+                Controls.ComboBox {
+                    id: cachedAddressPicker
+                    objectName: "live5CachedAddressPicker"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    enabled: count > 0
+                    Accessible.name: qsTr("Select a cached IPv4 address")
+                    model: panel.demoActive ? [] : panel.liveLanModel.cachedAddresses
+                }
+                SurfaceCard {
+                    Layout.fillWidth: true
+                    textScale: panel.textScale
+                    heading: qsTr("Cached address → approved numeric prefix")
+                    description: cachedAddressPicker.currentIndex < 0 || cachedAddressPicker.count === 0
+                        ? qsTr("No qualifying cached entries in the latest sample.")
+                        : qsTr("%1 belongs numerically to the approved prefix. Kernel cache evidence only; no verified device identity, reachability or connection asserted.")
+                            .arg(cachedAddressPicker.currentText)
+                }
+            }
         }
         GridLayout {
             Layout.fillWidth: true

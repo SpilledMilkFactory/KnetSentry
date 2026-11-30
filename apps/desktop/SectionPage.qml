@@ -406,12 +406,17 @@ Kirigami.Page {
                 Layout.fillWidth: true
             }
 
-            SurfaceCard {
-                visible: page.liveLanModel.sessionEnabled && (page.sectionId === "alerts" || page.sectionId === "detections")
+            Loader {
+                objectName: "live5ReviewLoader"
+                active: page.liveLanModel.sessionEnabled && (page.sectionId === "alerts" || page.sectionId === "detections")
+                visible: active
+                asynchronous: false
                 Layout.fillWidth: true
-                textScale: page.textScale
-                heading: qsTr("Current local review — not stored alerts")
-                description: page.liveLanModel.detectionSummary
+                sourceComponent: SurfaceCard {
+                    textScale: page.textScale
+                    heading: qsTr("Current local review — not stored alerts")
+                    description: page.liveLanModel.detectionSummary
+                }
             }
 
             ColumnLayout {
@@ -1410,14 +1415,19 @@ Kirigami.Page {
                         Layout.fillWidth: true
                         Accessible.role: Accessible.Heading
                     }
-                    SurfaceCard {
-                        objectName: "live5DashboardLocal"
-                        visible: page.liveLanModel.sessionEnabled
+                    Loader {
+                        objectName: "live5DashboardLoader"
+                        active: page.sectionId === "dashboard" && page.dashboardTabIndex === 0 && page.liveLanModel.sessionEnabled
+                        visible: active
+                        asynchronous: false
                         Layout.fillWidth: true
-                        textScale: page.textScale
-                        heading: page.liveLanModel.detectionAttention ? qsTr("REVIEW — partial local observations") : qsTr("Live local observations")
-                        description: page.liveLanModel.summary + "\n" + page.liveLanModel.passiveSummary + "\n" +
-                            page.liveLanModel.evidenceSummary + "\n" + page.liveLanModel.detectionSummary
+                        sourceComponent: SurfaceCard {
+                            objectName: "live5DashboardLocal"
+                            textScale: page.textScale
+                            heading: page.liveLanModel.detectionAttention ? qsTr("REVIEW — partial local observations") : qsTr("Live local observations")
+                            description: page.liveLanModel.summary + "\n" + page.liveLanModel.passiveSummary + "\n" +
+                                page.liveLanModel.evidenceSummary + "\n" + page.liveLanModel.detectionSummary
+                        }
                     }
                     GridLayout {
                         Layout.fillWidth: true
@@ -1916,28 +1926,33 @@ Kirigami.Page {
                 }
             }
 
-            GridLayout {
-                objectName: "detectionCapabilityGrid"
-                visible: page.sectionId === "detections"
+            Loader {
+                objectName: "detectionCapabilityLoader"
+                active: page.sectionId === "detections"
+                visible: active
+                asynchronous: false
                 Layout.fillWidth: true
-                columns: page.compactLayout ? 1 : 3
-                SurfaceCard {
-                    textScale: page.textScale
-                    Layout.fillWidth: true
-                    heading: qsTr("Rule evaluation")
-                    description: qsTr("Offline deterministic detection is implemented. Live rule execution and activity metrics are unavailable.")
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    Layout.fillWidth: true
-                    heading: qsTr("Technique context")
-                    description: qsTr("Versioned technique mappings are context only. No operational coverage or verified ATT&CK activity is established.")
-                }
-                SurfaceCard {
-                    textScale: page.textScale
-                    Layout.fillWidth: true
-                    heading: qsTr("Evidence review")
-                    description: qsTr("Open Alerts or Investigations and explicitly request authorized stored records. No new evidence is fetched here.")
+                sourceComponent: GridLayout {
+                    objectName: "detectionCapabilityGrid"
+                    columns: page.compactLayout ? 1 : 3
+                    SurfaceCard {
+                        textScale: page.textScale
+                        Layout.fillWidth: true
+                        heading: qsTr("Rule evaluation")
+                        description: qsTr("Offline deterministic detection is implemented. Live rule execution and activity metrics are unavailable.")
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        Layout.fillWidth: true
+                        heading: qsTr("Technique context")
+                        description: qsTr("Versioned technique mappings are context only. No operational coverage or verified ATT&CK activity is established.")
+                    }
+                    SurfaceCard {
+                        textScale: page.textScale
+                        Layout.fillWidth: true
+                        heading: qsTr("Evidence review")
+                        description: qsTr("Open Alerts or Investigations and explicitly request authorized stored records. No new evidence is fetched here.")
+                    }
                 }
             }
 

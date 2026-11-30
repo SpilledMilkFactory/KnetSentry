@@ -85,3 +85,38 @@ stored-page refresh and clear remain independent, wide/narrow layouts,
 fullscreen exit and light/dark themes remain legible, and no review is
 presented as a verified incident. Do not upload private network screenshots
 or the operational evidence file.
+
+## Corrective follow-up — navigation responsiveness
+
+The first local LIVE5 qualification passed Analysis, sanitizer, Clazy and
+Release builds and suites, strict QML analysis, and 60 repeated rendered
+GUI executions. The M8.9 repeated Release performance gate stopped on its
+second execution: navigation p95 was 201.55 ms at device pixel ratio 1,
+above the unchanged 200 ms gate. Filter, query, render interval and memory
+metrics were within their limits. The preceding execution passed at both
+scale factors. The log does not isolate a particular destination or prove
+that the new controls caused the timing variation.
+
+SectionPage is constructed for each top-level navigation. A hidden item
+still incurs construction and binding work. The follow-up uses synchronous
+conditional Loaders for the optional local review card, the Dashboard
+local card, the Detections capability grid, and the live cached address
+picker/inspector. The Dashboard and review cards keep their existing
+session-enabled semantics, including unavailable messages in ordinary
+launches. Only the cached address controls require a current projection;
+entering demonstration mode or withdrawing the projection destroys them.
+Returning to a valid projection recreates the picker, so its previous
+selection is not guaranteed to survive withdrawal or demo switching.
+No network source, authority, query, evidence or rule state is changed.
+Visible destinations remain synchronous: no asynchronous deferred work is
+used to move cost outside the navigation measurement.
+
+The existing M8.9 workload checks actual Loader creation/absence on each
+navigation in its non-live fixture. It records the same 37 timed navigation
+operations and validates the route sequence, finite timings and agreement
+with the aggregate nearest-rank p95. Only fixed destination names and
+numeric counts/maxima are published by the fixture parser, including when
+the timing gate fails. The 200 ms budget, two scale factors, three local
+Release repetitions and all other performance limits are unchanged.
+Actual target-host rendering, measured improvement and full qualification
+remain outstanding; source checks alone cannot establish performance.

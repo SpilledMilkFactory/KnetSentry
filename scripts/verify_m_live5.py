@@ -35,6 +35,17 @@ def main():
     require('board.liveLanModel.detectionAttention' in board and 'board.liveLanModel.cachedNeighborCount < 0' in board and 'dashboardModel.wallboardActiveSeverities' in board, 'missing independent wallboard sources')
     require('attention.localActive && attention.localReview' in attention and 'Not a verified incident' in attention and 'Security posture unknown' in attention, 'attention semantics missing')
     require('Current local review — not stored alerts' in page and 'live5DashboardLocal' in page, 'missing local review presentation')
+    for source, name, condition in (
+        (page, 'live5ReviewLoader', 'page.liveLanModel.sessionEnabled && (page.sectionId === "alerts" || page.sectionId === "detections")'),
+        (page, 'live5DashboardLoader', 'page.sectionId === "dashboard" && page.dashboardTabIndex === 0 && page.liveLanModel.sessionEnabled'),
+        (page, 'detectionCapabilityLoader', 'page.sectionId === "detections"'),
+        (assets, 'live5CachedAddressLoader', '!panel.demoActive && panel.liveLanModel.relationshipsAvailable'),
+    ):
+        loader = source.split('objectName: "' + name + '"', 1)[1].split('sourceComponent:', 1)[0]
+        require('active: ' + condition in loader and 'visible: active' in loader and
+                'asynchronous: false' in loader, 'missing synchronous conditional construction: ' + name)
+    require('loader_matches' in read('apps/desktop/main.cpp') and 'EXPECTED_ROUTES' in read('tests/gui_performance_m89.py'),
+            'missing runtime construction or timing diagnostics')
     require('LIVE5 genuine isolated numeric relationship projection: PASS' in read('tests/live_lan_contract.cpp') and 'LIVE5 local and stored attention separation and withdrawal: PASS' in read('apps/desktop/main.cpp'), 'missing runtime qualification')
     require('LIVE_PRESENTATION_LIVE5.md' in read('docs/README.md'), 'missing documentation')
     print('LIVE5 bounded numeric projection and separated presentation: PASS (runtime separate)')

@@ -116,3 +116,15 @@ Three repeated Release integrations yielded six desktop measurements at actual
 DPR 1.0/1.5: navigation p95 70.28–75.33 ms, filter p95 0.18–2.47 ms, query
 p95 64.22–66.85 ms, render p95 20.44–20.64 ms, 104 intervals each, peak RSS
 119108–130840 KiB. These are development workload results, not full W-05.
+
+### LIVE5 follow-up
+
+LIVE5's first full local run exceeded the navigation gate at 201.55 ms
+(p95, device pixel ratio 1) in the second repeated Release execution.
+The [LIVE5 correction](LIVE_PRESENTATION_LIVE5.md#corrective-follow-up--navigation-responsiveness)
+removes unnecessary hidden-component construction and records a bounded
+trace of the same 37 fixed navigation destinations and elapsed times. The
+harness checks exact route inventory and agreement with the aggregate p95,
+and reports per-destination sample counts and maxima without raw child
+output. No threshold, scale factor, workload or repetition is relaxed.
+The follow-up requires fresh target-host qualification.
