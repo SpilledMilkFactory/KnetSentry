@@ -53,8 +53,8 @@ existing durable offline alert ledger. No alert acknowledgement, durable
 alert identity, historical replay, Event Explorer integration, or Wallboard
 aggregation was added by LIVE4 itself. [LIVE5](LIVE_PRESENTATION_LIVE5.md) covers broader operational presentation; manager
 integration, background storage execution, durable alert admission and
-production retention remain outstanding. The LIVE3 synchronous storage and
-integrity limitations remain in force. Same-UID or administrator adversaries,
+production retention remain outstanding. [LIVE6D.1](LIVE_BACKGROUND_EVIDENCE_LIVE6D1.md)
+introduces background storage as a candidate; the LIVE3 integrity limitations remain in force. Same-UID or administrator adversaries,
 clock manipulation and full-stream rewriting are outside the trust claim.
 The local evidence file contains private scope data and must not be shared.
 

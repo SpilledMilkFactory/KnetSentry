@@ -768,7 +768,7 @@ denial marker. Positive physical LAN connection, separate manager ingress
 authorization, executable integration, global scheduling and operational index
 publication remain unqualified. See [LIVE6B.2](LIVE_ENDPOINT_OWNER_LIVE6B2.md).
 
-### LIVE6C authorized device ingress owner (candidate)
+### LIVE6C authorized device ingress owner (accepted scoped foundation)
 
 Retain 682 configured CTests, require 98 structural verifiers and expect 228
 full local gates (229 with optional synthetic GUI review). The existing repeated
@@ -776,3 +776,12 @@ M9.4 syslog contract adds the LIVE6C policy/denial marker. Full qualification
 also requires actual two-namespace UDP ingress, rate limits and withdrawal via
 the isolated fixture. See [LIVE6C](LIVE_DEVICE_INGRESS_LIVE6C.md). No deployed
 listener, durable device store or authenticated manager ingress is claimed.
+
+### LIVE6D.1 bounded background local evidence (candidate)
+
+Retain 682 configured CTests; require 99 structural verifiers and 229 full
+automated gates (230 with optional visual fixture). The existing LIVE3
+Release and sanitizer repetitions additionally require the LIVE6D.1 marker.
+The existing isolated LIVE1 and LIVE2 fixtures include background append and
+reopen. See [LIVE6D.1](LIVE_BACKGROUND_EVIDENCE_LIVE6D1.md). Full target-host
+qualification, active retention GUI review and nine hosted checks remain required.

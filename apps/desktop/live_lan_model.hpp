@@ -4,7 +4,7 @@
 
 #include "knetsentry/core/live_lan.hpp"
 #include "knetsentry/core/linux_topology.hpp"
-#include <knetsentry/storage/live_evidence.hpp>
+#include <knetsentry/storage/live_evidence_worker.hpp>
 #include <knetsentry/detection/live_detection.hpp>
 
 #include <QElapsedTimer>
@@ -61,7 +61,9 @@ Q_SIGNALS:
 private:
     void sample();
     void startEvidence();
-    void evidenceResult(storage::live::Outcome result);
+    void pollEvidence();
+    void stopEvidence(const QString& reason);
+    void withdrawPassiveEvidence();
     void startPassive();
     void stopPassive();
     void updatePassive();
@@ -83,7 +85,10 @@ private:
     QByteArray passive_pending_;
     bool passive_requested_{false};
     QString passive_summary_;
-    std::unique_ptr<storage::live::EvidenceStore> evidence_;
+    std::unique_ptr<storage::live::EvidenceWorker> evidence_;
+    QTimer evidence_timer_;
+    bool evidence_accepting_{false};
+    std::size_t evidence_pending_{};
     QString evidence_summary_;
     std::unique_ptr<detection::live::SessionDetector> detector_;
 };

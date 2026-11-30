@@ -24,8 +24,10 @@ def main():
         require(token in native, 'missing native review boundary: ' + token)
     for token in ('socket(', 'connect(', 'open(', 'write(', 'system(', 'popen('):
         require(token not in native, 'unexpected detector operation: ' + token)
-    require(model.index('result == storage::live::Outcome::Stored') < model.index('evidence_->read(evidence_->records())') <
-            model.index('detector_->consume(*record)'), 'durable readback ordering')
+    worker = (ROOT / 'src/agent/live_evidence_worker.cpp').read_text()
+    require(worker.index('outcome == Outcome::Stored') < worker.index('store.read(store.records())') <
+            worker.index('results_.push_back(*record)') and
+            model.index('if (!update.record)') < model.index('detector_->consume(*update.record)'), 'durable readback ordering')
     require('if (evidence_requested) { startEvidence(); }' in model and
             'detector_.reset();' in model and 'detector_->withdraw_passive();' in model and
             'detector_->reset_connections();' in model, 'consent and withdrawal')

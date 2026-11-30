@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include <knetsentry/storage/live_evidence.hpp>
+#include <knetsentry/storage/live_evidence_worker.hpp>
 #include <knetsentry/detection/live_detection.hpp>
 #include <charconv>
 #include <filesystem>
@@ -106,6 +107,90 @@ void run() {
     fs::create_symlink(dir + "/old", file);
     rejected([&] { EvidenceStore denied(dir, scope, true, true); });
 }
+using Worker = knetsentry::storage::live::EvidenceWorker;
+template<class Predicate> Worker::Update await_worker(Worker& worker, Predicate predicate) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    do {
+        auto update = worker.poll();
+        if (predicate(update)) { return update; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < end);
+    throw std::runtime_error("worker deadline");
+}
+void worker_contract() {
+    Fixture fixture;
+    const auto dir = fixture.path + "/worker";
+    check(::mkdir(dir.c_str(), 0700) == 0);
+    const knetsentry::core::live_lan::Binding scope{"test0", 2, 0xc0a80102U, 0xffffff00U};
+    const knetsentry::core::live_lan::Snapshot sample{{17, 23}, {0xc0a80103U}, 32};
+    rejected([&] { Worker denied(dir, scope, false, true); });
+    check(!fs::exists(dir + "/observations-v1.bin"));
+    {
+        Worker worker(dir, scope, true, true, 3);
+        const auto ready = await_worker(worker, [](const auto& update) { return update.state != Worker::State::Opening; });
+        check(ready.state == Worker::State::Ready && ready.prior_records == 0 && ready.pending == 0);
+        knetsentry::detection::live::SessionDetector detector(scope, ready.prior_records, true);
+        check(worker.submit_snapshot(sample));
+        check(worker.submit_passive({1, 2, 3, 4, 7}));
+        check(worker.submit_snapshot(sample));
+        for (std::uint64_t sequence = 1; sequence <= 3; ++sequence) {
+            const auto update = await_worker(worker, [](const auto& value) { return value.record.has_value() || value.state != Worker::State::Ready; });
+            check(update.state == Worker::State::Ready && update.record && update.record->sequence == sequence);
+            check(update.record->kind == (sequence == 2U ? Kind::PassiveBatch : Kind::KernelSnapshot));
+            check(detector.consume(*update.record));
+        }
+        check(detector.connections().observed && !detector.connections().active && detector.sampling_limit().observed);
+        check(worker.submit_snapshot(sample));
+        const auto full = await_worker(worker, [](const auto& update) { return update.finished; });
+        check(full.state == Worker::State::Full && full.pending == 0 && !full.record && !worker.submit_snapshot(sample));
+    }
+    {
+        Worker worker(dir, scope, true, true);
+        const auto ready = await_worker(worker, [](const auto& update) { return update.state != Worker::State::Opening; });
+        check(ready.state == Worker::State::Ready && ready.prior_records == 3);
+        // Pending includes completed but unread results, so overload is deterministic
+        // regardless of storage speed. No additional submission is accepted.
+        for (std::size_t count = 0; count < Worker::capacity; ++count) { check(worker.submit_snapshot(sample)); }
+        check(!worker.submit_snapshot(sample));
+        const auto failed = await_worker(worker, [](const auto& update) { return update.finished; });
+        check(failed.state == Worker::State::Failed && failed.pending == 0 && !failed.record);
+        check(!worker.submit_passive({}));
+    }
+    std::size_t prior = 0;
+    {
+        EvidenceStore reopened(dir, scope, true, true);
+        prior = reopened.records();
+        check(prior >= 3 && prior <= 3 + Worker::capacity);
+    }
+    {
+        Worker worker(dir, scope, true, true);
+        const auto ready = await_worker(worker, [](const auto& update) { return update.state != Worker::State::Opening; });
+        check(ready.state == Worker::State::Ready && ready.prior_records == prior);
+        check(worker.submit_snapshot(sample));
+        worker.stop();
+        check(!worker.submit_snapshot(sample));
+        const auto stopped = await_worker(worker, [](const auto& update) { return update.finished; });
+        check(stopped.state == Worker::State::Stopped && stopped.pending == 0 && !stopped.record);
+    }
+    {
+        EvidenceStore reopened(dir, scope, true, true);
+        check(reopened.records() >= prior && reopened.records() <= prior + 1);
+    }
+    {
+        Worker worker(fixture.path + "/missing", scope, true, true);
+        const auto failed = await_worker(worker, [](const auto& update) { return update.finished; });
+        check(failed.state == Worker::State::Failed && !failed.record && !worker.submit_snapshot(sample));
+    }
+    {
+        Worker worker(dir, scope, true, true);
+        const auto ready = await_worker(worker, [](const auto& update) { return update.state != Worker::State::Opening; });
+        check(ready.state == Worker::State::Ready);
+        check(worker.submit_passive({256, 1, 0, 0, 256}));
+        const auto failed = await_worker(worker, [](const auto& update) { return update.finished; });
+        check(failed.state == Worker::State::Failed && !failed.record && failed.pending == 0);
+    }
+    std::cout << "LIVE6D.1 bounded background evidence, durable ordering and withdrawal: PASS\n";
+}
 void kernel_fixture() {
     check(::geteuid() != 0);
     namespace lan = knetsentry::core::live_lan;
@@ -121,8 +206,19 @@ void kernel_fixture() {
         check(admitted && detector.consume(*admitted) && detector.connections().observed &&
             !detector.connections().active && detector.connections().last_sequence == 1);
     }
+    {
+        Worker worker(fixture.path, binding, true, true);
+        const auto ready = await_worker(worker, [](const auto& update) { return update.state != Worker::State::Opening; });
+        check(ready.state == Worker::State::Ready && ready.prior_records == 1);
+        check(worker.submit_snapshot(*sample));
+        const auto result = await_worker(worker, [](const auto& update) { return update.record.has_value() || update.state != Worker::State::Ready; });
+        check(result.record && result.record->sequence == 2 && result.record->kind == Kind::KernelSnapshot);
+    }
     EvidenceStore store(fixture.path, binding, true, true);
+    check(store.records() == 2);
     const auto stored = store.read(1);
+    const auto background = store.read(2);
+    check(stored && background && stored->values == background->values && stored->session != background->session);
     check(stored && stored->kind == Kind::KernelSnapshot && stored->local_address == binding.address &&
         stored->values == std::array<std::uint64_t, 5>{sample->counters.received, sample->counters.transmitted, 1, 1, 0});
 }
@@ -147,8 +243,19 @@ void passive_fixture(char** argv) {
         check(admitted && detector.consume(*admitted) && detector.sampling_limit().observed &&
             !detector.sampling_limit().active && detector.sampling_limit().last_sequence == 1);
     }
+    {
+        Worker worker(fixture.path, binding, true, true);
+        const auto ready = await_worker(worker, [](const auto& update) { return update.state != Worker::State::Opening; });
+        check(ready.state == Worker::State::Ready && ready.prior_records == 1);
+        check(worker.submit_passive({values[0], values[1], values[2], values[3], values[4]}));
+        const auto result = await_worker(worker, [](const auto& update) { return update.record.has_value() || update.state != Worker::State::Ready; });
+        check(result.record && result.record->sequence == 2 && result.record->kind == Kind::PassiveBatch);
+    }
     EvidenceStore store(fixture.path, binding, true, true);
+    check(store.records() == 2);
     const auto stored = store.read(1);
+    const auto background = store.read(2);
+    check(stored && background && stored->values == background->values && stored->session != background->session);
     check(stored && stored->kind == Kind::PassiveBatch && stored->local_address == binding.address &&
         stored->values == std::array<std::uint64_t, 5>{values[0], values[1], values[2], values[3], values[4]});
 }
@@ -158,17 +265,20 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--kernel-fixture") {
             kernel_fixture();
             std::cout << "LIVE3 isolated genuine kernel sample durably admitted and reopened: PASS\n"
-                         "LIVE4 isolated genuine kernel sample evaluated: PASS\n";
+                         "LIVE4 isolated genuine kernel sample evaluated: PASS\n"
+                         "LIVE6D.1 isolated kernel background admission and reopen: PASS\n";
             return 0;
         }
         if (argc == 7 && std::string_view(argv[1]) == "--passive-fixture") {
             passive_fixture(argv);
             std::cout << "LIVE3 isolated genuine passive aggregate durably admitted and reopened: PASS\n"
-                         "LIVE4 isolated genuine passive aggregate evaluated: PASS\n";
+                         "LIVE4 isolated genuine passive aggregate evaluated: PASS\n"
+                         "LIVE6D.1 isolated passive background admission and reopen: PASS\n";
             return 0;
         }
         if (argc != 1) { return 2; }
         run();
+        worker_contract();
     } catch (const std::exception&) { std::cerr << "LIVE3 evidence contract: FAIL\n"; return 1; }
     std::cout << "LIVE3 consent, typed bounds, durable reopen, quota, path and integrity rejection: PASS\n";
     return 0;

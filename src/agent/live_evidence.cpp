@@ -201,8 +201,10 @@ EvidenceStore::EvidenceStore(const std::string& directory, const core::live_lan:
 }
 EvidenceStore::~EvidenceStore() = default;
 Outcome EvidenceStore::append_snapshot(const core::live_lan::Snapshot& sample) {
-    return impl_->append(1, {sample.counters.received, sample.counters.transmitted,
-        sample.neighbors.size(), sample.local_tcp_connections, 0});
+    return append_kernel(sample.counters, sample.neighbors.size(), sample.local_tcp_connections);
+}
+Outcome EvidenceStore::append_kernel(const core::live_lan::Counters& counters, std::size_t neighbors, std::size_t tcp) {
+    return impl_->append(1, {counters.received, counters.transmitted, neighbors, tcp, 0});
 }
 Outcome EvidenceStore::append_passive(const PassiveBatch& batch) {
     return impl_->append(2, {batch.tcp, batch.udp, batch.icmp, batch.outside, batch.examined});
