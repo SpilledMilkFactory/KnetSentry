@@ -64,8 +64,8 @@ void LiveLanModel::approve(int selection, bool passive_requested, bool evidence_
     elapsed_.invalidate();
     sample();
     if (active()) {
-        if (evidence_requested) { startEvidence(); }
         passive_requested_ = passive_requested;
+        if (evidence_requested) { startEvidence(); }
         if (passive_requested_) { startPassive(); }
         timer_.start();
         Q_EMIT changed();
@@ -73,6 +73,7 @@ void LiveLanModel::approve(int selection, bool passive_requested, bool evidence_
 }
 void LiveLanModel::clear(const QString& reason) {
     timer_.stop();
+    detector_.reset();
     evidence_.reset();
     evidence_summary_ = tr("Evidence persistence stopped — previously stored records retained");
     stopPassive();
@@ -110,7 +111,10 @@ void LiveLanModel::sample() {
             rate = tr("Interface RX %1 KiB/s · TX %2 KiB/s")
                 .arg(static_cast<double>(result->counters.received - previous_->received) / seconds / 1024.0, 0, 'f', 1)
                 .arg(static_cast<double>(result->counters.transmitted - previous_->transmitted) / seconds / 1024.0, 0, 'f', 1);
-        } else { rate = tr("Interface traffic rate unavailable — reset or sampling gap"); }
+        } else {
+            if (detector_) { detector_->reset_connections(); }
+            rate = tr("Interface traffic rate unavailable — reset or sampling gap");
+        }
     }
     previous_ = result->counters;
     elapsed_.start();
@@ -139,9 +143,11 @@ void LiveLanModel::startEvidence() {
     try {
         const auto directory = QDir::homePath() + QStringLiteral("/.knetsentry-live-evidence");
         evidence_ = std::make_unique<storage::live::EvidenceStore>(directory.toStdString(), *binding_, true);
+        detector_ = std::make_unique<detection::live::SessionDetector>(*binding_, evidence_->records(), passive_requested_);
         evidence_summary_ = tr("Evidence ready — %1 previously stored records; awaiting next sample")
             .arg(static_cast<qulonglong>(evidence_->records()));
     } catch (...) {
+        detector_.reset();
         evidence_.reset();
         evidence_summary_ = tr("Evidence unavailable — private local store refused; no fallback");
     }
@@ -150,15 +156,42 @@ void LiveLanModel::evidenceResult(storage::live::Outcome result) {
     if (result == storage::live::Outcome::Stored && evidence_) {
         evidence_summary_ = tr("Evidence durably written — %1 / 8192 total records")
             .arg(static_cast<qulonglong>(evidence_->records()));
-        return;
+        // Evaluate only the readback of the newly durable record, never history.
+        const auto record = evidence_->read(evidence_->records());
+        if (record && detector_ && topology_ && topology_->check_changes() == core::TopologyState::Current &&
+            detector_->consume(*record)) { return; }
+        result = storage::live::Outcome::Unavailable;
     }
+    detector_.reset();
     evidence_.reset();
     evidence_summary_ = result == storage::live::Outcome::Full
         ? tr("Evidence stopped — capacity reached; existing records retained")
         : tr("Evidence stopped — admission or storage failed; last write may be uncertain");
 }
+bool LiveLanModel::detectionAttention() const noexcept {
+    return detector_ && detector_->valid() &&
+        (detector_->connections().active || detector_->sampling_limit().active);
+}
+QString LiveLanModel::detectionSummary() const {
+    if (!detector_ || !detector_->valid()) {
+        return tr("Local review rules unavailable — active durable evidence required");
+    }
+    const auto describe = [](const detection::live::Finding& finding, const QString& name) {
+        if (!finding.observed) { return tr("%1: awaiting evidence").arg(name); }
+        if (!finding.active) { return tr("%1: no active threshold finding (last evidence #%2)")
+            .arg(name).arg(static_cast<qulonglong>(finding.last_sequence)); }
+        return tr("REVIEW · %1 (evidence #%2 through #%3)").arg(name)
+            .arg(static_cast<qulonglong>(finding.first_sequence)).arg(static_cast<qulonglong>(finding.last_sequence));
+    };
+    const auto connections = describe(detector_->connections(), tr("Sustained local TCP count"));
+    const auto passive = detector_->passive_available()
+        ? describe(detector_->sampling_limit(), tr("Repeated passive batch limit"))
+        : tr("Passive review unavailable — source inactive");
+    return connections + QLatin1Char('\n') + passive;
+}
 void LiveLanModel::startPassive() {
     if (!binding_ || !passive_requested_ || passive_process_.state() != QProcess::NotRunning || !trustedSensorPath()) {
+        if (detector_) { detector_->withdraw_passive(); }
         passive_summary_ = tr("Passive sampling unavailable — reviewed helper not provisioned or not executable");
         return;
     }
@@ -175,6 +208,7 @@ void LiveLanModel::startPassive() {
         QString::number(binding_->index), QString::number(binding_->address), QString::number(binding_->mask)});
 }
 void LiveLanModel::stopPassive() {
+    if (detector_) { detector_->withdraw_passive(); }
     if (passive_process_.state() != QProcess::NotRunning) {
         passive_process_.kill();
         (void)passive_process_.waitForFinished(1000);

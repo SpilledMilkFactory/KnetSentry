@@ -5,6 +5,7 @@
 #include "knetsentry/core/live_lan.hpp"
 #include "knetsentry/core/linux_topology.hpp"
 #include <knetsentry/storage/live_evidence.hpp>
+#include <knetsentry/detection/live_detection.hpp>
 
 #include <QElapsedTimer>
 #include <QObject>
@@ -26,6 +27,8 @@ class LiveLanModel : public QObject {
     Q_PROPERTY(QString summary READ summary NOTIFY changed FINAL)
     Q_PROPERTY(QString details READ details NOTIFY changed FINAL)
     Q_PROPERTY(QString evidenceSummary READ evidenceSummary NOTIFY changed FINAL)
+    Q_PROPERTY(QString detectionSummary READ detectionSummary NOTIFY changed FINAL)
+    Q_PROPERTY(bool detectionAttention READ detectionAttention NOTIFY changed FINAL)
     Q_PROPERTY(QString passiveSummary READ passiveSummary NOTIFY changed FINAL)
 public:
     explicit LiveLanModel(bool enabled);
@@ -37,6 +40,8 @@ public:
     [[nodiscard]] QString details() const { return details_; }
     [[nodiscard]] QString passiveSummary() const { return passive_summary_; }
     [[nodiscard]] QString evidenceSummary() const { return evidence_summary_; }
+    [[nodiscard]] QString detectionSummary() const;
+    [[nodiscard]] bool detectionAttention() const noexcept;
     void setManagerReady(bool ready);
     Q_INVOKABLE void refreshChoices();
     Q_INVOKABLE void approve(int selection, bool passive_requested, bool evidence_requested);
@@ -69,5 +74,6 @@ private:
     QString passive_summary_;
     std::unique_ptr<storage::live::EvidenceStore> evidence_;
     QString evidence_summary_;
+    std::unique_ptr<detection::live::SessionDetector> detector_;
 };
 } // namespace knetsentry::desktop

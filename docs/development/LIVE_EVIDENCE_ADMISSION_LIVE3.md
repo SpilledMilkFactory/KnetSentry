@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # LIVE3 — Operational local telemetry admission and evidence persistence
 
-**Status:** candidate; target-host, GUI and hosted CI qualification outstanding.
+**Status:** accepted; 217 local gates passed, nine hosted checks passed and maintainer reported manual operational GUI review and merge (2026-11-29 UTC).
 Accepted baseline: [LIVE2](LIVE_PACKET_ACQUISITION_LIVE2.md).
 
 ## Authority and data flow
@@ -24,8 +24,7 @@ Stop, manager loss, topology invalidation and desktop close close the store.
 This is operational local evidence admission, not KSTD or OCSF journal admission.
 The existing journal EventStore and manager EVENTS queries do not accept this
 schema. The native bounded sequence reader is available to a serialized trusted
-owner for subsequent LIVE4 integration. No detection, remote admission,
-Event Explorer integration, event correlation or alert publication is enabled.
+owner for [LIVE4](LIVE_DETECTION_LIVE4.md) integration. LIVE3 itself does not enable detection, remote admission, Event Explorer integration, event correlation or alert publication.
 
 ## Local storage and privacy
 

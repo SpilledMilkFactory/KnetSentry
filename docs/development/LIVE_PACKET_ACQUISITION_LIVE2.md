@@ -118,4 +118,4 @@ The corrected target-host run on 2026-11-29 UTC passed all 214 local gates,
 including actual isolated packet acquisition, capability drop, confinement and
 withdrawal. The maintainer reported manual GUI verification, nine successful
 hosted checks on `af916b7` and merge of the three commits. LIVE2 is accepted.
-Separately authorized persistence begins in the [LIVE3 candidate](LIVE_EVIDENCE_ADMISSION_LIVE3.md).
+Separately authorized persistence begins in the [LIVE3 accepted increment](LIVE_EVIDENCE_ADMISSION_LIVE3.md).

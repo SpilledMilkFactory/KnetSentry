@@ -51,7 +51,7 @@ cmake --build --preset linux-release --parallel 2
 ctest --preset linux-release --output-on-failure
 ```
 
-The Release desktop suite currently contains **105 CTest tests**, including
+The Release desktop suite currently contains **106 CTest tests**, including
 real Qt Test, QML startup, navigation, diagnostics and binary-hardening checks.
 Do not claim qualification on a failing command or because CTest merely lists
 names. Run a version-independent command for the actual Qt Test subset:
@@ -92,7 +92,7 @@ reuse lint
 git diff --check
 ```
 
-The full sanitizer suite currently contains **90 CTests**, including the
+The full sanitizer suite currently contains **91 CTests**, including the
 first-party deliberate-leak negative control. Source-only verifiers are not
 proof of executable results; official REUSE lint is the licensing gate. The
 CI workflow additionally runs Debug, Clazy, clang-tidy, and separate QML lint.
@@ -742,7 +742,7 @@ disposable two-namespace packet fixture; no persistent privilege is installed.
 See [LIVE2](LIVE_PACKET_ACQUISITION_LIVE2.md) before provisioning the optional
 helper. Continue to launch the desktop without root.
 
-### LIVE3 local aggregate evidence candidate
+### LIVE3 local aggregate evidence (accepted)
 
 Expect 675 configured CTests, 92 structural verifiers and 217 full local
 gates (218 with optional synthetic GUI review). Repeat the native evidence
@@ -750,3 +750,11 @@ contract five times each in Release and sanitizer lanes. Both existing isolated
 LIVE1/LIVE2 fixtures add actual aggregate persistence and reopen tests.
 See [LIVE3](LIVE_EVIDENCE_ADMISSION_LIVE3.md) for separately consented storage
 and manual verification.
+
+### LIVE4 local deterministic review candidate
+
+Expect 682 configured CTests, 93 structural verifiers and 220 full local gates
+(221 with optional synthetic GUI review). Repeat the native detection contract
+five times each in Release and sanitizer lanes. The isolated LIVE1/LIVE2
+fixtures also evaluate actual newly admitted evidence. See
+[LIVE4](LIVE_DETECTION_LIVE4.md) for rule semantics and manual verification.
