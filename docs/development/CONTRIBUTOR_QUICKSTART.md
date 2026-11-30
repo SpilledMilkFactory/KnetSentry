@@ -847,7 +847,7 @@ local gates. Use the explicit installed-manager refresh option and require the
 new isolated manager ingress fixture and incomplete startup denial marker.
 See [LIVE6D.4.2](LIVE_MANAGER_INGRESS_LIVE6D4_2.md).
 
-### LIVE6D.4.3 explicit foreground agent delivery (candidate)
+### LIVE6D.4.3 explicit foreground agent delivery (scoped accepted)
 
 LIVE6D.4.2 is accepted. Require 104 structural verifiers, 682 configured CTests
 and 239 full automated gates (240 with optional GUI review). Run the private
@@ -856,3 +856,11 @@ library may change the qualified manager binary, and the existing guarded
 refresh only applies if it differs. The production outbound topology
 policy still rejects virtual links. The isolated fixture verifies actual agent
 refusal, not positive agent delivery. See [LIVE6D.4.3](LIVE_AGENT_DELIVERY_LIVE6D4_3.md).
+
+### LIVE6D.4.4 explicit manager device ingress (candidate)
+
+Device-only foreground manager mode, bounded unauthenticated UDP evidence and
+separate durable ledger. No automatic activation or authenticated device claim.
+Full acceptance uses `--full --refresh-installed-manager`: 682 configured CTests,
+105 structural verifiers and 241 expected gates. See
+[LIVE6D.4.4](LIVE_MANAGER_DEVICE_LIVE6D4_4.md). Physical agent delivery remains open.

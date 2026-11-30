@@ -111,3 +111,8 @@ and reported manual review/merge. Remaining operational requirements are unchang
 The [LIVE6C device ingress owner](LIVE_DEVICE_INGRESS_LIVE6C.md) adds separately
 authorized socket ownership and rate limits around this unchanged receive
 adapter. Neither is activated by an installed service.
+
+The subsequent [LIVE6D.4.4 candidate](LIVE_MANAGER_DEVICE_LIVE6D4_4.md)
+composes the native owner into an explicitly authorized foreground manager
+device-only lifecycle and separate typed ledger. The original native scope and
+unauthenticated UDP trust classification remain unchanged.
