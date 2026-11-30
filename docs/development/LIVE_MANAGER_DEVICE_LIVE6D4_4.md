@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 Chris Sutton
 SPDX-License-Identifier: CC-BY-SA-4.0
 -->
 
-# LIVE6D.4.4 — Explicit manager device ingress and durable typed evidence (candidate)
+# LIVE6D.4.4 — Explicit manager device ingress and durable typed evidence (maintainer-reported accepted)
 
 LIVE6D.4.3 scoped executable integration was accepted with 239 local gates, 104
 structural verifiers, 682 configured CTests and nine hosted checks on `4e690da`;
@@ -104,3 +104,7 @@ record and digest checks, restart, profile withdrawal and corrupt-ledger refusal
 It requires explicit administrator invocation through the existing runner and
 never configures production interfaces or firewall rules. Real gateway setup is
 not required. The positive isolated fixture remains target-host qualification.
+
+Maintainer reported successful full local acceptance, manual review, hosted CI
+and merge. Upload failure prevented independent inspection of the new log and
+revision. The separate physical endpoint qualification remains open.

@@ -41,6 +41,7 @@ public:
     // Explicit startup-only authority for the same serialized durable store.
     [[nodiscard]] bool enable_pending_index(storage::EventStore& store) noexcept;
     [[nodiscard]] bool set_alert_scope(detection::SchedulePolicy policy, std::string_view directory, bool writable);
+    [[nodiscard]] bool enable_stored_detection(std::string_view schedule, std::string_view events, std::string_view audit);
     // SIGINT/SIGTERM must be blocked by the calling thread before this call.
     // Returns true only after a supported shutdown signal is consumed.
     [[nodiscard]] bool set_ingress(ManagerIngress& ingress) noexcept;
@@ -49,12 +50,17 @@ public:
 
 private:
     [[nodiscard]] bool index_pending(AuditLog& audit) noexcept;
+    [[nodiscard]] bool detection_current() const noexcept;
+    [[nodiscard]] bool detect_stored(AuditLog& audit) noexcept;
     void close_all() noexcept;
     void handle_client(int client, const Lifecycle& lifecycle, HealthTracker& health, AuditLog& audit) noexcept;
 
     std::optional<detection::SchedulePolicy> alert_policy_;
     std::string alert_directory_;
     bool alert_writable_{};
+    std::array<std::string, 4> detection_paths_{};
+    std::array<int, 4> detection_fds_{-1, -1, -1, -1};
+    std::string detection_identity_;
     const storage::EventStore* event_store_{};
     storage::EventStore* index_store_{};
     ManagerIngress* ingress_{};

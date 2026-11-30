@@ -85,6 +85,10 @@ installed service startup do not enable it.
 The [LIVE6D.4.3 agent delivery](docs/development/LIVE_AGENT_DELIVERY_LIVE6D4_3.md)
 is explicitly opt-in; positive physical LAN delivery remains unqualified.
 
-The [LIVE6D.4.4 manager device candidate](docs/development/LIVE_MANAGER_DEVICE_LIVE6D4_4.md)
+The [LIVE6D.4.4 manager device](docs/development/LIVE_MANAGER_DEVICE_LIVE6D4_4.md)
 adds separately authorized device-only UDP ingress and a private typed ledger;
 no verified device identity or automatic desktop activation is implied.
+
+The [LIVE6D.4.5 stored detection candidate](docs/development/LIVE_MANAGER_DETECTION_LIVE6D4_5.md)
+adds explicit continuous evaluation of existing classified authentication evidence
+and durable alert publication; it does not interpret metadata-only records as attacks.

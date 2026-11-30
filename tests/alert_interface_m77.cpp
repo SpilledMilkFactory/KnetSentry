@@ -37,6 +37,29 @@ void seed(const std::string& db,const std::string& scheduler,const std::string& 
     require(batch.status == ScheduleStatus::Evaluated && batch.findings.size() == 11,"fixture candidates");
     require(consume_alerts(p,alerts,scheduler,store,batch.generation,1013,true,EvidenceTrust::VerifiedStored) == AlertResult::Ok && acknowledge_schedule(p,scheduler,batch.generation),"fixture alerts");
 }
+// No offline alert publication in the normal fixture. The replay variant
+// deliberately leaves a committed generation unacknowledged.
+void seed_stored(const std::string& db, const std::string& scheduler, const std::string& alerts, bool replay) {
+    const auto p = policy();
+    for (const auto* dir : {&db, &scheduler, &alerts}) { require(std::filesystem::is_empty(*dir), "new empty fixture required"); }
+    require(initialize_schedule(p, scheduler) && initialize_alerts(p, alerts, true), "initialize stored detection");
+    { std::ofstream scope(alerts + "/alert-scope-m77.v1"); scope << p.store_identity << ':' << p.binding << '\n'; scope.close(); require(scope.good(), "scope file"); }
+    SqliteEventStore store(db);
+    const auto clock = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    require(clock > 1000, "fixture clock");
+    const auto now = static_cast<std::uint64_t>(clock);
+    for (std::uint64_t i = 1; i <= 3; ++i) {
+        const auto row = "live-fixture-" + std::to_string(i) + "\t1795000000123456\t42\t" + std::string(32,'c') + '\t' + std::string(32,'d') + "\tssh.service" + (i == 3 ? "\n" : "\tssh-failed\n");
+        const auto mode = i == 3 ? knetsentry::agent::JournalMode::Metadata : knetsentry::agent::JournalMode::Authentication;
+        const auto result = store.append({p.binding, "ssh.service", row, mode, now - 1000 + i});
+        require(result.status == StoreStatus::Ok && store.index(result.id).status == StoreStatus::Ok, "stored admission");
+    }
+    if (replay) {
+        const auto batch = run_schedule(p, scheduler, store, now, true, EvidenceTrust::VerifiedStored, Coverage::Partial);
+        require(batch.status == ScheduleStatus::Evaluated && batch.findings.size() == 1, "replay fixture");
+        require(consume_alerts(p, alerts, scheduler, store, batch.generation, now, true, EvidenceTrust::VerifiedStored) == AlertResult::Ok, "replay committed fixture");
+    }
+}
 class Fixture final {
 public:
     Fixture() { char pattern[] = "/var/tmp/ks-m77-XXXXXX"; const auto* p = ::mkdtemp(pattern); require(p != nullptr,"fixture"); path = p; }
@@ -89,6 +112,7 @@ void client(std::string_view directory) {
 int main(int argc,char** argv) try {
     ::umask(0077);
     if (argc == 5 && std::string_view(argv[1]) == "--seed") { seed(argv[2],argv[3],argv[4]); return 0; }
+    if (argc == 5 && (std::string_view(argv[1]) == "--seed-stored" || std::string_view(argv[1]) == "--seed-replay")) { seed_stored(argv[2], argv[3], argv[4], std::string_view(argv[1]) == "--seed-replay"); return 0; }
     if (argc == 3 && std::string_view(argv[1]) == "--client") { client(argv[2]); return 0; }
     require(argc == 1,"arguments"); verify(); return 0;
 } catch (const std::exception& e) { std::cerr << "M7.7 test failure: " << e.what() << '\n'; return 1; }
