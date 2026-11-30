@@ -56,6 +56,28 @@ credentials are needed. The fixed buffer and lifetime controls are source
 reviewed; exhaustive backpressure, deadline and global saturation qualification
 remain future work. Existing native and GUI regressions remain required.
 
+## Initial target-host qualification and corrective follow-up
+
+On 2026-11-30 UTC, the maintainer's initial LIVE6B.1 qualification at revision
+`2927cb92d861a16b93357b3f050359bb3ca05dc0` passed all seven build and CTest
+configurations (682 configured CTests), five repeated Release and five repeated
+sanitized composed TCP receipt tests, all 96 individual structural verifiers,
+and official REUSE lint. All six repeated GUI navigation workloads remained
+within the unchanged 200 ms p95 budget (133.941–146.799 ms).
+
+The overall run nevertheless failed (217 PASS, 1 FAIL, 4 SKIPPED, 0 BLOCKED):
+the untracked local acceptance runner still expected 95 structural verifiers
+instead of the required 96. Its exact inventory check correctly refused the
+mismatch; subsequent privileged qualification was not authorized. The corrected
+local runner retains the exact count of 96, checks it before administrator
+authentication or builds, and rechecks it at the original verifier stage.
+The early mismatch path reports failure and skips remaining qualification;
+no extra successful gate is counted. The full matrix and expected 225 gates
+(226 with optional synthetic GUI review) are unchanged. No production code,
+transport contract, privileges, tests, or performance limits are changed by
+this documentation-only public follow-up. Full corrected target-host acceptance,
+manual review and hosted CI remain required before merge.
+
 ## Remaining LIVE6B requirements
 
 LIVE6B is not complete. Subsequent work must implement manager-owned listener
