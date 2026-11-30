@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # LIVE4 — Continuous deterministic local detection and review findings
 
-**Status:** candidate; target-host, GUI and hosted CI qualification outstanding.
+**Status:** accepted; 220 local gates, nine hosted checks and reported manual review/merge (2026-11-30 UTC).
 Accepted baseline: [LIVE3](LIVE_EVIDENCE_ADMISSION_LIVE3.md).
 
 ## Scope and authority
@@ -51,7 +51,7 @@ as unavailable, not clean. Historical records cannot activate new findings.
 These are ephemeral local review alerts, not manager ALERTS records or the
 existing durable offline alert ledger. No alert acknowledgement, durable
 alert identity, historical replay, Event Explorer integration, or Wallboard
-aggregation is added. LIVE5 covers broader operational presentation; manager
+aggregation was added by LIVE4 itself. [LIVE5](LIVE_PRESENTATION_LIVE5.md) covers broader operational presentation; manager
 integration, background storage execution, durable alert admission and
 production retention remain outstanding. The LIVE3 synchronous storage and
 integrity limitations remain in force. Same-UID or administrator adversaries,

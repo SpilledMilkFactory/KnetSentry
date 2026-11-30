@@ -26,6 +26,15 @@ struct Snapshot final {
     std::vector<std::uint32_t> neighbors;
     std::size_t local_tcp_connections{};
 };
+// A current numeric relationship projection, not a verified device graph.
+struct RelationshipSnapshot final {
+    std::uint32_t network{};
+    unsigned int prefix{};
+    std::vector<std::uint32_t> cached_addresses;
+    std::size_t local_tcp_connections{};
+};
+[[nodiscard]] std::optional<RelationshipSnapshot> relationships(const Binding& binding,
+    const Snapshot& snapshot, bool approved);
 [[nodiscard]] bool valid(const Binding& binding) noexcept;
 [[nodiscard]] std::string address_text(std::uint32_t address);
 [[nodiscard]] unsigned int prefix_length(std::uint32_t mask) noexcept;

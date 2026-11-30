@@ -722,7 +722,7 @@ structural verifiers, five additional repeated Release and five sanitized
 evidence contracts and both extended isolated fixtures. Expected 217 full
 local gates, 218 with optional visual review. See [LIVE3](LIVE_EVIDENCE_ADMISSION_LIVE3.md).
 
-### LIVE4 local deterministic review (candidate)
+### LIVE4 local deterministic review (accepted)
 
 Expected inventories: 106 non-sanitized desktop, 91 desktop sanitizer, 83
 core-only and 84 sanitized core-only (682 configured executions). Require 93
@@ -730,3 +730,12 @@ structural verifiers, five repeated Release and five repeated sanitized native
 detection tests, and 220 full local gates (221 with optional visual review).
 The inherited isolated evidence fixtures now also evaluate actual admitted
 observations. See [LIVE4](LIVE_DETECTION_LIVE4.md).
+
+### LIVE5 partial live presentation (candidate)
+
+Retain 682 configured CTests, require 94 structural verifiers and 221 full
+local gates (222 with optional synthetic GUI review). Existing LIVE1 Release
+and sanitizer repeats now require numeric relationship projection coverage;
+the isolated LIVE1 fixture verifies projection of actual kernel data. The
+existing visual-system test exercises stored and local attention separation.
+See [LIVE5](LIVE_PRESENTATION_LIVE5.md) for manual qualification and limits.

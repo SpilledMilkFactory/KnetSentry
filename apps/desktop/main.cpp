@@ -177,7 +177,12 @@ bool wallboard_attention_matches(QQmlEngine& engine) {
     };
     return matches(-1, "ALERT ATTENTION UNKNOWN", "#65400c") &&
         matches(0, "NO HIGH / CRITICAL", "#65400c") &&
-        matches(7, "ATTENTION — 7 HIGH / CRITICAL", "#991b2b");
+        matches(7, "ATTENTION — 7 HIGH / CRITICAL", "#991b2b") &&
+        attention->setProperty("localReview", true) && matches(-1, "ALERT ATTENTION UNKNOWN", "#65400c") &&
+        attention->setProperty("localActive", true) && matches(-1, "REVIEW REQUIRED", "#991b2b") &&
+        matches(7, "ATTENTION — 7 HIGH / CRITICAL", "#991b2b") &&
+        attention->setProperty("localReview", false) && matches(0, "NO HIGH / CRITICAL", "#65400c") &&
+        attention->setProperty("localActive", false) && matches(-1, "ALERT ATTENTION UNKNOWN", "#65400c");
 }
 // Startup of the embedded page stack and effective QQuickItem visibility can
 // lag engine.loadFromModule(). Drive the event loop before exercising the
@@ -780,6 +785,7 @@ int main(int argc, char *argv[]) {
         }
         std::cout << "UX4 wallboard responsive layout selection: PASS\n";
         std::cout << "UX4 attention component unknown, zero and positive semantics: PASS\n";
+        std::cout << "LIVE5 local and stored attention separation and withdrawal: PASS\n";
         std::cout << "UX2 exclusive Dashboard tabs and local navigation: PASS\n";
         auto* wideSettings = root->property("wideSettingsNavigationControl").value<QObject*>();
         if (!root->property("wideNavigationVisible").toBool() || !wideSettings ||
@@ -1868,7 +1874,8 @@ int main(int argc, char *argv[]) {
     if (lifecycle_test) {
         QObject::connect(&lifecycle_deadline, &QTimer::timeout, &app, [&app] { app.exit(1); });
         QObject::connect(&control, &knetsentry::desktop::DaemonControl::changed, &app, [&] {
-            if (control.tone() == 2 && health.available() && !liveLan.active() && !liveLan.detectionAttention() && !lifecycle_verified) {
+            if (control.tone() == 2 && health.available() && !liveLan.active() && !liveLan.detectionAttention() && !liveLan.relationshipsAvailable() &&
+                liveLan.cachedNeighborCount() == -1 && liveLan.scopedTcpCount() == -1 && liveLan.cachedAddresses().isEmpty() && !lifecycle_verified) {
                 lifecycle_verified = true;
                 QTimer::singleShot(0, &app, [window, &app] { if (!window->close()) { app.exit(1); } });
             }
@@ -1884,7 +1891,9 @@ int main(int argc, char *argv[]) {
         return 1;
     }
     if (lifecycle_test) {
-        if (result != 0 || !lifecycle_verified || window->isVisible() || liveLan.active() || liveLan.detectionAttention()) { return 1; }
+        if (result != 0 || !lifecycle_verified || window->isVisible() || liveLan.active() || liveLan.detectionAttention() ||
+            liveLan.relationshipsAvailable() || liveLan.cachedNeighborCount() != -1 || liveLan.scopedTcpCount() != -1 ||
+            !liveLan.cachedAddresses().isEmpty()) { return 1; }
         std::cout << "LIVE1 automatic owned-manager startup and window-close shutdown: PASS\n";
     }
     return result;

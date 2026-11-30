@@ -751,10 +751,19 @@ LIVE1/LIVE2 fixtures add actual aggregate persistence and reopen tests.
 See [LIVE3](LIVE_EVIDENCE_ADMISSION_LIVE3.md) for separately consented storage
 and manual verification.
 
-### LIVE4 local deterministic review candidate
+### LIVE4 local deterministic review (accepted)
 
 Expect 682 configured CTests, 93 structural verifiers and 220 full local gates
 (221 with optional synthetic GUI review). Repeat the native detection contract
 five times each in Release and sanitizer lanes. The isolated LIVE1/LIVE2
 fixtures also evaluate actual newly admitted evidence. See
 [LIVE4](LIVE_DETECTION_LIVE4.md) for rule semantics and manual verification.
+
+### LIVE5 partial live presentation (candidate)
+
+Retain 682 configured CTests, require 94 structural verifiers and 221 full
+local gates (222 with optional synthetic GUI review). Existing LIVE1 Release
+and sanitizer repeats now require numeric relationship projection coverage;
+the isolated LIVE1 fixture verifies projection of actual kernel data. The
+existing visual-system test exercises stored and local attention separation.
+See [LIVE5](LIVE_PRESENTATION_LIVE5.md) for manual qualification and limits.

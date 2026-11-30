@@ -29,6 +29,11 @@ class LiveLanModel : public QObject {
     Q_PROPERTY(QString evidenceSummary READ evidenceSummary NOTIFY changed FINAL)
     Q_PROPERTY(QString detectionSummary READ detectionSummary NOTIFY changed FINAL)
     Q_PROPERTY(bool detectionAttention READ detectionAttention NOTIFY changed FINAL)
+    Q_PROPERTY(bool relationshipsAvailable READ relationshipsAvailable NOTIFY changed FINAL)
+    Q_PROPERTY(int cachedNeighborCount READ cachedNeighborCount NOTIFY changed FINAL)
+    Q_PROPERTY(int scopedTcpCount READ scopedTcpCount NOTIFY changed FINAL)
+    Q_PROPERTY(QString relationshipScope READ relationshipScope NOTIFY changed FINAL)
+    Q_PROPERTY(QStringList cachedAddresses READ cachedAddresses NOTIFY changed FINAL)
     Q_PROPERTY(QString passiveSummary READ passiveSummary NOTIFY changed FINAL)
 public:
     explicit LiveLanModel(bool enabled);
@@ -42,6 +47,11 @@ public:
     [[nodiscard]] QString evidenceSummary() const { return evidence_summary_; }
     [[nodiscard]] QString detectionSummary() const;
     [[nodiscard]] bool detectionAttention() const noexcept;
+    [[nodiscard]] bool relationshipsAvailable() const noexcept { return active() && relationships_.has_value(); }
+    [[nodiscard]] int cachedNeighborCount() const noexcept;
+    [[nodiscard]] int scopedTcpCount() const noexcept;
+    [[nodiscard]] QString relationshipScope() const;
+    [[nodiscard]] QStringList cachedAddresses() const;
     void setManagerReady(bool ready);
     Q_INVOKABLE void refreshChoices();
     Q_INVOKABLE void approve(int selection, bool passive_requested, bool evidence_requested);
@@ -62,6 +72,7 @@ private:
     QStringList choices_;
     std::optional<core::live_lan::Binding> binding_;
     std::unique_ptr<core::LinuxTopology> topology_;
+    std::optional<core::live_lan::RelationshipSnapshot> relationships_;
     std::optional<core::live_lan::Counters> previous_;
     QElapsedTimer elapsed_;
     QTimer timer_;

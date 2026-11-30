@@ -133,6 +133,7 @@ Kirigami.Page {
     readonly property int workspaceColumns: workspaceGrid.columns
     readonly property real workspaceOverviewWidth: overviewPanel.width
     readonly property real workspaceChartWidth: chartPanel.width
+    required property LiveLanModel liveLanModel
     required property DashboardModel dashboardModel
     readonly property list<int> eventSnapshotCounts: dashboardModel.eventHistogram
     readonly property int storedPageEventCount: !dashboardModel.busy && eventSnapshotCounts.length === 3
@@ -203,15 +204,15 @@ Kirigami.Page {
     readonly property string sectionDescription: {
         switch (sectionId) {
         case "dashboard":
-            return qsTr("Operational health, local observations and explicitly requested stored summaries. Live monitoring coverage remains unavailable.")
+            return qsTr("Operational health, partial live local observations and explicitly requested stored summaries. Complete monitoring coverage remains unavailable.")
         case "assets":
-            return qsTr("Inspect administrator-approved endpoint identities below. Live asset inventory and remote telemetry remain unavailable.")
+            return qsTr("Inspect cached local addresses separately from administrator-approved endpoint identities. Verified asset inventory and remote telemetry remain unavailable.")
         case "events":
             return qsTr("Search explicitly approved stored event summaries. Results are snapshots, not live monitoring.")
         case "detections":
-            return qsTr("Offline detection foundations are implemented. Operational rule execution, coverage and rule analytics remain unavailable.")
+            return qsTr("Current local review findings are separate from offline detection foundations. Complete detection coverage and rule analytics remain unavailable.")
         case "alerts":
-            return qsTr("Inspect explicitly approved stored alerts and linked evidence. Live detection is unavailable.")
+            return qsTr("Inspect current local review findings separately from explicitly approved stored alerts and linked evidence.")
         case "investigations":
             return qsTr("Inspect related stored events and alerts through explicit evidence references. Incident cases and verified asset mapping remain unavailable.")
         case "settings":
@@ -379,6 +380,7 @@ Kirigami.Page {
                 Layout.minimumWidth: 0
                 sourceComponent: Wallboard {
                     textScale: page.textScale
+                    liveLanModel: page.liveLanModel
                     dashboardModel: page.dashboardModel
                     healthModel: page.healthModel
                 }
@@ -402,6 +404,14 @@ Kirigami.Page {
                 color: Kirigami.Theme.textColor
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
+            }
+
+            SurfaceCard {
+                visible: page.liveLanModel.sessionEnabled && (page.sectionId === "alerts" || page.sectionId === "detections")
+                Layout.fillWidth: true
+                textScale: page.textScale
+                heading: qsTr("Current local review — not stored alerts")
+                description: page.liveLanModel.detectionSummary
             }
 
             ColumnLayout {
@@ -1400,6 +1410,15 @@ Kirigami.Page {
                         Layout.fillWidth: true
                         Accessible.role: Accessible.Heading
                     }
+                    SurfaceCard {
+                        objectName: "live5DashboardLocal"
+                        visible: page.liveLanModel.sessionEnabled
+                        Layout.fillWidth: true
+                        textScale: page.textScale
+                        heading: page.liveLanModel.detectionAttention ? qsTr("REVIEW — partial local observations") : qsTr("Live local observations")
+                        description: page.liveLanModel.summary + "\n" + page.liveLanModel.passiveSummary + "\n" +
+                            page.liveLanModel.evidenceSummary + "\n" + page.liveLanModel.detectionSummary
+                    }
                     GridLayout {
                         Layout.fillWidth: true
                         columns: page.compactLayout || workspaceGrid.columns === 2 ? 1 : 2
@@ -1409,13 +1428,17 @@ Kirigami.Page {
                             textScale: page.textScale
                             Layout.fillWidth: true
                             heading: qsTr("Security status")
-                            description: qsTr("Monitoring unavailable — security posture unknown. No safety verdict.")
+                            description: page.liveLanModel.relationshipsAvailable
+                                ? qsTr("Partial local observations active — security posture unknown. No safety verdict.")
+                                : qsTr("Monitoring unavailable — security posture unknown. No safety verdict.")
                         }
                         SurfaceCard {
                             textScale: page.textScale
                             Layout.fillWidth: true
                             heading: qsTr("Asset coverage and registry")
-                            description: page.healthModel.dashboardRegistry
+                            description: page.healthModel.dashboardRegistry + "\n" + (page.liveLanModel.relationshipsAvailable
+                                ? qsTr("%1 cached IPv4 addresses — not verified devices").arg(page.liveLanModel.cachedNeighborCount)
+                                : qsTr("Local address observations unavailable"))
                         }
                         SurfaceCard {
                             textScale: page.textScale
@@ -1584,6 +1607,7 @@ Kirigami.Page {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 sourceComponent: NetworkRelationships {
+                    liveLanModel: page.liveLanModel
                     healthModel: page.healthModel
                     textScale: page.textScale
                 }
