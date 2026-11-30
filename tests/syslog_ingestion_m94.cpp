@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include <knetsentry/agent/syslog_ingestion.hpp>
+#include <knetsentry/agent/device_ingress.hpp>
 
 #include <algorithm>
 #include <arpa/inet.h>
@@ -8,6 +9,7 @@
 #include <iostream>
 #include <net/if.h>
 #include <string>
+#include <thread>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -174,9 +176,92 @@ bool qualify() {
         !rejects(receive(receiver.fd, policy, 7), Status::InvalidSocket, "connected receiver")) return false;
     return true;
 }
+bool owner_denials() {
+    using knetsentry::core::live_lan::Binding;
+    const Binding binding{"ksmissing", 99999U, 0xc0a8fd0aU, 0xffffff00U};
+    const std::array<std::uint32_t, 1> peers{0xc0a8fd14U};
+    DeviceIngress disabled;
+    if (!check(!disabled.start(binding, 35483, peers, 1, false, true) &&
+        !disabled.start(binding, 35483, peers, 1, true, true) && !disabled.active() &&
+        disabled.step(1, true, true).status == Status::Denied, "LIVE6C sticky consent denial")) return false;
+    DeviceIngress plaintext;
+    DeviceIngress missing;
+    DeviceIngress bad_port;
+    DeviceIngress zero;
+    DeviceIngress loop;
+    DeviceIngress offlink;
+    DeviceIngress duplicate;
+    const std::array<std::uint32_t, 1> outside{0x08080808U};
+    const std::array<std::uint32_t, 2> repeated{peers[0], peers[0]};
+    return check(!plaintext.start(binding, 35483, peers, 1, true, false) &&
+        !missing.start(binding, 35483, peers, 1, true, true) &&
+        !bad_port.start(binding, 514, peers, 1, true, true) &&
+        !zero.start(binding, 35483, peers, 0, true, true) &&
+        !loop.start(Binding{"lo", if_nametoindex("lo"), 0x7f000001U, 0xff000000U},
+            35483, peers, 1, true, true) &&
+        !offlink.start(binding, 35483, outside, 1, true, true) &&
+        !duplicate.start(binding, 35483, repeated, 1, true, true), "LIVE6C policy denials");
+}
+
+bool owner_fixture() {
+    using namespace std::chrono_literals;
+    using knetsentry::core::live_lan::Binding;
+    const Binding binding{"ksdev0", if_nametoindex("ksdev0"), 0xc0a8fd0aU, 0xffffff00U};
+    const std::array<std::uint32_t, 1> peers{0xc0a8fd14U};
+    DeviceIngress owner;
+    if (!check(owner.start(binding, 35483, peers, 7, true, true), "LIVE6C exact bound listener")) return false;
+    DeviceIngress competing;
+    if (!check(!competing.start(binding, 35483, peers, 7, true, true), "LIVE6C competing bind")) return false;
+    DeviceIngress stale;
+    DeviceIngress withdrawn_consent;
+    if (!check(stale.start(binding, 35484, peers, 7, true, true) &&
+        stale.step(8, true, true).status == Status::Denied && !stale.active() &&
+        withdrawn_consent.start(binding, 35484, peers, 7, true, true) &&
+        withdrawn_consent.step(7, true, false).status == Status::Denied && !withdrawn_consent.active() &&
+        owner.step(7, true, true).status == Status::NoData, "LIVE6C active generation and consent withdrawal")) return false;
+    std::cout << "LIVE6C READY" << std::endl;
+    bool accepted = false, limited = false, denied = false, malformed = false;
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (std::chrono::steady_clock::now() < deadline && !(accepted && limited && denied && malformed)) {
+        const auto result = owner.step(7, true, true);
+        if (result.status == Status::Accepted) {
+            if (!check(result.event && result.event->sender == Address{192, 168, 253, 20} &&
+                result.event->destination == Address{192, 168, 253, 10} &&
+                result.event->interface_index == binding.index && result.event->text_size == 0U &&
+                result.event->trust == Trust::UnauthenticatedUdp && result.event->facility == 16U &&
+                result.event->severity == 6U, "LIVE6C minimized unauthenticated event")) return false;
+            accepted = true;
+        } else if (result.status == Status::RateLimited) limited = true;
+        else if (result.status == Status::SenderDenied) denied = true;
+        else if (result.status == Status::Malformed) malformed = true;
+        else if (result.status != Status::NoData && result.status != Status::Paced) return false;
+        std::this_thread::sleep_for(5ms);
+    }
+    const auto counts = owner.counts();
+    if (!check(accepted && limited && denied && malformed && counts.accepted == 1U &&
+        counts.rate_dropped == 1U && counts.rejected == 2U, "LIVE6C actual ingress and drop counters")) return false;
+    std::cout << "LIVE6C WITHDRAW" << std::endl;
+    char command{};
+    if (!std::cin.get(command) || command != 'D') return false;
+    const auto withdrawn = std::chrono::steady_clock::now() + 2s;
+    while (owner.active() && std::chrono::steady_clock::now() < withdrawn) {
+        const auto result = owner.step(7, true, true);
+        if (result.event) return false;
+        std::this_thread::sleep_for(5ms);
+    }
+    return check(!owner.active() && owner.step(7, true, true).status == Status::Denied &&
+        !owner.start(binding, 35483, peers, 7, true, true), "LIVE6C topology withdrawal sticky");
+}
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--device-fixture") {
+        if (!owner_fixture()) return 1;
+        std::cout << "LIVE6C isolated authorized UDP ingress, rate limits and withdrawal: PASS\n";
+        return 0;
+    }
+    if (argc != 1 || !owner_denials()) return 1;
+    std::cout << "LIVE6C device ingress policy and sticky denial: PASS\n";
     if (!qualify()) return 1;
     std::cout << "M9.4 real UDP sender and scope qualification: PASS\n"
               << "M9.4 bounded syslog envelope, privacy and rejection: PASS\n";

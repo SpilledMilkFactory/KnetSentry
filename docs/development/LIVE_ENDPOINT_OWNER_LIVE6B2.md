@@ -3,9 +3,9 @@ SPDX-FileCopyrightText: 2026 Chris Sutton
 SPDX-License-Identifier: CC-BY-SA-4.0
 -->
 
-# LIVE6B.2 — Outbound connection ownership (partial candidate)
+# LIVE6B.2 — Outbound connection ownership (accepted scoped increment)
 
-[LIVE6B.1](LIVE_ENDPOINT_TCP_LIVE6B1.md) is accepted. This partial candidate
+[LIVE6B.1](LIVE_ENDPOINT_TCP_LIVE6B1.md) is accepted. This accepted scoped increment
 adds an actual native outbound socket owner, not deployed endpoint transport.
 The M3.4 authorization policy covers agent egress only; it is not an inbound
 manager authorization or a listener permit. The existing production topology
@@ -66,5 +66,11 @@ approved physical LAN without weakening the existing virtual-link denial. The
 isolated fixture may establish negative production-policy behavior and exercise
 separate test-authorized transport; it is not production authorization evidence.
 No network listener, executable activation, firewall change, remote discovery,
-new dependency or privilege is introduced here. LIVE6B.2 is not complete; LIVE6C,
-LIVE6D and M10 remain deferred. TB-04/TB-06/TB-07 and M3.4/M6.1 remain applicable.
+new dependency or privilege is introduced here. LIVE6B.2 is not complete; LIVE6D and M10 remain deferred. TB-04/TB-06/TB-07 and M3.4/M6.1 remain applicable.
+
+Maintainer qualification (2026-11-30 UTC, hosted checks on `059116b`): 226
+local gates, 682 configured CTests, 97 structural verifiers, nine hosted checks
+and reported manual verification and merge. Outbound ownership is accepted as
+a scoped foundation only. Manager ingress, executable integration and positive
+physical-LAN operation remain outstanding; see [LIVE6C](LIVE_DEVICE_INGRESS_LIVE6C.md)
+for the separate unauthenticated device ingress work.
