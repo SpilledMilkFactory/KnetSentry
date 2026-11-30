@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # LIVE5 — Operational local presentation and numeric relationships
 
-**Status:** candidate; target-host and manual qualification outstanding.
+**Status:** accepted; 221 local gates passed, nine hosted checks passed on `2d4dfe7` and maintainer reported manual GUI review and merge (2026-11-30 UTC).
 Accepted baseline: [LIVE4](LIVE_DETECTION_LIVE4.md).
 
 ## Authority and source separation
@@ -120,3 +120,7 @@ the timing gate fails. The 200 ms budget, two scale factors, three local
 Release repetitions and all other performance limits are unchanged.
 Actual target-host rendering, measured improvement and full qualification
 remain outstanding; source checks alone cannot establish performance.
+
+Maintainer follow-up qualification: all six repeated Release navigation workloads
+passed at 134.448–144.461 ms p95 against the unchanged 200 ms budget.
+The full local run passed 221 gates with no failures, skips or blocks.

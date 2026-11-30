@@ -5,9 +5,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # Project status
 
-**Accepted baseline: LIVE4 — deterministic local review findings (LIVE1–LIVE3 and M9.8 foundations accepted).**
+**Accepted baseline: LIVE5 — partial live presentation and numeric relationships (LIVE1–LIVE4 and M9.8 foundations accepted).**
 
-**Current candidate: LIVE5 — partial operational local presentation and numeric relationships (pre-M10 integration).**
+**Current candidate: LIVE6A — authenticated endpoint receipt integration foundation (pre-M10 integration).**
 Milestones 0–3 are complete. M4.7's implemented read-only scope is qualified and
 merged; issue #40's remaining operational GUI capabilities remain outstanding.
 M4.8 and M5.1–M5.8 are merged (M5.5 offline foundation only). M5.9 local aggregate agent status in Dashboard and Assets is qualified and merged. Multi-endpoint authenticated status integration remains outstanding (#50).
@@ -44,7 +44,7 @@ M9.8 maintainer acceptance (2026-11-29 UTC, applied working tree based on `f46dd
 
 LIVE1 accepted implementation adds a separate session-only local kernel observation view (IPv4 neighbor cache, scoped established TCP count, interface counters/rates) and automatic desktop-owned manager startup. No live SIEM admission, detection or remote endpoint coverage is claimed. See [LIVE1](development/LIVE_LAN_INTEGRATION_LIVE1.md).
 
-LIVE1 maintainer acceptance (2026-11-29 UTC, corrected working tree based on `abed36a8`; hosted checks on `d5260e8`): 210 local gates, 661 configured CTests, 90 structural verifiers, nine hosted checks and reported manual LAN review/merge. LIVE2 adds a separately authorized and provisioned passive header helper; LIVE3 provides separate local aggregate evidence; LIVE4 supplies accepted limited local review findings; LIVE5 is a presentation candidate. See [LIVE2](development/LIVE_PACKET_ACQUISITION_LIVE2.md).
+LIVE1 maintainer acceptance (2026-11-29 UTC, corrected working tree based on `abed36a8`; hosted checks on `d5260e8`): 210 local gates, 661 configured CTests, 90 structural verifiers, nine hosted checks and reported manual LAN review/merge. LIVE2 adds a separately authorized and provisioned passive header helper; LIVE3 provides separate local aggregate evidence; LIVE4 supplies accepted limited local review findings; LIVE5 is accepted partial presentation. See [LIVE2](development/LIVE_PACKET_ACQUISITION_LIVE2.md).
 
 This is an unreleased development baseline, not a v1.0.0 security qualification.
 
@@ -87,6 +87,8 @@ rules. LIVE1 and LIVE2 offer limited local kernel observations and optional sepa
 incident workflow, public feed client or AI inference is operational.
 
 ## Accepted verification snapshot
+
+LIVE5 maintainer acceptance (2026-11-30 UTC, corrected working tree based on `1391cbc`; hosted checks on `2d4dfe7`): 221 local gates, 682 configured CTests, 94 structural verifiers, six repeated navigation workloads at 134.448–144.461 ms p95, nine hosted checks and reported manual review/merge. LIVE6A adds a reusable authenticated-receipt storage bridge without a network listener. See [LIVE6A](development/LIVE_ENDPOINT_RECEIPT_LIVE6A.md).
 
 LIVE4 maintainer acceptance (2026-11-30 UTC, working tree based on `36b52eb`; hosted checks on `00f3131`): 220 local gates, 682 configured CTests, 93 structural verifiers, both isolated acquisition-to-detection fixtures, nine hosted checks and reported manual operational review/merge. LIVE5 presents existing local sources without new collection or verified identity claims. See [LIVE5](development/LIVE_PRESENTATION_LIVE5.md).
 
@@ -367,7 +369,7 @@ and [evidence guide](development/VERIFICATION_EVIDENCE.md).
 | M3 — LAN scope policy, firewall, isolated tests and GUI inspection | Complete through M3.8 |
 | M4 — identity, PKI and secure agent enrollment | M4.8 accepted; issue #40 remaining capabilities open |
 | M5–M7 — functional SIEM foundations | M7.9 mapping accepted; #63/#64/#65/#66 remaining scope open; persistent volume approval and operational integration outstanding |
-| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX5 accepted; M9.1 native inventory accepted; M9.2 correlation foundation accepted; M9.3 connection telemetry foundation accepted; M9.4 syslog adapter accepted; M9.5 passive sensor foundation accepted; M9.6 relationship presentation accepted; M9.7 offline network detection accepted; M9.8 network intelligence regression accepted; LIVE1 local observation accepted; LIVE2 passive acquisition accepted; LIVE3 local aggregate evidence accepted; LIVE4 local review accepted; LIVE5 live presentation candidate; later scope planned |
+| M8–M12 — advanced security operations | M8.1–M8.10 implemented foundations accepted; UX1–UX5 accepted; M9.1 native inventory accepted; M9.2 correlation foundation accepted; M9.3 connection telemetry foundation accepted; M9.4 syslog adapter accepted; M9.5 passive sensor foundation accepted; M9.6 relationship presentation accepted; M9.7 offline network detection accepted; M9.8 network intelligence regression accepted; LIVE1 local observation accepted; LIVE2 passive acquisition accepted; LIVE3 local aggregate evidence accepted; LIVE4 local review accepted; LIVE5 live presentation accepted; LIVE6A receipt adapter candidate; operational transports and long-duration qualification planned |
 | M13–M15 — qualification, packaging and v1.0.0 | Planned |
 | M16 — possible KDE community adoption | Post-v1.0 aspiration |
 

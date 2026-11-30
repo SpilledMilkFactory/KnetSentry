@@ -34,7 +34,7 @@ knetsentry_apply_project_options(knetsentry_event_storage)
 
 # M6.4: distro SQLite, no download, amalgamation or extension loading.
 find_package(SQLite3 3.37 REQUIRED)
-add_library(knetsentry_sqlite_storage STATIC sqlite_event_store.cpp)
+add_library(knetsentry_sqlite_storage STATIC sqlite_event_store.cpp sqlite_receipt_sink.cpp)
 add_library(KnetSentry::SqliteStorage ALIAS knetsentry_sqlite_storage)
 target_link_libraries(knetsentry_sqlite_storage PUBLIC KnetSentry::EventStorage PRIVATE SQLite::SQLite3 OpenSSL::Crypto)
 knetsentry_apply_project_options(knetsentry_sqlite_storage)

@@ -6,6 +6,7 @@
 #include <knetsentry/core/asset_inventory.hpp>
 #include <knetsentry/core/agent_health.hpp>
 #include <knetsentry/storage/sqlite_event_store.hpp>
+#include <knetsentry/storage/sqlite_receipt_sink.hpp>
 #include <filesystem>
 #include <chrono>
 #include <thread>
@@ -1565,6 +1566,94 @@ void ingestion_recovery(Fixture& f) {
     { SqliteEventStore store(database.path.data(), LegacyIntegrityPolicy::Reject, policy); exercise(store, true); }
     std::cout << "M6.9 authenticated ingestion, actual durable SQLite refusal, retry and pending-index restart: PASS\n";
 }
+// LIVE6A: production adapter with the actual sender, TLS receiver and SQLite
+// store. Ciphertext is relayed in memory, never over an operational listener.
+void live6_receipt(Fixture& f) {
+    using namespace knetsentry::storage;
+    Store registry, spool, database("/var/tmp/ks-live6a-XXXXXX");
+    enroll::EndpointId id{}; id[0] = 11;
+    require(enroll::initialize(registry.fd) == E::Ok && enroll::approve(registry.fd, id, f.agent_pin) == E::Ok,
+        "LIVE6A registry");
+    const auto binding = telemetry::delivery_binding(id, f.manager_pin);
+    DeliverySource source; source.total = 2;
+    StoragePolicy policy; policy.record_limit = 1;
+    std::uint64_t first_received{};
+    const auto exchange = [&](telemetry::JournalCollector& queue, telemetry::IngestionPipeline& pipeline,
+        bool authorized, D expected, bool deliver_ack) {
+        auto a = Session::create(f.a(Protocol::Telemetry)); auto m = Session::create(f.m(Protocol::Telemetry));
+        require(a && m && connect(*a, *m), "LIVE6A TLS handshake");
+        telemetry::DeliverySender sender(queue, *a, id, f.manager_pin);
+        telemetry::DeliveryReceiver receiver(*m, registry.fd, pipeline);
+        const auto count = queue.count();
+        require(sender.step(f.manager_pin, true, 1) == D::Pending, "LIVE6A sender");
+        pump(*a, *m, 17);
+        require(receiver.step(authorized, 2) == expected && pipeline.active() == 0 &&
+            receiver.normalized_event().has_value() == (expected == D::Complete), "LIVE6A receipt disposition");
+        if (deliver_ack) {
+            require(expected == D::Complete, "LIVE6A fixture ACK condition");
+            pump(*m, *a, 13);
+            require(sender.step(f.manager_pin, true, 3) == D::Complete && queue.count() + 1 == count,
+                "LIVE6A durable ACK did not dequeue exactly one");
+        } else {
+            require(queue.count() == count, "LIVE6A missing ACK dequeued");
+            if (expected == D::Failed) { require(m->state() == State::Failed, "LIVE6A rejection not terminal"); }
+            a->abort();
+            require(sender.step(f.manager_pin, true, 3) == D::Failed, "LIVE6A disconnect not terminal");
+        }
+    };
+    {
+        SqliteEventStore store(database.path.data(), LegacyIntegrityPolicy::Reject, policy);
+        SqliteReceiptSink sink(store, id, f.manager_pin, telemetry::JournalMode::Metadata, "fixture.service");
+        telemetry::IngestionPipeline pipeline(id, f.manager_pin, telemetry::JournalMode::Metadata, "fixture.service", sink);
+        telemetry::JournalCollector queue(source, "fixture.service", spool.path.data(), telemetry::JournalMode::Metadata, binding);
+        require(queue.start() && queue.pump() && queue.count() == 2, "LIVE6A queue");
+        exchange(queue, pipeline, false, D::Failed, false);
+        require(store.pending(0, {}, 32).ids.empty(), "LIVE6A denied input stored");
+        require(chmod(database.path.data(), 0755) == 0, "LIVE6A unsafe storage fixture");
+        exchange(queue, pipeline, true, D::Failed, false);
+        require(chmod(database.path.data(), 0700) == 0, "LIVE6A restore storage");
+        require(store.pending(0, {}, 32).ids.empty(), "LIVE6A failed storage mutated");
+        exchange(queue, pipeline, true, D::Complete, false); // deliberately lose ACK
+        const auto raw = store.raw(1);
+        require(raw.value && raw.value->integrity && raw.value->binding == binding &&
+            raw.value->received_ms > 100 && raw.value->unit == "fixture.service", "LIVE6A receiver provenance");
+        first_received = raw.value->received_ms;
+        auto wrong = id; wrong[0] = 12;
+        require(!sink.commit(wrong, binding, raw.value->canonical_row) &&
+            !sink.commit(id, telemetry::delivery_binding(id, f.other_pin), raw.value->canonical_row) &&
+            !sink.commit(id, binding, "malformed"), "LIVE6A adapter independent validation");
+        SqliteReceiptSink wrong_source(store, id, f.manager_pin, telemetry::JournalMode::Metadata, "other.service");
+        require(!wrong_source.commit(id, binding, raw.value->canonical_row), "LIVE6A wrong source accepted");
+        require(store.search({}).events.empty() && store.pending(0, {}, 32).ids == std::vector<EventId>{1},
+            "LIVE6A premature index publication");
+    }
+    {
+        SqliteEventStore store(database.path.data(), LegacyIntegrityPolicy::Reject, policy, StorageOpenMode::ExistingV4);
+        SqliteReceiptSink sink(store, id, f.manager_pin, telemetry::JournalMode::Metadata, "fixture.service");
+        telemetry::IngestionPipeline pipeline(id, f.manager_pin, telemetry::JournalMode::Metadata, "fixture.service", sink);
+        telemetry::JournalCollector queue(source, "fixture.service", spool.path.data(), telemetry::JournalMode::Metadata, binding);
+        require(queue.start() && queue.count() == 2, "LIVE6A durable unacknowledged queue");
+        exchange(queue, pipeline, true, D::Complete, true);
+        const auto raw = store.raw(1);
+        require(raw.value && raw.value->received_ms == first_received && store.pending(0, {}, 32).ids == std::vector<EventId>{1},
+            "LIVE6A retry mutated evidence");
+        auto conflict = raw.value->canonical_row;
+        const auto time = conflict.find("\t100\t");
+        require(time != std::string::npos, "LIVE6A fixture timestamp");
+        conflict.replace(time + 1, 3, "101");
+        require(!sink.commit(id, binding, conflict), "LIVE6A conflicting retry accepted");
+        exchange(queue, pipeline, true, D::Failed, false); // quota
+        require(store.index(1).durability == Durability::Durable, "LIVE6A explicit index");
+        const auto page = store.search({});
+        require(page.status == StoreStatus::Ok && page.events.size() == 1 && page.events.front().id == 1 &&
+            page.events.front().received_ms == first_received && store.pending(0, {}, 32).ids.empty(), "LIVE6A query provenance");
+        require(enroll::revoke(registry.fd, id, f.agent_pin) == E::Ok, "LIVE6A revoke");
+        exchange(queue, pipeline, true, D::Failed, false);
+        require(pipeline.count(telemetry::IngestOutcome::Unauthorized) == 1 && queue.count() == 1 &&
+            store.search({}).events.size() == 1, "LIVE6A revoked sender or quota changed evidence");
+    }
+    std::cout << "LIVE6A authenticated durable receipt, lost ACK restart, explicit index and denial: PASS\n";
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
@@ -1582,7 +1671,7 @@ int main(int argc, char** argv) {
         } else if (argc == 2 && std::string_view(argv[1]) == "--ingestion") {
             ingestion_pipeline(fixture);
         } else if (argc == 2 && std::string_view(argv[1]) == "--ingestion-recovery") {
-            ingestion_recovery(fixture);
+            ingestion_recovery(fixture); live6_receipt(fixture);
         } else if (argc == 2 && std::string_view(argv[1]) == "--telemetry-delivery") {
             telemetry_delivery(fixture);
         } else if (argc == 1) {
