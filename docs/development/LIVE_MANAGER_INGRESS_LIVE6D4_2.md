@@ -113,3 +113,8 @@ Remaining: agent executable delivery and credential provisioning, physical-LAN
 qualification, multi-endpoint scheduling, durable gateway evidence, continuous
 manager detection, freshness, production retention and long-duration testing.
 M10 remains deferred.
+
+Maintainer acceptance: 236 local gates, 103 verifiers, 682 configured CTests,
+positive isolated manager ingress, nine hosted checks on `f025eed` and reported
+manual review/merge. See [LIVE6D.4.3](LIVE_AGENT_DELIVERY_LIVE6D4_3.md) for the
+explicit foreground agent candidate.

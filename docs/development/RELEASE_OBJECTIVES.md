@@ -231,3 +231,13 @@ operational network or security-monitoring capability. See the
 LIVE6D.4.1 indexing is accepted; [LIVE6D.4.2](LIVE_MANAGER_INGRESS_LIVE6D4_2.md)
 is the scoped single-peer foreground ingress candidate, not deployed agent
 collection or complete LIVE6 qualification.
+
+### LIVE6D.4.3 explicit foreground agent delivery (candidate)
+
+LIVE6D.4.2 is accepted. Require 104 structural verifiers, 682 configured CTests
+and 239 full automated gates (240 with optional GUI review). Run the private
+acceptance runner with `--full --refresh-installed-manager`; the shared journal
+library may change the qualified manager binary, and the existing guarded
+refresh only applies if it differs. The production outbound topology
+policy still rejects virtual links. The isolated fixture verifies actual agent
+refusal, not positive agent delivery. See [LIVE6D.4.3](LIVE_AGENT_DELIVERY_LIVE6D4_3.md).

@@ -114,6 +114,42 @@ def main():
         require(result.returncode == 1 and not result.stdout and
                 result.stderr == b'knetsentry-agent: journal rejected: unsafe or busy state directory\n',
                 'buffer mode did not reject missing private directory')
+        profile = Path(directory) / 'profile'
+        spool = Path(directory) / 'spool'
+        profile.mkdir(mode=0o700)
+        spool.mkdir(mode=0o700)
+        journal_args = ['--run', '--schema-version', '1', '--collectors', 'journal',
+                        '--unit', 'fixture.service', '--state-dir', str(spool)]
+        buffer_args = ['--buffer-for', 'a' * 96]
+        delivery_args = ['--delivery-profile', str(profile)]
+        policy_args = ['--privacy-policy',
+                       'v1;collector=journal;allow-unit=fixture.service;permit=journal-identifiers;permit=buffering']
+        for invalid in (args + delivery_args + policy_args,
+                        journal_args + delivery_args + policy_args,
+                        journal_args + buffer_args + delivery_args,
+                        journal_args + buffer_args + delivery_args + delivery_args + policy_args,
+                        journal_args[:4] + ['authentication'] + journal_args[5:] + buffer_args + delivery_args + policy_args):
+            result = subprocess.run([binary, *invalid], capture_output=True, timeout=5)
+            require(result.returncode == 2 and not result.stdout and
+                    result.stderr == b'knetsentry-agent: configuration rejected\n', 'incomplete delivery option accepted')
+        for bad_profile in (str(profile), str(spool), str(profile / 'missing')):
+            result = subprocess.run([binary, *journal_args, *buffer_args,
+                                     '--delivery-profile', bad_profile, *policy_args], capture_output=True, timeout=5)
+            require(result.returncode == 2 and not result.stdout and
+                    result.stderr == b'knetsentry-agent: delivery authorization rejected\n', 'unsafe delivery authority accepted')
+        # Intermediate symlinks must not become profile path authority.
+        alias = Path(directory) / 'alias'
+        alias.symlink_to(profile, target_is_directory=True)
+        for bad_profile in (str(alias), str(alias / 'nested')):
+            result = subprocess.run([binary, *journal_args, *buffer_args,
+                                     '--delivery-profile', bad_profile, *policy_args], capture_output=True, timeout=5)
+            require(result.returncode == 2 and not result.stdout and
+                    result.stderr == b'knetsentry-agent: delivery authorization rejected\n', 'linked profile accepted')
+        alias.unlink()
+        require(not list(spool.iterdir()), 'refused delivery created spool data')
+        profile.rmdir()
+        spool.rmdir()
+        print('LIVE6D.4.3 executable delivery configuration refusal: PASS')
         for sig in (signal.SIGTERM, signal.SIGINT):
             with subprocess.Popen([binary, *args], cwd=directory, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0) as proc:

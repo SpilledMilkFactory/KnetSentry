@@ -64,6 +64,8 @@ public:
     // Buffered source failures leave already committed records deliverable.
     [[nodiscard]] bool pump() noexcept;
     [[nodiscard]] std::size_t count() const noexcept { return count_; }
+    [[nodiscard]] bool owns_state_directory(int directory) const noexcept;
+    [[nodiscard]] bool running() const noexcept { return running_; }
     [[nodiscard]] bool backpressured() const noexcept { return !binding_.empty() && count_ >= max_records; }
     [[nodiscard]] bool collection_blocked() const noexcept { return collection_blocked_; }
     [[nodiscard]] bool source_failed() const noexcept { return source_failed_; }

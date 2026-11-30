@@ -78,6 +78,9 @@ Project CMake files: BSD-2-Clause where declared. Per-file SPDX metadata and
 terms; earlier license grants are retained. Third-party redistribution is
 subject to separate review.
 
-The [LIVE6D.4.2 manager ingress candidate](docs/development/LIVE_MANAGER_INGRESS_LIVE6D4_2.md)
+The [LIVE6D.4.2 manager ingress](docs/development/LIVE_MANAGER_INGRESS_LIVE6D4_2.md)
 is explicitly opt-in and scoped to one enrolled peer; ordinary desktop and
 installed service startup do not enable it.
+
+The [LIVE6D.4.3 agent delivery candidate](docs/development/LIVE_AGENT_DELIVERY_LIVE6D4_3.md)
+is explicitly opt-in; positive physical LAN delivery remains unqualified.

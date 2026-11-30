@@ -259,6 +259,12 @@ bool JournalCollector::commit(const JournalRecord& record) {
     ++count_;
     return true;
 }
+bool JournalCollector::owns_state_directory(int directory) const noexcept {
+    struct stat held{}, expected{};
+    return running_ && directory >= 0 && directory_private(fd_) && directory_private(directory) &&
+        ::fstat(fd_, &held) == 0 && ::fstat(directory, &expected) == 0 &&
+        held.st_dev == expected.st_dev && held.st_ino == expected.st_ino;
+}
 std::string_view JournalCollector::front() const noexcept {
     if (!running_ || binding_.empty() || queued_.empty()) { return {}; }
     return queued_.front();
