@@ -40,6 +40,7 @@
 #include <QVariant>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <chrono>
 #include <memory>
@@ -812,6 +813,7 @@ int main(int argc, char *argv[]) {
         }
         std::cout << "UX5 shared panel hierarchy and selected navigation: PASS\n";
         auto* motionToggle = root->property("reduceMotionControl").value<QObject*>();
+        if (motionToggle != search_control(*root, "reduceMotionControl")) { return 1; }
         if (!motionToggle || !motionToggle->property("checked").toBool() ||
             root->property("motionDuration").toInt() != 0 ||
             root->property("navigationAnimationRunning").toBool() ||
@@ -830,10 +832,16 @@ int main(int argc, char *argv[]) {
             const auto section = pass % 2 == 0 ? QStringLiteral("dashboard") : QStringLiteral("settings");
             if (!root->setProperty("navigationRequest", section) ||
                 root->property("activeSection").toString() != section ||
-                root->property("navigationDepth").toInt() != 1) { return 1; }
+                root->property("navigationDepth").toInt() != 1 ||
+                root->property("reduceMotion").toBool() ||
+                (root->property("reduceMotionControl").value<QObject*>() != nullptr) !=
+                    (section == QStringLiteral("settings"))) { return 1; }
         }
         if (root->property("motionAllowed").toBool() != root->property("navigationAnimationRunning").toBool()) { return 1; }
-        if (!motionToggle->setProperty("checked", true) || !QMetaObject::invokeMethod(motionToggle, "toggled") ||
+        // SectionPage is replaced on navigation; never dereference the retired checkbox.
+        motionToggle = root->property("reduceMotionControl").value<QObject*>();
+        if (!motionToggle || motionToggle->property("checked").toBool() ||
+            !motionToggle->setProperty("checked", true) || !QMetaObject::invokeMethod(motionToggle, "toggled") ||
             !root->property("reduceMotion").toBool() || root->property("motionDuration").toInt() != 0 ||
             root->property("navigationAnimationRunning").toBool() || root->property("loadingAnimationRunning").toBool() ||
             root->property("displayedHealthPulse").toBool()) { return 1; }
@@ -856,8 +864,61 @@ int main(int argc, char *argv[]) {
         scaleLayout.exec();
         if (!root->property("currentPageCompact").toBool() ||
             root->property("wideNavigationVisible").toBool() ||
-            !root->property("coverageBandVisible").toBool() ||
-            !apply_search_preset(*root, "textScaleControl", 0)) { return 1; }
+            !root->property("primaryNavigationVisible").toBool() ||
+            root->property("primaryNavigationColumns").toInt() != 3 ||
+            !root->property("coverageBandVisible").toBool()) { return 1; }
+        const auto itemProperty = [root](const char* name) {
+            return qobject_cast<QQuickItem*>(root->property(name).value<QObject*>());
+        };
+        const auto within = [](const QQuickItem* item, const QQuickItem* ancestor) {
+            if (!ancestor) { return false; }
+            for (auto* parent = item; parent; parent = parent->parentItem()) {
+                if (parent == ancestor) { return true; }
+            }
+            return false;
+        };
+        const auto* header = itemProperty("primaryHeaderControl");
+        const auto* footer = itemProperty("globalStatusBarControl");
+        const auto* managerGroup = itemProperty("managerStatusGroup");
+        const auto* primaryNav = itemProperty("primaryNavigationControl");
+        if (!within(primaryNav, header) || !within(managerGroup, footer) ||
+            within(managerGroup, header)) { return 1; }
+        for (const auto* name : {"managerIndicatorControl", "toolbarStartButton", "toolbarStopButton"}) {
+            const auto* item = itemProperty(name);
+            if (!within(item, managerGroup) || !item->isVisible() || item->width() <= 0) { return 1; }
+        }
+        if (!footer->isVisible() || !header->isVisible() ||
+            managerGroup->mapToItem(footer, QPointF(0, 0)).x() + managerGroup->width() > footer->width() + 1 ||
+            primaryNav->mapToItem(header, QPointF(0, 0)).y() + primaryNav->height() > header->height() + 1) { return 1; }
+        // All seven actual compact navigation buttons must remain usable at 150%.
+        const QStringList destinations{QStringLiteral("dashboard"), QStringLiteral("assets"),
+            QStringLiteral("events"), QStringLiteral("detections"), QStringLiteral("alerts"),
+            QStringLiteral("investigations"), QStringLiteral("settings")};
+        const std::array<const char*, 7> buttonNames{"wideDashboardNavigationControl", "assetsNavigationControl",
+            "eventsNavigationControl", "detectionsNavigationControl", "alertsNavigationControl",
+            "investigationsNavigationControl", "wideSettingsNavigationControl"};
+        for (std::size_t index = 0; index < buttonNames.size(); ++index) {
+            auto* button = itemProperty(buttonNames.at(index));
+            if (!button || !within(button, primaryNav) || !button->isVisible() || !button->isEnabled() ||
+                button->width() <= 0 || button->height() < 40 ||
+                button->mapToItem(primaryNav, QPointF(0, 0)).x() + button->width() > primaryNav->width() + 1 ||
+                !QMetaObject::invokeMethod(button, "clicked") ||
+                root->property("activeSection").toString() != destinations.at(static_cast<qsizetype>(index)) ||
+                root->property("navigationDepth").toInt() != 1 ||
+                !button->property("highlighted").toBool() ||
+                itemProperty("navigationFocusControl") != button || !focus_control(button)) { return 1; }
+        }
+        if (!itemProperty("reduceMotionControl") ||
+            !within(itemProperty("reduceMotionControl"), itemProperty("currentSectionPage")) ||
+            !root->property("reduceMotion").toBool() ||
+            !apply_search_preset(*root, "textScaleControl", 0) ||
+            !root->setProperty("navigationRequest", QStringLiteral("dashboard")) ||
+            itemProperty("reduceMotionControl") ||
+            !select_dashboard_tab(*root, "dashboardWallboardTab", 4) ||
+            !within(itemProperty("fullscreenControl"), footer) ||
+            !itemProperty("fullscreenControl")->isVisible() ||
+            !select_dashboard_tab(*root, "dashboardOverviewTab", 0)) { return 1; }
+        std::cout << "UX6 compact navigation, Settings motion and global footer controls: PASS\n";
         std::cout << "UX1 persistent coverage and responsive navigation: PASS\n";
         std::cout << "M8.7 rendered text scale and focus targets: PASS\n";
         std::cout << "M8.5 motion opt-in, bounded navigation and immediate cancellation: PASS\n";

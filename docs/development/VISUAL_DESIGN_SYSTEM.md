@@ -148,7 +148,7 @@ navigation remain covered by the existing two tests with their strictly
 scoped third-party LSan rules; the existing deliberate-leak test remains
 mandatory. We do **not** expand the scope of the M1.3 suppression file.
 
-Manual GUI acceptance: inspect all seven destinations, mouse drawer and
+Manual GUI acceptance: inspect all seven destinations, primary navigation buttons ([UX6](UI_REFINEMENT_UX6.md)) and
 keyboard shortcuts, narrow/wide resizing, light and dark system themes,
 contrast of labels/badges, Settings severity samples, and scroll behavior.
 Verify that all monitoring notices remain accurate and the application never

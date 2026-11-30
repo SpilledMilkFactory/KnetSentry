@@ -14,10 +14,11 @@ in a 1920 × 1080 logical-pixel window. The Wallboard uses large aggregate metri
 a persistent coverage warning, a static attention banner, an active severity
 ring and all-outcomes receiver-age histogram, enlarged for wide Wallboard layouts
 without changing ordinary Dashboard chart dimensions. Compact layouts wrap and scroll.
-Optional fullscreen is entered explicitly with the header button; Escape, the
-exit button or leaving the Wallboard restores the previous normal/maximized
-window mode. The wide navigation row is hidden while Wallboard fullscreen is
-active; the Dashboard tabs, drawer, coverage band and exit remain accessible.
+Optional fullscreen is entered explicitly with the footer button (relocated in
+[UX6](UI_REFINEMENT_UX6.md)); Escape, the exit button or leaving the Wallboard
+restores the previous normal/maximized window mode. Primary navigation is hidden
+while Wallboard fullscreen is active; Dashboard tabs, coverage and exit remain
+accessible. UX6 removes the redundant drawer.
 No screen lock, always-on-top behavior or automatic fullscreen is introduced.
 
 The attention banner is red only for positive high/critical **active** counts

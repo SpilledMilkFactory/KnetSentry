@@ -93,6 +93,10 @@ The [LIVE6D.4.5 stored detection](docs/development/LIVE_MANAGER_DETECTION_LIVE6D
 adds explicit continuous evaluation of existing classified authentication evidence
 and durable alert publication; it does not interpret metadata-only records as attacks.
 
-The [LIVE6D.6 unified operational candidate](docs/development/LIVE_UNIFIED_OPERATION_LIVE6D6.md)
+The [LIVE6D.6 unified operational integration](docs/development/LIVE_UNIFIED_OPERATION_LIVE6D6.md)
 adds explicitly composed foreground execution, classified delivery profiles, typed device queries,
-operational status and bounded audit rotation. Physical LAN and extended qualification remain required.
+operational status and bounded audit rotation. The implemented scope is accepted; physical LAN and extended qualification remain required.
+
+[UX6](docs/development/UI_REFINEMENT_UX6.md) refines the desktop shell with
+responsive primary navigation, Settings-only reduced motion and global footer
+manager controls. Target qualification of this refinement is pending.

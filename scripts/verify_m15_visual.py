@@ -65,8 +65,8 @@ for name in names:
 need("QML_FILES Main.qml SectionPage.qml" in cmake,
      "M1.4 Qt QML module registration changed")
 need("Kirigami.ApplicationWindow" in qml["Main.qml"] and
-     "Kirigami.GlobalDrawer" in qml["Main.qml"],
-     "the established Kirigami shell/drawer is missing")
+     "Kirigami.GlobalDrawer" not in qml["Main.qml"],
+     "Kirigami shell missing or redundant drawer restored")
 need("sectionPageComponent.createObject(null" in qml["Main.qml"] and
      "pageStack.replace(nextPage)" in qml["Main.qml"],
      "reintroduced faulty pre-M1.4 page creation")
@@ -310,7 +310,8 @@ if args.build_dir:
                                     timeout=30, check=False)
             need(result.returncode == 0 and
                  "M1.5 visual system: PASS (platform palette; no telemetry)" in result.stdout and
-                 "UX5 shared panel hierarchy and selected navigation: PASS" in result.stdout,
+                 "UX5 shared panel hierarchy and selected navigation: PASS" in result.stdout and
+                 "UX6 compact navigation, Settings motion and global footer controls: PASS" in result.stdout,
                  f"Qt/Kirigami visual test failed: exit={result.returncode}\n"
                  f"stdout={result.stdout}\nstderr={result.stderr}")
         except (OSError, subprocess.TimeoutExpired) as exc:

@@ -17,7 +17,8 @@ native desktop application, not a web dashboard.
   and extended explanations. Keep persistent coverage and manager feedback.
 - Provide wide-screen navigation and fixed section shortcuts. The latter jump
   within the existing page rather than hide controls in mutually exclusive tabs;
-  the compact drawer and existing Ctrl+1–7, F6 and Shift+F6 remain available.
+  the compact drawer and existing Ctrl+1–7, F6 and Shift+F6 remained available in UX1.
+  [UX6](UI_REFINEMENT_UX6.md) supersedes the drawer with responsive primary navigation.
 - Dashboard leads with existing bounded summary cards and actual event-page
   count, then charts; customization and details remain reachable. Charts show
   color plus text, exact counts, and vertical receiver-age buckets when wide.

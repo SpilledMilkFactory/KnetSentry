@@ -11,9 +11,9 @@ supported system. Navigation is functional; **SIEM monitoring is not**.
 
 ## Intent and interaction contract
 
-The Kirigami `GlobalDrawer` provides seven ordered top-level destinations with
-both clickable actions and keyboard accelerators. It remains usable on GNOME
-without installing KDE Plasma. The application initially opens **Dashboard**.
+M1.4 originally provided seven destinations through the Kirigami `GlobalDrawer`.
+[UX6](UI_REFINEMENT_UX6.md) replaces that drawer with responsive primary navigation
+buttons and explicit window shortcuts. The application initially opens **Dashboard**.
 
 | Destination | Shortcut | M1.4 content | Operational data |
 | --- | --- | --- | --- |
@@ -82,11 +82,11 @@ must **not** be interpreted as proof of a working GUI.
 ## Manual GNOME verification
 
 1. Launch `./build/presets/linux-release/apps/desktop/knetsentry` without root.
-2. Confirm Dashboard appears by default and the global drawer can be opened.
-3. Select **all seven** destinations through the drawer; each displays a
-   distinct title and honest non-operational status.
-4. Test `Ctrl+1` through `Ctrl+7`; the same pages must appear with the drawer
-   closed. Revisit sections repeatedly to check for freezes or stack growth.
+2. Confirm Dashboard appears by default and primary navigation is visible.
+3. Select **all seven** destinations through the primary navigation buttons; each
+   displays its distinct page and truthful availability status.
+4. Test `Ctrl+1` through `Ctrl+7`; the same pages must appear. Revisit sections
+   repeatedly to check for freezes or stack growth.
 5. Resize the window to its supported minimum and back. Verify labels remain
    readable, navigation usable, and the footer status visible.
 6. Confirm no sample security events, fake device counts, credentials, network

@@ -875,9 +875,20 @@ See [LIVE6D.4.5](LIVE_MANAGER_DETECTION_LIVE6D4_5.md). No deployed continuous
 remote detection or independent freshness watchdog is claimed.
 
 
-### LIVE6D.6 unified operational integration (candidate)
+### LIVE6D.6 unified operational integration (accepted scope)
 
 See [LIVE6D.6](LIVE_UNIFIED_OPERATION_LIVE6D6.md). Retain the inherited full
 qualification matrix, add composed runtime and isolated classified/device
 qualification, and use the explicit installed-manager refresh. Physical
 endpoint and endurance qualification remain separate mandatory closure evidence.
+
+
+### UX6 streamlined navigation and global status controls (candidate)
+
+See [UX6](UI_REFINEMENT_UX6.md). Retain all 682 configured CTests, 108 structural
+verifiers, and 247 full consolidated gates (248 with optional GUI review).
+Require `UX6 compact navigation, Settings motion and global footer controls: PASS`
+in the existing visual-system test and focused Analysis, Release and Clazy checks.
+Use the updated private runner with `--full --refresh-installed-manager`; no
+manager implementation changes or additional authorization are introduced.
+Manual rendered layout and real fullscreen behavior remain separate.

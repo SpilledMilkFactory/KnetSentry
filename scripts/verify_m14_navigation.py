@@ -53,8 +53,8 @@ for name, content in (("Main.qml", main), ("SectionPage.qml", page)):
                                "// SPDX\x2dLicense-Identifier: MIT"),
             f"{name}: expected MIT SPDX header")
 require("QML_FILES Main.qml SectionPage.qml" in cmake, "both QML pages must be embedded")
-require("Kirigami.ApplicationWindow" in main and "Kirigami.GlobalDrawer" in main,
-        "expected Kirigami window/drawer")
+require("Kirigami.ApplicationWindow" in main and "Kirigami.GlobalDrawer" not in main,
+        "expected Kirigami window without redundant drawer")
 require('pageStack.initialPage: SectionPage {' in main and
         'sectionId: "dashboard"' in main and 'healthModel: window.healthModel' in main,
         "initial dashboard must be an actual SectionPage")
@@ -75,9 +75,9 @@ require("readonly property SectionPage currentSectionPage: pageStack.currentItem
 require("monitoring is not active" in main.lower(),
         "persistent inactive-monitoring notice missing")
 
-routes = re.findall(r'onTriggered:\s*window\.navigateTo\("([^"]+)"\)', main)
-require(tuple(routes) == SECTIONS, f"expected seven ordered drawer routes, found {routes}")
-shortcuts = re.findall(r'shortcut:\s*"(Ctrl\+\d)"', main)
+routes = re.findall(r'onActivated:\s*window\.navigateTo\("([^"]+)"\)', main)
+require(tuple(routes) == SECTIONS, f"expected seven ordered shortcut routes, found {routes}")
+shortcuts = re.findall(r'sequence:\s*"(Ctrl\+\d)"', main)
 require(shortcuts == [f"Ctrl+{i}" for i in range(1, 8)],
         "expected unique Ctrl+1 .. Ctrl+7 section shortcuts")
 for ident in SECTIONS:
@@ -132,7 +132,7 @@ if ERRORS:
         print(f"  - {error}", file=sys.stderr)
     sys.exit(1)
 print("M1.4 navigation verification: PASS")
-print("  7 distinct Kirigami drawer routes and pages; bounded replacement; invalid route rejection")
+print("  7 distinct Kirigami primary routes and pages; bounded replacement; invalid route rejection")
 print("  Existing QML LSan scope and first-party deliberate-leak negative control retained")
 if args.build_dir:
     print("  Verified actual Qt/Kirigami navigation runtime:", args.build_dir)
