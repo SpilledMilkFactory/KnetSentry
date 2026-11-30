@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # LIVE6D.2 — Bounded evidence rotation and restart recovery
 
-**Status:** candidate; bounded nondeleting retention, not a complete production
+**Status:** accepted (2026-11-30 UTC, 230 local gates, nine hosted checks on `0a7cb43`, maintainer-reported manual review and merge); bounded nondeleting retention, not a complete production
 retention service. LIVE6D.1 was accepted on 2026-11-30 UTC: 229 automated local
 checks, 682 configured CTests, 99 structural verifiers, both isolated background
 admission fixtures, nine hosted checks on `179d387`, and maintainer-reported

@@ -5,6 +5,7 @@
 #include <array>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace knetsentry::storage::live {
 // A separate typed evidence stream; never masquerades as journal/OCSF data.
@@ -23,12 +24,28 @@ struct EvidenceRecord {
     // Passive: TCP, UDP, ICMP, outside-prefix, examined.
     std::array<std::uint64_t, 5> values{};
 };
+// Independent local review ledger; identities are stream-local, never manager EventIds.
+enum class ReviewAction : std::uint64_t { Activate = 1, Acknowledge = 2, Recover = 3 };
+struct ReviewCommand {
+    ReviewAction action{};
+    Kind kind{};
+    std::uint64_t activation{}, last{}, expected_revision{};
+};
+struct ReviewRecord {
+    ReviewAction action{};
+    Kind kind{};
+    std::uint64_t activation{}, revision{}, first{}, last{}, time_ms{};
+    std::array<std::uint64_t, 2> session{};
+    bool operator==(const ReviewRecord&) const = default;
+};
 class EvidenceStore final {
 public:
     static constexpr std::size_t max_records = 8192; // per segment
     static constexpr std::size_t max_segments = 16;
     static constexpr std::size_t max_total_records = max_records * max_segments;
     static constexpr std::size_t record_bytes = 144;
+    static constexpr std::size_t max_review_transitions = 512;
+    static constexpr std::size_t max_review_span = 256;
     // Trusted desktop session owner; explicit approval and dedicated 0700 local
     // directory. No automatic directory creation, fallback, deletion or repair.
     // The segment limit must remain stable for an existing segmented stream.
@@ -45,6 +62,10 @@ public:
     // Bounded typed read by one-based sequence after the full open-time chain check.
     [[nodiscard]] std::optional<EvidenceRecord> read(std::size_t sequence) const;
     [[nodiscard]] std::size_t records() const noexcept;
+    // Trusted serialized owner supplies explicit authority. Historical open reviews
+    // are unresolved history, not a claim of current source activity.
+    [[nodiscard]] std::optional<std::vector<ReviewRecord>> review_history(bool approved);
+    [[nodiscard]] std::optional<ReviewRecord> record_review(const ReviewCommand& command, bool approved);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

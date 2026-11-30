@@ -54,16 +54,19 @@ bool EvidenceWorker::submit_snapshot(const core::live_lan::Snapshot& sample) {
     return submit(Kernel{sample.counters, sample.neighbors.size(), sample.local_tcp_connections});
 }
 bool EvidenceWorker::submit_passive(const PassiveBatch& batch) { return submit(batch); }
+bool EvidenceWorker::submit_review(const ReviewCommand& command) { return submit(command); }
 EvidenceWorker::Update EvidenceWorker::poll() {
     const std::lock_guard lock(mutex_);
     expire_locked();
     std::optional<EvidenceRecord> record;
+    std::optional<ReviewRecord> review;
     if (!results_.empty()) {
-        record = results_.front();
+        if (const auto* evidence = std::get_if<EvidenceRecord>(&results_.front())) { record = *evidence; }
+        else { review = std::get<ReviewRecord>(results_.front()); }
         results_.pop_front();
         --pending_;
     }
-    return {state_, prior_, pending_, record, finished_};
+    return {state_, prior_, pending_, record, finished_, review};
 }
 void EvidenceWorker::run(const std::string& directory, const core::live_lan::Binding& binding,
     bool test_overlay, std::size_t limit, std::size_t segments) {
@@ -73,6 +76,11 @@ void EvidenceWorker::run(const std::string& directory, const core::live_lan::Bin
         if (state_ != State::Opening) { return; }
     }
     EvidenceStore store(directory, binding, true, test_overlay, limit, segments);
+    if (!store.review_history(true)) {
+        const std::lock_guard lock(mutex_);
+        if (state_ == State::Opening) { terminate_locked(State::ReviewFailed); }
+        return;
+    }
     {
         const std::lock_guard lock(mutex_);
         expire_locked();
@@ -92,6 +100,15 @@ void EvidenceWorker::run(const std::string& directory, const core::live_lan::Bin
         }
         // Once dequeued, an operation may complete despite concurrent Stop.
         // Never publish its completion after withdrawal; no further queued work starts.
+        if (const auto* command = std::get_if<ReviewCommand>(&request)) {
+            const auto review = store.record_review(*command, true);
+            const std::lock_guard lock(mutex_);
+            expire_locked();
+            if (state_ != State::Ready) { return; }
+            if (!review) { terminate_locked(State::ReviewFailed); return; }
+            results_.push_back(*review);
+            continue;
+        }
         const auto* kernel = std::get_if<Kernel>(&request);
         const auto outcome = kernel != nullptr
             ? store.append_kernel(kernel->counters, kernel->neighbors, kernel->tcp)

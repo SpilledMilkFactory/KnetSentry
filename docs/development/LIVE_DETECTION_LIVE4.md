@@ -57,6 +57,9 @@ production retention remain outstanding. [LIVE6D.1](LIVE_BACKGROUND_EVIDENCE_LIV
 introduces background storage as a candidate; the LIVE3 integrity limitations remain in force. Same-UID or administrator adversaries,
 clock manipulation and full-stream rewriting are outside the trust claim.
 The local evidence file contains private scope data and must not be shared.
+[LIVE6D.3](LIVE_REVIEW_JOURNAL_LIVE6D3.md) now proposes a separate durable local
+review journal and current-session acknowledgement; the detector itself remains
+session-local and historical reviews do not restore current attention.
 
 ## Verification
 
