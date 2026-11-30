@@ -13,10 +13,10 @@ add_library(KnetSentry::AgentJournal ALIAS knetsentry_agent_journal)
 target_link_libraries(knetsentry_agent_journal PUBLIC KnetSentry::AgentLifecycle PRIVATE PkgConfig::SYSTEMD)
 knetsentry_apply_project_options(knetsentry_agent_journal)
 
-# M5.5: offline delivery contract, no operational socket adapter.
-add_library(knetsentry_agent_delivery STATIC delivery.cpp receipt.cpp ingestion.cpp normalization.cpp)
+# M5.5 delivery and LIVE6B.2 outbound owner; no deployed executable linkage.
+add_library(knetsentry_agent_delivery STATIC authorized_transport.cpp delivery.cpp receipt.cpp ingestion.cpp normalization.cpp)
 add_library(KnetSentry::AgentDelivery ALIAS knetsentry_agent_delivery)
-target_link_libraries(knetsentry_agent_delivery PUBLIC KnetSentry::AgentJournal KnetSentry::Enrollment)
+target_link_libraries(knetsentry_agent_delivery PUBLIC KnetSentry::AgentJournal KnetSentry::Enrollment KnetSentry::Core)
 knetsentry_apply_project_options(knetsentry_agent_delivery)
 
 # M5.6: explicitly approved files, no network or persistent file contents.

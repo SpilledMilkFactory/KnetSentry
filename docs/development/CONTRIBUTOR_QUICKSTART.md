@@ -779,10 +779,19 @@ under sanitizers, in addition to the existing qualification. No real LAN
 listener or network-device configuration is required. See
 [LIVE6A](LIVE_ENDPOINT_RECEIPT_LIVE6A.md) for boundaries and remaining work.
 
-### LIVE6B.1 connected TCP transport (candidate)
+### LIVE6B.1 connected TCP transport (accepted)
 
 Retain 682 configured CTests, 96 structural verifiers and 225 full local
 gates (226 with optional synthetic GUI review). The existing repeated M6.9 /
 LIVE6A receipt contract now also requires the LIVE6B.1 actual loopback TCP
 completion marker. No real LAN listener is installed. See
 [LIVE6B.1](LIVE_ENDPOINT_TCP_LIVE6B1.md) for ownership and remaining scope.
+
+### LIVE6B.2 outbound connection owner (partial candidate)
+
+Retain 682 configured CTests, require 97 structural verifiers and expect 226
+full local gates (227 with optional synthetic GUI review). The repeated receipt
+contract additionally requires the outbound policy, identity, scope and sticky
+denial marker. Positive physical LAN connection, separate manager ingress
+authorization, executable integration, global scheduling and operational index
+publication remain unqualified. See [LIVE6B.2](LIVE_ENDPOINT_OWNER_LIVE6B2.md).

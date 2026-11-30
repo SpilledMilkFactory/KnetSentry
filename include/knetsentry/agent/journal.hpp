@@ -70,6 +70,7 @@ public:
     [[nodiscard]] const char* error() const noexcept { return error_; }
 private:
     friend class DeliverySender;
+    friend class AuthorizedAgentTransport;
     [[nodiscard]] std::string_view front() const noexcept;
     bool acknowledge(std::string_view expected) noexcept;
     bool replace_state(std::string_view next);

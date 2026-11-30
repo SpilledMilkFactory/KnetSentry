@@ -3,6 +3,7 @@
 #include <knetsentry/core/tls_transport.hpp>
 #include <knetsentry/core/tcp_ciphertext.hpp>
 #include <knetsentry/agent/delivery.hpp>
+#include <knetsentry/agent/authorized_transport.hpp>
 #include <knetsentry/core/enrollment.hpp>
 #include <knetsentry/core/asset_inventory.hpp>
 #include <knetsentry/core/agent_health.hpp>
@@ -1705,6 +1706,40 @@ void live6_tcp(Fixture& f) {
     DeliverySource source; source.total = 2;
     telemetry::JournalCollector queue(source, "fixture.service", spool.path.data(), telemetry::JournalMode::Metadata, binding);
     require(queue.start() && queue.pump() && queue.count() == 2, "LIVE6B queue");
+    // Production topology policy intentionally rejects loopback attachments.
+    {
+        namespace core = knetsentry::core;
+        const auto labels = telemetry::delivery_binding(id, f.manager_pin);
+        const std::array approvals{core::EndpointApproval{std::string_view(labels).substr(0, 32),
+            std::string_view(labels).substr(32), "192.168.42.2", 1, 37443}};
+        const std::array interfaces{core::InterfaceBinding{1, "lo"}};
+        core::NetworkAuthorization gate;
+        const core::live_lan::Binding local{"lo", 1, 0xc0a82a01U, 0xffffff00U};
+        const TcpEndpoint remote{0xc0a82a02U, 37443};
+        const auto reject = [&](std::uint64_t generation, TcpEndpoint target,
+            const Credentials& creds, std::optional<Fingerprint> pin) {
+            telemetry::AuthorizedAgentTransport owner(gate, queue, id, f.manager_pin, local, target, generation);
+            require(!owner.start(creds, pin) && owner.step(f.manager_pin) == D::Failed &&
+                !owner.start(f.a(Protocol::Telemetry), f.manager_pin) && queue.count() == 2,
+                "LIVE6B.2 refused outbound owner or queue invariance");
+        };
+        reject(1, remote, f.a(Protocol::Telemetry), f.manager_pin);
+        require(gate.activate(core::ConfigurationEvidence::Validated, 1, 1, approvals, {}, interfaces) ==
+            core::AuthorizationState::Ready, "LIVE6B.2 policy setup");
+        reject(2, remote, f.a(Protocol::Telemetry), f.manager_pin);
+        reject(1, remote, f.a(Protocol::Telemetry), std::nullopt);
+        reject(1, remote, f.m(Protocol::Telemetry), f.manager_pin);
+        reject(1, remote, f.a(Protocol::Ksap), f.manager_pin);
+        reject(1, {0xc0a82b02U, 37443}, f.a(Protocol::Telemetry), f.manager_pin);
+        reject(1, {0xc0a82a02U, 37444}, f.a(Protocol::Telemetry), f.manager_pin);
+        require(gate.check_changes() == core::AuthorizationState::Ready, "LIVE6B.2 premature gate withdrawal");
+        reject(1, remote, f.a(Protocol::Telemetry), f.manager_pin);
+        require(gate.check_changes() == core::AuthorizationState::RouteUnverified,
+            "LIVE6B.2 unsupported loopback attachment not withdrawn");
+        gate.disable();
+        reject(1, remote, f.a(Protocol::Telemetry), f.manager_pin);
+        std::cout << "LIVE6B.2 outbound policy, identity, scope and sticky denial: PASS\n";
+    }
     SqliteEventStore store(database.path.data(), LegacyIntegrityPolicy::Reject);
     SqliteReceiptSink sink(store, id, f.manager_pin, telemetry::JournalMode::Metadata, "fixture.service");
     telemetry::IngestionPipeline pipeline(id, f.manager_pin, telemetry::JournalMode::Metadata, "fixture.service", sink);
