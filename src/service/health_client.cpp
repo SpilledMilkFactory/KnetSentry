@@ -68,11 +68,31 @@ std::optional<HealthSnapshot> decode_health(std::string_view payload, std::strin
     return result;
 }
 
+std::optional<OperationalSnapshot> decode_operational(std::string_view payload, std::string_view id) noexcept {
+    constexpr std::string_view prefix = "KSIPC/1 OPS ";
+    if (!valid_id(id) || !payload.starts_with(prefix) || payload.size() > 512 || payload.back() != '\n') return std::nullopt;
+    payload.remove_prefix(prefix.size()); payload.remove_suffix(1);
+    if (!payload.starts_with(id) || payload.size() <= id.size() || payload[id.size()] != ' ') return std::nullopt;
+    payload.remove_prefix(id.size() + 1);
+    OperationalSnapshot result;
+    for (std::size_t i = 0; i < result.fields.size(); ++i) {
+        const auto end = payload.find(' ');
+        if ((i + 1 == result.fields.size()) != (end == payload.npos) || !resource(payload.substr(0, end), result.fields[i])) return std::nullopt;
+        if (end != payload.npos) payload.remove_prefix(end + 1);
+    }
+    const auto& f = result.fields;
+    if (!f[0] || *f[0] > 1 || !f[1] || *f[1] > 1 || !f[7] || !f[8] || !f[9] ||
+        *f[9] == 0 || *f[9] > storage::StoragePolicy::record_ceiling || *f[7] > *f[8] || *f[8] > *f[9] ||
+        (!*f[0] && f[2]) || (!*f[1] && (f[3] || f[10])) || (*f[1] && (!f[10] || *f[10] > 8192)) ||
+        !f[11] || *f[11] > 1) return std::nullopt;
+    return result;
+}
+
 HealthClient::~HealthClient() noexcept { cancel(); }
 void HealthClient::finish(HealthQueryState state) noexcept {
     if (fd_ >= 0) { static_cast<void>(::close(fd_)); fd_ = -1; }
     state_ = state;
-    if (state != HealthQueryState::Available) { snapshot_.reset(); roster_.reset(); events_.reset(); alerts_.reset(); }
+    if (state != HealthQueryState::Available) { snapshot_.reset(); roster_.reset(); events_.reset(); alerts_.reset(); operational_.reset(); }
 }
 void HealthClient::cancel() noexcept {
     finish(HealthQueryState::Idle);
@@ -84,6 +104,9 @@ void HealthClient::cancel() noexcept {
 void HealthClient::begin(std::string_view directory, std::string_view request_id) noexcept {
     begin_query(directory, request_id, false);
 }
+void HealthClient::begin_operational(std::string_view directory, std::string_view request_id) noexcept {
+    begin_query(directory, request_id, false, nullptr, nullptr, true);
+}
 void HealthClient::begin_agents(std::string_view directory, std::string_view request_id) noexcept {
     begin_query(directory, request_id, true);
 }
@@ -93,9 +116,10 @@ void HealthClient::begin_events(std::string_view directory, std::string_view req
 void HealthClient::begin_alerts(std::string_view directory, std::string_view request_id, const AlertQuery& query) noexcept {
     begin_query(directory, request_id, false, nullptr, &query);
 }
-void HealthClient::begin_query(std::string_view directory, std::string_view request_id, bool agents, const EventQuery* query, const AlertQuery* alert) noexcept {
+void HealthClient::begin_query(std::string_view directory, std::string_view request_id, bool agents, const EventQuery* query, const AlertQuery* alert, bool operational) noexcept {
     cancel();
     agents_ = agents;
+    operational_request_ = operational;
     event_request_ = query != nullptr; alert_request_ = alert != nullptr;
     state_ = HealthQueryState::Unavailable;
     constexpr std::string_view suffix = "/manager.sock";
@@ -140,7 +164,7 @@ void HealthClient::begin_query(std::string_view directory, std::string_view requ
             request_size_ = size + 4;
         } catch (...) { finish(HealthQueryState::Invalid); return; }
     } else {
-        const std::string_view prefix = agents_ ? "KSIPC/1 AGENTS " : "KSIPC/1 HEALTH ";
+        const std::string_view prefix = operational_request_ ? "KSIPC/1 OPS " : agents_ ? "KSIPC/1 AGENTS " : "KSIPC/1 HEALTH ";
         const auto size = prefix.size() + 16U + 1U;
         request_[0] = request_[1] = request_[2] = 0;
         request_[3] = static_cast<char>(size);
@@ -191,13 +215,14 @@ void HealthClient::advance() noexcept {
     received_ += static_cast<std::size_t>(count);
     if (received_ >= 4) {
         const auto size = frame_size(response_.data());
-        if (size == 0 || size > (alert_request_ ? max_alert_response : event_request_ ? max_event_response : (agents_ ? max_roster_response_size : max_health_response_size)) || received_ > size + 4) {
+        if (size == 0 || size > (operational_request_ ? 512U : alert_request_ ? max_alert_response : event_request_ ? max_event_response : (agents_ ? max_roster_response_size : max_health_response_size)) || received_ > size + 4) {
             finish(HealthQueryState::Invalid); return;
         }
         if (count == 0 && received_ == size + 4) {
             const std::string_view payload(response_.data() + 4, size);
             const std::string_view id(request_id_.data(), request_id_.size());
-            if (alert_request_) {
+            if (operational_request_) { operational_ = decode_operational(payload, id); }
+            else if (alert_request_) {
                 try { alerts_ = decode_alert_page(payload,id,alert_query_); }
                 catch (...) { finish(HealthQueryState::Invalid); return; }
             } else if (event_request_) {
@@ -205,7 +230,7 @@ void HealthClient::advance() noexcept {
                 catch (...) { finish(HealthQueryState::Invalid); return; }
             } else if (agents_) { roster_ = decode_roster(payload, id); }
             else { snapshot_ = decode_health(payload, id); }
-            finish((snapshot_ || roster_ || events_ || alerts_) ? HealthQueryState::Available : HealthQueryState::Invalid);
+            finish((snapshot_ || roster_ || events_ || alerts_ || operational_) ? HealthQueryState::Available : HealthQueryState::Invalid);
             return;
         }
     }

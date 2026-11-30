@@ -195,7 +195,7 @@ ColumnLayout {
             Layout.fillHeight: true
             textScale: board.textScale
             heading: qsTr("Remote telemetry")
-            description: qsTr("Live coverage unavailable")
+            description: board.healthModel.operationalStatus
         }
         SurfaceCard {
             Layout.fillWidth: true

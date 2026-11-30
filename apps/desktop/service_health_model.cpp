@@ -32,6 +32,7 @@ void ServiceHealthModel::setDirectory(const QString& directory) {
     exchange_timer_.stop();
     client_.cancel();
     agent_client_.cancel();
+    operational_client_.cancel();
     directory_ = QFile::encodeName(directory);
     Q_EMIT changed();
 }
@@ -49,14 +50,20 @@ void ServiceHealthModel::start() {
 void ServiceHealthModel::refresh() {
     if (directory_.isEmpty() || ::geteuid() == 0 || exchange_timer_.isActive()) { return; }
     agent_client_.cancel();
+    operational_client_.cancel();
     const auto id = QByteArray::number(QRandomGenerator::system()->generate64(), 16).rightJustified(16, '0');
     client_.begin(std::string_view(directory_.constData(), static_cast<std::size_t>(directory_.size())),
                   std::string_view(id.constData(), static_cast<std::size_t>(id.size())));
-    if (client_.state() == service::HealthQueryState::Pending) { exchange_timer_.start(); }
+    if (operational_enabled_) {
+        operational_client_.begin_operational(std::string_view(directory_.constData(), static_cast<std::size_t>(directory_.size())),
+            std::string_view(id.constData(), static_cast<std::size_t>(id.size())));
+    }
+    if (client_.state() == service::HealthQueryState::Pending || operational_client_.state() == service::HealthQueryState::Pending) { exchange_timer_.start(); }
     Q_EMIT changed();
 }
 
 void ServiceHealthModel::advance() {
+    operational_client_.advance();
     if (client_.state() == service::HealthQueryState::Pending) {
         client_.advance();
         if (client_.state() == service::HealthQueryState::Pending) { return; }
@@ -65,12 +72,12 @@ void ServiceHealthModel::advance() {
             agent_client_.begin_agents(std::string_view(directory_.constData(), static_cast<std::size_t>(directory_.size())),
                 std::string_view(id.constData(), static_cast<std::size_t>(id.size())));
         }
-        if (agent_client_.state() != service::HealthQueryState::Pending) { exchange_timer_.stop(); }
+        if (agent_client_.state() != service::HealthQueryState::Pending && operational_client_.state() != service::HealthQueryState::Pending) { exchange_timer_.stop(); }
         Q_EMIT changed();
         return;
     }
     agent_client_.advance();
-    if (agent_client_.state() != service::HealthQueryState::Pending) {
+    if (agent_client_.state() != service::HealthQueryState::Pending && operational_client_.state() != service::HealthQueryState::Pending) {
         exchange_timer_.stop();
         Q_EMIT changed();
     }
@@ -90,6 +97,18 @@ QString ServiceHealthModel::status() const {
     case service::HealthQueryState::Invalid: return tr("Unavailable — invalid or incomplete response");
     }
     return tr("Unavailable");
+}
+QString ServiceHealthModel::operationalStatus() const {
+    if (!operational_enabled_) return tr("Live coverage unavailable");
+    if (!operational_client_.operational() || !available()) return tr("Operational status unavailable or pending");
+    const auto& f = operational_client_.operational()->fields;
+    const auto age = [](const std::optional<std::uint64_t>& value) {
+        if (!value) return tr("Not observed this session");
+        return *value > 60000U ? tr("Stale (>60 s at sample)") : tr("%1 ms at sample").arg(decimal(*value));
+    };
+    return tr("Endpoint receipt: %1\nDevice receipt (unauthenticated): %2\nIndex: %3 · pending %4\nDetection: %5\nStored evidence: %6/%7 · partial coverage")
+        .arg(*f[0] ? age(f[2]) : tr("Disabled"), *f[1] ? age(f[3]) : tr("Disabled"),
+             age(f[4]), decimal(*f[7]), *f[11] ? tr("Waiting for indexing") : age(f[5]), decimal(*f[8]), decimal(*f[9]));
 }
 QString ServiceHealthModel::components() const {
     if (!available()) { return tr("Daemon component information unavailable."); }

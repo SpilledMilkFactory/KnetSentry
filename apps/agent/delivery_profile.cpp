@@ -139,7 +139,7 @@ struct DeliveryProfile::Impl final {
         return gate.evaluate(proposal, generation).candidate_in_scope() && gate.check_changes() == core::AuthorizationState::Ready;
     }
     bool start(std::string_view path, std::string_view spool, std::string_view unit,
-        std::string_view binding, std::string_view privacy) {
+        std::string_view binding, std::string_view privacy, JournalMode mode) {
         profile_path = path; state_path = spool; labels = binding;
         if (!valid_delivery_binding(labels) || !open_directory(profile, profile_path) || !open_directory(state, state_path)) return false;
         struct stat a{}, b{};
@@ -149,7 +149,8 @@ struct DeliveryProfile::Impl final {
         std::istringstream input(std::string(policy.begin(), policy.end()));
         std::string version, source, mask, port, peer, approved, approved_unit, approved_privacy, extra;
         if (!(input >> version >> local.interface >> source >> mask >> port >> peer >> approved >> approved_unit >> approved_privacy) ||
-            (input >> extra) || version != "KSA1" || approved != labels || approved_unit != unit || approved_privacy != privacy ||
+            (input >> extra) || (mode == JournalMode::Metadata ? version != "KSA1" :
+                mode != JournalMode::Authentication || version != "KSA2" || !valid_auth_unit(unit)) || approved != labels || approved_unit != unit || approved_privacy != privacy ||
             !valid_journal_unit(unit) || !decode_hex(std::string_view(labels).substr(0, 32), endpoint) ||
             !decode_hex(std::string_view(labels).substr(32), pin)) return false;
         unsigned int parsed{};
@@ -208,12 +209,12 @@ struct DeliveryProfile::Impl final {
 DeliveryProfile::DeliveryProfile() = default;
 DeliveryProfile::~DeliveryProfile() { stop(); }
 bool DeliveryProfile::start(std::string_view path, std::string_view state, std::string_view unit,
-    std::string_view binding, std::string_view privacy) noexcept {
+    std::string_view binding, std::string_view privacy, JournalMode mode) noexcept {
     if (attempted_) return false;
     attempted_ = true;
     try {
         auto candidate = std::make_unique<Impl>();
-        if (::geteuid() == 0 || !candidate->start(path, state, unit, binding, privacy)) return false;
+        if (::geteuid() == 0 || !candidate->start(path, state, unit, binding, privacy, mode)) return false;
         impl_ = std::move(candidate);
         return true;
     } catch (...) { return false; }

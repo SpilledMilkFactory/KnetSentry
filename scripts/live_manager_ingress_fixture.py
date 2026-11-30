@@ -26,29 +26,38 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manager', required=True, type=Path)
     parser.add_argument('--agent', type=Path)
+    parser.add_argument('--operational-probe', type=Path)
     parser.add_argument('--binary', required=True, type=Path)
     args = parser.parse_args()
     manager, binary = args.manager.resolve(strict=True), args.binary.resolve(strict=True)
     agent = args.agent.resolve(strict=True) if args.agent else None
+    probe = args.operational_probe.resolve(strict=True) if args.operational_probe else None
     require(os.geteuid() == 0, 'explicit administrator invocation required')
     uid, gid = int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID'])
     require(uid > 0 and gid > 0 and pwd.getpwuid(uid).pw_gid == gid, 'ordinary sudo caller required')
     os.umask(0o077)
     def invoke(*command):
         return subprocess.run(list(map(str, command)), user=uid, group=gid, extra_groups=[],
-                              env=ENV, capture_output=True, timeout=22, check=False)
+                              env=ENV, capture_output=True, timeout=40 if probe else 22, check=False)
     with tempfile.TemporaryDirectory(prefix='ks42-', dir='/var/tmp') as name:
         base = Path(name)
         os.chown(base, uid, gid)
-        for folder in ('profile', 'agent', 'registry', 'store', 'ipc', 'audit', 'spool'):
+        for folder in ('profile', 'agent', 'registry', 'store', 'ipc', 'audit', 'spool', 'schedule', 'alerts', 'device', 'device-evidence'):
             path = base / folder
             path.mkdir(mode=0o700)
             os.chown(path, uid, gid)
         profile = base / 'profile/ingress.conf'
-        profile.write_text('KSI1 ksrecv0 192.168.253.10 255.255.255.0 35484 192.168.253.20 '
-                           '11000000000000000000000000000000 fixture.service\n')
+        profile.write_text(('KSI2' if probe else 'KSI1') + ' ksrecv0 192.168.253.10 255.255.255.0 35484 192.168.253.20 '
+                           '11000000000000000000000000000000 ' + ('ssh.service' if probe else 'fixture.service') + '\n')
         os.chown(profile, uid, gid)
         require(invoke(binary, '--ingress-fixture-seed', base).returncode == 0, 'disposable PKI/storage seed failed')
+        if probe:
+            binding = '11000000000000000000000000000000' + (base / 'agent/manager.pin').read_bytes().hex()
+            require(invoke(probe, '--initialize-operational', base/'store', base/'schedule', base/'alerts', binding).returncode == 0,
+                    'operational scheduler seed')
+            device = base/'device/device.conf'
+            device.write_text('KSD1 allow-unauthenticated-udp 1 ksrecv0 192.168.253.10 255.255.255.0 35483 192.168.253.20\n')
+            os.chown(device, uid, gid)
         original = os.stat('/proc/self/ns/net')
         os.unshare(os.CLONE_NEWNET)
         current = os.stat('/proc/self/ns/net')
@@ -98,7 +107,13 @@ def main():
                         pass
                 os.write(ready_w, b'D')
                 await_bytes(go_r, b'A')
-                result = invoke(binary, '--ingress-fixture-client', base)
+                if probe:
+                    # The synthetic sender process drops credentials before emitting a
+                    # single UDP observation; it never contacts a physical interface.
+                    udp = ('import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); '
+                           's.bind(("192.168.253.20",0)); s.sendto(b"<134>synthetic-only",("192.168.253.10",35483))')
+                    require(invoke('/usr/bin/python3', '-I', '-c', udp).returncode == 0, 'device send')
+                result = invoke(binary, '--ingress-fixture-classified' if probe else '--ingress-fixture-client', base)
                 require(result.returncode == 0 and b'LIVE6D.4.2 fixture sender authenticated ACK: PASS' in result.stdout,
                         'approved client failed')
                 os.write(ready_w, b'T')
@@ -117,10 +132,12 @@ def main():
             await_bytes(ready_r, b'R')
             configure('ksrecv0', '192.168.253.10/24')
             isolated({'lo', 'ksrecv0'})
+            extra = ['--operational', 'yes', '--schedule-dir', str(base/'schedule'), '--alert-dir', str(base/'alerts'),
+                     '--alert-access', 'read', '--device-profile', str(base/'device'), '--device-evidence-dir', str(base/'device-evidence')] if probe else []
             proc = subprocess.Popen([str(manager), '--ipc-dir', str(base / 'ipc'),
                 '--audit-dir', str(base / 'audit'), '--event-store-dir', str(base / 'store'),
                 '--enrollment-dir', str(base / 'registry'), '--index-pending', 'yes',
-                '--ingress-profile', str(base / 'profile')], user=uid, group=gid, extra_groups=[],
+                '--ingress-profile', str(base / 'profile'), *extra], user=uid, group=gid, extra_groups=[],
                 env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             data = b''
             end = time.monotonic() + 10
@@ -135,8 +152,9 @@ def main():
             await_bytes(ready_r, b'D', 10)
             require(counts() == 0, 'denied numeric peer mutated evidence')
             os.write(go_w, b'A')
-            await_bytes(ready_r, b'T', 22)
-            require(counts() == 1, 'authenticated receipt count')
+            await_bytes(ready_r, b'T', 45 if probe else 22)
+            expected_count = 2 if probe else 1
+            require(counts() == expected_count, 'authenticated receipt count')
             # Read actual manager IPC as the ordinary caller. The manager
             # scheduler must publish the newly admitted evidence, not the test.
             request = b'KSIPC/1 EVENTS 0123456789abcdef A - - - 0 0 -\n'
@@ -149,17 +167,37 @@ def main():
             while True:
                 result = invoke('/usr/bin/python3', '-I', '-c', query_code, base / 'ipc/manager.sock', request.hex())
                 lines = result.stdout.splitlines()
-                if result.returncode == 0 and len(lines) == 2 and lines[0].split()[3] == b'OK':
+                if result.returncode == 0 and len(lines) == expected_count + 1 and lines[0].split()[3] == b'OK':
                     break
                 require(time.monotonic() < end, 'new receipt not searchable')
                 time.sleep(0.1)
+            if probe:
+                def exchange(message):
+                    result = invoke('/usr/bin/python3', '-I', '-c', query_code, base/'ipc/manager.sock', message.hex())
+                    require(result.returncode == 0, 'operational IPC exchange')
+                    return result.stdout
+                deadline = time.monotonic() + 12
+                while True:
+                    reply = exchange(b'KSIPC/1 ALERTS 0123456789abcdef L 0 0 0 0 0 0 -\n').splitlines()
+                    if len(reply) == 2 and reply[0].split()[3] == b'OK':
+                        require(reply[1].split()[10:] == [b'1', b'2'], 'exact remote alert proof')
+                        break
+                    require(time.monotonic() < deadline, 'remote detection deadline')
+                    time.sleep(0.2)
+                ops = exchange(b'KSIPC/1 OPS 0123456789abcdef\n').split()[3:]
+                require(len(ops) == 12 and ops[0:2] == [b'1', b'1'] and all(v != b'NA' for v in ops[2:7]) and
+                        ops[7:12] == [b'0', b'2', b'128', b'1', b'0'], 'composed freshness and capacity')
+                device = exchange(b'KSIPC/1 DEVICE 0123456789abcdef 1\n').split()
+                require(len(device) == 15 and device[3] == b'UNAUTHENTICATED_UDP' and device[4] == b'1' and
+                        device[-3:-1] == [b'16', b'6'], 'typed unauthenticated device evidence')
+                require(b'synthetic-only' not in (base/'device-evidence/device-observations-v1.bin').read_bytes(), 'device message retained')
             profile.unlink()  # explicitly withdraw this disposable profile
             proc.communicate(timeout=8)
             require(proc.returncode == 1 and not (base / 'ipc/manager.sock').exists(), 'withdrawal did not stop manager')
             events = [json.loads(row)['event'] for row in (base / 'audit/service-audit.jsonl').read_text().splitlines()]
             require([e for e in events if e.startswith('ingress_')] ==
-                    ['ingress_authorized', 'ingress_receipt_authorized', 'ingress_receipt_committed'], 'receipt audit ordering')
-            require(events.count('pending_indexed') == 1 and counts() == 1, 'index or evidence duplication')
+                    ['ingress_authorized'] + ['ingress_receipt_authorized', 'ingress_receipt_committed'] * expected_count, 'receipt audit ordering')
+            require(events.count('pending_indexed') == expected_count and counts() == expected_count, 'index or evidence duplication')
             os.write(go_w, b'Q')
         finally:
             if proc is not None and proc.poll() is None:
@@ -174,7 +212,10 @@ def main():
             os.waitpid(child, 0)
     if agent is not None:
         print('LIVE6D.4.3 actual agent virtual attachment refusal: PASS')
-    print('LIVE6D.4.2 isolated manager TCP TLS receipt, searchable evidence and withdrawal: PASS')
+    if probe:
+        print('LIVE6D.6 isolated classified receipt, concurrent device evidence, alert and withdrawal: PASS')
+    else:
+        print('LIVE6D.4.2 isolated manager TCP TLS receipt, searchable evidence and withdrawal: PASS')
 
 
 if __name__ == '__main__':

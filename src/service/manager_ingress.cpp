@@ -87,13 +87,20 @@ bool bound_device(int fd, const std::string& expected) noexcept {
 class AuditedSink final : public agent::ReceiptSink {
 public:
     AuditedSink(storage::SqliteEventStore& store, enrollment::EndpointId id,
-        identity::Fingerprint manager, std::string_view unit, AuditLog& audit)
-        : sink_(store, id, manager, agent::JournalMode::Metadata, unit), audit_(audit) {}
+        identity::Fingerprint manager, std::string_view unit, agent::JournalMode mode, AuditLog& audit)
+        : sink_(store, id, manager, mode, unit), audit_(audit) {}
     bool commit(const enrollment::EndpointId& endpoint, std::string_view binding, std::string_view row) noexcept override {
-        return audit_.persistent() && audit_.record(AuditEvent::IngressReceiptAuthorized) &&
-            sink_.commit(endpoint, binding, row) && audit_.record(AuditEvent::IngressReceiptCommitted);
+        if (!audit_.persistent() || !audit_.record(AuditEvent::IngressReceiptAuthorized) ||
+            !sink_.commit(endpoint, binding, row) || !audit_.record(AuditEvent::IngressReceiptCommitted)) return false;
+        last_ = Clock::now();
+        return true;
+    }
+    std::optional<std::uint64_t> age() const noexcept {
+        if (!last_) return std::nullopt;
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - *last_).count());
     }
 private:
+    std::optional<Clock::time_point> last_;
     storage::SqliteReceiptSink sink_;
     AuditLog& audit_;
 };
@@ -149,7 +156,9 @@ struct ManagerIngress::Impl final {
         std::istringstream input(std::string(policy.begin(), policy.end()));
         std::string version, local, mask, peer_text, port_text, id, extra;
         if (!(input >> version >> binding.interface >> local >> mask >> port_text >> peer_text >> id >> unit) ||
-            (input >> extra) || version != "KSI1" || !agent::valid_journal_unit(unit) || !endpoint_id(id, endpoint)) return false;
+            (input >> extra) || (version != "KSI1" && version != "KSI2") || !agent::valid_journal_unit(unit) || !endpoint_id(id, endpoint)) return false;
+        const auto mode = version == "KSI2" ? agent::JournalMode::Authentication : agent::JournalMode::Metadata;
+        if (mode == agent::JournalMode::Authentication && !agent::valid_auth_unit(unit)) return false;
         unsigned int parsed{};
         const auto result = std::from_chars(port_text.data(), port_text.data() + port_text.size(), parsed);
         if (result.ec != std::errc{} || result.ptr != port_text.data() + port_text.size() || parsed < 1024U || parsed > 65535U) return false;
@@ -174,8 +183,8 @@ struct ManagerIngress::Impl final {
         certificate = read_file(profile.value, "manager.der", identity::max_certificate_bytes);
         root = read_file(profile.value, "root.der", identity::max_certificate_bytes);
         if (!tls::Session::create(credentials()) || !current()) return false;
-        sink = std::make_unique<AuditedSink>(store, endpoint, manager, unit, audit);
-        pipeline = std::make_unique<agent::IngestionPipeline>(endpoint, manager, agent::JournalMode::Metadata, unit, *sink);
+        sink = std::make_unique<AuditedSink>(store, endpoint, manager, unit, mode, audit);
+        pipeline = std::make_unique<agent::IngestionPipeline>(endpoint, manager, mode, unit, *sink);
         if (!audit.record(AuditEvent::IngressAuthorized) || !current()) return false;
         listener.value = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
         sockaddr_in address{}; address.sin_family = AF_INET;
@@ -239,6 +248,9 @@ bool ManagerIngress::start(std::string_view profile, std::string_view registry, 
 bool ManagerIngress::step() noexcept {
     try { if (impl_ && impl_->step()) return true; } catch (...) {}
     stop(); return false;
+}
+std::optional<std::uint64_t> ManagerIngress::receipt_age_ms() const noexcept {
+    return impl_ && impl_->sink ? impl_->sink->age() : std::nullopt;
 }
 void ManagerIngress::stop() noexcept { attempted_ = true; impl_.reset(); }
 } // namespace knetsentry::service

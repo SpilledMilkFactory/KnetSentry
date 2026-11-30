@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <string_view>
+#include <string>
 #include <sys/types.h>
 
 namespace knetsentry::service {
@@ -17,7 +18,7 @@ enum class AuditEvent : std::uint8_t {
     SamplingFailed, AgentsAuthorized, EventsAuthorized, AlertsAuthorized, AlertAcknowledgeAuthorized, AlertAcknowledged,
     PendingIndexAuthorized, PendingIndexed, IngressAuthorized, IngressReceiptAuthorized, IngressReceiptCommitted,
     DeviceIngressAuthorized, DeviceReceiptAuthorized, DeviceReceiptCommitted,
-    DetectionAuthorized, DetectionCompleted, DetectionPublished
+    DetectionAuthorized, DetectionCompleted, DetectionPublished, OperationalAuthorized, DeviceQueryAuthorized
 };
 
 struct AuditActor final {
@@ -37,12 +38,20 @@ public:
     AuditLog(const AuditLog&) = delete;
     AuditLog& operator=(const AuditLog&) = delete;
     [[nodiscard]] bool open(std::string_view directory) noexcept;
+    [[nodiscard]] bool enable_rotation() noexcept;
     [[nodiscard]] bool record(AuditEvent event,
         std::optional<AuditActor> actor = std::nullopt) noexcept;
     [[nodiscard]] bool ok() const noexcept { return !failed_; }
     [[nodiscard]] bool persistent() const noexcept { return fd_ >= 0 && !failed_; }
 private:
+    [[nodiscard]] bool current() const noexcept;
+    [[nodiscard]] bool rotate() noexcept;
     int fd_{-1};
+    int directory_fd_{-1};
+    std::string directory_;
+    std::array<char, 64> filename_{};
+    std::size_t segment_{};
+    bool rotating_{};
     bool failed_{false};
     std::uint64_t sequence_{0};
     std::uint64_t bytes_{0};

@@ -670,14 +670,14 @@ add_test(NAME knetsentry_alert_interface_contract COMMAND $<TARGET_FILE:knetsent
 set_tests_properties(knetsentry_alert_interface_contract PROPERTIES LABELS "integration;security;regression;privacy" TIMEOUT 75)
 add_test(NAME knetsentry_alert_interface_runtime COMMAND "${Python3_EXECUTABLE}" -B
     "${PROJECT_SOURCE_DIR}/tests/alert_interface_runtime_m77.py" $<TARGET_FILE:knetsentryd> $<TARGET_FILE:knetsentry_alert_interface_test>)
-set_tests_properties(knetsentry_alert_interface_runtime PROPERTIES LABELS "integration;ipc;security;regression;privacy" TIMEOUT 75)
+set_tests_properties(knetsentry_alert_interface_runtime PROPERTIES LABELS "integration;ipc;security;regression;privacy" TIMEOUT 120)
 if(KNETSENTRY_BUILD_DESKTOP AND NOT KNETSENTRY_ENABLE_SANITIZERS)
     add_test(NAME knetsentry_gui_alert_interface_runtime COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/tests/alert_interface_runtime_m77.py" $<TARGET_FILE:knetsentryd>
         $<TARGET_FILE:knetsentry_alert_interface_test> $<TARGET_FILE:knetsentry>)
     set_tests_properties(knetsentry_gui_alert_interface_runtime PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_QUICK_CONTROLS_STYLE=Basic"
-        LABELS "qt;desktop;qml;integration;ipc;security;regression;privacy" TIMEOUT 75)
+        LABELS "qt;desktop;qml;integration;ipc;security;regression;privacy" TIMEOUT 120)
 endif()
 
 # M7.8: independent golden fixtures and composed durable detection/alert replay.

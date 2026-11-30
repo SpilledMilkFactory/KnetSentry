@@ -44,7 +44,7 @@ using knetsentry::service::AuditLog;
                       std::string_view event_dir = {}, std::string_view alert_dir = {},
                       std::string_view alert_access = {}, bool index_pending = false,
                       std::string_view ingress_profile = {}, std::string_view device_profile = {},
-                      std::string_view device_evidence = {}, std::string_view schedule_dir = {}) {
+                      std::string_view device_evidence = {}, std::string_view schedule_dir = {}, bool operational = false) {
     // A management service must never accidentally inherit root authority.
     if (geteuid() == 0) {
         std::cerr << "knetsentryd: root execution prohibited\n";
@@ -58,7 +58,22 @@ using knetsentry::service::AuditLog;
          alert_dir == audit_dir || alert_dir == enrollment_dir || (alert_access != "read" && alert_access != "ack"))) {
         std::cerr << "knetsentryd: alert inspection requires explicit separate state and access policy\n"; return 2;
     }
-    if (index_pending && (event_dir.empty() || ipc_dir.empty() || audit_dir.empty() || !alert_dir.empty())) {
+    // Composition is a separate explicit authority; legacy standalone modes retain their restrictions.
+    if (operational) {
+        if (!index_pending || schedule_dir.empty() || alert_dir.empty() || event_dir.empty() ||
+            ipc_dir.empty() || audit_dir.empty()) return 2;
+        const std::array<std::string_view, 9> paths{ipc_dir, audit_dir, event_dir, alert_dir, schedule_dir,
+            enrollment_dir, ingress_profile, device_profile, device_evidence};
+        for (std::size_t i = 0; i < paths.size(); ++i) {
+            if (paths[i].empty()) continue;
+            for (std::size_t j = 0; j < i; ++j) {
+                if (paths[j].empty()) continue;
+                std::error_code error;
+                if (std::filesystem::equivalent(paths[i], paths[j], error) || error) return 2;
+            }
+        }
+    }
+    if (index_pending && (event_dir.empty() || ipc_dir.empty() || audit_dir.empty() || (!operational && !alert_dir.empty()))) {
         std::cerr << "knetsentryd: pending indexing requires explicit event store, IPC and audit; no alert scope\n";
         return 2;
     }
@@ -82,7 +97,7 @@ using knetsentry::service::AuditLog;
     }
     if (!device_profile.empty() || !device_evidence.empty()) {
         if (device_profile.empty() || device_evidence.empty() || ipc_dir.empty() || audit_dir.empty() ||
-            !event_dir.empty() || !enrollment_dir.empty() || !ingress_profile.empty() || !alert_dir.empty() || index_pending) {
+            (!operational && (!event_dir.empty() || !enrollment_dir.empty() || !ingress_profile.empty() || !alert_dir.empty() || index_pending))) {
             std::cerr << "knetsentryd: device ingress requires separate profile, evidence, IPC and audit; device-only mode\n";
             return 2;
         }
@@ -96,7 +111,7 @@ using knetsentry::service::AuditLog;
     }
     if (!schedule_dir.empty()) {
         if (alert_dir.empty() || event_dir.empty() || ipc_dir.empty() || audit_dir.empty() ||
-            index_pending || !ingress_profile.empty() || !device_profile.empty() || !enrollment_dir.empty()) {
+            (!operational && (index_pending || !ingress_profile.empty() || !device_profile.empty() || !enrollment_dir.empty()))) {
             std::cerr << "knetsentryd: stored detection requires separate existing schedule, alerts, event store, IPC and audit; no ingress or indexing\n";
             return 2;
         }
@@ -123,7 +138,7 @@ using knetsentry::service::AuditLog;
         file_limit.sa_handler = SIG_IGN;
         if (sigemptyset(&file_limit.sa_mask) != 0 ||
             sigaction(SIGXFSZ, &file_limit, nullptr) != 0 ||
-            !audit.open(audit_dir)) { return audit_failure(); }
+            (operational && !audit.enable_rotation()) || !audit.open(audit_dir)) { return audit_failure(); }
     }
     const auto fail = [&](int status) {
         return audit.record(AuditEvent::Failed) ? status : audit_failure();
@@ -173,6 +188,7 @@ using knetsentry::service::AuditLog;
     knetsentry::service::ManagerIngress ingress;
     knetsentry::service::ManagerDevice device;
     knetsentry::service::LocalIpcServer ipc;
+    if (operational && !ipc.enable_operational()) return fail(1);
     if (!event_dir.empty()) {
         try {
             using namespace knetsentry::storage;
@@ -267,10 +283,10 @@ int main(int argc, char* argv[]) {
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
-        std::cout << "Usage: knetsentryd [--help|--version|--config ABS_PATH|--check-config ABS_PATH|--ipc-dir ABS_DIR|--audit-dir ABS_DIR|--enrollment-dir ABS_DIR|--event-store-dir ABS_DIR|--alert-dir ABS_DIR|--alert-access read|ack|--index-pending yes|--ingress-profile ABS_DIR|--device-profile ABS_DIR|--device-evidence-dir ABS_DIR|--schedule-dir ABS_DIR]\n"
+        std::cout << "Usage: knetsentryd [--help|--version|--config ABS_PATH|--check-config ABS_PATH|--ipc-dir ABS_DIR|--audit-dir ABS_DIR|--enrollment-dir ABS_DIR|--event-store-dir ABS_DIR|--alert-dir ABS_DIR|--alert-access read|ack|--index-pending yes|--ingress-profile ABS_DIR|--device-profile ABS_DIR|--device-evidence-dir ABS_DIR|--schedule-dir ABS_DIR|--operational yes]\n"
                      "Run options may be combined once each; audit requires a fresh private directory.\n"
                      "Foreground-only, unprivileged lifecycle foundation.\n"
-                     "Explicit pending indexing requires existing event store, IPC and audit; incompatible with alert scope.\n"
+                     "Explicit pending indexing requires existing event store, IPC and audit; incompatible with alert scope unless --operational yes is explicitly approved.\n"
                      "Stop with SIGTERM or SIGINT; remote ingress disabled unless explicitly configured.\n";
         return 0;
     }
@@ -292,13 +308,15 @@ int main(int argc, char* argv[]) {
     std::string_view ingress_profile;
     std::string_view device_profile, device_evidence;
     std::string_view schedule_dir;
-    if (argc <= 25 && argc % 2 == 1) {
+    bool operational = false;
+    if (argc <= 27 && argc % 2 == 1) {
         bool valid = true;
         for (int i = 1; i < argc; i += 2) {
             const std::string_view option(argv[i]);
             const std::string_view value(argv[i + 1]);
             if (value.empty()) { valid = false; break; }
-            if (option == "--config" && config_path.empty()) { config_path = value; }
+            if (option == "--operational" && !operational && value == "yes") { operational = true; }
+            else if (option == "--config" && config_path.empty()) { config_path = value; }
             else if (option == "--ipc-dir" && ipc_dir.empty()) { ipc_dir = value; }
             else if (option == "--audit-dir" && audit_dir.empty()) { audit_dir = value; }
             else if (option == "--enrollment-dir" && enrollment_dir.empty()) { enrollment_dir = value; }
@@ -312,7 +330,7 @@ int main(int argc, char* argv[]) {
             else if (option == "--schedule-dir" && schedule_dir.empty()) { schedule_dir = value; }
             else { valid = false; break; }
         }
-        if (valid) { return run(config_path, ipc_dir, audit_dir, enrollment_dir, event_dir, alert_dir, alert_access, index_pending, ingress_profile, device_profile, device_evidence, schedule_dir); }
+        if (valid) { return run(config_path, ipc_dir, audit_dir, enrollment_dir, event_dir, alert_dir, alert_access, index_pending, ingress_profile, device_profile, device_evidence, schedule_dir, operational); }
     }
     std::cerr << "knetsentryd: unsupported argument (see --help)\n";
     return 2;

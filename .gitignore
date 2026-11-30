@@ -9,6 +9,7 @@ __pycache__/
 
 # Private service audit evidence must never be committed.
 service-audit.jsonl
+service-audit-*.jsonl
 
 # Private endpoint enrollment registry and interrupted transactions.
 endpoints.v1

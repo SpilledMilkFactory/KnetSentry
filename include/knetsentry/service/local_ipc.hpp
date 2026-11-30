@@ -39,6 +39,7 @@ public:
     [[nodiscard]] bool set_enrollment_directory(std::string_view directory) noexcept;
     [[nodiscard]] bool set_event_store(const storage::EventStore& store) noexcept;
     // Explicit startup-only authority for the same serialized durable store.
+    [[nodiscard]] bool enable_operational() noexcept;
     [[nodiscard]] bool enable_pending_index(storage::EventStore& store) noexcept;
     [[nodiscard]] bool set_alert_scope(detection::SchedulePolicy policy, std::string_view directory, bool writable);
     [[nodiscard]] bool enable_stored_detection(std::string_view schedule, std::string_view events, std::string_view audit);
@@ -58,6 +59,9 @@ private:
     std::optional<detection::SchedulePolicy> alert_policy_;
     std::string alert_directory_;
     bool alert_writable_{};
+    bool operational_{};
+    std::optional<std::chrono::steady_clock::time_point> indexed_, detected_, published_;
+    bool detection_backlog_{};
     std::array<std::string, 4> detection_paths_{};
     std::array<int, 4> detection_fds_{-1, -1, -1, -1};
     std::string detection_identity_;
