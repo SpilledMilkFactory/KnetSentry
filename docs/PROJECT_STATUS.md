@@ -7,7 +7,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current candidate: UX17 — Final Storage Settings presentation polish. M10 remains deferred.**
+**Current candidate: UX18 — Native multi-volume generation foundation (incomplete). M10 remains deferred.**
+
+UX17 maintainer acceptance (2026-12-01 UTC; hosted checks on `9de139a`): 260 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 27m10s; nine hosted checks, GUI review and merge reported. UX18 groups former UX16-D/E/F/G; native manifest, rotation, receipt and cross-generation query candidate delivered, but manager/desktop integration and physical crash/overflow qualification remain outstanding. UX19 is expanded operational filesystem compatibility; UX20 is sustainable retention. See [UX18](development/UI_REFINEMENT_UX18.md).
 
 UX16-A/B/C maintainer acceptance (2026-12-01 UTC; hosted checks on `92d2452`): 259 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 25m55s; nine hosted checks and manual GUI review confirmed. The numbered configuration, preferred primary and capacity history scope is accepted; actual writer handoff and rollover remain outstanding. UX17 refines selection geometry and tooltip/hover presentation only. See [UX17](development/UI_REFINEMENT_UX17.md).
 

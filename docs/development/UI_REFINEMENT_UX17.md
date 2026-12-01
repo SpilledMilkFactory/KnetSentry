@@ -38,3 +38,10 @@ real pointer hover, leave/re-entry, activation dismissal, keyboard focus,
 short tooltip width, light/dark themes, wrapping and enlarged text. The source
 contract and signal-driven test do not substitute for actual pointer/rendering
 review. No dependency or security boundary changes are introduced.
+
+## Acceptance
+
+Final target qualification on 2026-12-01 UTC passed all 260 gates (27m10s),
+with no failures, skips or blocked checks. Nine hosted checks on `9de139a`,
+manual review and merge were reported. UX18 groups remaining operational
+UX16-D/E/F/G work; UX19 and UX20 cover filesystem and retention respectively.
