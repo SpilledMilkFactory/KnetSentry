@@ -64,6 +64,26 @@ void inspect_index(const Fixture& f) {
     require(file.eof() && !file.bad(), "read persisted index");
     require(bytes.find("private-cursor") == bytes.npos && bytes.find(std::string(96, 'a')) == bytes.npos && bytes.find(wire("private-cursor")) == bytes.npos, "raw fields in index");
 }
+void personal_storage_contract() {
+    Fixture f;
+    require(chmod(f.raw().c_str(), 0755) == 0 && chmod(f.index().c_str(), 0755) == 0, "normal directories");
+    const auto c = personal_storage_locations(f.raw(), f.index(), true);
+    require(c.raw.path == f.raw() + "/.knetsentry-raw" && c.index.path == f.index() + "/.knetsentry-index", "private children");
+    std::string pair;
+    {
+        SplitEventStore store(c, SplitOpenMode::OpenOrCreate);
+        pair = store.pair_id();
+        require(append(store, wire("personal-1")).durability == Durability::Durable, "personal receipt");
+        require(store.index(1).durability == Durability::Durable, "personal projection");
+    }
+    {
+        SplitEventStore store(personal_storage_locations(f.raw(), f.index(), true), SplitOpenMode::OpenOrCreate);
+        require(store.pair_id() == pair && store.search({}).events.size() == 1, "personal reopening");
+    }
+    fs::remove_all(c.index.path);
+    require(rejected(personal_storage_locations(f.raw(), f.index(), true), SplitOpenMode::OpenOrCreate), "partial pair recreated");
+    std::cout << "UX14 personal storage initialization, reopening and partial pair refusal: PASS\n";
+}
 void operational_receipt_contract() {
     Fixture f; const auto config = f.config();
     knetsentry::enrollment::EndpointId endpoint{}, other{};
@@ -319,7 +339,7 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); return 0;
+        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

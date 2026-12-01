@@ -20,7 +20,7 @@ def main():
     manager = read('apps/manager/main.cpp')
     ipc = read('src/service/local_ipc.cpp')
     audit = read('src/service/audit.cpp')
-    for token in ('value == "yes"', 'index_pending && ((event_dir.empty() && approval_path.empty())',
+    for token in ('value == "yes"', 'index_pending && ((event_dir.empty() && !split_requested)',
                   'StorageOpenMode::ExistingV4', 'ipc.enable_pending_index(*event_store)'):
         require(token in manager, token)
     for token in ('event_store_ != &store', 'store.durability() != storage::Durability::Durable',

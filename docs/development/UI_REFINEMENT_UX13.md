@@ -5,6 +5,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # UX13 — Approved desktop storage and persistent pair identity
 
+> Historical accepted increment. The ordinary desktop approval workflow is
+> superseded by [UX14](UI_REFINEMENT_UX14.md); explicit service CLI approval remains separate.
+
 UX12 accepted within implemented scope: 255 local PASS, zero failures, skips
 or blocks, nine hosted checks on `f24cfcb`, merge reported. This candidate closes
 part of the operational storage integration gap, not the entire UX13 objective.

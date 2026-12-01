@@ -330,6 +330,7 @@ def main():
                     temporary.replace(approval)
                     require(invoke(manager, '--initialize-approved-storage', approval).returncode != 0,
                             'persistent approval allowed initialization')
+                    approval.unlink()  # Desktop must work without any administrator approval.
                     preferences = gui_root / 'knetsentry-storage'
                     preferences.mkdir(mode=0o700)
                     os.chown(preferences, uid, gid)
@@ -342,16 +343,51 @@ def main():
                     os.chown(audit_root, uid, gid)
                     owned = subprocess.run([str(desktop), '--self-test-owned-storage', str(base)],
                                            user=uid, group=gid, extra_groups=[],
-                                           env={**gui_env, 'KNETSENTRY_TEST_STORAGE_APPROVAL': str(approval)},
-                                           capture_output=True, timeout=40, check=False)
-                    require(owned.returncode == 0 and b'UX13 desktop-owned approved settings, query, stop and mismatch refusal: PASS' in owned.stdout,
+                                           env=gui_env,
+                                           capture_output=True, timeout=65, check=False)
+                    if owned.returncode != 0:
+                        print(f'UX14 owned storage desktop exit: {owned.returncode}', flush=True)
+                        # Report only fixed test-stage identifiers, not arbitrary child output.
+                        stages = (b'restore-preferences', b'initial-manager-ready', b'navigate-investigations',
+                                  b'initial-query', b'navigate-settings', b'clear-field', b'clear-restart',
+                                  b'restore-field', b'restore-restart', b'stop-and-clear', b'invalid-path-refusal',
+                                  b'final-reopen', b'final-shutdown')
+                        for stage in stages:
+                            marker = b'UX14 owned storage self-test: FAIL ' + stage
+                            if marker in owned.stderr.splitlines():
+                                print(marker.decode('ascii'), flush=True)
+                    require(owned.returncode == 0 and b'UX14 desktop-owned personal storage, query, stop and invalid path refusal: PASS' in owned.stdout,
                             'desktop-owned persistent storage qualification failed')
+                    require(b'UX14 rendered automatic storage apply and clear: PASS' in owned.stdout, 'automatic storage apply failed')
                     sessions = list(audit_root.glob('session-*/service-audit.jsonl'))
-                    require(len(sessions) == 2 and all('storage_activated' in p.read_text() for p in sessions),
+                    require(len(sessions) == 3 and all('storage_activated' in p.read_text() for p in sessions),
                             'desktop-owned storage audit sessions missing')
                     require(before == {p: hashlib.sha256(p.read_bytes()).digest() for d in ('raw', 'index') for p in (base/d).iterdir()},
                             'desktop-owned query changed existing evidence')
-                    print('UX13 desktop-owned approved settings, query, stop and mismatch refusal: PASS')
+                    for folder in ('personal-raw', 'personal-index', 'personal-ipc', 'personal-audit'):
+                        target = base / folder
+                        target.mkdir(mode=0o700)
+                        os.chown(target, uid, gid)
+                    for folder in ('personal-raw', 'personal-index'):
+                        (base / folder).chmod(0o755)
+                    proc = subprocess.Popen([str(manager), '--storage-raw', str(base/'personal-raw'),
+                        '--storage-index', str(base/'personal-index'), '--ipc-dir', str(base/'personal-ipc'),
+                        '--audit-dir', str(base/'personal-audit'), '--index-pending', 'yes'],
+                        user=uid, group=gid, extra_groups=[], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                    data = b''
+                    end = time.monotonic() + 10
+                    while b'"event":"manager_ready"' not in data:
+                        require(time.monotonic() < end and proc.poll() is None and len(data) < 8192, 'personal new pair readiness')
+                        if select.select([proc.stderr], [], [], 0.2)[0]:
+                            data += os.read(proc.stderr.fileno(), 1024)
+                    require((base/'personal-raw/.knetsentry-raw/store.id').is_file() and
+                            (base/'personal-index/.knetsentry-index/projection.sqlite3').is_file(), 'personal new pair placement')
+                    proc.send_signal(signal.SIGTERM)
+                    proc.communicate(timeout=8)
+                    require(proc.returncode == 0, 'personal new pair shutdown')
+                    print('UX14 isolated personal store initialization without approval: PASS')
+                    print('UX14 rendered automatic storage apply and clear: PASS')
+                    print('UX14 desktop-owned personal storage, query, stop and invalid path refusal: PASS')
             os.write(go_w, b'Q')
         finally:
             if proc is not None and proc.poll() is None:

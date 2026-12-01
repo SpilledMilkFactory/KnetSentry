@@ -29,10 +29,10 @@ public:
     [[nodiscard]] bool pulse() const noexcept { return pulse_; }
     [[nodiscard]] bool canStart() const;
     [[nodiscard]] bool canStop() const;
-    // C++ only, enabled for ordinary graphical sessions. The root-published
-    // approval, not this selection, authorizes the child to open evidence.
-    void configureStorage(const QString& approval, const QString& auditRoot);
+    // C++ only: ordinary same-user storage; no privileged approval.
+    void configureStorage(const QString& auditRoot);
     void setStorageSelection(const QString& raw, const QString& index);
+    void applyStorageSelection(const QString& raw, const QString& index);
     [[nodiscard]] QString approvedQueryDirectory() const;
     // C++ only: normal application exit, also used by the destructor.
     [[nodiscard]] bool shutdown();
@@ -52,8 +52,8 @@ private:
     const QString program_;
     std::unique_ptr<QTemporaryDir> directory_;
     QProcess child_;
-    QString approval_, audit_root_, selected_raw_, selected_index_;
-    bool storage_requested_{false}, storage_child_{false};
+    QString audit_root_, selected_raw_, selected_index_;
+    bool storage_requested_{false}, storage_child_{false}, storage_restart_{false};
     QTimer transition_;
     QTimer pulse_timer_;
     QElapsedTimer deadline_;

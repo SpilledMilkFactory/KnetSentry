@@ -264,7 +264,7 @@ int worker(int argc, char* argv[]) try {
     const std::string_view operation(argv[2]);
     require(argc == 3);
     std::string path;
-    if (operation == "browse" || operation == "inspect") {
+    if (operation == "browse" || operation == "inspect" || operation == "validate") {
         // Private paths travel over the child stdin pipe, not argv or logs.
         path.resize(4096);
         std::cin.read(path.data(), static_cast<std::streamsize>(path.size()));
@@ -275,6 +275,18 @@ int worker(int argc, char* argv[]) try {
         const auto paths = operation == "list" ? locations() : children(path);
         std::cout << "OK\n";
         for (const auto& choice : paths) { std::cout << choice << '\n'; }
+        return 0;
+    }
+    if (operation == "validate") {
+        require(valid_path(path));
+        const Selected selected(path);
+        struct statfs fs{};
+        struct statvfs space{};
+        require(fstatfs(selected.fd(), &fs) == 0 && knetsentry::storage::allowed_storage_filesystem(fs.f_type) &&
+            fstatvfs(selected.fd(), &space) == 0 && (space.f_flag & ST_RDONLY) == 0 &&
+            faccessat(selected.fd(), ".", R_OK | W_OK | X_OK, AT_EACCESS) == 0);
+        selected.verify(path);
+        std::cout << "OK\n";
         return 0;
     }
     if (operation == "inspect") {

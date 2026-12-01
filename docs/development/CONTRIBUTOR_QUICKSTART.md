@@ -919,3 +919,14 @@ verifiers and 250 consolidated gates (251 with optional GUI review). Require
 storage runtime. Native helper integration requires manual review; KDE users may
 install `kdialog`, GNOME users `zenity`. Saved preferences are not active manager
 storage approval or packet retention configuration.
+
+### UX14 personal storage selection
+
+See [UX14](UI_REFINEMENT_UX14.md) for the current ordinary desktop storage
+workflow. Historical preview/draft instructions above are superseded. Select
+two disposable writable directories in Settings; no privileged approval is
+required. Verify automatic saving, stable icons, clearing, automatic owned
+manager reconfiguration and reopening after application restart. Use the
+maintained private runner with `--full --refresh-installed-manager` (257
+expected gates, 116 structural verifiers, 682 configured CTests, maximum five
+executions per named test/preset).

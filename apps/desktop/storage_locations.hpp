@@ -6,7 +6,7 @@
 #include <string>
 
 namespace knetsentry::desktop {
-// Desired locations only. This file is not a manager authorization or mount approval.
+// Personal storage locations, written atomically by the desktop user.
 struct StorageLocations {
     std::string raw, index;
     bool operator==(const StorageLocations&) const = default;
@@ -14,6 +14,11 @@ struct StorageLocations {
 inline constexpr auto locations_file = "locations.v1";
 inline constexpr auto locations_directory = "knetsentry-storage";
 inline constexpr std::size_t locations_limit = 8197;
+inline bool valid_locations(std::string_view raw, std::string_view index) {
+    return (raw.empty() || storage_preview::valid_path(raw)) &&
+        (index.empty() || storage_preview::valid_path(index)) &&
+        (raw.empty() || index.empty() || storage_preview::independent(raw, index));
+}
 inline std::optional<StorageLocations> decode_locations(std::string_view bytes) {
     if (!bytes.starts_with("KSP1\n") || bytes.size() > locations_limit || !bytes.ends_with('\n')) { return std::nullopt; }
     bytes.remove_prefix(5);
@@ -21,7 +26,7 @@ inline std::optional<StorageLocations> decode_locations(std::string_view bytes) 
     if (split == std::string_view::npos || split + 1 >= bytes.size()) { return std::nullopt; }
     const auto raw = bytes.substr(0, split);
     const auto index = bytes.substr(split + 1, bytes.size() - split - 2);
-    if (!storage_preview::independent(raw, index)) { return std::nullopt; }
+    if (!valid_locations(raw, index)) { return std::nullopt; }
     return StorageLocations{std::string(raw), std::string(index)};
 }
 inline int open_locations_directory(const char* root, bool create) noexcept {
@@ -55,7 +60,7 @@ inline std::optional<StorageLocations> load_locations(const char* root) {
     return decode_locations(std::string_view(bytes.data(), static_cast<std::size_t>(count)));
 }
 inline bool save_locations(const char* root, const StorageLocations& value) {
-    if (!storage_preview::independent(value.raw, value.index)) { return false; }
+    if (!valid_locations(value.raw, value.index)) { return false; }
     const WorkspaceFd directory(open_locations_directory(root, true));
     if (directory.get() < 0) { return false; }
     struct stat state{};
