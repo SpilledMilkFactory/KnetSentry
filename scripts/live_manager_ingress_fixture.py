@@ -345,6 +345,17 @@ def main():
                                            user=uid, group=gid, extra_groups=[],
                                            env=gui_env,
                                            capture_output=True, timeout=65, check=False)
+                    if owned.returncode != 0:
+                        print(f'UX14 owned storage desktop exit: {owned.returncode}', flush=True)
+                        # Report only fixed test-stage identifiers, not arbitrary child output.
+                        stages = (b'restore-preferences', b'initial-manager-ready', b'navigate-investigations',
+                                  b'initial-query', b'navigate-settings', b'clear-field', b'clear-restart',
+                                  b'restore-field', b'restore-restart', b'stop-and-clear', b'invalid-path-refusal',
+                                  b'final-reopen', b'final-shutdown')
+                        for stage in stages:
+                            marker = b'UX14 owned storage self-test: FAIL ' + stage
+                            if marker in owned.stderr.splitlines():
+                                print(marker.decode('ascii'), flush=True)
                     require(owned.returncode == 0 and b'UX14 desktop-owned personal storage, query, stop and invalid path refusal: PASS' in owned.stdout,
                             'desktop-owned persistent storage qualification failed')
                     require(b'UX14 rendered automatic storage apply and clear: PASS' in owned.stdout, 'automatic storage apply failed')

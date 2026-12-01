@@ -23,7 +23,7 @@ ColumnLayout {
         wrapMode: Text.WordWrap
     }
     Controls.Label {
-        text: qsTr("Choose two separate writable directories on ext4, XFS, Btrfs or F2FS. Locations are saved automatically. A running manager restarts to use changed locations. Clear a field to remove its location.")
+        text: qsTr("Choose two separate writable directories on ext4, XFS, Btrfs or F2FS (including mounted external drives). Locations are saved automatically. A running manager restarts to use changed locations. Clear a field to remove its location. NTFS/NTFS3, NTFS-3G (FUSE block volumes), FAT32, exFAT, NFS/NFS4 and SMB/CIFS (Samba) are recognized by filesystem inspection but do not yet support evidence writing. Automounted locations must already be mounted and use a supported writer filesystem.")
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
     }

@@ -61,3 +61,23 @@ isolated execution, manual review and hosted CI remain required.
 Sustainable raw expiration, independent post-expiration querying, automatic live
 ingress, detection/alert composition and full network-wide packet acquisition remain
 outstanding. UX14 does not claim these are operational or introduce evidence deletion.
+
+## UX14.1 corrective qualification
+
+The initial UX14 host run recorded 252 PASS, 1 FAIL, 2 SKIPPED, 0 BLOCKED.
+The isolated desktop-owned storage scenario failed after the UX12 rendered event
+timeline passed. The UX14 test incorrectly addressed the raw path as a SectionPage
+property alias; it is a named child of StoragePanel. Use the current page's child
+lookup, re-resolve after event processing, verify the lifecycle-only restart and
+restored query connection, and emit bounded fixed failure-stage diagnostics. The
+original fixture suppressed the desktop output, so additional runtime failures
+cannot be excluded until the corrected target qualification completes.
+
+The Storage description now explicitly distinguishes active writer support
+(ext4, XFS, Btrfs, F2FS) from the retained read-only inspection recognition of
+NTFS/NTFS3, NTFS-3G/FUSE block volumes, FAT32, exFAT, NFS/NFS4 and SMB/CIFS/Samba.
+Already mounted automount locations remain conditional on filesystem eligibility.
+The extra formats require actual writer implementation and qualification; this
+correction does not expand the writer allowlist or restore the preview workflow.
+The 116 source verifiers, 682 configured CTests, five-execution cap and expected
+257 full qualification gates remain unchanged.

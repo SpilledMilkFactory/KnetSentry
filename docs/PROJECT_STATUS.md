@@ -7,9 +7,11 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current candidate: UX14 — Automatic personal storage configuration. M10 remains deferred.**
+**Current candidate: UX14.1 — Storage qualification correction and filesystem compatibility clarification. M10 remains deferred.**
 
 UX13/UX13.1 maintainer acceptance (2026-12-01 UTC, hosted checks on `75e0e68`): 256 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; nine hosted checks, manual review and merge reported. UX14 replaces the ordinary desktop's administrator approval and preview workflow with automatic same-user storage selection. See [UX14](development/UI_REFINEMENT_UX14.md).
+
+Initial UX14 host acceptance: 252 PASS, 1 FAIL, 2 SKIPPED, 0 BLOCKED. UX14.1 corrects the rendered storage field lookup, adds fixed-stage diagnostics, and clarifies filesystem compatibility without expanding writer eligibility. Full target qualification remains pending.
 
 UX12 maintainer acceptance (2026-12-01 UTC, applied working tree based on `c6fbf0a`; hosted checks on `f24cfcb`): 255 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 114 structural verifiers, 682 configured CTests, nine hosted checks and merge reported. Elapsed 26m34s. See [UX13](development/UI_REFINEMENT_UX13.md).
 

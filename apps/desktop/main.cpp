@@ -1063,8 +1063,12 @@ int main(int argc, char *argv[]) {
         return 0;
     }
     if (parser.isSet(owned_storage_test)) {
+        const auto fail = [](const char* stage) {
+            std::cerr << "UX14 owned storage self-test: FAIL " << stage << '\n';
+            return 1;
+        };
         if (storagePreview.savedRaw() != ownedFixture + QStringLiteral("/raw") ||
-            storagePreview.savedIndex() != ownedFixture + QStringLiteral("/index")) return 1;
+            storagePreview.savedIndex() != ownedFixture + QStringLiteral("/index")) return fail("restore-preferences");
         const auto waitFor = [](const auto& predicate) {
             QElapsedTimer timer; timer.start();
             while (!predicate() && timer.elapsed() < 7000) {
@@ -1072,31 +1076,49 @@ int main(int argc, char *argv[]) {
             }
             return predicate();
         };
+        const auto navigate = [&](const QString& destination) {
+            if (!window->setProperty("navigationRequest", destination)) return false;
+            QCoreApplication::processEvents();
+            return window->property("activeSection").toString() == destination;
+        };
+        // Storage fields are named children of StoragePanel, not page aliases.
+        const auto storageField = [&]() -> QObject* {
+            auto* page = window->property("currentSectionPage").value<QObject*>();
+            return page ? page->findChild<QObject*>(QStringLiteral("storageRawPath")) : nullptr;
+        };
+        const auto submitRaw = [&](const QString& path) {
+            if (!waitFor([&] { return !storagePreview.busy(); })) return false;
+            auto* field = storageField();
+            if (!field || !field->property("enabled").toBool() || !field->setProperty("text", path)) return false;
+            QCoreApplication::processEvents();
+            field = storageField();
+            return field && field->property("text").toString() == path && QMetaObject::invokeMethod(field, "editingFinished");
+        };
         control.startManager();
-        if (!waitFor([&] { return timeline.configured() && dashboard.configured(); }) ||
-            !window->setProperty("navigationRequest", QStringLiteral("investigations"))) return 1;
+        if (!waitFor([&] { return timeline.configured() && dashboard.configured(); })) return fail("initial-manager-ready");
+        if (!navigate(QStringLiteral("investigations"))) return fail("navigate-investigations");
         auto* refresh = search_control(*window, "timelineEventsOnlyButton");
         if (!refresh || !refresh->property("enabled").toBool() || !QMetaObject::invokeMethod(refresh, "clicked") ||
-            !waitFor([&] { return !timeline.busy(); }) || timeline.entries().size() != 2) return 1;
-        if (!window->setProperty("navigationRequest", QStringLiteral("settings"))) return 1;
-        auto* rawField = search_control(*window, "storageRawPath");
-        if (!rawField || !waitFor([&] { return !storagePreview.busy(); }) ||
-            !rawField->setProperty("text", QString{}) || !QMetaObject::invokeMethod(rawField, "editingFinished") ||
-            !waitFor([&] { return control.canStop() && !timeline.configured() && storagePreview.savedRaw().isEmpty(); })) return 1;
-        if (!rawField->setProperty("text", ownedFixture + QStringLiteral("/raw")) ||
-            !QMetaObject::invokeMethod(rawField, "editingFinished") ||
-            !waitFor([&] { return timeline.configured(); })) return 1;
+            !waitFor([&] { return !timeline.busy(); }) || timeline.entries().size() != 2) return fail("initial-query");
+        if (!navigate(QStringLiteral("settings"))) return fail("navigate-settings");
+        if (!submitRaw(QString{})) return fail("clear-field");
+        if (!waitFor([&] { return control.canStop() && health.available() && !timeline.configured() &&
+            !dashboard.configured() && storagePreview.savedRaw().isEmpty(); })) return fail("clear-restart");
+        if (!submitRaw(ownedFixture + QStringLiteral("/raw"))) return fail("restore-field");
+        if (!waitFor([&] { return timeline.configured() && dashboard.configured() &&
+            storagePreview.savedRaw() == ownedFixture + QStringLiteral("/raw"); })) return fail("restore-restart");
         std::cout << "UX14 rendered automatic storage apply and clear: PASS\n";
         control.stopManager();
         if (!waitFor([&] { return control.canStart(); }) || timeline.configured() || dashboard.configured() ||
-            !timeline.entries().isEmpty()) return 1;
+            !timeline.entries().isEmpty()) return fail("stop-and-clear");
         // Invalid saved paths must not start a lifecycle-only replacement.
         control.setStorageSelection(ownedFixture + QStringLiteral("/missing"), ownedFixture + QStringLiteral("/index"));
         control.startManager();
-        if (!waitFor([&] { return control.canStart(); }) || control.tone() != 0 || timeline.configured()) return 1;
+        if (!waitFor([&] { return control.canStart(); }) || control.tone() != 0 || timeline.configured()) return fail("invalid-path-refusal");
         control.setStorageSelection(storagePreview.savedRaw(), storagePreview.savedIndex());
         control.startManager();
-        if (!waitFor([&] { return timeline.configured(); }) || !control.shutdown()) return 1;
+        if (!waitFor([&] { return timeline.configured(); })) return fail("final-reopen");
+        if (!control.shutdown()) return fail("final-shutdown");
         std::cout << "UX14 desktop-owned personal storage, query, stop and invalid path refusal: PASS\n";
         return 0;
     }

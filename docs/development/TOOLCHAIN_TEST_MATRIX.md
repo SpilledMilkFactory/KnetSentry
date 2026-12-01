@@ -938,3 +938,8 @@ full local acceptance gates. Qualify independent automatic saving and clearing,
 stable icons, native personal initialization and reopening without administrator
 approval, and automatic manager reconfiguration. Preserve native evidence integrity
 and separate network authorization; sustainable retention remains outstanding.
+
+UX14.1: Initial UX14 host acceptance stopped at the isolated desktop storage
+scenario (252 PASS, 1 FAIL, 2 SKIPPED). Correct the rendered named-child lookup
+and preserve the clear/reapply, query and refusal assertions. Report fixed
+failure-stage identifiers. The expected qualification inventory is unchanged.
