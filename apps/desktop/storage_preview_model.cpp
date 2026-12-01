@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: MIT
 #include "storage_preview_model.hpp"
 #include "storage_preview.hpp"
+#include "storage_locations.hpp"
+#include <QDir>
+#include <QFileInfo>
+#include <QFile>
+#include <QStandardPaths>
 #include <QCoreApplication>
 #include <QLocale>
 
@@ -9,12 +14,48 @@ namespace knetsentry::desktop {
 namespace {
 constexpr qsizetype max_output = 64 * 4096 + 64;
 }
-StoragePreviewModel::StoragePreviewModel(QObject* parent) : QObject(parent) {
+StoragePreviewModel::StoragePreviewModel(bool persistent, bool nativePicker, QObject* parent) : QObject(parent), nativePicker_(nativePicker) {
+    if (persistent && ::geteuid() != 0) {
+        configRoot_ = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+        if (!QDir::isAbsolutePath(configRoot_)) { configRoot_.clear(); }
+        if (const auto saved = load_locations(QFile::encodeName(configRoot_).constData())) {
+            savedRaw_ = QString::fromStdString(saved->raw);
+            savedIndex_ = QString::fromStdString(saved->index);
+            saveStatus_ = tr("Saved locations restored — not active evidence stores.");
+        }
+    }
+    picker_.setStandardErrorFile(QProcess::nullDevice());
+    picker_.setStandardInputFile(QProcess::nullDevice());
+    pickerDeadline_.setSingleShot(true);
+    connect(&pickerDeadline_, &QTimer::timeout, this, [this] { pickerCanceled_ = true; picker_.kill(); });
+    connect(&picker_, &QProcess::readyReadStandardOutput, this, [this] {
+        const auto chunk = picker_.readAllStandardOutput();
+        if (!pickerCanceled_) { pickerOutput_ += chunk; }
+        if (pickerOutput_.size() > 4096) { pickerCanceled_ = true; pickerOutput_.clear(); picker_.kill(); }
+    });
+    connect(&picker_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            pickerDeadline_.stop(); pickerActive_ = false; pickerOutput_.clear();
+            status_ = tr("System folder chooser could not start."); Q_EMIT changed();
+        }
+    });
+    connect(&picker_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exitStatus) {
+        pickerDeadline_.stop();
+        pickerOutput_ += picker_.readAllStandardOutput();
+        const bool accepted = !pickerCanceled_ && code == 0 && exitStatus == QProcess::NormalExit && pickerOutput_.size() <= 4096;
+        if (pickerOutput_.endsWith('\n')) { pickerOutput_.chop(1); }
+        const auto path = QString::fromUtf8(pickerOutput_);
+        const bool valid = accepted && storage_preview::valid_path(path.toStdString());
+        pickerOutput_.clear(); pickerActive_ = false;
+        if (accepted && !valid) { status_ = tr("Choose a mounted absolute directory; unsupported path refused."); }
+        Q_EMIT changed();
+        if (valid) { Q_EMIT directorySelected(path, pickerRaw_); }
+    });
     deadline_.setSingleShot(true);
     rawExpiry_.setSingleShot(true);
     indexExpiry_.setSingleShot(true);
-    connect(&rawExpiry_, &QTimer::timeout, this, [this] { raw_.clear(); Q_EMIT changed(); });
-    connect(&indexExpiry_, &QTimer::timeout, this, [this] { index_.clear(); Q_EMIT changed(); });
+    connect(&rawExpiry_, &QTimer::timeout, this, [this] { raw_.clear(); rawState_ = 4; Q_EMIT changed(); });
+    connect(&indexExpiry_, &QTimer::timeout, this, [this] { index_.clear(); indexState_ = 4; Q_EMIT changed(); });
     process_.setStandardErrorFile(QProcess::nullDevice());
     connect(&process_, &QProcess::readyReadStandardOutput, this, [this] {
         const auto chunk = process_.readAllStandardOutput();
@@ -53,20 +94,26 @@ StoragePreviewModel::StoragePreviewModel(QObject* parent) : QObject(parent) {
 }
 StoragePreviewModel::~StoragePreviewModel() {
     disconnect(&process_, nullptr, this, nullptr);
+    disconnect(&picker_, nullptr, this, nullptr);
+    pickerDeadline_.stop();
+    if (pickerActive_) { picker_.kill(); }
     deadline_.stop();
-    if (busy()) { process_.kill(); }
+    if (workerActive_) { process_.kill(); }
 }
 void StoragePreviewModel::start(Operation operation, const QString& path) {
     if (busy() || operation_ != Operation::None) { return; }
     draft_.clear();
     if (operation == Operation::List || operation == Operation::Browse) { choices_.clear(); }
-    if (operation == Operation::Raw) { rawExpiry_.stop(); raw_.clear(); }
-    if (operation == Operation::Index) { indexExpiry_.stop(); index_.clear(); }
+    if (operation == Operation::Raw) { rawExpiry_.stop(); raw_.clear(); checkedRaw_.clear(); rawState_ = 1; }
+    if (operation == Operation::Index) { indexExpiry_.stop(); index_.clear(); checkedIndex_.clear(); indexState_ = 1; }
     if (operation != Operation::List && !storage_preview::valid_path(path.toStdString(), operation == Operation::Browse)) {
+        if (operation == Operation::Raw) { rawState_ = 3; }
+        if (operation == Operation::Index) { indexState_ = 3; }
         completionCode_ = "invalid-path";
         status_ = tr("Rejected directory syntax. Use an absolute mounted directory without traversal.");
         Q_EMIT changed(); return;
     }
+    inspectedPath_ = path;
     operation_ = operation;
     workerActive_ = true;
     completionCode_ = "pending";
@@ -80,6 +127,47 @@ void StoragePreviewModel::start(Operation operation, const QString& path) {
     deadline_.start(3000);
     process_.start();
     Q_EMIT changed();
+}
+bool StoragePreviewModel::browseNative(bool rawRole) {
+    if (busy()) { return true; }
+    if (!nativePicker_ || ::geteuid() == 0) { return false; } // Self-tests never launch host helpers.
+    const auto desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP").toLower();
+    const QString kde = QStringLiteral("/usr/bin/kdialog"), gtk = QStringLiteral("/usr/bin/zenity");
+    const bool gnome = desktop.contains(QStringLiteral("gnome")) || desktop.contains(QStringLiteral("ubuntu"));
+    const QStringList helpers = gnome && !desktop.contains(QStringLiteral("kde"))
+        ? QStringList{gtk, kde} : QStringList{kde, gtk};
+    for (const auto& helper : helpers) {
+        if (!QFileInfo(helper).isExecutable()) { continue; }
+        const auto title = rawRole ? tr("Choose raw evidence directory") : tr("Choose indexed evidence directory");
+        picker_.setProgram(helper);
+        picker_.setArguments(helper == kde ? QStringList{QStringLiteral("--title"), title, QStringLiteral("--getexistingdirectory"), QStringLiteral(".")}
+            : QStringList{QStringLiteral("--file-selection"), QStringLiteral("--directory"), QStringLiteral("--title"), title});
+        picker_.setWorkingDirectory(QDir::homePath());
+        pickerRaw_ = rawRole; pickerCanceled_ = false; pickerActive_ = true; pickerOutput_.clear();
+        pickerDeadline_.start(600000);
+        picker_.start(); Q_EMIT changed(); return true;
+    }
+    return false; // Existing Qt directory chooser is the fallback if neither helper is installed.
+}
+void StoragePreviewModel::save(const QString& rawPath, const QString& indexPath) {
+    if (!canSave() || rawPath != checkedRaw_ || indexPath != checkedIndex_ ||
+        !storage_preview::independent(rawPath.toStdString(), indexPath.toStdString())) {
+        saveStatus_ = tr("Save refused: check both distinct directories first."); Q_EMIT changed(); return;
+    }
+    const StorageLocations value{rawPath.toStdString(), indexPath.toStdString()};
+    if (!QDir().mkpath(configRoot_) || !save_locations(QFile::encodeName(configRoot_).constData(), value)) {
+        saveStatus_ = tr("Save not confirmed. Reopen Settings after restart to verify the on-disk state."); Q_EMIT changed(); return;
+    }
+    savedRaw_ = rawPath; savedIndex_ = indexPath;
+    saveStatus_ = tr("Storage locations saved — administrator activation still required.");
+    Q_EMIT changed();
+}
+QString StoragePreviewModel::localDirectory(const QUrl& url) const {
+    // Do not coerce remote URLs or file URLs with an authority into local paths.
+    if (!url.isValid() || !url.isLocalFile() || !url.host().isEmpty() ||
+        url.hasQuery() || url.hasFragment()) { return {}; }
+    const auto path = url.toLocalFile();
+    return path.size() <= 4095 ? path : QString{};
 }
 void StoragePreviewModel::refresh() { start(Operation::List); }
 void StoragePreviewModel::browse(const QString& path) { start(Operation::Browse, path); }
@@ -115,11 +203,13 @@ void StoragePreviewModel::finish(bool success, const char* failureCode) {
                      fields.at(4) == QStringLiteral("1") ? tr("yes") : tr("no"), fields.at(5) == QStringLiteral("1") ? tr("yes") : tr("no"),
                      available >= 1048576ULL ? tr("currently available") : tr("insufficient"),
                      fields.at(6));
-            if (operation == Operation::Raw) { raw_ = summary; rawExpiry_.start(30000); }
-            else { index_ = summary; indexExpiry_.start(30000); }
+            if (operation == Operation::Raw) { raw_ = summary; checkedRaw_ = inspectedPath_; rawExpiry_.start(30000); }
+            else { index_ = summary; checkedIndex_ = inspectedPath_; indexExpiry_.start(30000); }
             status_ = tr("Snapshot complete; no manager authorization or storage integrity check was performed.");
         }
     } else { success = false; }
+    if (operation == Operation::Raw) { rawState_ = success ? 2 : 3; }
+    if (operation == Operation::Index) { indexState_ = success ? 2 : 3; }
     completionCode_ = success ? "success" : (transportSuccess ? "invalid-response" : failureCode);
     if (!success) { status_ = tr("Preview unavailable — unsupported, inaccessible, changed, over limit or timed out. No fallback."); }
     Q_EMIT changed();
@@ -135,7 +225,8 @@ void StoragePreviewModel::prepare(const QString& rawPath, const QString& indexPa
 }
 void StoragePreviewModel::invalidate(bool rawRole) {
     draft_.clear();
-    if (rawRole) { rawExpiry_.stop(); raw_.clear(); } else { indexExpiry_.stop(); index_.clear(); }
+    if (rawRole) { rawExpiry_.stop(); raw_.clear(); checkedRaw_.clear(); rawState_ = 0; }
+    else { indexExpiry_.stop(); index_.clear(); checkedIndex_.clear(); indexState_ = 0; }
     if (operation_ == (rawRole ? Operation::Raw : Operation::Index)) {
         operation_ = Operation::None;
         completionCode_ = "canceled";
@@ -147,8 +238,11 @@ void StoragePreviewModel::clear() {
     operation_ = Operation::None;
     completionCode_ = "none";
     deadline_.stop(); rawExpiry_.stop(); indexExpiry_.stop();
-    if (busy()) { process_.kill(); }
+    if (workerActive_) { process_.kill(); }
+    if (pickerActive_) { pickerCanceled_ = true; pickerOutput_.clear(); picker_.kill(); }
+    checkedRaw_.clear(); checkedIndex_.clear(); inspectedPath_.clear();
     output_.clear(); pendingPath_.clear(); choices_.clear(); status_.clear(); raw_.clear(); index_.clear(); draft_.clear();
+    rawState_ = 0; indexState_ = 0;
     Q_EMIT changed();
 }
 } // namespace knetsentry::desktop

@@ -848,18 +848,18 @@ Kirigami.ApplicationWindow {
     footer: Controls.ToolBar {
         id: globalStatusBar
         objectName: "globalStatusBar"
-        implicitHeight: feedbackColumn.implicitHeight + 8
-        RowLayout {
+        leftPadding: Kirigami.Units.largeSpacing
+        rightPadding: Kirigami.Units.largeSpacing
+        topPadding: 4
+        bottomPadding: 4
+        implicitHeight: feedbackColumn.implicitHeight + topPadding + bottomPadding
+        contentItem: RowLayout {
             id: feedbackColumn
-            anchors.fill: parent
-            anchors.leftMargin: Kirigami.Units.largeSpacing
-            anchors.rightMargin: Kirigami.Units.largeSpacing
-            anchors.topMargin: 4
-            anchors.bottomMargin: 4
             spacing: designTokens.spaceS
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
+                Layout.alignment: Qt.AlignVCenter
                 spacing: 2
                 Controls.Button {
                     id: fullscreenButton
@@ -930,6 +930,7 @@ Kirigami.ApplicationWindow {
                     Layout.minimumWidth: 120
                     Layout.preferredWidth: 120
                     Layout.preferredHeight: 32
+                    Layout.alignment: Qt.AlignVCenter
                     readonly property color stateColor: window.toolbarTone === 2 ? Kirigami.Theme.positiveTextColor
                         : window.toolbarTone === 1 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.negativeTextColor
                     Accessible.role: Accessible.StaticText
@@ -1018,6 +1019,7 @@ Kirigami.ApplicationWindow {
                     Layout.minimumHeight: designTokens.touchTarget
                     Layout.preferredWidth: designTokens.touchTarget
                     Layout.preferredHeight: designTokens.touchTarget
+                    Layout.alignment: Qt.AlignVCenter
                     display: Controls.AbstractButton.IconOnly
                     icon.name: "media-playback-start"
                     icon.source: "icons/play.svg"
@@ -1035,6 +1037,7 @@ Kirigami.ApplicationWindow {
                     Layout.minimumHeight: designTokens.touchTarget
                     Layout.preferredWidth: designTokens.touchTarget
                     Layout.preferredHeight: designTokens.touchTarget
+                    Layout.alignment: Qt.AlignVCenter
                     display: Controls.AbstractButton.IconOnly
                     icon.name: "media-playback-stop"
                     icon.source: "icons/stop.svg"

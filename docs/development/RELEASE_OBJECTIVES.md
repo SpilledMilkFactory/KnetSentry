@@ -278,10 +278,29 @@ Use the updated private runner with `--full --refresh-installed-manager`; no
 manager implementation changes or additional authorization are introduced.
 Manual rendered layout and real fullscreen behavior remain separate.
 
-### UX7 consolidated status bar and Local LAN settings (candidate)
+### UX7 consolidated status bar and Local LAN settings (accepted)
 
 See [UX7](UI_REFINEMENT_UX7.md). Retain 682 configured CTests, 109 structural
 verifiers, and 248 full consolidated gates (249 with optional GUI review).
 Require `UX7 footer observations, combined status and denied-session LAN control: PASS`
 in focused visual runs. Positive graphical Local LAN consent remains a manual
 check; no synthetic session is granted monitoring authority.
+
+### UX8 Settings storage selection and footer alignment (accepted)
+
+See [UX8](UI_REFINEMENT_UX8.md). Retain 682 configured CTests; require 110 structural
+verifiers and 249 full consolidated gates (250 with optional GUI review).
+Require `UX8 independent storage controls, URL refusal and preview states: PASS`
+in the repeated storage runtime and `UX8 vertically centered global footer: PASS`
+in focused visual qualification. Install `qml6-module-qtquick-dialogs` as part of the
+existing Qt desktop prerequisites. Native chooser integration, real mounted media,
+visual spacing and footer fit remain separate maintainer checks. No storage activation.
+
+### UX9 native chooser and durable desired locations (candidate)
+
+See [UX9](UI_REFINEMENT_UX9.md). Retain 682 configured CTests, require 111 structural
+verifiers and 250 consolidated gates (251 with optional GUI review). Require
+`UX9 saved storage locations and invalid selection refusal: PASS` in the repeated
+storage runtime. Native helper integration requires manual review; KDE users may
+install `kdialog`, GNOME users `zenity`. Saved preferences are not active manager
+storage approval or packet retention configuration.

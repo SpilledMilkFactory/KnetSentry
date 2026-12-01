@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # UX7 — Consolidated status bar and Local LAN settings
 
-**Status:** candidate; maintainer-directed pre-M10 refinement. No numbered issue.
+**Status:** accepted / merged (248 local gates and nine hosted checks; maintainer visual review reported); maintainer-directed pre-M10 refinement. No numbered issue.
 [UX6](UI_REFINEMENT_UX6.md) is accepted and merged. Remaining physical LAN,
 retention, supervision and endurance qualification is unchanged.
 

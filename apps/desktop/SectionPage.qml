@@ -1779,6 +1779,22 @@ Kirigami.Page {
                 }
             }
 
+            Item {
+                objectName: "settingsNetworkSeparator"
+                visible: page.sectionId === "settings"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 2 * tokens.spaceL + 1
+                Accessible.ignored: true
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 1
+                    color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g,
+                                   Kirigami.Theme.textColor.b, 0.28)
+                }
+            }
+
             ColumnLayout {
                 id: scopePanel
                 visible: page.sectionId === "settings"
@@ -2044,6 +2060,22 @@ Kirigami.Page {
                     heading: qsTr("Monitoring coverage")
                     description: qsTr("Unavailable. Missing telemetry is not evidence of a safe network or an absence of threats.")
                     iconName: "network-disconnect"
+                }
+            }
+
+            Item {
+                objectName: "settingsPreferencesSeparator"
+                visible: page.sectionId === "settings"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 2 * tokens.spaceL + 1
+                Accessible.ignored: true
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 1
+                    color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g,
+                                   Kirigami.Theme.textColor.b, 0.28)
                 }
             }
 

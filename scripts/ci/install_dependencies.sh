@@ -18,7 +18,7 @@ desktop=(
     qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools
     extra-cmake-modules libkirigami-dev
     qml6-module-org-kde-kirigami qml6-module-qtquick
-    qml6-module-qtquick-controls qml6-module-qtquick-layouts
+    qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-dialogs
 )
 
 case "$profile" in

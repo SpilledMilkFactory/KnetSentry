@@ -9,7 +9,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 | ID | Candidate / class | Planned use | License / constraint to verify | Future owner | Decision |
 |---|---|---|---|---|---|
-| `DEP-001` | Qt 6 Core / GUI / QML / Quick / Quick Controls | Desktop presentation | Exact module license and LGPLv3 obligations; do not generalize to all Qt modules | M1.3 | `CANDIDATE` |
+| `DEP-001` | Qt 6 Core / GUI / QML / Quick / Quick Controls / Quick Dialogs | Desktop presentation (UX8 uses the existing Qt family folder dialog module) | Exact module license and LGPLv3 obligations; do not generalize to all Qt modules | M1.3 | `CANDIDATE` |
 | `DEP-002` | KDE Frameworks 6 (selected modules) | Kirigami-compatible desktop | Module-specific SPDX/license and dependencies | M1.3 | `CANDIDATE` |
 | `DEP-003` | Kirigami / Kirigami Addons (if needed) | Qt Quick UI patterns | Exact KDE module, packaging and LGPL/other license | M1.3 | `CANDIDATE` |
 | `DEP-004` | Extra CMake Modules (ECM) | KDE-oriented build configuration | Tooling license, package origin; custom CMake files BSD-2-Clause | M1.1 | `CANDIDATE` |
@@ -24,3 +24,11 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 | `DEP-013` | Qt Graphs / other Qt GPL-only add-ons | Optional rich visualizations | **GPL-only open-source option may conflict with MIT-app distribution goal**; not an approved default | M8.2 | `REVIEW_REQUIRED` |
 
 The `CANDIDATE` label means **not approved**. DEP-005 is limited to maintained distro 3.5.x packages for this development build; exact package versions are recorded by CI and the acceptance runner. DEP-008 is limited to distro shared libsystemd for local metadata reads; target package version review is pending. DEP-006 is restricted to maintained distro shared SQLite for this development build, with no third-party extensions or bundled source. Exact target package provenance and distribution clearance remain pending. No provider, bundled artifact or release approval follows. Other candidates remain a review queue. Future distribution entries must include version/source digest, exact licenses and artifact approval evidence. Relevant security risk: `TH-031` / `TB-10` / `TV-24` in the [threat model](../security/THREAT_MODEL.md) and [verification matrix](../security/THREAT_VERIFICATION_MATRIX.md).
+
+### UX9 host folder chooser integration
+
+Optional distribution-provided `/usr/bin/kdialog` (KDE) and `/usr/bin/zenity`
+(GNOME) are invoked with fixed argument vectors, never bundled or linked.
+The existing Qt Quick Dialogs dependency remains as a fallback. Review exact
+package licensing before any future redistribution; no additional required build
+dependency or core-only dependency is introduced.

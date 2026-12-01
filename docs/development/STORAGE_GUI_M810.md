@@ -12,11 +12,15 @@ manager-authorized change submission or migration.
 
 ## Settings workflow
 
-Open Settings (Ctrl+7), then Storage locations — desktop preview. Explicitly
-refresh visible local mounts, choose a mount or enter an absolute directory,
-and browse immediate child directories. Select the browsed path independently
-for raw evidence and indexed evidence, or type each candidate directly. The
-root mount can be browsed but cannot be selected as a storage directory.
+[UX9](UI_REFINEMENT_UX9.md) adds optional native desktop helpers and a private, durable desired path pair. Only capacity previews and unsaved drafts expire or clear; saved locations survive navigation and restart. They do not activate evidence writers. The historical M8.10 workflow below describes the original preview-only foundation.
+
+Open Settings (Ctrl+7), then Storage locations — desktop preview. Since [UX8](UI_REFINEMENT_UX8.md),
+choose independent raw and indexed directories with their own native-preferred folder
+pickers, or enter each absolute path and press Enter / Check again. The former mount
+refresh and child-directory browsing controls are superseded; their bounded native
+worker contracts remain tested. Selection is not approval. The root mount cannot be
+selected as a storage directory. The desktop picker may activate mounts or contact
+network servers through the platform; the inspection worker still refuses dormant automounts.
 The desktop preview includes ext4, XFS, Btrfs and F2FS plus already-mounted
 NTFS (kernel `ntfs` / `ntfs3`), generic `fuseblk` (commonly NTFS-3G),
 FAT (`vfat` / `msdos`), exFAT, NFS (`nfs` / `nfs4`) and SMB/CIFS
