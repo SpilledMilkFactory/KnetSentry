@@ -74,6 +74,11 @@ void EventExplorerModel::discard() {
     beginResetModel(); rows_.clear(); endResetModel();
     busy_ = false; more_ = false; detail_.clear();
 }
+void EventExplorerModel::setDirectory(const QString& directory) {
+    const auto next = directory.toUtf8();
+    if (directory_ == next) return;
+    directory_ = next; clear();
+}
 void EventExplorerModel::clear() {
     discard(); query_ = {};
     status_ = directory_.isEmpty() ? QStringLiteral("Unavailable — start with an explicit event-enabled manager IPC directory.") :

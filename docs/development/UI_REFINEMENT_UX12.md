@@ -7,7 +7,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 UX11 scoped acceptance: 254 local PASS, zero failures/skips/blocks; nine hosted
 checks on `c6fbf0a`, manual review and merge reported. Sustainable retention is
-still outstanding. This candidate adds scoped event investigation without
+still outstanding. UX12 accepted within implemented scope (255 local PASS, nine hosted checks and merge reported); see [UX13](UI_REFINEMENT_UX13.md). This increment adds scoped event investigation without
 claiming the entire operational SIEM is complete.
 
 ## Manager-owned event access

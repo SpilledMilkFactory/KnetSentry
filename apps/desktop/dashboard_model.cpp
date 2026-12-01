@@ -77,6 +77,11 @@ void DashboardModel::reset() {
     events_ = alerts_ = detections_ = configured() ? tr("Unavailable — no current stored snapshot. Refresh to request one.") :
         tr("Unavailable — explicit non-root manager IPC selection required.");
 }
+void DashboardModel::setDirectory(const QString& directory) {
+    const auto next = directory.toUtf8();
+    if (directory_ == next) return;
+    directory_ = next; clear();
+}
 void DashboardModel::clear() { reset(); Q_EMIT changed(); }
 void DashboardModel::refresh() {
     if (busy() || !configured()) { return; }

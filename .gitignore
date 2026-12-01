@@ -73,3 +73,6 @@ device-observations-v1.bin
 
 # Private UX10 administrator storage approval (never publish).
 storage.approval
+
+# Private administrator-published desktop storage approvals
+storage-*.approval

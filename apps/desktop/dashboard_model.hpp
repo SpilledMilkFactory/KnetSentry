@@ -27,7 +27,7 @@ class DashboardModel : public QObject {
     Q_PROPERTY(int activityFilter READ activityFilter WRITE setActivityFilter NOTIFY changed FINAL)
     Q_PROPERTY(int severityFilter READ severityFilter WRITE setSeverityFilter NOTIFY changed FINAL)
     Q_PROPERTY(bool busy READ busy NOTIFY changed FINAL)
-    Q_PROPERTY(bool configured READ configured CONSTANT FINAL)
+    Q_PROPERTY(bool configured READ configured NOTIFY changed FINAL)
 public:
     explicit DashboardModel(const QString& directory, QObject* parent = nullptr);
     [[nodiscard]] QString eventSummary() const { return events_; }
@@ -45,6 +45,7 @@ public:
     void setActivityFilter(int filter);
     void setSeverityFilter(int filter);
     Q_INVOKABLE void refresh();
+    void setDirectory(const QString& directory); // C++ only; clears any previous snapshot.
     Q_INVOKABLE void clear();
 Q_SIGNALS:
     void changed();
@@ -52,7 +53,7 @@ private:
     void advance();
     void reset();
     void beginAlerts();
-    const QByteArray directory_;
+    QByteArray directory_;
     service::HealthClient client_;
     QTimer exchange_, expiry_;
     QString events_, alerts_, detections_;

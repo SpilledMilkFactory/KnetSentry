@@ -490,6 +490,9 @@ int main(int argc, char *argv[]) {
     const QCommandLineOption live_lifecycle_test(QStringLiteral("self-test-live-lifecycle"),
         QStringLiteral("Test automatic owned-manager startup and close without LAN acquisition."));
     parser.addOption(live_lifecycle_test);
+    const QCommandLineOption owned_storage_test(QStringLiteral("self-test-owned-storage"),
+        QStringLiteral("Exercise approved desktop-owned storage using a disposable isolated fixture."), QStringLiteral("fixture"));
+    parser.addOption(owned_storage_test);
     parser.process(app);
     bool persistent = true;
     const auto options = parser.optionNames();
@@ -514,6 +517,18 @@ int main(int argc, char *argv[]) {
             config != ipc.chopped(4) + QStringLiteral("/config")) { return 2; }
         storagePersistent = true;
     }
+    const auto ownedFixture = parser.value(owned_storage_test);
+    const auto fixtureApproval = qEnvironmentVariable("KNETSENTRY_TEST_STORAGE_APPROVAL");
+    if (parser.isSet(owned_storage_test)) {
+        if (::geteuid() == 0 || options.size() != 1 || QGuiApplication::platformName() != QStringLiteral("offscreen") ||
+            !ownedFixture.startsWith(QStringLiteral("/var/tmp/ks42-")) || QDir::cleanPath(ownedFixture) != ownedFixture ||
+            ownedFixture.count(QLatin1Char('/')) != 3 ||
+            qEnvironmentVariable("XDG_CONFIG_HOME") != ownedFixture + QStringLiteral("/gui-private") ||
+            !fixtureApproval.startsWith(QStringLiteral("/run/ks-ux11-approval-")) ||
+            !fixtureApproval.endsWith(QStringLiteral("/storage.approval")) ||
+            QDir::cleanPath(fixtureApproval) != fixtureApproval || fixtureApproval.count(QLatin1Char('/')) != 3) return 2;
+        storagePersistent = true;
+    }
     knetsentry::desktop::StoragePreviewModel storagePreview(storagePersistent, persistent && !parser.isSet(workspace_test));
 
     // The model outlives QML and is not a management authority.
@@ -532,6 +547,21 @@ int main(int argc, char *argv[]) {
     const bool live_session = plain_launch && ::geteuid() != 0 &&
         (graphical_platform == QStringLiteral("xcb") ||
          graphical_platform.startsWith(QStringLiteral("wayland")));
+    const bool ownedStorageSession = live_session || parser.isSet(owned_storage_test);
+    if (ownedStorageSession && !parser.isSet(QStringLiteral("ipc-dir"))) {
+        const auto uid = QString::number(static_cast<qulonglong>(::geteuid()));
+        if (parser.isSet(owned_storage_test)) {
+            control.configureStorage(fixtureApproval, ownedFixture + QStringLiteral("/desktop-audit"));
+        } else {
+            control.configureStorage(QStringLiteral("/etc/knetsentry/storage-") + uid + QStringLiteral(".approval"),
+                QStringLiteral("/var/lib/knetsentry-desktop-") + uid);
+        }
+        const auto updateSelection = [&control, &storagePreview] {
+            control.setStorageSelection(storagePreview.savedRaw(), storagePreview.savedIndex());
+        };
+        updateSelection();
+        QObject::connect(&storagePreview, &knetsentry::desktop::StoragePreviewModel::changed, &control, updateSelection);
+    }
     knetsentry::desktop::LiveLanModel liveLan(live_session);
     QObject::connect(&control, &knetsentry::desktop::DaemonControl::changed, &liveLan, [&] {
         liveLan.setManagerReady(control.canStop() && (health.available() ||
@@ -551,6 +581,12 @@ int main(int argc, char *argv[]) {
         const auto state = health.queryState();
         if (state == knetsentry::service::HealthQueryState::Unavailable || state == knetsentry::service::HealthQueryState::Invalid) { timeline.clear(); }
     });
+    if (ownedStorageSession && !parser.isSet(QStringLiteral("ipc-dir"))) {
+        QObject::connect(&control, &knetsentry::desktop::DaemonControl::changed, &events, [&] {
+            const auto directory = control.approvedQueryDirectory();
+            events.setDirectory(directory); dashboard.setDirectory(directory); timeline.setDirectory(directory);
+        });
+    }
     QQmlApplicationEngine engine;
     QQmlEngine::setObjectOwnership(&liveLan, QQmlEngine::CppOwnership);
     QQmlEngine::setObjectOwnership(&storagePreview, QQmlEngine::CppOwnership);
@@ -1028,6 +1064,35 @@ int main(int argc, char *argv[]) {
         }
         std::cout << "M3.8 Settings scope visibility and unavailable state: PASS\n";
         std::cout << "KnetSentry M1.4 primary navigation: PASS (7 sections; no telemetry)\n";
+        return 0;
+    }
+    if (parser.isSet(owned_storage_test)) {
+        if (storagePreview.savedRaw() != ownedFixture + QStringLiteral("/raw") ||
+            storagePreview.savedIndex() != ownedFixture + QStringLiteral("/index")) return 1;
+        const auto waitFor = [](const auto& predicate) {
+            QElapsedTimer timer; timer.start();
+            while (!predicate() && timer.elapsed() < 7000) {
+                QEventLoop loop; QTimer::singleShot(25, &loop, &QEventLoop::quit); loop.exec();
+            }
+            return predicate();
+        };
+        control.startManager();
+        if (!waitFor([&] { return timeline.configured() && dashboard.configured(); }) ||
+            !window->setProperty("navigationRequest", QStringLiteral("investigations"))) return 1;
+        auto* refresh = search_control(*window, "timelineEventsOnlyButton");
+        if (!refresh || !refresh->property("enabled").toBool() || !QMetaObject::invokeMethod(refresh, "clicked") ||
+            !waitFor([&] { return !timeline.busy(); }) || timeline.entries().size() != 2) return 1;
+        control.stopManager();
+        if (!waitFor([&] { return control.canStart(); }) || timeline.configured() || dashboard.configured() ||
+            !timeline.entries().isEmpty()) return 1;
+        // Mismatched desired paths must not start a lifecycle-only replacement.
+        control.setStorageSelection(ownedFixture + QStringLiteral("/index"), ownedFixture + QStringLiteral("/raw"));
+        control.startManager();
+        if (!waitFor([&] { return control.canStart(); }) || control.tone() != 0 || timeline.configured()) return 1;
+        control.setStorageSelection(storagePreview.savedRaw(), storagePreview.savedIndex());
+        control.startManager();
+        if (!waitFor([&] { return timeline.configured(); }) || !control.shutdown()) return 1;
+        std::cout << "UX13 desktop-owned approved settings, query, stop and mismatch refusal: PASS\n";
         return 0;
     }
     if (parser.isSet(timeline_test)) {

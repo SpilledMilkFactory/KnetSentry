@@ -20,7 +20,7 @@ class TimelineModel : public QObject {
     Q_PROPERTY(QStringList evidence READ evidence NOTIFY changed FINAL)
     Q_PROPERTY(QString evidenceDetail READ evidenceDetail NOTIFY changed FINAL)
     Q_PROPERTY(bool busy READ busy NOTIFY changed FINAL)
-    Q_PROPERTY(bool configured READ configured CONSTANT FINAL)
+    Q_PROPERTY(bool configured READ configured NOTIFY changed FINAL)
 public:
     explicit TimelineModel(const QString& directory, QObject* parent = nullptr);
     [[nodiscard]] QString status() const { return status_; }
@@ -33,6 +33,7 @@ public:
     [[nodiscard]] bool configured() const noexcept;
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshEventsOnly();
+    void setDirectory(const QString& directory); // C++ only; clears any previous snapshot.
     Q_INVOKABLE void clear();
     Q_INVOKABLE void select(int row);
     Q_INVOKABLE void follow(int row);
@@ -46,7 +47,7 @@ private:
     void reset();
     void fail();
     void requestAlert(const service::AlertQuery& query);
-    const QByteArray directory_;
+    QByteArray directory_;
     service::HealthClient client_;
     QTimer exchange_, expiry_;
     service::EventPage events_;

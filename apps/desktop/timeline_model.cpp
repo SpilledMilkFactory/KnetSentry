@@ -28,6 +28,11 @@ void TimelineModel::reset() {
     phase_ = Phase::Events; events_only_ = false;
     status_ = configured() ? tr("Unavailable — refresh to request stored timeline pages.") : tr("Unavailable — explicit non-root manager IPC selection required.");
 }
+void TimelineModel::setDirectory(const QString& directory) {
+    const auto next = directory.toUtf8();
+    if (directory_ == next) return;
+    directory_ = next; clear();
+}
 void TimelineModel::clear() { reset(); Q_EMIT changed(); }
 void TimelineModel::fail() { reset(); status_ = tr("Unavailable — denied, invalid, stale or inaccessible timeline response."); Q_EMIT changed(); }
 void TimelineModel::refresh() { beginRefresh(false); }

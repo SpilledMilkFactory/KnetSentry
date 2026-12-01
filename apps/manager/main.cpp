@@ -46,7 +46,8 @@ using knetsentry::service::AuditLog;
                       std::string_view alert_access = {}, bool index_pending = false,
                       std::string_view ingress_profile = {}, std::string_view device_profile = {},
                       std::string_view device_evidence = {}, std::string_view schedule_dir = {}, bool operational = false,
-                      std::string_view approval_path = {}) {
+                      std::string_view approval_path = {}, std::string_view expected_raw = {},
+                      std::string_view expected_index = {}) {
     // A management service must never accidentally inherit root authority.
     if (geteuid() == 0) {
         std::cerr << "knetsentryd: root execution prohibited\n";
@@ -127,6 +128,8 @@ using knetsentry::service::AuditLog;
             }
         }
     }
+    if ((!expected_raw.empty() || !expected_index.empty()) &&
+        (approval_path.empty() || expected_raw.empty() || expected_index.empty())) return 2;
     std::optional<knetsentry::storage::SplitStorageConfig> approved_storage;
     if (!approval_path.empty()) {
         if (ipc_dir.empty() || audit_dir.empty() || !event_dir.empty() || !alert_dir.empty() ||
@@ -136,6 +139,10 @@ using knetsentry::service::AuditLog;
         try {
             using namespace knetsentry::storage;
             approved_storage = load_approval(std::string(approval_path));
+            if (!approved_storage) return 4;
+            if (!expected_raw.empty() && (approved_storage->expected_pair.empty() ||
+                approved_storage->raw.path != expected_raw || approved_storage->index.path != expected_index)) return 4;
+            approved_storage = resolve_existing_approval(*approved_storage);
             if (!approved_storage) return 4;
             std::error_code scope_error;
             const auto canonical_ipc = std::filesystem::canonical(ipc_dir, scope_error);
@@ -342,6 +349,8 @@ int main(int argc, char* argv[]) {
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::cout << "Usage: knetsentryd [--help|--version|--config ABS_PATH|--check-config ABS_PATH|--ipc-dir ABS_DIR|--audit-dir ABS_DIR|--enrollment-dir ABS_DIR|--event-store-dir ABS_DIR|--alert-dir ABS_DIR|--alert-access read|ack|--index-pending yes|--ingress-profile ABS_DIR|--device-profile ABS_DIR|--device-evidence-dir ABS_DIR|--schedule-dir ABS_DIR|--operational yes]\n"
                      "Storage: --describe-storage-pair RAW INDEX; --initialize-approved-storage ABS_FILE; --approved-storage-file ABS_FILE with separate IPC and audit; optional --index-pending yes and explicit ingress profile/registry.\n"
+                     "--describe-existing-storage-pair RAW INDEX: propose pair-pinned KSA2 approval.\n"
+                     "--expected-storage-raw PATH --expected-storage-index PATH: require matching KSA2 approval.\n"
                      "Run options may be combined once each; audit requires a fresh private directory.\n"
                      "Foreground-only, unprivileged lifecycle foundation.\n"
                      "Explicit pending indexing requires existing event store, IPC and audit; incompatible with alert scope unless --operational yes is explicitly approved.\n"
@@ -356,12 +365,17 @@ int main(int argc, char* argv[]) {
         std::cout << "KnetSentry configuration schema v1: valid (lifecycle only)\n";
         return 0;
     }
-    if (argc == 4 && std::string_view(argv[1]) == "--describe-storage-pair") {
+    if (argc == 4 && (std::string_view(argv[1]) == "--describe-storage-pair" ||
+                      std::string_view(argv[1]) == "--describe-existing-storage-pair")) {
         if (geteuid() == 0) return 3;
         try {
             using namespace knetsentry::storage;
             if (!independent_locations(argv[2], argv[3])) return 2;
-            const SplitStorageConfig config{inspect_storage_location(argv[2]), inspect_storage_location(argv[3])};
+            SplitStorageConfig config{inspect_storage_location(argv[2]), inspect_storage_location(argv[3])};
+            if (std::string_view(argv[1]) == "--describe-existing-storage-pair") {
+                const SplitEventStore store(config, SplitOpenMode::Existing);
+                config.expected_pair = store.pair_id();
+            }
             const auto encoded = encode_approval(config);
             if (!decode_approval(encoded)) return 4;
             std::cout << encoded;
@@ -373,13 +387,13 @@ int main(int argc, char* argv[]) {
         try {
             using namespace knetsentry::storage;
             const auto config = load_approval(argv[2]);
-            if (!config) return 4;
+            if (!config || !config->expected_pair.empty()) return 4;
             const SplitEventStore store(*config, SplitOpenMode::CreateNew);
             std::cout << "Approved split store initialized (no monitoring or ingestion enabled)\n";
             return 0;
         } catch (...) { std::cerr << "knetsentryd: initialization refused (no fallback)\n"; return 4; }
     }
-    std::string_view approval_path;
+    std::string_view approval_path, expected_raw, expected_index;
     std::string_view config_path;
     std::string_view ipc_dir;
     std::string_view audit_dir;
@@ -391,7 +405,7 @@ int main(int argc, char* argv[]) {
     std::string_view device_profile, device_evidence;
     std::string_view schedule_dir;
     bool operational = false;
-    if (argc <= 29 && argc % 2 == 1) {
+    if (argc <= 33 && argc % 2 == 1) {
         bool valid = true;
         for (int i = 1; i < argc; i += 2) {
             const std::string_view option(argv[i]);
@@ -399,6 +413,8 @@ int main(int argc, char* argv[]) {
             if (value.empty()) { valid = false; break; }
             if (option == "--operational" && !operational && value == "yes") { operational = true; }
             else if (option == "--approved-storage-file" && approval_path.empty()) { approval_path = value; }
+            else if (option == "--expected-storage-raw" && expected_raw.empty()) { expected_raw = value; }
+            else if (option == "--expected-storage-index" && expected_index.empty()) { expected_index = value; }
             else if (option == "--config" && config_path.empty()) { config_path = value; }
             else if (option == "--ipc-dir" && ipc_dir.empty()) { ipc_dir = value; }
             else if (option == "--audit-dir" && audit_dir.empty()) { audit_dir = value; }
@@ -413,7 +429,7 @@ int main(int argc, char* argv[]) {
             else if (option == "--schedule-dir" && schedule_dir.empty()) { schedule_dir = value; }
             else { valid = false; break; }
         }
-        if (valid) { return run(config_path, ipc_dir, audit_dir, enrollment_dir, event_dir, alert_dir, alert_access, index_pending, ingress_profile, device_profile, device_evidence, schedule_dir, operational, approval_path); }
+        if (valid) { return run(config_path, ipc_dir, audit_dir, enrollment_dir, event_dir, alert_dir, alert_access, index_pending, ingress_profile, device_profile, device_evidence, schedule_dir, operational, approval_path, expected_raw, expected_index); }
     }
     std::cerr << "knetsentryd: unsupported argument (see --help)\n";
     return 2;
