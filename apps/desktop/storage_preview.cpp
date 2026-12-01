@@ -259,12 +259,34 @@ Preview inspect(const std::string& path) {
     selected.verify(path);
     return result;
 }
+std::optional<Capacity> parse_capacity(std::string_view response) {
+    if (response.size() > 64 || !response.starts_with("OK\n")) { return std::nullopt; }
+    response.remove_prefix(3);
+    Capacity capacity;
+    const auto number = [&response](std::uint64_t& value) {
+        const auto end = response.find('\n');
+        if (end == std::string_view::npos || end == 0) { return false; }
+        const auto parsed = std::from_chars(response.data(), response.data() + end, value);
+        if (parsed.ec != std::errc{} || parsed.ptr != response.data() + end) { return false; }
+        response.remove_prefix(end + 1);
+        return true;
+    };
+    if (!number(capacity.total) || !number(capacity.available) || !response.empty() ||
+        capacity.total == 0 || capacity.available > capacity.total) { return std::nullopt; }
+    return capacity;
+}
+CapacityPressure capacity_pressure(const Capacity& capacity) {
+    if (capacity.available == 0) { return CapacityPressure::Full; }
+    if (capacity.available <= 100'000'000ULL || capacity.available <= capacity.total / 100U) { return CapacityPressure::Critical; }
+    if (capacity.available <= 1'000'000'000ULL || capacity.available <= capacity.total / 10U) { return CapacityPressure::Low; }
+    return CapacityPressure::Normal;
+}
 int worker(int argc, char* argv[]) try {
     require(geteuid() != 0 && argc >= 3);
     const std::string_view operation(argv[2]);
     require(argc == 3);
     std::string path;
-    if (operation == "browse" || operation == "inspect" || operation == "validate") {
+    if (operation == "browse" || operation == "inspect" || operation == "validate" || operation == "capacity") {
         // Private paths travel over the child stdin pipe, not argv or logs.
         path.resize(4096);
         std::cin.read(path.data(), static_cast<std::streamsize>(path.size()));
@@ -277,7 +299,7 @@ int worker(int argc, char* argv[]) try {
         for (const auto& choice : paths) { std::cout << choice << '\n'; }
         return 0;
     }
-    if (operation == "validate") {
+    if (operation == "validate" || operation == "capacity") {
         require(valid_path(path));
         const Selected selected(path);
         struct statfs fs{};
@@ -286,7 +308,14 @@ int worker(int argc, char* argv[]) try {
             fstatvfs(selected.fd(), &space) == 0 && (space.f_flag & ST_RDONLY) == 0 &&
             faccessat(selected.fd(), ".", R_OK | W_OK | X_OK, AT_EACCESS) == 0);
         selected.verify(path);
-        std::cout << "OK\n";
+        if (operation == "capacity") {
+            require(space.f_bavail <= space.f_blocks && space.f_blocks > 0 && space.f_frsize > 0);
+            const auto total = bytes(space.f_blocks, space.f_frsize);
+            const auto available = bytes(space.f_bavail, space.f_frsize);
+            std::cout << "OK\n" << total << '\n' << available << '\n';
+        } else {
+            std::cout << "OK\n";
+        }
         return 0;
     }
     if (operation == "inspect") {

@@ -21,13 +21,14 @@ def require(value, stage):
 MARKER = b'UX14 automatic storage persistence, stable indicators and clearing: PASS'
 UX8 = b'UX8 independent storage controls, URL refusal and preview states: PASS'
 UX9 = b'UX9 saved storage locations and invalid selection refusal: PASS'
+UX15 = b'UX15 rendered capacity, separator and selection isolation: PASS'
 
 
 def verify_rendered_result(result):
-    if result.returncode != 0 or any(result.stdout.splitlines().count(value) != 1 for value in (MARKER, UX8, UX9)):
+    if result.returncode != 0 or any(result.stdout.splitlines().count(value) != 1 for value in (MARKER, UX8, UX9, UX15)):
         stages = [line for line in result.stderr.splitlines() if line.startswith(b'M8.10 storage preview self-test: FAIL ')]
         allowed = {b'ux14-layout', b'ux8-url', b'ux14-selection', b'ux14-restore',
-                   b'ux14-navigation', b'ux14-refusal', b'ux14-clear'}
+                   b'ux14-navigation', b'ux14-refusal', b'ux14-clear', b'ux15-capacity', b'ux15-clear'}
         stage = stages[0].rsplit(b' ', 1)[-1] if len(stages) == 1 else b'unknown'
         outcomes = [line for line in result.stderr.splitlines() if line.startswith(b'M8.10 storage preview outcome: ')]
         codes = {b'none', b'pending', b'success', b'worker-refused', b'invalid-response', b'invalid-path',
@@ -102,6 +103,17 @@ def run():
             for result in (raw, index):
                 require(result.returncode == 1 and not result.stdout and not result.stderr, 'unsupported filesystem refusal')
             print('M8.10 unsupported fixture filesystem: PASS (positive capacity not exercised)')
+        for role in ('raw', 'index'):
+            result = worker('capacity', root / role)
+            if expected and selected[0] in writer:
+                lines = result.stdout.splitlines()
+                space = os.statvfs(root / role)
+                require(result.returncode == 0 and len(lines) == 3 and lines[0] == b'OK' and
+                        int(lines[1]) == space.f_blocks * space.f_frsize and
+                        0 <= int(lines[2]) <= int(lines[1]), 'UX15 capacity response')
+            else:
+                require(result.returncode == 1 and not result.stdout and not result.stderr, 'UX15 writer filesystem refusal')
+        require(worker('capacity', root / 'link').returncode == 1, 'UX15 symlink refusal')
         for path in (root / 'link', root / 'missing', '/tmp/../raw', '/', '/proc/self', 'relative', 'a' * 4096):
             verify_denial(path)
         result = subprocess.run([executable, '--ipc-dir', str(root / 'ipc'), '--self-test-storage-preview',
@@ -122,6 +134,7 @@ def run():
         print(MARKER.decode('ascii'))
         print(UX8.decode('ascii'))
         print(UX9.decode('ascii'))
+        print(UX15.decode('ascii'))
         print('M8.10 read-only evidence fixture and workspace invariance: PASS')
 
 

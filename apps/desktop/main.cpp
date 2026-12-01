@@ -1409,7 +1409,7 @@ int main(int argc, char *argv[]) {
         };
         if (!navigate(QStringLiteral("settings")) || !item("storageBrowseRaw") || !item("storageBrowseIndex") ||
             !item("storageRawFolder") || !item("storageIndexFolder") || !item("storageRawHelpTip") || !item("storageIndexHelpTip") ||
-            !item("settingsNetworkSeparator") || !item("settingsPreferencesSeparator") ||
+            !item("settingsNetworkSeparator") || !item("settingsPreferencesSeparator") || !item("storageRoleSeparator") ||
             item("storageSaveButton") || item("storagePrepareButton") || item("storageClearButton") ||
             item("storageInspectRaw") || item("storageInspectIndex") || state("storageRawIcon") != 0 || state("storageIndexIcon") != 0) return fail("ux14-layout");
         const auto local = QUrl::fromLocalFile(fixture + QStringLiteral("/raw"));
@@ -1423,7 +1423,21 @@ int main(int argc, char *argv[]) {
         if (!submit("storageRawPath", fixture + QStringLiteral("/raw")) || state("storageRawIcon") != (available ? 2 : 3) ||
             state("storageIndexIcon") != 0 || !submit("storageIndexPath", fixture + QStringLiteral("/index")) ||
             state("storageIndexIcon") != (available ? 2 : 3)) return fail("ux14-selection");
+        const auto capacityText = [&](const char* name) {
+            auto* label = item(name);
+            return label ? label->property("text").toString() : QString{};
+        };
+        const auto hasCapacity = [&](const char* name) {
+            const auto value = capacityText(name);
+            return value.contains(QStringLiteral(" MB (")) && value.contains(QStringLiteral(" GB)"));
+        };
         if (available) {
+            QElapsedTimer capacityWait; capacityWait.start();
+            while ((!hasCapacity("storageRawStateLabel") || !hasCapacity("storageIndexStateLabel")) && capacityWait.elapsed() < 8000) {
+                QEventLoop loop; QTimer::singleShot(25, &loop, &QEventLoop::quit); loop.exec();
+            }
+            if (!hasCapacity("storageRawStateLabel") || !hasCapacity("storageIndexStateLabel") ||
+                state("storageRawIcon") != 2 || state("storageIndexIcon") != 2) return fail("ux15-capacity");
             knetsentry::desktop::StoragePreviewModel restored(true);
             if (restored.savedRaw() != fixture + QStringLiteral("/raw") || restored.savedIndex() != fixture + QStringLiteral("/index") ||
                 restored.rawState() != 2 || restored.indexState() != 2) return fail("ux14-restore");
@@ -1433,8 +1447,12 @@ int main(int argc, char *argv[]) {
         if (!submit("storageRawPath", fixture + QStringLiteral("/link")) || state("storageRawIcon") != 3 ||
             !storagePreview.savedRaw().isEmpty() || !submit("storageRawPath", QStringLiteral("/tmp/../unsafe")) ||
             state("storageRawIcon") != 3) return fail("ux14-refusal");
-        if (!submit("storageRawPath", QString{}) || state("storageRawIcon") != 0 || !storagePreview.savedRaw().isEmpty() ||
-            !submit("storageRawPath", fixture + QStringLiteral("/raw")) || state("storageRawIcon") != (available ? 2 : 3)) return fail("ux14-clear");
+        if (!submit("storageRawPath", QString{}) || state("storageRawIcon") != 0 || !storagePreview.savedRaw().isEmpty()) return fail("ux14-clear");
+        if (hasCapacity("storageRawStateLabel") || !capacityText("storageRawStateLabel").contains(QStringLiteral("Free space: unavailable")) ||
+            storagePreview.rawCapacity() != QStringLiteral("Free space: unavailable")) return fail("ux15-clear");
+        if (!submit("storageRawPath", fixture + QStringLiteral("/raw")) || state("storageRawIcon") != (available ? 2 : 3)) return fail("ux14-clear");
+        if (!available && (hasCapacity("storageRawStateLabel") || hasCapacity("storageIndexStateLabel"))) return fail("ux15-capacity");
+        std::cout << "UX15 rendered capacity, separator and selection isolation: PASS\n";
         std::cout << "UX14 automatic storage persistence, stable indicators and clearing: PASS\n";
         std::cout << "UX9 saved storage locations and invalid selection refusal: PASS\n";
         std::cout << "UX8 independent storage controls, URL refusal and preview states: PASS\n";

@@ -13,6 +13,23 @@ namespace {
 void check(bool value) { if (!value) { throw std::runtime_error("M8.10 native preview contract failed"); } }
 }
 int main() try {
+    using Pressure = preview::CapacityPressure;
+    const auto reading = preview::parse_capacity("OK\n100000000000\n12345678900\n");
+    check(reading && reading->total == 100'000'000'000ULL && reading->available == 12'345'678'900ULL);
+    check(preview::parse_capacity("OK\n18446744073709551615\n0\n").has_value());
+    for (const auto* invalid : {"", "OK\n", "OK\n0\n0\n", "OK\n10\n11\n", "OK\n10\n-1\n",
+             "OK\n10\n1\nextra\n", "OK\n10\n1", "OK\n18446744073709551616\n0\n", "OK\n10\n1a\n"}) {
+        check(!preview::parse_capacity(invalid));
+    }
+    check(!preview::parse_capacity(std::string(65, '1')));
+    check(preview::capacity_pressure({100'000'000'000ULL, 10'000'000'001ULL}) == Pressure::Normal);
+    check(preview::capacity_pressure({100'000'000'000ULL, 10'000'000'000ULL}) == Pressure::Low);
+    check(preview::capacity_pressure({100'000'000'000ULL, 1'000'000'000ULL}) == Pressure::Critical);
+    check(preview::capacity_pressure({2'000'000'000ULL, 1'000'000'000ULL}) == Pressure::Low);
+    check(preview::capacity_pressure({2'000'000'000ULL, 100'000'000ULL}) == Pressure::Critical);
+    check(preview::capacity_pressure({100'000'000'000ULL, 0}) == Pressure::Full);
+    check(preview::capacity_pressure({100'000'000'000ULL, 1}) == Pressure::Critical);
+    std::cout << "UX15 bounded capacity response and pressure thresholds: PASS\n";
     check(preview::valid_path("/var/tmp/raw evidence"));
     check(preview::valid_path("/", true) && !preview::valid_path("/"));
     for (const auto* bad : {"relative", "/tmp/../raw", "/tmp//raw", "/tmp/raw/", "/tmp/./raw", "/tmp/<b>", "/tmp/a\nb"}) {

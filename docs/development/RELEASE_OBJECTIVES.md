@@ -339,7 +339,7 @@ query/stop/restart. Full host, rendered, physical reboot and CI qualification
 remain required. Sustainable retention and independent index search remain
 mandatory before storage integration closure; no raw deletion is enabled.
 
-### UX14 automatic personal storage (candidate)
+### UX14 automatic personal storage (accepted)
 
 See [UX14](UI_REFINEMENT_UX14.md). Retain 682 configured CTests, 116 structural
 verifiers, a cumulative cap of five executions per test/preset, and 257 expected
@@ -347,3 +347,13 @@ full local acceptance gates. Qualify independent automatic saving and clearing,
 stable icons, native personal initialization and reopening without administrator
 approval, and automatic manager reconfiguration. Preserve native evidence integrity
 and separate network authorization; sustainable retention remains outstanding.
+
+
+### UX15 storage capacity information (candidate)
+
+See [UX15](UI_REFINEMENT_UX15.md). Retain 682 configured CTests, 117 structural
+verifiers and a cumulative maximum of five executions per named CTest/preset.
+Extend the existing native storage and rendered Settings tests; require
+`UX15 bounded capacity response and pressure thresholds: PASS` and
+`UX15 rendered capacity, separator and selection isolation: PASS`.
+Full qualification expectation: 258 PASS; visual and hosted CI remain separate.

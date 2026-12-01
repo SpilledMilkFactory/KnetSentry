@@ -5,6 +5,7 @@
 #include <string_view>
 #include <vector>
 #include <cstdint>
+#include <optional>
 
 namespace knetsentry::desktop::storage_preview {
 struct Mount {
@@ -26,6 +27,13 @@ struct Preview {
     bool writable{}, private_owner{}, free_inode{};
     std::string filesystem;
 };
+// Read-only capacity response; independent of persistent selection validity.
+struct Capacity {
+    std::uint64_t total{}, available{};
+};
+enum class CapacityPressure { Normal, Low, Critical, Full };
+[[nodiscard]] std::optional<Capacity> parse_capacity(std::string_view response);
+[[nodiscard]] CapacityPressure capacity_pressure(const Capacity& capacity);
 [[nodiscard]] Preview inspect(const std::string& path);
 int worker(int argc, char* argv[]);
 } // namespace knetsentry::desktop::storage_preview

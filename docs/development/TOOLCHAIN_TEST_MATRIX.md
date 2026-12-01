@@ -930,7 +930,7 @@ warning. Run it before builds in the private runner and again in the original
 115-verifier sweep. The full 256-gate expectation and five-execution cap remain
 unchanged; the initial UX13 run did not execute privileged qualification.
 
-### UX14 automatic personal storage (candidate)
+### UX14 automatic personal storage (accepted)
 
 See [UX14](UI_REFINEMENT_UX14.md). Retain 682 configured CTests, 116 structural
 verifiers, a cumulative cap of five executions per test/preset, and 257 expected
@@ -943,3 +943,13 @@ UX14.1: Initial UX14 host acceptance stopped at the isolated desktop storage
 scenario (252 PASS, 1 FAIL, 2 SKIPPED). Correct the rendered named-child lookup
 and preserve the clear/reapply, query and refusal assertions. Report fixed
 failure-stage identifiers. The expected qualification inventory is unchanged.
+
+
+### UX15 storage capacity information (candidate)
+
+See [UX15](UI_REFINEMENT_UX15.md). Retain 682 configured CTests, 117 structural
+verifiers and a cumulative maximum of five executions per named CTest/preset.
+Extend the existing native storage and rendered Settings tests; require
+`UX15 bounded capacity response and pressure thresholds: PASS` and
+`UX15 rendered capacity, separator and selection isolation: PASS`.
+Full qualification expectation: 258 PASS; visual and hosted CI remain separate.

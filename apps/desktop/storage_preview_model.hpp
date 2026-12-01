@@ -8,6 +8,8 @@
 #include <QTimer>
 #include <QUrl>
 #include <QtQmlIntegration/qqmlintegration.h>
+#include "storage_preview.hpp"
+#include <array>
 
 namespace knetsentry::desktop {
 class StoragePreviewModel : public QObject {
@@ -23,6 +25,10 @@ class StoragePreviewModel : public QObject {
     Q_PROPERTY(QString savedRaw READ savedRaw NOTIFY changed FINAL)
     Q_PROPERTY(QString savedIndex READ savedIndex NOTIFY changed FINAL)
     Q_PROPERTY(QString saveStatus READ saveStatus NOTIFY changed FINAL)
+    Q_PROPERTY(QString rawCapacity READ rawCapacity NOTIFY capacityChanged FINAL)
+    Q_PROPERTY(QString indexCapacity READ indexCapacity NOTIFY capacityChanged FINAL)
+    Q_PROPERTY(QString capacityWarning READ capacityWarning NOTIFY capacityChanged FINAL)
+    Q_PROPERTY(bool capacityCritical READ capacityCritical NOTIFY capacityChanged FINAL)
 public:
     explicit StoragePreviewModel(bool persistent = false, bool nativePicker = false, QObject* parent = nullptr);
     ~StoragePreviewModel() override;
@@ -36,6 +42,11 @@ public:
     [[nodiscard]] QString savedRaw() const { return savedRaw_; }
     [[nodiscard]] QString savedIndex() const { return savedIndex_; }
     [[nodiscard]] QString saveStatus() const { return saveStatus_; }
+    [[nodiscard]] QString rawCapacity() const { return capacityText(0); }
+    [[nodiscard]] QString indexCapacity() const { return capacityText(1); }
+    [[nodiscard]] QString capacityWarning() const;
+    [[nodiscard]] bool capacityCritical() const;
+    Q_INVOKABLE void setCapacityVisible(bool visible);
     Q_INVOKABLE bool browseNative(bool rawRole);
     Q_INVOKABLE QString localDirectory(const QUrl& url) const;
     // Fixed, non-sensitive outcome for the explicit integration self-test.
@@ -43,12 +54,28 @@ public:
     Q_INVOKABLE void inspect(const QString& path, bool rawRole);
 Q_SIGNALS:
     void changed();
+    void capacityChanged();
 private:
     enum class Operation { None, Raw, Index };
     bool persist(const QString& raw, const QString& index);
     void start(Operation operation, const QString& path, bool restoring = false);
     void restoreNext();
     void finish(bool success, const char* failureCode);
+    void syncCapacitySelection();
+    void refreshCapacity();
+    void nextCapacity();
+    void finishCapacity(bool success);
+    [[nodiscard]] QString capacityText(std::size_t role) const;
+    [[nodiscard]] QString roleWarning(std::size_t role) const;
+    QProcess capacityProcess_;
+    QTimer capacityTimer_, capacityDeadline_;
+    std::array<QString, 2> capacityPaths_;
+    std::array<std::optional<storage_preview::Capacity>, 2> capacities_;
+    std::array<bool, 2> capacityFailed_{};
+    std::uint64_t capacityGeneration_{0}, sampledGeneration_{0};
+    std::size_t nextCapacityRole_{0}, sampledRole_{0};
+    bool capacityVisible_{false}, capacityRunning_{false}, capacityPending_{false}, capacityAborted_{false};
+    QByteArray capacityOutput_, capacityInput_;
     QProcess process_, picker_;
     QTimer pickerDeadline_;
     bool pickerActive_{false}, pickerCanceled_{false}, pickerRaw_{false}, nativePicker_{false};
