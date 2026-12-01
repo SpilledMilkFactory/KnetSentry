@@ -573,13 +573,36 @@ struct VolumeEventStore::Impl {
     std::vector<VolumeGeneration> entries;
     std::vector<std::unique_ptr<SplitEventStore>> stores;
     bool poisoned{};
+    std::vector<std::string> raw_pool, index_pool;
     Impl(const std::string& path, StoragePolicy p, std::uint64_t r, bool o)
         : state_path(path), policy(p), reserve(r), overlay(o), state(inspect_storage_location(path, o)) {
         require(geteuid() != 0 && valid_storage_policy(policy) && policy.retention_ms == 0 &&
             reserve <= (std::uint64_t{1} << 50U), StoreStatus::Invalid);
         entries.reserve(generation_limit); stores.reserve(generation_limit);
     }
+    void configure(std::vector<std::string> raw, std::vector<std::string> index) {
+        require(!raw.empty() && !index.empty() && raw.size() <= 128 && index.size() <= 128 &&
+            !raw.front().empty() && !index.front().empty(), StoreStatus::Invalid);
+        std::vector<std::string> paths;
+        for (const auto* pool : {&raw, &index}) {
+            for (const auto& path : *pool) {
+                if (path.empty()) continue;
+                require(agent::valid_journal_directory(path) && !overlaps(path, state_path), StoreStatus::Invalid);
+                for (const auto& previous : paths) require(!overlaps(path, previous), StoreStatus::Invalid);
+                paths.push_back(path);
+            }
+        }
+        raw_pool = std::move(raw); index_pool = std::move(index);
+    }
     void check_entry(const VolumeGeneration& e) const {
+        if (!raw_pool.empty()) {
+            const auto matches = [](const std::string& path, const std::string& parent) {
+                return !parent.empty() && (path == parent || path.substr(0, path.rfind('/')) == parent);
+            };
+            require(e.raw_slot < raw_pool.size() && e.index_slot < index_pool.size() &&
+                matches(e.raw_path, raw_pool[e.raw_slot]) && matches(e.index_path, index_pool[e.index_slot]),
+                StoreStatus::Invalid);
+        }
         require(e.raw_slot < 128 && e.index_slot < 128 && is_hex(e.pair, 32) &&
             agent::valid_journal_directory(e.raw_path) && agent::valid_journal_directory(e.index_path) &&
             !overlaps(e.raw_path, e.index_path) && !overlaps(e.raw_path, state_path) &&
@@ -600,23 +623,58 @@ struct VolumeEventStore::Impl {
         publish(state, volume_manifest, bytes, reserve, replace);
         committed = bytes; poisoned = false;
     }
-    void reopen() {
-        require(names(state) == std::vector<std::string>{volume_manifest});
-        committed = read_file(state, volume_manifest, manifest_cap);
-        std::string_view v(committed); const auto sha = take(v);
+    std::vector<VolumeGeneration> decode(const std::string& bytes, std::string& namespace_id) const {
+        std::string_view v(bytes); const auto sha = take(v);
         require(is_hex(sha, 64) && digest(v) == sha && take(v) == "KNETSENTRY-VOLUMES-V1");
-        id = take(v); require(is_hex(id, 32) && take(v) == policy_line(policy, reserve));
+        namespace_id = take(v); require(is_hex(namespace_id, 32) && take(v) == policy_line(policy, reserve));
         const auto count = number(take(v)); require(count > 0 && count <= generation_limit);
+        std::vector<VolumeGeneration> decoded;
         for (std::size_t n = 0; n < count; ++n) {
             const auto raw_slot = number(take(v)); const auto index_slot = number(take(v));
             require(raw_slot < 128 && index_slot < 128);
-            VolumeGeneration e{static_cast<std::size_t>(raw_slot), static_cast<std::size_t>(index_slot), take(v), take(v), take(v)};
-            check_entry(e);
-            SplitStorageConfig c{inspect_storage_location(e.raw_path, overlay), inspect_storage_location(e.index_path, overlay), policy, reserve, e.pair};
-            stores.push_back(std::make_unique<SplitEventStore>(c, SplitOpenMode::Existing));
-            entries.push_back(std::move(e));
+            decoded.push_back({static_cast<std::size_t>(raw_slot), static_cast<std::size_t>(index_slot), take(v), take(v), take(v)});
         }
-        require(v.empty() && manifest_bytes(id, policy, reserve, entries) == committed);
+        require(v.empty() && manifest_bytes(namespace_id, policy, reserve, decoded) == bytes);
+        return decoded;
+    }
+    void open_entry(VolumeGeneration e) {
+        check_entry(e);
+        SplitStorageConfig c{inspect_storage_location(e.raw_path, overlay), inspect_storage_location(e.index_path, overlay), policy, reserve, e.pair};
+        stores.push_back(std::make_unique<SplitEventStore>(c, SplitOpenMode::Existing));
+        entries.push_back(std::move(e));
+    }
+    void reopen() {
+        auto contents = names(state);
+        std::ranges::sort(contents);
+        const bool interrupted = !raw_pool.empty() && contents == std::vector<std::string>{volume_manifest, "volumes.v1.pending"};
+        require(interrupted || contents == std::vector<std::string>{volume_manifest});
+        committed = read_file(state, volume_manifest, manifest_cap);
+        for (auto& e : decode(committed, id)) open_entry(std::move(e));
+        if (!interrupted) return;
+        // Only a complete, canonical one-generation extension of the committed
+        // manifest can be recovered. No acknowledged evidence can have entered
+        // this new pair before the manifest rename and directory sync completed.
+        const auto candidate = read_file(state, "volumes.v1.pending", manifest_cap);
+        std::string candidate_id;
+        auto next = decode(candidate, candidate_id);
+        require(candidate_id == id && next.size() == entries.size() + 1 &&
+            std::equal(entries.begin(), entries.end(), next.begin()), StoreStatus::IntegrityFailure);
+        for (const auto& store : stores) {
+            const auto pending = store->pending(0, {}, 1);
+            require(pending.status == StoreStatus::Ok && pending.ids.empty(), StoreStatus::IndexPending);
+        }
+        open_entry(std::move(next.back()));
+        const auto capacity = stores.back()->capacity();
+        require(capacity.status == StoreStatus::Ok && capacity.value && capacity.value->usage.records == 0);
+        const Fd fd(open_regular(state, "volumes.v1.pending"));
+        state.verify_file_mount(fd.get());
+        require(read_file(state, "volumes.v1.pending", manifest_cap) == candidate &&
+            read_file(state, volume_manifest, manifest_cap) == committed && fsync(fd.get()) == 0);
+        state.verify();
+        require(renameat(state.fd(), "volumes.v1.pending", state.fd(), volume_manifest) == 0 &&
+            fsync(state.fd()) == 0, StoreStatus::IoError);
+        committed = candidate;
+        verify();
     }
 };
 VolumeEventStore::VolumeEventStore(const std::string& state_directory, SplitStorageConfig initial,
@@ -634,7 +692,44 @@ VolumeEventStore::VolumeEventStore(const std::string& state_directory, StoragePo
     : impl_(std::make_unique<Impl>(state_directory, policy, reserve_bytes, development_overlay)) {
     impl_->reopen();
 } catch (const Failure&) { throw std::runtime_error("volume manifest reopening refused"); }
+VolumeEventStore::VolumeEventStore(const std::string& state_directory, std::vector<std::string> raw_pool,
+    std::vector<std::string> index_pool, bool initialize, StoragePolicy policy,
+    std::uint64_t reserve_bytes, bool development_overlay) try
+    : impl_(std::make_unique<Impl>(state_directory, policy, reserve_bytes, development_overlay)) {
+    impl_->configure(std::move(raw_pool), std::move(index_pool));
+    if (!initialize) { impl_->reopen(); return; }
+    require(names(impl_->state).empty(), StoreStatus::Invalid);
+    auto initial = personal_storage_locations(impl_->raw_pool.front(), impl_->index_pool.front(), development_overlay);
+    initial.policy = policy; initial.reserve_bytes = reserve_bytes;
+    auto store = std::make_unique<SplitEventStore>(initial, SplitOpenMode::OpenOrCreate);
+    VolumeGeneration e{0, 0, initial.raw.path, initial.index.path, store->pair_id()};
+    impl_->check_entry(e);
+    impl_->id = token(); impl_->entries.push_back(std::move(e)); impl_->stores.push_back(std::move(store));
+    impl_->commit(false);
+} catch (const Failure&) { throw std::runtime_error("configured volume manifest refused"); }
 VolumeEventStore::~VolumeEventStore() = default;
+ReadResult<SplitCapacity> VolumeEventStore::capacity() const try {
+    impl_->verify();
+    // Rotation requires every historical generation to have no pending rows.
+    // Check the complete history before reporting the active pair's capacity.
+    for (std::size_t n = 0; n + 1 < impl_->stores.size(); ++n) {
+        const auto pending = impl_->stores[n]->pending(0, {}, 1);
+        require(pending.status == StoreStatus::Ok && pending.ids.empty(), StoreStatus::Unavailable);
+    }
+    return impl_->stores.back()->capacity();
+} catch (const Failure& e) { return {e.status, std::nullopt}; }
+StoreStatus VolumeEventStore::rotate_slots(std::size_t raw_slot, std::size_t index_slot) try {
+    impl_->verify();
+    require(raw_slot < impl_->raw_pool.size() && index_slot < impl_->index_pool.size() &&
+        !impl_->raw_pool[raw_slot].empty() && !impl_->index_pool[index_slot].empty(), StoreStatus::Invalid);
+    const auto& current = impl_->entries.back();
+    if (current.raw_slot == raw_slot && current.index_slot == index_slot) return StoreStatus::ExactRetry;
+    return rotate({raw_slot, index_slot, impl_->raw_pool[raw_slot], impl_->index_pool[index_slot]});
+} catch (const Failure& e) { return e.status; }
+AppendResult VolumeEventStore::append(const RawInput& input) {
+    if (!impl_->raw_pool.empty()) return append_with_overflow(input, impl_->raw_pool, impl_->index_pool);
+    return append_direct(input);
+}
 std::string VolumeEventStore::manifest_id() const { return impl_->id; }
 VolumeGeneration VolumeEventStore::active() const try {
     impl_->verify(); return impl_->entries.back();
@@ -669,7 +764,7 @@ StoreStatus VolumeEventStore::rotate(const VolumeTarget& target) try {
     return StoreStatus::Ok;
 } catch (const Failure& e) { return e.status; }
   catch (const std::runtime_error&) { return StoreStatus::Unavailable; }
-AppendResult VolumeEventStore::append(const RawInput& input) try {
+AppendResult VolumeEventStore::append_direct(const RawInput& input) try {
     impl_->verify();
     std::optional<std::size_t> match;
     for (std::size_t n = 0; n < impl_->stores.size(); ++n) {
@@ -697,7 +792,7 @@ AppendResult VolumeEventStore::append_with_overflow(const RawInput& input,
             match = n;
         } else if (probe.status != StoreStatus::NotFound) return {probe.status, 0, Durability::None};
     }
-    if (match) return append(input);
+    if (match) return append_direct(input);
     const auto& e = impl_->entries.back();
     require(!raw_pool.empty() && !index_pool.empty() && raw_pool.size() <= 128 && index_pool.size() <= 128 &&
         e.raw_slot < raw_pool.size() && e.index_slot < index_pool.size(), StoreStatus::Invalid);
@@ -739,7 +834,7 @@ AppendResult VolumeEventStore::append_with_overflow(const RawInput& input,
     const bool raw_rotate = !raw_space || c.admission_full ||
         input.canonical_row.size() > impl_->policy.wire_byte_limit - c.usage.wire_bytes;
     const bool index_rotate = !index_space;
-    if (!raw_rotate && !index_rotate) return append(input);
+    if (!raw_rotate && !index_rotate) return append_direct(input);
     const auto select = [&](const std::vector<std::string>& pool, std::size_t active_slot, bool rotate_role,
         bool physical_pressure, const std::string& active_path, std::size_t bytes) -> std::optional<std::size_t> {
         if (!rotate_role) return eligible(pool[active_slot], bytes, {}) ? std::optional<std::size_t>{active_slot} : std::nullopt;
@@ -754,7 +849,7 @@ AppendResult VolumeEventStore::append_with_overflow(const RawInput& input,
     if (!raw || !index) return {StoreStatus::Capacity, 0, Durability::None};
     const auto status = rotate({*raw, *index, raw_pool[*raw], index_pool[*index]});
     if (status != StoreStatus::Ok) return {status, 0, Durability::None};
-    return append(input);
+    return append_direct(input);
 } catch (const Failure& e) { return {e.status, 0, Durability::None}; }
   catch (const std::runtime_error&) { return {StoreStatus::Unavailable, 0, Durability::None}; }
 IndexResult VolumeEventStore::index(EventId id) try {

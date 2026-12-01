@@ -15,5 +15,8 @@ int main() {
     if (!authorize_local_peer(user, group, user, group, IpcAction::Health)) { return 6; }
     if (authorize_local_peer(1001, group, user, group, IpcAction::Health)) { return 7; }
     if (authorize_local_peer(user, 1001, user, group, IpcAction::Health)) { return 8; }
+    if (!authorize_local_peer(user, group, user, group, IpcAction::Storage)) { return 9; }
+    if (authorize_local_peer(1001, group, user, group, IpcAction::Storage) ||
+        authorize_local_peer(user, 1001, user, group, IpcAction::Storage)) { return 10; }
     return 0;
 }

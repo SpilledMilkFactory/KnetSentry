@@ -134,7 +134,7 @@ std::string query_events_impl(const Store* store, std::string_view session, cons
 std::string query_events(const storage::EventStore* store, std::string_view session, const EventQuery& q, std::string_view id) {
     return query_events_impl(store, session, q, id);
 }
-std::string query_events(const storage::SplitEventStore& store, std::string_view session, const EventQuery& q, std::string_view id) {
+std::string query_events(const storage::SplitStoreOwner& store, std::string_view session, const EventQuery& q, std::string_view id) {
     return query_events_impl(&store, session, q, id);
 }
 std::optional<EventPage> decode_event_page(std::string_view payload, std::string_view id, const EventQuery& q) {

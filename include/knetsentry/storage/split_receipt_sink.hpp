@@ -9,7 +9,7 @@ namespace knetsentry::storage {
 // Same receiver binding as the SQLite adapter, but ACK follows raw commitment only.
 class SplitReceiptSink final : public agent::ReceiptSink {
 public:
-    SplitReceiptSink(SplitEventStore& store, enrollment::EndpointId endpoint,
+    SplitReceiptSink(SplitStoreOwner& store, enrollment::EndpointId endpoint,
         identity::Fingerprint manager, agent::JournalMode mode, std::string_view unit)
         : store_(store), endpoint_(endpoint), mode_(mode),
           unit_(unit.size() <= 128 ? unit : std::string_view{}),
@@ -26,7 +26,7 @@ public:
             (result.status == StoreStatus::Ok || result.status == StoreStatus::ExactRetry);
     } catch (...) { return false; }
 private:
-    SplitEventStore& store_;
+    SplitStoreOwner& store_;
     enrollment::EndpointId endpoint_;
     agent::JournalMode mode_;
     std::string unit_, binding_;

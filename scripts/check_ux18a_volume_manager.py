@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Chris Sutton
+# SPDX-License-Identifier: MIT
+"""Non-root disposable actual manager volume startup, rotation and query fixture."""
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--manager', required=True, type=Path)
+    parser.add_argument('--seed', required=True, type=Path)
+    args = parser.parse_args()
+    require(os.geteuid() != 0, 'Run as ordinary user')
+    manager, seed = (str(p.resolve(strict=True)) for p in (args.manager, args.seed))
+    with tempfile.TemporaryDirectory(prefix='ks-ux18a-', dir='/var/tmp') as root_name:
+        root = Path(root_name)
+        for name in ('raw0', 'raw1', 'index0', 'index1', 'manifest', 'ipc', 'audit0', 'audit1', 'audit2'):
+            (root / name).mkdir(mode=0o700)
+        subprocess.run([seed, '--ux18a-seed', str(root/'raw0'), str(root/'index0')], check=True, timeout=20)
+        common = [manager, '--storage-raw', str(root/'raw0'), '--storage-index', str(root/'index0'),
+                  '--storage-raw-next', str(root/'raw1'), '--storage-index-next', str(root/'index1'),
+                  '--storage-volume-state', str(root/'manifest'), '--ipc-dir', str(root/'ipc'), '--index-pending', 'yes']
+        def exchange(command):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(5)
+                client.connect(str(root/'ipc/manager.sock'))
+                message = command.encode('ascii')
+                client.sendall(len(message).to_bytes(4, 'big') + message)
+                with client.makefile('rb') as stream:
+                    header = stream.read(4)
+                    require(len(header) == 4, 'IPC response framing')
+                    size = int.from_bytes(header, 'big')
+                    require(0 < size <= 4096, 'IPC response bound')
+                    payload = stream.read(size)
+                    require(len(payload) == size, 'IPC truncated response')
+                    return payload.decode('ascii').splitlines()
+        request = 'KSIPC/1 EVENTS 0123456789abcdef A - - - 0 0 -\n'
+        status = 'KSIPC/1 VOLUMES 0123456789abcdef\n'
+        for stage in (0, 1):
+            extra = ['--storage-volume-init', 'yes'] if stage == 0 else []
+            with tempfile.TemporaryFile() as output:
+                proc = subprocess.Popen(common + ['--audit-dir', str(root/f'audit{stage}')] + extra,
+                                        stdout=output, stderr=output, umask=0o077)
+                try:
+                    deadline = time.monotonic() + 15
+                    while b'"event":"manager_ready"' not in os.pread(output.fileno(), 65536, 0):
+                        require(proc.poll() is None and time.monotonic() < deadline, 'manager readiness')
+                        time.sleep(0.05)
+                    require(exchange(status)[0].split()[3:] == ['OK', str(stage), str(stage)], 'active slots')
+                    page = exchange(request)
+                    require(len(page) == 2 and page[0].split()[3] == 'OK' and page[1].split()[0] == '1', 'adopted historical query')
+                    if stage == 0:
+                        for raw, index in ((1, 0), (1, 1)):
+                            reply = exchange(f'KSIPC/1 ROTATE 0123456789abcdef {raw} {index}\n')
+                            require(reply[0].split()[3:] == ['OK', str(raw), str(index)], 'committed rotation')
+                        require(exchange('KSIPC/1 ROTATE 0123456789abcdef 2 1\n')[0].split()[3:] == ['REFUSED', '1', '1'], 'unconfigured target')
+                        require(exchange(request)[1:] == page[1:], 'history after rotation')
+                    proc.send_signal(signal.SIGTERM)
+                    require(proc.wait(timeout=10) == 0, 'graceful manager stop')
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+            records = [json.loads(line)['event'] for line in (root/f'audit{stage}'/'service-audit.jsonl').read_text().splitlines()]
+            require(records.count('storage_activated') == 1, 'activation audit')
+            require(records.count('storage_rotated') == (2 if stage == 0 else 0), 'rotation audit')
+        result = subprocess.run(common + ['--audit-dir', str(root/'audit2'), '--storage-volume-init', 'yes'],
+                                capture_output=True, timeout=10)
+        require(result.returncode != 0, 'existing manifest reinitialization accepted')
+    print('UX18-A actual manager manifest, slot rotation, historical IPC and restart: PASS')
+
+
+if __name__ == '__main__':
+    main()

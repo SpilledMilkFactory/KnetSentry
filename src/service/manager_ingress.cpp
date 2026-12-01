@@ -93,13 +93,20 @@ public:
     AuditedSink(Store& store, enrollment::EndpointId id,
         identity::Fingerprint manager, std::string_view unit, agent::JournalMode mode, AuditLog& audit)
         : sink_(std::in_place_type<std::conditional_t<std::is_same_v<Store, storage::SqliteEventStore>,
-            storage::SqliteReceiptSink, storage::SplitReceiptSink>>, store, id, manager, mode, unit), audit_(audit) {}
-    bool commit(const enrollment::EndpointId& endpoint, std::string_view binding, std::string_view row) noexcept override {
-        if (!audit_.persistent() || !audit_.record(AuditEvent::IngressReceiptAuthorized) ||
-            !std::visit([&](auto& sink) { return sink.commit(endpoint, binding, row); }, sink_) || !audit_.record(AuditEvent::IngressReceiptCommitted)) return false;
+            storage::SqliteReceiptSink, storage::SplitReceiptSink>>, store, id, manager, mode, unit), audit_(audit) {
+        if constexpr (std::is_same_v<Store, storage::SplitStoreOwner>) {
+            volume_ = dynamic_cast<storage::VolumeEventStore*>(&store);
+        }
+    }
+    bool commit(const enrollment::EndpointId& endpoint, std::string_view binding, std::string_view row) noexcept override try {
+        if (!audit_.persistent() || !audit_.record(AuditEvent::IngressReceiptAuthorized)) return false;
+        const auto before = volume_ ? volume_->active().pair : std::string{};
+        const bool accepted = std::visit([&](auto& sink) { return sink.commit(endpoint, binding, row); }, sink_);
+        if (volume_ && volume_->active().pair != before && !audit_.record(AuditEvent::StorageRotated)) return false;
+        if (!accepted || !audit_.record(AuditEvent::IngressReceiptCommitted)) return false;
         last_ = Clock::now();
         return true;
-    }
+    } catch (...) { return false; }
     std::optional<std::uint64_t> age() const noexcept {
         if (!last_) return std::nullopt;
         return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - *last_).count());
@@ -108,6 +115,7 @@ private:
     std::optional<Clock::time_point> last_;
     std::variant<storage::SqliteReceiptSink, storage::SplitReceiptSink> sink_;
     AuditLog& audit_;
+    storage::VolumeEventStore* volume_{};
 };
 } // namespace
 struct ManagerIngress::Impl final {
@@ -251,7 +259,7 @@ bool ManagerIngress::start(std::string_view profile, std::string_view registry, 
     } catch (...) {}
     stop(); return false;
 }
-bool ManagerIngress::start(std::string_view profile, std::string_view registry, storage::SplitEventStore& store, AuditLog& audit) noexcept {
+bool ManagerIngress::start(std::string_view profile, std::string_view registry, storage::SplitStoreOwner& store, AuditLog& audit) noexcept {
     if (attempted_) return false;
     attempted_ = true;
     if (::geteuid() == 0) return false;

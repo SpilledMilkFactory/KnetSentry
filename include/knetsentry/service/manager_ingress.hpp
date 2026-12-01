@@ -18,7 +18,7 @@ public:
     [[nodiscard]] bool start(std::string_view profile, std::string_view registry,
         storage::SqliteEventStore& store, AuditLog& audit) noexcept;
     [[nodiscard]] bool start(std::string_view profile, std::string_view registry,
-        storage::SplitEventStore& store, AuditLog& audit) noexcept;
+        storage::SplitStoreOwner& store, AuditLog& audit) noexcept;
     [[nodiscard]] bool step() noexcept;
     [[nodiscard]] std::optional<std::uint64_t> receipt_age_ms() const noexcept;
     void stop() noexcept;

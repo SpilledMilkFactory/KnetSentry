@@ -438,12 +438,76 @@ void volume_generations() {
     require(refused, "corrupt manifest refused");
     std::cout << "UX18 native generations, manifest, global retries, queries and quota rollover: PASS\n";
 }
+void configured_volume_contract() {
+    Fixture first; Fixture spare;
+    const auto state = first.root + "/manifest";
+    require(mkdir(state.c_str(), 0700) == 0, "configured manifest directory");
+    const std::vector<std::string> raw{first.raw(), spare.raw()}, index{first.index(), spare.index()};
+    auto policy = StoragePolicy{}; policy.record_limit = 1;
+    knetsentry::enrollment::EndpointId endpoint{}; endpoint[0] = 17;
+    knetsentry::identity::Fingerprint manager{}; manager[0] = 42;
+    const auto binding = knetsentry::agent::delivery_binding(endpoint, manager);
+    const auto manifest = state + "/volumes.v1";
+    const auto pending = manifest + ".pending";
+    std::string old_bytes, next_bytes;
+    const auto read = [](const std::string& path) {
+        std::ifstream file(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    {
+        VolumeEventStore owner(state, raw, index, true, policy, 0, true);
+        SplitStoreOwner& store = owner;
+        SplitReceiptSink sink(store, endpoint, manager, knetsentry::agent::JournalMode::Authentication, "ssh.service");
+        require(sink.commit(endpoint, binding, wire("configured-first")), "configured sink receipt");
+        require(owner.rotate_slots(1, 0) == StoreStatus::IndexPending, "pending switch refused");
+        require(store.index(1).durability == Durability::Durable, "configured projection");
+        require(sink.commit(endpoint, binding, wire("configured-second")), "configured sink overflow");
+        require(owner.active().raw_slot == 1 && owner.active().index_slot == 0, "configured automatic rollover");
+        require(store.index(StoragePolicy::record_ceiling + 1).durability == Durability::Durable, "configured global index");
+        require(sink.commit(endpoint, binding, wire("configured-first")) && store.search({}).events.size() == 2, "configured retry and historical search");
+        old_bytes = read(manifest);
+        require(owner.rotate_slots(1, 1) == StoreStatus::Ok, "configured manual index rotation");
+        next_bytes = read(manifest);
+    }
+    // Model the interruption after durable pending publication, before rename.
+    { std::ofstream file(manifest, std::ios::binary | std::ios::trunc); file << old_bytes; }
+    { std::ofstream file(pending, std::ios::binary); file << next_bytes; }
+    require(chmod(pending.c_str(), 0600) == 0, "pending fixture permissions");
+    {
+        VolumeEventStore owner(state, raw, index, false, policy, 0, true);
+        require(!fs::exists(pending) && read(manifest) == next_bytes && owner.active().index_slot == 1 &&
+            owner.search({}).events.size() == 2, "recover canonical pending extension");
+        require(owner.rotate_slots(1, 1) == StoreStatus::ExactRetry, "idempotent active request");
+        require(owner.rotate_slots(2, 1) == StoreStatus::Invalid, "unconfigured rotation refused");
+    }
+    bool refused = false;
+    try { VolumeEventStore owner(state, raw, index, true, policy, 0, true); }
+    catch (const std::runtime_error&) { refused = true; }
+    require(refused, "manifest reinitialization refused");
+    refused = false;
+    try { VolumeEventStore owner(state, {first.raw()}, index, false, policy, 0, true); }
+    catch (const std::runtime_error&) { refused = true; }
+    require(refused, "historical slot removal refused");
+    fs::copy_file(manifest, pending);
+    refused = false;
+    try { VolumeEventStore owner(state, raw, index, false, policy, 0, true); }
+    catch (const std::runtime_error&) { refused = true; }
+    require(refused && fs::exists(pending) && read(manifest) == next_bytes, "ambiguous configured pending refused without mutation");
+    std::cout << "UX18-A configured owner receipt, rollover and interrupted manifest recovery: PASS\n";
+}
+void seed_manager_volume(const std::string& raw, const std::string& index) {
+    auto config = personal_storage_locations(raw, index);
+    SplitEventStore store(config, SplitOpenMode::OpenOrCreate);
+    const auto first = append(store, wire("ux18a-manager-seed"));
+    require(first.durability == Durability::Durable && store.index(first.id).durability == Durability::Durable, "manager seed");
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
+        if (argc == 4 && std::string_view(argv[1]) == "--ux18a-seed") { seed_manager_volume(argv[2], argv[3]); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); return 0;
+        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

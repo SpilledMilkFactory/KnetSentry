@@ -19,7 +19,7 @@ class ManagerDevice;
 
 // Authorization is separate from SO_PEERCRED channel authentication. The
 // Role matrix: same-UID/GID only; alert acknowledgement also needs explicit server opt-in and persistent audit.
-enum class IpcAction : unsigned char { Status, Administrative, Health, Agents, Events, Alerts, AlertAcknowledge };
+enum class IpcAction : unsigned char { Status, Administrative, Health, Agents, Events, Alerts, AlertAcknowledge, Storage };
 [[nodiscard]] bool authorize_local_peer(uid_t peer_uid, gid_t peer_gid,
     uid_t service_uid, gid_t service_gid, IpcAction action) noexcept;
 
@@ -39,11 +39,12 @@ public:
     // Explicit private registry; no initialization or mutation.
     [[nodiscard]] bool set_enrollment_directory(std::string_view directory) noexcept;
     [[nodiscard]] bool set_event_store(const storage::EventStore& store) noexcept;
-    [[nodiscard]] bool set_split_event_store(const storage::SplitEventStore& store) noexcept;
+    [[nodiscard]] bool set_split_event_store(const storage::SplitStoreOwner& store) noexcept;
     // Explicit startup-only authority for the same serialized durable store.
     [[nodiscard]] bool enable_operational() noexcept;
     [[nodiscard]] bool enable_pending_index(storage::EventStore& store) noexcept;
-    [[nodiscard]] bool enable_split_index(storage::SplitEventStore& store) noexcept;
+    [[nodiscard]] bool enable_split_index(storage::SplitStoreOwner& store) noexcept;
+    [[nodiscard]] bool enable_volume_control(storage::VolumeEventStore& store) noexcept;
     [[nodiscard]] bool set_alert_scope(detection::SchedulePolicy policy, std::string_view directory, bool writable);
     [[nodiscard]] bool enable_stored_detection(std::string_view schedule, std::string_view events, std::string_view audit);
     // SIGINT/SIGTERM must be blocked by the calling thread before this call.
@@ -71,10 +72,11 @@ private:
     std::array<int, 4> detection_fds_{-1, -1, -1, -1};
     std::string detection_identity_;
     const storage::EventStore* event_store_{};
-    const storage::SplitEventStore* split_events_{};
+    const storage::SplitStoreOwner* split_events_{};
     storage::EventStore* index_store_{};
-    storage::SplitEventStore* split_index_{};
+    storage::SplitStoreOwner* split_index_{};
     bool split_pressure_{};
+    storage::VolumeEventStore* volume_store_{};
     ManagerIngress* ingress_{};
     ManagerDevice* device_{};
     std::array<char, 32> event_session_{};

@@ -143,7 +143,7 @@ constexpr std::string_view agents_prefix = "KSIPC/1 AGENTS ";
 bool authorize_local_peer(uid_t peer_uid, gid_t peer_gid,
     uid_t service_uid, gid_t service_gid, IpcAction action) noexcept {
     return peer_uid == service_uid && peer_gid == service_gid &&
-        (action == IpcAction::Status || action == IpcAction::Health || action == IpcAction::Agents || action == IpcAction::Events || action == IpcAction::Alerts || action == IpcAction::AlertAcknowledge);
+        (action == IpcAction::Status || action == IpcAction::Health || action == IpcAction::Agents || action == IpcAction::Events || action == IpcAction::Alerts || action == IpcAction::AlertAcknowledge || action == IpcAction::Storage);
 }
 
 LocalIpcServer::~LocalIpcServer() noexcept { close_all(); }
@@ -249,7 +249,7 @@ bool LocalIpcServer::set_event_store(const storage::EventStore& store) noexcept 
     return true;
 }
 
-bool LocalIpcServer::set_split_event_store(const storage::SplitEventStore& store) noexcept {
+bool LocalIpcServer::set_split_event_store(const storage::SplitStoreOwner& store) noexcept {
     if (listen_fd_ >= 0 || event_store_ || split_events_ || split_index_ || index_store_ || operational_ ||
         alert_policy_ || device_ || !prepare_event_session()) return false;
     split_events_ = &store;
@@ -269,9 +269,15 @@ bool LocalIpcServer::enable_pending_index(storage::EventStore& store) noexcept {
     return true;
 }
 
-bool LocalIpcServer::enable_split_index(storage::SplitEventStore& store) noexcept {
+bool LocalIpcServer::enable_split_index(storage::SplitStoreOwner& store) noexcept {
     if (listen_fd_ >= 0 || split_index_ || index_store_ || event_store_ || split_events_ != &store || operational_ || alert_policy_) return false;
     split_index_ = &store;
+    return true;
+}
+
+bool LocalIpcServer::enable_volume_control(storage::VolumeEventStore& store) noexcept {
+    if (listen_fd_ >= 0 || volume_store_ || split_index_ != &store || split_events_ != &store) return false;
+    volume_store_ = &store;
     return true;
 }
 
@@ -508,6 +514,51 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
             if (!decoded) { report(HealthError::Sampling, AuditEvent::SamplingFailed); return; }
             if (mutation && decoded->result == "OK" && !audit.record(AuditEvent::AlertAcknowledged,actor)) { return; }
             if (!send_frame(client,response,max_alert_response)) { report(HealthError::Transport, AuditEvent::TransportFailed); }
+        } catch (...) { report(HealthError::Sampling, AuditEvent::SamplingFailed); }
+        return;
+    }
+    constexpr std::string_view volume_prefix = "KSIPC/1 VOLUMES ";
+    constexpr std::string_view rotate_prefix = "KSIPC/1 ROTATE ";
+    if (payload.starts_with(volume_prefix) || payload.starts_with(rotate_prefix)) {
+        try {
+            const bool rotation = payload.starts_with(rotate_prefix);
+            const auto start = rotation ? rotate_prefix : volume_prefix;
+            const auto id = payload.substr(start.size(), 16);
+            if (!volume_store_ || !audit.persistent() || size > max_frame_size || !hex_id(id) ||
+                !payload.ends_with('\n') || payload.size() < start.size() + 17 ||
+                !authorize_local_peer(peer.uid, peer.gid, ::geteuid(), ::getegid(), IpcAction::Storage)) {
+                report(HealthError::Rejected, AuditEvent::RequestRejected); return;
+            }
+            auto args = payload.substr(start.size() + 16);
+            args.remove_suffix(1);
+            auto status = storage::StoreStatus::Ok;
+            if (rotation) {
+                if (!args.starts_with(' ')) { report(HealthError::Rejected, AuditEvent::RequestRejected); return; }
+                args.remove_prefix(1);
+                const auto separator = args.find(' ');
+                const auto parse_slot = [](std::string_view v, std::size_t& slot) {
+                    if (v.empty() || v.size() > 3 || (v.size() > 1 && v.front() == '0')) return false;
+                    const auto parsed = std::from_chars(v.data(), v.data() + v.size(), slot);
+                    return parsed.ec == std::errc{} && parsed.ptr == v.data() + v.size() && slot < 128;
+                };
+                std::size_t raw{}, index{};
+                if (separator == args.npos || !parse_slot(args.substr(0, separator), raw) ||
+                    !parse_slot(args.substr(separator + 1), index)) {
+                    report(HealthError::Rejected, AuditEvent::RequestRejected); return;
+                }
+                if (!audit.record(AuditEvent::StorageRotationAuthorized, actor)) return;
+                status = volume_store_->rotate_slots(raw, index);
+                if (status == storage::StoreStatus::Ok && !audit.record(AuditEvent::StorageRotated, actor)) return;
+            } else {
+                if (!args.empty()) { report(HealthError::Rejected, AuditEvent::RequestRejected); return; }
+                if (!audit.record(AuditEvent::StorageStatusAuthorized, actor)) return;
+            }
+            const auto active = volume_store_->active();
+            const auto code = status == storage::StoreStatus::Ok || status == storage::StoreStatus::ExactRetry ? "OK" :
+                status == storage::StoreStatus::IndexPending ? "PENDING" : "REFUSED";
+            const auto response = std::string(start) + std::string(id) + " " + code + " " +
+                std::to_string(active.raw_slot) + " " + std::to_string(active.index_slot) + "\n";
+            if (!send_frame(client, response, max_frame_size)) report(HealthError::Transport, AuditEvent::TransportFailed);
         } catch (...) { report(HealthError::Sampling, AuditEvent::SamplingFailed); }
         return;
     }

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def main():
     checks = {
         'apps/manager/main.cpp': ('ipc.set_split_event_store(*split_store)', 'ipc.enable_split_index(*split_store)'),
-        'src/service/event_query.cpp': ('query_events_impl', 'const storage::SplitEventStore& store', 'page = store->search(query)'),
+        'src/service/event_query.cpp': ('query_events_impl', 'const storage::SplitStoreOwner& store', 'page = store->search(query)'),
         'src/service/local_ipc.cpp': ('split_events_ != &store', 'prepare_event_session()', 'split_events_ ? query_events(*split_events_',
                                       '(!event_store_ && !split_events_)', 'IpcAction::Events'),
         'src/agent/split_event_store.cpp': ('impl_->read_index(*raw)', 'raw->reference.search(query)'),
