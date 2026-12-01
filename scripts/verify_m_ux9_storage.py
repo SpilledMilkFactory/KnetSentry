@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def main():
     checks = {
-        'apps/desktop/StoragePanel.qml': ('storageRawHelpTip', 'storageIndexHelpTip', 'rawGlyph.hovered || rawGlyph.activeFocus', 'indexGlyph.hovered || indexGlyph.activeFocus', 'Math.min(440', 'onEditingFinished', 'storageModel.rawPath',
+        'apps/desktop/StoragePanel.qml': ('storageRawHelpTip', 'storageIndexHelpTip', 'rawGlyph.hovered || rawGlyph.visualFocus', 'indexGlyph.hovered || indexGlyph.visualFocus', 'Math.min(440', 'onEditingFinished', 'storageModel.rawPath',
             'storageModel.indexPath', 'browseNative(true)', 'browseNative(false)', 'Locations are saved automatically'),
         'apps/desktop/storage_preview_model.cpp': ('/usr/bin/kdialog', '/usr/bin/zenity', 'picker_.setArguments',
             'pickerDeadline_.start(600000)', 'pickerOutput_.size() > 4096', 'pickerCanceled_ = true',

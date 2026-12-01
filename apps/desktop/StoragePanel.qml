@@ -13,6 +13,8 @@ ColumnLayout {
     required property StoragePreviewModel storageModel
     required property real textScale
     spacing: 8
+    readonly property real iconFramePadding: 6
+    readonly property real helpTipWidth: Math.min(440, Math.max(160, panel.width - 24))
     readonly property bool compactStorage: width < 1000 * Math.max(1, textScale)
     Controls.Label {
         text: qsTr("Storage locations")
@@ -93,7 +95,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 spacing: 6
-                readonly property int tileWidth: 72
+                readonly property int tileWidth: Math.max(72, Math.ceil(64 + 26 * panel.textScale))
                 readonly property int columnsPerRow: Math.max(1, Math.floor(width / tileWidth))
                 readonly property var slotValues: panel.storageModel.rawSlotStates
                 readonly property int selectedSlot: panel.storageModel.selectedRawSlot
@@ -117,33 +119,48 @@ ColumnLayout {
                                 readonly property color ink: panel.stateColor(previewState)
                                 objectName: addButton ? "storageAddRaw" : number === 0 ? "storageRawIcon" : "storageRawIcon" + number
                                 width: rawPool.tileWidth
-                                height: 70
+                                height: Math.max(70, Math.ceil(12 + 24 * panel.textScale))
+                                padding: 0
+                                property bool tipDismissed: false
+                                onHoveredChanged: if (hovered) tipDismissed = false
+                                onVisualFocusChanged: if (visualFocus) tipDismissed = false
+                                onPressed: tipDismissed = true
                                 hoverEnabled: true
                                 enabled: !panel.storageModel.busy
                                 Accessible.name: addButton ? qsTr("Add raw evidence location") : qsTr("raw evidence location %1").arg(number)
                                 Accessible.description: panel.rawHelp
                                 onClicked: {
+                                    tipDismissed = true
                                     if (panel.storageModel.busy) return
                                     if (addButton) panel.storageModel.addSlot(true)
                                     else panel.storageModel.selectSlot(true, number)
                                     rawPath.text = panel.storageModel.rawPath
                                 }
-                                background: Rectangle {
-                                    color: "transparent"
-                                    border.color: Kirigami.Theme.highlightColor
-                                    border.width: rawGlyph.selected || rawGlyph.activeFocus ? 1 : 0
-                                    radius: 4
-                                }
+                                background: Item {}
                                 contentItem: Item {
+                                    Rectangle {
+                                        objectName: rawGlyph.number === 0 ? "storageRawSelectionFrame" : ""
+                                        anchors.centerIn: parent
+                                        width: rawArtwork.width + 2 * panel.iconFramePadding
+                                        height: rawArtwork.height + 2 * panel.iconFramePadding
+                                        color: "transparent"
+                                        border.color: Kirigami.Theme.highlightColor
+                                        border.width: rawGlyph.selected || rawGlyph.activeFocus ? 1 : 0
+                                        radius: 4
+                                    }
                                     Item {
+                                        id: rawArtwork
+                                        objectName: rawGlyph.number === 0 ? "storageRawArtwork" : ""
                                         visible: !rawGlyph.addButton
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        width: 64; height: 58
-                                        Rectangle { x: 14; y: 3; width: 36; height: 51; radius: 4; color: "transparent"; border.width: 3; border.color: rawGlyph.ink }
-                                        Rectangle { x: 21; y: 16; width: 22; height: 3; radius: 1; color: rawGlyph.ink }
-                                        Rectangle { x: 21; y: 26; width: 22; height: 3; radius: 1; color: rawGlyph.ink }
-                                        Rectangle { x: 21; y: 36; width: 16; height: 3; radius: 1; color: rawGlyph.ink }
+                                        anchors.centerIn: parent
+                                        width: 40 + Math.ceil(rawNumber.implicitWidth)
+                                        height: Math.max(51, Math.ceil(rawNumber.implicitHeight))
+                                        Rectangle { x: 0; y: 0; width: 36; height: 51; radius: 4; color: "transparent"; border.width: 3; border.color: rawGlyph.ink }
+                                        Rectangle { x: 7; y: 13; width: 22; height: 3; radius: 1; color: rawGlyph.ink }
+                                        Rectangle { x: 7; y: 23; width: 22; height: 3; radius: 1; color: rawGlyph.ink }
+                                        Rectangle { x: 7; y: 33; width: 16; height: 3; radius: 1; color: rawGlyph.ink }
                                         Controls.Label {
+                                            id: rawNumber
                                             anchors.right: parent.right
                                             anchors.bottom: parent.bottom
                                             text: String(rawGlyph.number)
@@ -155,18 +172,29 @@ ColumnLayout {
                                         anchors.centerIn: parent
                                         visible: rawGlyph.addButton
                                         text: "+"
+                                        color: rawGlyph.enabled && (rawGlyph.hovered || rawGlyph.visualFocus)
+                                            ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
                                         font.pixelSize: Math.round(28 * panel.textScale)
                                     }
+                                }
+                                TextMetrics {
+                                    id: rawTipMetrics
+                                    font: rawHelpTip.font
+                                    text: rawHelpTip.text
                                 }
                                 Controls.ToolTip {
                                     id: rawHelpTip
                                     objectName: rawGlyph.number === 0 ? "storageRawHelpTip" : ""
-                                    visible: rawGlyph.hovered || rawGlyph.activeFocus
+                                    visible: rawGlyph.enabled && !rawGlyph.pressed && !rawGlyph.tipDismissed
+                                        && (rawGlyph.hovered || rawGlyph.visualFocus)
                                     delay: 350
-                                    width: Math.min(440, Math.max(160, panel.width - 24))
+                                    width: rawGlyph.addButton
+                                        ? Math.min(panel.helpTipWidth, Math.ceil(rawTipMetrics.advanceWidth) + leftPadding + rightPadding + 4)
+                                        : panel.helpTipWidth
                                     text: rawGlyph.addButton ? qsTr("Add another raw evidence location") : panel.rawHelp
                                     contentItem: Controls.Label {
                                         text: rawHelpTip.text
+                                        font: rawHelpTip.font
                                         textFormat: Text.PlainText
                                         wrapMode: Text.WordWrap
                                     }
@@ -280,7 +308,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 spacing: 6
-                readonly property int tileWidth: 72
+                readonly property int tileWidth: Math.max(72, Math.ceil(64 + 26 * panel.textScale))
                 readonly property int columnsPerRow: Math.max(1, Math.floor(width / tileWidth))
                 readonly property var slotValues: panel.storageModel.indexSlotStates
                 readonly property int selectedSlot: panel.storageModel.selectedIndexSlot
@@ -304,33 +332,48 @@ ColumnLayout {
                                 readonly property color ink: panel.stateColor(previewState)
                                 objectName: addButton ? "storageAddIndex" : number === 0 ? "storageIndexIcon" : "storageIndexIcon" + number
                                 width: indexPool.tileWidth
-                                height: 70
+                                height: Math.max(70, Math.ceil(12 + 24 * panel.textScale))
+                                padding: 0
+                                property bool tipDismissed: false
+                                onHoveredChanged: if (hovered) tipDismissed = false
+                                onVisualFocusChanged: if (visualFocus) tipDismissed = false
+                                onPressed: tipDismissed = true
                                 hoverEnabled: true
                                 enabled: !panel.storageModel.busy
                                 Accessible.name: addButton ? qsTr("Add indexed evidence location") : qsTr("indexed evidence location %1").arg(number)
                                 Accessible.description: panel.indexHelp
                                 onClicked: {
+                                    tipDismissed = true
                                     if (panel.storageModel.busy) return
                                     if (addButton) panel.storageModel.addSlot(false)
                                     else panel.storageModel.selectSlot(false, number)
                                     indexPath.text = panel.storageModel.indexPath
                                 }
-                                background: Rectangle {
-                                    color: "transparent"
-                                    border.color: Kirigami.Theme.highlightColor
-                                    border.width: indexGlyph.selected || indexGlyph.activeFocus ? 1 : 0
-                                    radius: 4
-                                }
+                                background: Item {}
                                 contentItem: Item {
+                                    Rectangle {
+                                        objectName: indexGlyph.number === 0 ? "storageIndexSelectionFrame" : ""
+                                        anchors.centerIn: parent
+                                        width: indexArtwork.width + 2 * panel.iconFramePadding
+                                        height: indexArtwork.height + 2 * panel.iconFramePadding
+                                        color: "transparent"
+                                        border.color: Kirigami.Theme.highlightColor
+                                        border.width: indexGlyph.selected || indexGlyph.activeFocus ? 1 : 0
+                                        radius: 4
+                                    }
                                     Item {
+                                        id: indexArtwork
+                                        objectName: indexGlyph.number === 0 ? "storageIndexArtwork" : ""
                                         visible: !indexGlyph.addButton
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        width: 64; height: 58
-                                        Rectangle { x: 9; y: 12; width: 46; height: 38; radius: 7; color: "transparent"; border.width: 3; border.color: indexGlyph.ink }
-                                        Rectangle { x: 9; y: 4; width: 46; height: 17; radius: 8; color: Kirigami.Theme.backgroundColor; border.width: 3; border.color: indexGlyph.ink }
-                                        Rectangle { x: 12; y: 28; width: 40; height: 3; radius: 1; color: indexGlyph.ink }
-                                        Rectangle { x: 12; y: 39; width: 40; height: 3; radius: 1; color: indexGlyph.ink }
+                                        anchors.centerIn: parent
+                                        width: 50 + Math.ceil(indexNumber.implicitWidth)
+                                        height: Math.max(51, Math.ceil(indexNumber.implicitHeight))
+                                        Rectangle { x: 0; y: 8; width: 46; height: 43; radius: 7; color: "transparent"; border.width: 3; border.color: indexGlyph.ink }
+                                        Rectangle { x: 0; y: 0; width: 46; height: 17; radius: 8; color: Kirigami.Theme.backgroundColor; border.width: 3; border.color: indexGlyph.ink }
+                                        Rectangle { x: 3; y: 25; width: 40; height: 3; radius: 1; color: indexGlyph.ink }
+                                        Rectangle { x: 3; y: 37; width: 40; height: 3; radius: 1; color: indexGlyph.ink }
                                         Controls.Label {
+                                            id: indexNumber
                                             anchors.right: parent.right
                                             anchors.bottom: parent.bottom
                                             text: String(indexGlyph.number)
@@ -342,18 +385,29 @@ ColumnLayout {
                                         anchors.centerIn: parent
                                         visible: indexGlyph.addButton
                                         text: "+"
+                                        color: indexGlyph.enabled && (indexGlyph.hovered || indexGlyph.visualFocus)
+                                            ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
                                         font.pixelSize: Math.round(28 * panel.textScale)
                                     }
+                                }
+                                TextMetrics {
+                                    id: indexTipMetrics
+                                    font: indexHelpTip.font
+                                    text: indexHelpTip.text
                                 }
                                 Controls.ToolTip {
                                     id: indexHelpTip
                                     objectName: indexGlyph.number === 0 ? "storageIndexHelpTip" : ""
-                                    visible: indexGlyph.hovered || indexGlyph.activeFocus
+                                    visible: indexGlyph.enabled && !indexGlyph.pressed && !indexGlyph.tipDismissed
+                                        && (indexGlyph.hovered || indexGlyph.visualFocus)
                                     delay: 350
-                                    width: Math.min(440, Math.max(160, panel.width - 24))
+                                    width: indexGlyph.addButton
+                                        ? Math.min(panel.helpTipWidth, Math.ceil(indexTipMetrics.advanceWidth) + leftPadding + rightPadding + 4)
+                                        : panel.helpTipWidth
                                     text: indexGlyph.addButton ? qsTr("Add another indexed evidence location") : panel.indexHelp
                                     contentItem: Controls.Label {
                                         text: indexHelpTip.text
+                                        font: indexHelpTip.font
                                         textFormat: Text.PlainText
                                         wrapMode: Text.WordWrap
                                     }

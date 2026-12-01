@@ -954,7 +954,7 @@ Extend the existing native storage and rendered Settings tests; require
 `UX15 rendered capacity, separator and selection isolation: PASS`.
 Full qualification expectation: 258 PASS; visual and hosted CI remain separate.
 
-### UX16 numbered storage pools (candidate)
+### UX16 numbered storage pools (accepted within scope)
 
 See [UX16](UI_REFINEMENT_UX16.md). Retain 682 configured CTests and the five-execution cumulative per-preset cap; 118 structural verifiers and 259 full acceptance gates expected. Require `UX16 ordered storage pools, legacy migration and bounds: PASS` and `UX16 rendered storage slots, primary isolation and notice history: PASS`. Preferred-primary configuration does not change the active writer; automatic rollover and cross-volume evidence queries remain outstanding.
 
@@ -970,3 +970,12 @@ at strict Release QML analysis (14 PASS, 1 FAIL, 1 SKIPPED, 0 BLOCKED).
 The UX9 tooltip contract and UX16 preflight now check the role-specific IDs
 and reject duplicate declarations in StoragePanel.qml. Strict QML analysis
 remains mandatory; the test inventory and repetition budget are unchanged.
+
+### UX17 Storage Settings visual polish (candidate)
+
+See [UX17](UI_REFINEMENT_UX17.md). UX16.2 completed all 259 target gates and
+nine hosted checks. UX17 adds one structural verifier (119 total) and extends
+the existing storage GUI test with `UX17 rendered frame padding and activation dismissal: PASS`.
+Retain 682 configured CTests and the cumulative five-execution cap per named
+CTest/preset. Expect 260 full local gates; strict QML analysis and manual pointer,
+keyboard, theme and tooltip review remain mandatory.

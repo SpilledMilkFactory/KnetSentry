@@ -7,11 +7,13 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current candidate: UX16 / UX16.1 / UX16.2 — Numbered storage pools and primary preferences (configuration only). M10 remains deferred.**
+**Current candidate: UX17 — Final Storage Settings presentation polish. M10 remains deferred.**
+
+UX16-A/B/C maintainer acceptance (2026-12-01 UTC; hosted checks on `92d2452`): 259 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 25m55s; nine hosted checks and manual GUI review confirmed. The numbered configuration, preferred primary and capacity history scope is accepted; actual writer handoff and rollover remain outstanding. UX17 refines selection geometry and tooltip/hover presentation only. See [UX17](development/UI_REFINEMENT_UX17.md).
 
 Initial UX16 target acceptance (2026-12-01 UTC): 10 PASS, 1 FAIL, 2 SKIPPED, 0 BLOCKED; 7m59s. Analysis and sanitizer builds and CTest suites passed, including the UX16 native and rendered markers in Analysis. Clazy rejected non-const iteration of `QQuickItem::childItems()` in the rendered test. UX16.1 corrects the iteration and strengthens the early source contract; final target qualification remains pending. UX16-A/B/C scope is unchanged.
 
-UX16.1 target acceptance (2026-12-01 UTC): 14 PASS, 1 FAIL, 1 SKIPPED, 0 BLOCKED; 11m20s. Analysis, sanitizer and Clazy builds and CTest suites passed, as did the Release build. Strict QML analysis refused duplicate `row` and `glyph` IDs in StoragePanel.qml. UX16.2 assigns unique role-specific IDs, updates tooltip assertions and checks duplicate declarations during preflight. Final target qualification remains pending. UX16-A/B/C scope is unchanged.
+UX16.1 target acceptance (2026-12-01 UTC): 14 PASS, 1 FAIL, 1 SKIPPED, 0 BLOCKED; 11m20s. Analysis, sanitizer and Clazy builds and CTest suites passed, as did the Release build. Strict QML analysis refused duplicate `row` and `glyph` IDs in StoragePanel.qml. UX16.2 assigns unique role-specific IDs, updates tooltip assertions and checks duplicate declarations during preflight. Final UX16.2 target qualification subsequently passed. UX16-A/B/C scope is unchanged.
 
 UX15 maintainer acceptance (2026-12-01 UTC; hosted checks on `c5277ad`): 258 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 27m31s; nine hosted checks and manual review and merge reported. UX16 adds numbered storage preferences and per-slot capacity notices. Automatic evidence rollover remains unavailable. See [UX16](development/UI_REFINEMENT_UX16.md).
 

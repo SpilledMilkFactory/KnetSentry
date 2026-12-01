@@ -98,3 +98,11 @@ not replaces, the mandatory strict QML diagnostic gate. Object names,
 layout, storage configuration, notification behavior and writer scope are
 unchanged. Repeat the full 259-gate acceptance and nine hosted checks.
 Operational handoff and rollover remain outside UX16-A/B/C.
+
+## Acceptance
+
+Final UX16.2 qualification on 2026-12-01 UTC passed all 259 local gates
+(25m55s), with no failures, skips or blocked checks. All nine hosted checks
+passed on `92d2452` and the maintainer reviewed the rendered storage controls.
+UX16-A/B/C are accepted within scope. UX17 follows as presentation polish;
+UX16-D/E/F/G remain outstanding.
