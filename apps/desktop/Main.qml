@@ -327,7 +327,13 @@ Kirigami.ApplicationWindow {
     // Public, non-privileged navigation state. Used by the headless C++
     // integration test to exercise exactly the same routing as primary navigation buttons.
     property string activeSection: "dashboard"
+    function updateCapacityVisibility(): void {
+        if (window.storageModel)
+            window.storageModel.setCapacityVisible(window.visible && window.activeSection === "settings")
+    }
+    onVisibleChanged: window.updateCapacityVisibility()
     onActiveSectionChanged: {
+        window.updateCapacityVisibility()
         if (window.timelineModel && activeSection !== "investigations")
             window.timelineModel.clear()
         if (window.dashboardModel && activeSection !== "dashboard")
@@ -874,6 +880,17 @@ Kirigami.ApplicationWindow {
                         : window.wallboardActive && window.liveLanModel.active ? qsTr("Local observations active — see Wallboard") : window.liveLanModel.summary
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    Accessible.name: text
+                }
+                Controls.Label {
+                    objectName: "footerStorageCapacityWarning"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    visible: window.storageModel.capacityWarning.length > 0
+                    text: window.storageModel.capacityWarning
+                    color: window.storageModel.capacityCritical ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
                     wrapMode: Text.WordWrap
                     textFormat: Text.PlainText
                     Accessible.name: text

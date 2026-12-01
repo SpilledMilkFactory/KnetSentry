@@ -8,10 +8,13 @@
 #include <QFile>
 #include <QStandardPaths>
 #include <QCoreApplication>
+#include <QLocale>
 
 namespace knetsentry::desktop {
 namespace {
 constexpr qsizetype max_output = 64;
+constexpr int visible_capacity_interval = 10000;
+constexpr int background_capacity_interval = 60000;
 }
 StoragePreviewModel::StoragePreviewModel(bool persistent, bool nativePicker, QObject* parent) : QObject(parent), nativePicker_(nativePicker) {
     if (persistent && ::geteuid() != 0) {
@@ -90,15 +93,160 @@ StoragePreviewModel::StoragePreviewModel(bool persistent, bool nativePicker, QOb
         }
     });
     connect(&deadline_, &QTimer::timeout, this, [this] { finish(false, "deadline"); process_.kill(); });
+    // Capacity has its own read-only subprocess, deadline and notification signal.
+    // It never enters busy(), persists preferences, or restarts the manager.
+    capacityTimer_.setSingleShot(true);
+    capacityDeadline_.setSingleShot(true);
+    capacityProcess_.setStandardErrorFile(QProcess::nullDevice());
+    connect(&capacityTimer_, &QTimer::timeout, this, &StoragePreviewModel::refreshCapacity);
+    connect(&capacityDeadline_, &QTimer::timeout, this, [this] {
+        capacityAborted_ = true;
+        if (sampledGeneration_ == capacityGeneration_) {
+            capacities_[sampledRole_].reset(); capacityFailed_[sampledRole_] = true;
+            Q_EMIT capacityChanged();
+        }
+        capacityProcess_.kill();
+    });
+    connect(&capacityProcess_, &QProcess::started, this, [this] {
+        if (capacityAborted_ || capacityProcess_.write(capacityInput_) != capacityInput_.size()) {
+            capacityAborted_ = true; capacityProcess_.kill();
+        }
+        capacityInput_.clear(); capacityProcess_.closeWriteChannel();
+    });
+    connect(&capacityProcess_, &QProcess::readyReadStandardOutput, this, [this] {
+        const auto chunk = capacityProcess_.readAllStandardOutput();
+        if (capacityAborted_) { return; }
+        if (chunk.size() > max_output - capacityOutput_.size()) {
+            capacityAborted_ = true; capacityOutput_.clear(); capacityProcess_.kill();
+        } else { capacityOutput_ += chunk; }
+    });
+    connect(&capacityProcess_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exitStatus) {
+        const auto tail = capacityProcess_.readAllStandardOutput();
+        const bool bounded = tail.size() <= max_output - capacityOutput_.size();
+        if (bounded && !capacityAborted_) { capacityOutput_ += tail; }
+        finishCapacity(bounded && !capacityAborted_ && code == 0 && exitStatus == QProcess::NormalExit);
+    });
+    connect(&capacityProcess_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) { finishCapacity(false); }
+        else if (error == QProcess::ReadError || error == QProcess::WriteError) {
+            capacityAborted_ = true; capacityProcess_.kill();
+        }
+    });
+    connect(this, &StoragePreviewModel::changed, this, &StoragePreviewModel::syncCapacitySelection);
     QTimer::singleShot(0, this, &StoragePreviewModel::restoreNext);
 }
 StoragePreviewModel::~StoragePreviewModel() {
+    capacityTimer_.stop(); capacityDeadline_.stop();
+    disconnect(&capacityProcess_, nullptr, this, nullptr);
+    if (capacityProcess_.state() != QProcess::NotRunning) { capacityProcess_.kill(); }
     disconnect(&process_, nullptr, this, nullptr);
     disconnect(&picker_, nullptr, this, nullptr);
     pickerDeadline_.stop();
     if (pickerActive_) { picker_.kill(); }
     deadline_.stop();
     if (workerActive_) { process_.kill(); }
+}
+void StoragePreviewModel::syncCapacitySelection() {
+    const std::array<QString, 2> paths{
+        rawState_ == 2 && rawPath_ == savedRaw_ ? savedRaw_ : QString{},
+        indexState_ == 2 && indexPath_ == savedIndex_ ? savedIndex_ : QString{}};
+    bool replaced = false;
+    for (std::size_t role = 0; role < paths.size(); ++role) {
+        if (paths[role] != capacityPaths_[role]) {
+            capacityPaths_[role] = paths[role]; capacities_[role].reset(); capacityFailed_[role] = false;
+            replaced = true;
+        }
+    }
+    if (replaced) {
+        ++capacityGeneration_;
+        if (capacityRunning_) { capacityPending_ = true; }
+        else { capacityTimer_.start(0); }
+    }
+    Q_EMIT capacityChanged();
+}
+void StoragePreviewModel::setCapacityVisible(bool visible) {
+    if (capacityVisible_ == visible) { return; }
+    capacityVisible_ = visible;
+    if (!capacityRunning_) {
+        capacityTimer_.stop();
+        if (!capacityPaths_[0].isEmpty() || !capacityPaths_[1].isEmpty()) {
+            capacityTimer_.start(visible ? 0 : background_capacity_interval);
+        }
+    }
+}
+void StoragePreviewModel::refreshCapacity() {
+    if (capacityRunning_ || (capacityPaths_[0].isEmpty() && capacityPaths_[1].isEmpty())) { return; }
+    capacityRunning_ = true;
+    capacityPending_ = false;
+    nextCapacityRole_ = 0;
+    nextCapacity();
+}
+void StoragePreviewModel::nextCapacity() {
+    if (capacityPending_) { nextCapacityRole_ = 0; capacityPending_ = false; }
+    while (nextCapacityRole_ < capacityPaths_.size() && capacityPaths_[nextCapacityRole_].isEmpty()) { ++nextCapacityRole_; }
+    if (nextCapacityRole_ == capacityPaths_.size()) {
+        capacityRunning_ = false;
+        if (!capacityPaths_[0].isEmpty() || !capacityPaths_[1].isEmpty()) {
+            capacityTimer_.start(capacityVisible_ ? visible_capacity_interval : background_capacity_interval);
+        }
+        return;
+    }
+    sampledRole_ = nextCapacityRole_++;
+    sampledGeneration_ = capacityGeneration_;
+    capacityInput_ = capacityPaths_[sampledRole_].toUtf8();
+    capacityOutput_.clear(); capacityAborted_ = false;
+    capacityProcess_.setProgram(QCoreApplication::applicationFilePath());
+    capacityProcess_.setArguments({QStringLiteral("--storage-preview-worker"), QStringLiteral("capacity")});
+    capacityDeadline_.start(3000);
+    capacityProcess_.start();
+}
+void StoragePreviewModel::finishCapacity(bool success) {
+    capacityDeadline_.stop(); capacityInput_.clear();
+    if (sampledGeneration_ == capacityGeneration_) {
+        capacities_[sampledRole_] = success ? storage_preview::parse_capacity(capacityOutput_.toStdString()) : std::nullopt;
+        capacityFailed_[sampledRole_] = !capacities_[sampledRole_].has_value();
+        Q_EMIT capacityChanged();
+    }
+    capacityOutput_.clear();
+    QTimer::singleShot(0, this, &StoragePreviewModel::nextCapacity);
+}
+QString StoragePreviewModel::capacityText(std::size_t role) const {
+    if (!capacities_[role]) { return tr("Free space: unavailable"); }
+    const auto available = capacities_[role]->available;
+    const QLocale locale;
+    return tr("Free space: %1 MB (%2 GB)")
+        .arg(locale.toString(static_cast<qulonglong>(available / 1'000'000U)),
+             locale.toString(static_cast<double>(available) / 1'000'000'000.0, 'f', 2));
+}
+QString StoragePreviewModel::roleWarning(std::size_t role) const {
+    const bool raw = role == 0;
+    const auto& saved = raw ? savedRaw_ : savedIndex_;
+    const auto state = raw ? rawState_ : indexState_;
+    if (saved.isEmpty()) { return {}; }
+    const auto name = raw ? tr("Raw evidence") : tr("Indexed evidence");
+    if (state == 3 || capacityFailed_[role]) { return tr("%1 storage capacity unavailable").arg(name); }
+    if (!capacities_[role]) { return {}; }
+    switch (storage_preview::capacity_pressure(*capacities_[role])) {
+    case storage_preview::CapacityPressure::Full: return tr("%1 drive full").arg(name);
+    case storage_preview::CapacityPressure::Critical: return tr("%1 drive critically low on space").arg(name);
+    case storage_preview::CapacityPressure::Low: return tr("%1 drive low on space").arg(name);
+    case storage_preview::CapacityPressure::Normal: return {};
+    }
+    return {};
+}
+QString StoragePreviewModel::capacityWarning() const {
+    QStringList warnings;
+    for (std::size_t role = 0; role < capacityPaths_.size(); ++role) {
+        const auto warning = roleWarning(role);
+        if (!warning.isEmpty()) { warnings.append(warning); }
+    }
+    return warnings.join(QStringLiteral(" • "));
+}
+bool StoragePreviewModel::capacityCritical() const {
+    for (const auto& capacity : capacities_) {
+        if (capacity && storage_preview::capacity_pressure(*capacity) >= storage_preview::CapacityPressure::Critical) { return true; }
+    }
+    return false;
 }
 void StoragePreviewModel::restoreNext() {
     if (busy()) return;

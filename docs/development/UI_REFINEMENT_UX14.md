@@ -64,6 +64,10 @@ outstanding. UX14 does not claim these are operational or introduce evidence del
 
 ## UX14.1 corrective qualification
 
+Maintainer acceptance: 257 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; nine hosted checks
+on `7a702a0`, manual review and merge reported. UX15 adds capacity information
+without restoring the removed preview workflow.
+
 The initial UX14 host run recorded 252 PASS, 1 FAIL, 2 SKIPPED, 0 BLOCKED.
 The isolated desktop-owned storage scenario failed after the UX12 rendered event
 timeline passed. The UX14 test incorrectly addressed the raw path as a SectionPage

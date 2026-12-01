@@ -78,8 +78,8 @@ ColumnLayout {
     }
     GridLayout {
         Layout.fillWidth: true
-        columns: panel.compactStorage ? 1 : 2
-        columnSpacing: 24
+        columns: panel.compactStorage ? 1 : 3
+        columnSpacing: 16
         rowSpacing: 20
         ColumnLayout {
             Layout.fillWidth: true
@@ -168,11 +168,26 @@ ColumnLayout {
                 objectName: "storageRawStateLabel"
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: panel.stateLabel(rawPath.text, rawGlyph.previewState)
+                text: panel.stateLabel(rawPath.text, rawGlyph.previewState) + "  •  "
+                    + (rawGlyph.previewState === 2 ? panel.storageModel.rawCapacity : qsTr("Free space: unavailable"))
+                textFormat: Text.PlainText
                 color: Kirigami.Theme.textColor
                 Accessible.name: text
             }
 
+        }
+        Item {
+            objectName: "storageRoleSeparator"
+            Layout.fillHeight: !panel.compactStorage
+            Layout.fillWidth: panel.compactStorage
+            Layout.preferredWidth: panel.compactStorage ? 0 : 1
+            Layout.preferredHeight: panel.compactStorage ? 1 : 0
+            Accessible.ignored: true
+            Rectangle {
+                anchors.fill: parent
+                color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g,
+                               Kirigami.Theme.textColor.b, 0.28)
+            }
         }
         ColumnLayout {
             Layout.fillWidth: true
@@ -261,7 +276,9 @@ ColumnLayout {
                 objectName: "storageIndexStateLabel"
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: panel.stateLabel(indexPath.text, indexGlyph.previewState)
+                text: panel.stateLabel(indexPath.text, indexGlyph.previewState) + "  •  "
+                    + (indexGlyph.previewState === 2 ? panel.storageModel.indexCapacity : qsTr("Free space: unavailable"))
+                textFormat: Text.PlainText
                 color: Kirigami.Theme.textColor
                 Accessible.name: text
             }
