@@ -1386,7 +1386,11 @@ int main(int argc, char *argv[]) {
                 if (!visual) { return nullptr; }
                 if (visual->objectName() == wanted) { return visual; }
                 if (auto* found = visual->findChild<QObject*>(wanted)) { return found; }
-                for (auto* child : visual->childItems()) { if (auto* found = self(self, child)) { return found; } }
+                // Use const iteration to avoid detaching the implicitly shared Qt list.
+                const auto children = visual->childItems();
+                for (auto* child : children) {
+                    if (auto* found = self(self, child)) { return found; }
+                }
                 return nullptr;
             };
             return findVisual(findVisual, qobject_cast<QQuickItem*>(current));

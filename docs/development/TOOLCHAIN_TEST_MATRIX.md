@@ -957,3 +957,9 @@ Full qualification expectation: 258 PASS; visual and hosted CI remain separate.
 ### UX16 numbered storage pools (candidate)
 
 See [UX16](UI_REFINEMENT_UX16.md). Retain 682 configured CTests and the five-execution cumulative per-preset cap; 118 structural verifiers and 259 full acceptance gates expected. Require `UX16 ordered storage pools, legacy migration and bounds: PASS` and `UX16 rendered storage slots, primary isolation and notice history: PASS`. Preferred-primary configuration does not change the active writer; automatic rollover and cross-volume evidence queries remain outstanding.
+
+UX16.1 corrects the Clazy range-loop-detach failure in the rendered visual
+object lookup using const iteration. The existing UX16 early source contract
+checks the corrected traversal. Initial Analysis and sanitizer suites passed;
+full qualification of the corrective revision is still required. No test or
+gate inventory, warning policy, or repetition budget is changed.

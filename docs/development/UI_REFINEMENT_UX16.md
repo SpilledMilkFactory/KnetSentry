@@ -63,3 +63,21 @@ filesystem qualification and hosted checks remain required. Future rollover
 must exercise independent raw/index switches, exact retry after handoff,
 interrupted writes, restart, missing old media, wraparound, no spare capacity,
 and historical queries across volumes before acceptance of that functionality.
+
+## UX16.1 corrective qualification
+
+Initial target acceptance on 2026-12-01 UTC completed with 10 PASS, 1 FAIL,
+2 SKIPPED and 0 BLOCKED (7m59s). Analysis and sanitizer compilation and CTest
+suites passed; the Analysis suite produced both UX16 markers. Clazy then
+rejected the rendered test's range loop over the temporary `QList` returned
+by `QQuickItem::childItems()` (`clazy-range-loop-detach`, treated as an error).
+The remaining qualification was not executed.
+
+UX16.1 retains a const local copy of the child list and uses const iteration.
+The visual traversal, all test assertions and runtime storage behavior are
+unchanged. The existing UX16 structural verifier also checks the corrected
+iteration form and rejects the original direct range loop during preflight.
+No warning suppression or change to compiler policy is introduced.
+Repeat the full 259-gate local qualification and nine hosted checks on the
+combined revision. UX16-A/B/C remain the scope; operational handoff, rollover
+and cross-volume investigation (UX16-D/E/F/G) remain outstanding.

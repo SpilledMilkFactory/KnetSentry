@@ -20,6 +20,7 @@ def main():
             'storageRawPreferredPrimary', 'storageIndexPreferredPrimary', 'Preferred primary',
             'does not switch the active writer yet'),
         'apps/desktop/main.cpp': ('&knetsentry::desktop::AlertModel::recordStorageNotice',
+            'const auto children = visual->childItems();', 'for (auto* child : children)',
             'ux16-primary', 'UX16 rendered storage slots, primary isolation and notice history: PASS'),
         'apps/desktop/alert_model.cpp': ('recordStorageNotice', 'if (!notifications_enabled_',
             'notification_history_.size() >= 8', 'drive full'),
@@ -32,6 +33,9 @@ def main():
         for marker in markers:
             if marker not in source:
                 raise ValueError(f'UX16 {path}: missing {marker}')
+    desktop = (ROOT / 'apps/desktop/main.cpp').read_text()
+    if 'for (auto* child : visual->childItems())' in desktop:
+        raise ValueError('UX16 visual traversal must use const Qt list iteration')
     print('UX16 numbered storage preferences and notice history: PASS (runtime separate)')
 
 
