@@ -26,16 +26,16 @@ def main():
         lower = role.lower()
         require(all(token in panel for token in (f'storage{role}Icon', f'storage{role}Path',
                 f'storageBrowse{role}', f'storage{role}StateLabel', f'{lower}Folder.open()',
-                f'onAccepted: panel.inspectField({lower}Path.text, {raw})',
-                f'panel.storageModel.invalidate({raw})', f'panel.storageModel.{lower}State')),
+                f'panel.inspectField({lower}Path.text, {raw})',
+                f'panel.inspectField(path, {raw})', f'panel.storageModel.{lower}State')),
                 role + ' independent selection, inspection or state missing')
     require(all(token in model for token in ('url.isLocalFile()', 'url.host().isEmpty()',
             'url.toLocalFile()', 'rawState_ = success ? 2 : 3', 'indexState_ = success ? 2 : 3',
-            'rawState_ = 4', 'indexState_ = 4', 'rawState_ = 0', 'indexState_ = 0')),
+            'state = path.isEmpty() ? 0 : 1', 'persist(')),
             'URL or preview state boundary missing')
     require(all(token in panel for token in ('positiveTextColor', 'negativeTextColor', '#808080',
-            'Directory inspected — not approved', 'Preview expired — check again', 'SQLite does not automatically compress',
-            'Prepare administrator review draft (not submitted)')), 'status or authorization wording missing')
+            'Directory selected', 'Invalid or unavailable directory', 'SQLite does not automatically compress',
+            'No directory selected')), 'status or authorization wording missing')
     require(page.count('Layout.preferredHeight: 2 * tokens.spaceL + 1') == 2 and
             'settingsNetworkSeparator' in page and 'settingsPreferencesSeparator' in page,
             'Settings section separators missing')

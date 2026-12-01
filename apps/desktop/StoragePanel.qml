@@ -15,7 +15,7 @@ ColumnLayout {
     spacing: 8
     readonly property bool compactStorage: width < 1000 * Math.max(1, textScale)
     Controls.Label {
-        text: qsTr("Storage locations — saved preferences and preview")
+        text: qsTr("Storage locations")
         font.pixelSize: Math.round(18 * panel.textScale)
         font.weight: Font.DemiBold
         Accessible.role: Accessible.Heading
@@ -23,27 +23,21 @@ ColumnLayout {
         wrapMode: Text.WordWrap
     }
     Controls.Label {
-        text: qsTr("Save your preferred raw and indexed directories. Saving does not activate a manager evidence store. Administrator approval is separate; the UX13 project guide explains approved desktop manager startup. Current evidence integrity, service-level access and operational storage health are not established by this preview. Mounted ext4, XFS, Btrfs, F2FS, NTFS, FUSE block volumes, FAT, exFAT, NFS and SMB/CIFS are eligible for preview. The system folder picker and inspection may contact network mounts using existing OS credentials; the picker may activate mounts through the desktop. The inspection worker does not deliberately activate dormant automounts. Additional filesystems are not approved evidence stores.")
+        text: qsTr("Choose two separate writable directories on ext4, XFS, Btrfs or F2FS. Locations are saved automatically. A running manager restarts to use changed locations. Clear a field to remove its location.")
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
     }
-    Controls.Label {
-        text: qsTr("To use saved paths, an administrator must publish a matching existing-store approval and provision a private audit directory (see UX13 guide). The next ordinary manager start uses the approved pair; Stop and Play apply saved changes. Saving alone does not change the running store. A refused approval does not fall back to another evidence store.")
-        Layout.fillWidth: true
-        wrapMode: Text.WordWrap
-    }
-    readonly property string rawHelp: qsTr("Raw evidence retains original authorized records for processing and investigations. A future packet capture spool can fill a drive quickly. Choose a location with enough capacity. Saved paths are not active storage approval.")
-    readonly property string indexHelp: qsTr("Indexed evidence is a searchable SQLite database of selected, processed and normalized evidence for review. It can retain more useful records in less space than full raw evidence; SQLite does not automatically compress raw data. Saved paths are not active storage approval.")
+    readonly property string rawHelp: qsTr("Raw evidence retains original authorized records for processing and investigations. A future packet capture spool can fill a drive quickly. Choose a location with enough capacity.")
+    readonly property string indexHelp: qsTr("Indexed evidence is a searchable SQLite database of selected, processed and normalized evidence for review. It can retain more useful records in less space than full raw evidence; SQLite does not automatically compress raw data.")
     property string rawPickerError: ""
     property string indexPickerError: ""
     function stateLabel(path: string, state: int): string {
         if (path.length === 0) return qsTr("No directory selected")
         switch (state) {
         case 1: return qsTr("Checking directory…")
-        case 2: return qsTr("Directory inspected — not approved")
+        case 2: return qsTr("Directory selected")
         case 3: return qsTr("Invalid or unavailable directory")
-        case 4: return qsTr("Preview expired — check again")
-        default: return qsTr("Directory not checked — press Enter or Check again")
+        default: return qsTr("No directory selected")
         }
     }
     function stateColor(state: int): color {
@@ -51,24 +45,8 @@ ColumnLayout {
             : state === 3 ? Kirigami.Theme.negativeTextColor : "#808080"
     }
     function inspectField(path: string, rawRole: bool): void {
-        if (!panel.storageModel.busy && path.length > 0)
+        if (!panel.storageModel.busy)
             panel.storageModel.inspect(path, rawRole)
-    }
-    Component.onCompleted: {
-        rawPath.text = panel.storageModel.savedRaw
-        indexPath.text = panel.storageModel.savedIndex
-    }
-    Connections {
-        target: panel.storageModel
-        function onDirectorySelected(path: string, rawRole: bool): void {
-            if (rawRole) {
-                rawPath.text = path
-                panel.inspectField(rawPath.text, true)
-            } else {
-                indexPath.text = path
-                panel.inspectField(indexPath.text, false)
-            }
-        }
     }
     // Use the platform directory chooser when the Qt platform theme supports it.
     // The Qt fallback still returns a URL, never an external command or shell string.
@@ -79,8 +57,7 @@ ColumnLayout {
         onAccepted: {
             const path = panel.storageModel.localDirectory(rawFolder.selectedFolder)
             if (path.length > 0) {
-                rawPath.text = path
-                panel.inspectField(rawPath.text, true)
+                panel.inspectField(path, true)
             } else {
                 panel.rawPickerError = qsTr("Choose a mounted local directory; remote URLs are not accepted.")
             }
@@ -93,8 +70,7 @@ ColumnLayout {
         onAccepted: {
             const path = panel.storageModel.localDirectory(indexFolder.selectedFolder)
             if (path.length > 0) {
-                indexPath.text = path
-                panel.inspectField(indexPath.text, false)
+                panel.inspectField(path, false)
             } else {
                 panel.indexPickerError = qsTr("Choose a mounted local directory; remote URLs are not accepted.")
             }
@@ -117,7 +93,7 @@ ColumnLayout {
                 Layout.alignment: Qt.AlignHCenter
                 Layout.preferredWidth: 64
                 Layout.preferredHeight: 58
-                readonly property int previewState: panel.storageModel.rawState
+                readonly property int previewState: rawPath.text === panel.storageModel.rawPath ? panel.storageModel.rawState : (rawPath.text.length === 0 ? 0 : 1)
                 readonly property color ink: panel.stateColor(previewState)
                 activeFocusOnTab: true
                 Accessible.role: Accessible.StaticText
@@ -159,14 +135,15 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     maximumLength: 4095
-                    placeholderText: qsTr("Directory path (Enter to check)")
+                    placeholderText: qsTr("Directory path")
                     Accessible.name: qsTr("Raw evidence directory")
                     enabled: !panel.storageModel.busy
-                    onTextChanged: {
+                    text: panel.storageModel.rawPath
+                    onTextEdited: if (rawPath.text.length === 0) panel.inspectField(rawPath.text, true)
+                    onEditingFinished: {
                         panel.rawPickerError = ""
-                        panel.storageModel.invalidate(true)
+                        panel.inspectField(rawPath.text, true)
                     }
-                    onAccepted: panel.inspectField(rawPath.text, true)
                 }
                 Controls.Button {
                     objectName: "storageBrowseRaw"
@@ -191,24 +168,11 @@ ColumnLayout {
                 objectName: "storageRawStateLabel"
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: panel.stateLabel(rawPath.text, panel.storageModel.rawState)
+                text: panel.stateLabel(rawPath.text, rawGlyph.previewState)
                 color: Kirigami.Theme.textColor
                 Accessible.name: text
             }
-            Controls.Button {
-                objectName: "storageInspectRaw"
-                text: qsTr("Check again")
-                Accessible.name: qsTr("Check raw evidence directory again")
-                enabled: !panel.storageModel.busy && rawPath.text.length > 0
-                onClicked: panel.inspectField(rawPath.text, true)
-            }
-            Controls.Label {
-                text: panel.storageModel.rawPreview
-                visible: text.length > 0
-                textFormat: Text.PlainText
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-            }
+
         }
         ColumnLayout {
             Layout.fillWidth: true
@@ -222,7 +186,7 @@ ColumnLayout {
                 Layout.alignment: Qt.AlignHCenter
                 Layout.preferredWidth: 64
                 Layout.preferredHeight: 58
-                readonly property int previewState: panel.storageModel.indexState
+                readonly property int previewState: indexPath.text === panel.storageModel.indexPath ? panel.storageModel.indexState : (indexPath.text.length === 0 ? 0 : 1)
                 readonly property color ink: panel.stateColor(previewState)
                 activeFocusOnTab: true
                 Accessible.role: Accessible.StaticText
@@ -264,14 +228,15 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     maximumLength: 4095
-                    placeholderText: qsTr("Directory path (Enter to check)")
+                    placeholderText: qsTr("Directory path")
                     Accessible.name: qsTr("Indexed evidence (SQLite database) directory")
                     enabled: !panel.storageModel.busy
-                    onTextChanged: {
+                    text: panel.storageModel.indexPath
+                    onTextEdited: if (indexPath.text.length === 0) panel.inspectField(indexPath.text, false)
+                    onEditingFinished: {
                         panel.indexPickerError = ""
-                        panel.storageModel.invalidate(false)
+                        panel.inspectField(indexPath.text, false)
                     }
-                    onAccepted: panel.inspectField(indexPath.text, false)
                 }
                 Controls.Button {
                     objectName: "storageBrowseIndex"
@@ -296,93 +261,19 @@ ColumnLayout {
                 objectName: "storageIndexStateLabel"
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: panel.stateLabel(indexPath.text, panel.storageModel.indexState)
+                text: panel.stateLabel(indexPath.text, indexGlyph.previewState)
                 color: Kirigami.Theme.textColor
                 Accessible.name: text
             }
-            Controls.Button {
-                objectName: "storageInspectIndex"
-                text: qsTr("Check again")
-                Accessible.name: qsTr("Check indexed evidence (sqlite database) directory again")
-                enabled: !panel.storageModel.busy && indexPath.text.length > 0
-                onClicked: panel.inspectField(indexPath.text, false)
-            }
-            Controls.Label {
-                text: panel.storageModel.indexPreview
-                visible: text.length > 0
-                textFormat: Text.PlainText
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-            }
+
         }
     }
     Controls.Label {
-        text: qsTr("Capacity and permission hints expire after 30 seconds and apply to the desktop UID, not the service UID. Saved directory paths do not expire. Check both directories once before saving; an expired capacity snapshot does not prevent saving an unchanged checked path. Some filesystems synthesize UID, mode and inode information. No disk diagnostics, reserved capacity, mount approval or evidence integrity is asserted.")
-        Layout.fillWidth: true
-        wrapMode: Text.WordWrap
-    }
-    Controls.Label {
-        objectName: "storageSavedStatus"
-        text: panel.storageModel.saveStatus
+        text: panel.storageModel.saveStatus.length > 0 ? panel.storageModel.saveStatus : panel.storageModel.status
         visible: text.length > 0
         Layout.fillWidth: true
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
-    }
-    Controls.Label {
-        visible: panel.storageModel.savedRaw.length > 0
-        text: qsTr("Saved raw: %1\nSaved index: %2").arg(panel.storageModel.savedRaw).arg(panel.storageModel.savedIndex)
-        Layout.fillWidth: true
-        textFormat: Text.PlainText
-        wrapMode: Text.Wrap
-    }
-    Controls.Button {
-        objectName: "storageSaveButton"
-        text: qsTr("Save storage locations")
-        enabled: panel.storageModel.canSave && rawPath.text !== indexPath.text
-        onClicked: panel.storageModel.save(rawPath.text, indexPath.text)
-    }
-    Controls.Button {
-        objectName: "storagePrepareButton"
-        text: qsTr("Prepare administrator review draft (not submitted)")
-        enabled: !panel.storageModel.busy && rawPath.text.length > 0 && indexPath.text.length > 0
-        onClicked: panel.storageModel.prepare(rawPath.text, indexPath.text)
-    }
-    Controls.Label {
-        objectName: "storageStatusLabel"
-        text: panel.storageModel.status
-        textFormat: Text.PlainText
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
-    }
-    TextEdit {
-        objectName: "storageDraftText"
-        color: Kirigami.Theme.textColor
-        selectionColor: "#365a8b"
-        selectedTextColor: "#ffffff"
-        font.pixelSize: Math.round(14 * panel.textScale)
-        activeFocusOnTab: visible
-        Accessible.role: Accessible.EditableText
-        Accessible.readOnly: true
-        visible: panel.storageModel.draft.length > 0
-        text: panel.storageModel.draft
-        textFormat: TextEdit.PlainText
-        readOnly: true
-        selectByMouse: true
-        Accessible.name: qsTr("Unsubmitted administrator review draft")
-        Layout.fillWidth: true
-        Layout.preferredHeight: contentHeight + 12
-        wrapMode: TextEdit.Wrap
-    }
-    Controls.Button {
-        objectName: "storageClearButton"
-        text: qsTr("Reset fields to saved locations")
-        onClicked: {
-            panel.rawPickerError = ""
-            panel.indexPickerError = ""
-            rawPath.text = panel.storageModel.savedRaw
-            indexPath.text = panel.storageModel.savedIndex
-            panel.storageModel.clear()
-        }
+        color: Kirigami.Theme.negativeTextColor
     }
 }

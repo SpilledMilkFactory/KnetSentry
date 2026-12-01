@@ -22,21 +22,16 @@ def main():
             'matches_filesystem(expected.filesystem, fs.f_type)', 'AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT',
             'filesystem == "nfs4"', 'filesystem == "smb3"', 'filesystem == "fuseblk"'),
         'apps/desktop/storage_preview_model.cpp': ('QCoreApplication::applicationFilePath()', 'process_.write(pendingPath_)',
-            'process_.closeWriteChannel()', 'deadline_.start(3000)', 'rawExpiry_.start(30000)',
-            'indexExpiry_.start(30000)', 'UNSUBMITTED STORAGE LOCATION REQUEST', 'operation_ = Operation::None',
+            'process_.closeWriteChannel()', 'deadline_.start(3000)', 'operation_ = Operation::None',
             'storage_preview::independent', 'QProcess::nullDevice()', 'workerActive_ = true',
-            'workerActive_ = false', 'completionCode_ = success', 'Q_EMIT changed(); return;',
-            'storage_preview::supported(fields.at(6).toStdString())'),
+            'workerActive_ = false', 'completionCode_ = success', 'QStringLiteral("validate")',
+            'output_ == QByteArrayLiteral("OK\\n")'),
         'apps/desktop/storage_preview_model.hpp': ('return workerActive_ || pickerActive_', 'completionCode() const'),
-        'apps/desktop/main.cpp': ('index-submit', 'index-completion', 'raw-reinspection',
-            'post-cancel-inspection', 'M8.10 sequential worker completion and cancellation recovery: PASS'),
-        'apps/desktop/StoragePanel.qml': ('Dialogs.FolderDialog', 'storageBrowseRaw', 'storageBrowseIndex', 'objectName: "storageInspectIndex"',
-            'storageInspectRaw', 'Check again', 'Prepare administrator review draft (not submitted)',
-            'readOnly: true', 'TextEdit.PlainText', 'maximumLength: 4095',
-            'Saving does not activate a manager evidence store.', 'Administrator approval is separate;',
-            'Current evidence integrity, service-level access and operational storage health are not established by this preview.',
-            'expire after 30 seconds'),
-        'apps/desktop/Main.qml': ('window.storageModel.clear()', 'required property StoragePreviewModel storageModel'),
+        'apps/desktop/main.cpp': ('ux14-selection', 'ux14-refusal', 'ux14-clear',
+            'UX14 automatic storage persistence, stable indicators and clearing: PASS'),
+        'apps/desktop/StoragePanel.qml': ('Dialogs.FolderDialog', 'storageBrowseRaw', 'storageBrowseIndex',
+            'maximumLength: 4095', 'onEditingFinished', 'Locations are saved automatically'),
+        'apps/desktop/Main.qml': ('required property StoragePreviewModel storageModel',),
         'apps/desktop/SectionPage.qml': ('StoragePanel', 'active: page.sectionId === "settings"'),
         'apps/desktop/CMakeLists.txt': ('storage_preview.cpp', 'storage_preview_model.cpp', 'StoragePanel.qml'),
         'include/knetsentry/storage/location_policy.hpp': ('allowed_storage_filesystem', 'EXT4_SUPER_MAGIC',
@@ -44,8 +39,8 @@ def main():
         'src/agent/split_event_store.cpp': ('allowed_storage_filesystem(fs.f_type)', 'STATX_MNT_ID_UNIQUE', 'O_TMPFILE'),
         'tests/CMakeLists.txt': ('NAME knetsentry_storage_preview_contract', 'NAME knetsentry_gui_storage_preview_runtime'),
         'tests/storage_preview_m810.py': ('refusal without path disclosure', 'os.statvfs', 'fixture invariance',
-            'M8.10 rendered storage selection, draft and clearing: PASS', 'workspace invariance',
-            "worker('inspect', root / 'index')", 'sequential worker completion and cancellation recovery',
+            'UX14 automatic storage persistence, stable indicators and clearing: PASS', 'workspace invariance',
+            "worker('inspect', root / 'index')", 'invalid pair persisted',
             'outcome in codes', 'filesystem-identified preview or explicit refusal'),
         'tests/storage_preview_m810.cpp': ('expanded preview policy and unchanged writer eligibility',
             '!knetsentry::storage::allowed_storage_filesystem(entry.magic)', 'preview::select_mount(removable'),
@@ -70,7 +65,7 @@ def main():
         require(prohibited not in model, 'path/privacy boundary: ' + prohibited)
     desktop = (ROOT / 'apps/desktop/CMakeLists.txt').read_text()
     require('KnetSentry::SplitStorage' not in desktop, 'desktop must not link storage writer')
-    print('M8.10 storage preview and request-draft boundary: PASS (runtime separate)')
+    print('M8.10 storage validation and native filesystem boundary: PASS (runtime separate)')
 
 
 if __name__ == '__main__':

@@ -19,6 +19,7 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
+#include <QStandardPaths>
 #include <QMetaObject>
 #include <unistd.h>
 #include <QGuiApplication>
@@ -518,15 +519,11 @@ int main(int argc, char *argv[]) {
         storagePersistent = true;
     }
     const auto ownedFixture = parser.value(owned_storage_test);
-    const auto fixtureApproval = qEnvironmentVariable("KNETSENTRY_TEST_STORAGE_APPROVAL");
     if (parser.isSet(owned_storage_test)) {
         if (::geteuid() == 0 || options.size() != 1 || QGuiApplication::platformName() != QStringLiteral("offscreen") ||
             !ownedFixture.startsWith(QStringLiteral("/var/tmp/ks42-")) || QDir::cleanPath(ownedFixture) != ownedFixture ||
             ownedFixture.count(QLatin1Char('/')) != 3 ||
-            qEnvironmentVariable("XDG_CONFIG_HOME") != ownedFixture + QStringLiteral("/gui-private") ||
-            !fixtureApproval.startsWith(QStringLiteral("/run/ks-ux11-approval-")) ||
-            !fixtureApproval.endsWith(QStringLiteral("/storage.approval")) ||
-            QDir::cleanPath(fixtureApproval) != fixtureApproval || fixtureApproval.count(QLatin1Char('/')) != 3) return 2;
+            qEnvironmentVariable("XDG_CONFIG_HOME") != ownedFixture + QStringLiteral("/gui-private")) return 2;
         storagePersistent = true;
     }
     knetsentry::desktop::StoragePreviewModel storagePreview(storagePersistent, persistent && !parser.isSet(workspace_test));
@@ -549,17 +546,16 @@ int main(int argc, char *argv[]) {
          graphical_platform.startsWith(QStringLiteral("wayland")));
     const bool ownedStorageSession = live_session || parser.isSet(owned_storage_test);
     if (ownedStorageSession && !parser.isSet(QStringLiteral("ipc-dir"))) {
-        const auto uid = QString::number(static_cast<qulonglong>(::geteuid()));
         if (parser.isSet(owned_storage_test)) {
-            control.configureStorage(fixtureApproval, ownedFixture + QStringLiteral("/desktop-audit"));
+            control.configureStorage(ownedFixture + QStringLiteral("/desktop-audit"));
         } else {
-            control.configureStorage(QStringLiteral("/etc/knetsentry/storage-") + uid + QStringLiteral(".approval"),
-                QStringLiteral("/var/lib/knetsentry-desktop-") + uid);
+            const auto dataRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+            if (QDir::isAbsolutePath(dataRoot)) control.configureStorage(dataRoot + QStringLiteral("/knetsentry-audit"));
         }
+        control.setStorageSelection(storagePreview.savedRaw(), storagePreview.savedIndex());
         const auto updateSelection = [&control, &storagePreview] {
-            control.setStorageSelection(storagePreview.savedRaw(), storagePreview.savedIndex());
+            if (!storagePreview.busy()) control.applyStorageSelection(storagePreview.savedRaw(), storagePreview.savedIndex());
         };
-        updateSelection();
         QObject::connect(&storagePreview, &knetsentry::desktop::StoragePreviewModel::changed, &control, updateSelection);
     }
     knetsentry::desktop::LiveLanModel liveLan(live_session);
@@ -1082,17 +1078,26 @@ int main(int argc, char *argv[]) {
         auto* refresh = search_control(*window, "timelineEventsOnlyButton");
         if (!refresh || !refresh->property("enabled").toBool() || !QMetaObject::invokeMethod(refresh, "clicked") ||
             !waitFor([&] { return !timeline.busy(); }) || timeline.entries().size() != 2) return 1;
+        if (!window->setProperty("navigationRequest", QStringLiteral("settings"))) return 1;
+        auto* rawField = search_control(*window, "storageRawPath");
+        if (!rawField || !waitFor([&] { return !storagePreview.busy(); }) ||
+            !rawField->setProperty("text", QString{}) || !QMetaObject::invokeMethod(rawField, "editingFinished") ||
+            !waitFor([&] { return control.canStop() && !timeline.configured() && storagePreview.savedRaw().isEmpty(); })) return 1;
+        if (!rawField->setProperty("text", ownedFixture + QStringLiteral("/raw")) ||
+            !QMetaObject::invokeMethod(rawField, "editingFinished") ||
+            !waitFor([&] { return timeline.configured(); })) return 1;
+        std::cout << "UX14 rendered automatic storage apply and clear: PASS\n";
         control.stopManager();
         if (!waitFor([&] { return control.canStart(); }) || timeline.configured() || dashboard.configured() ||
             !timeline.entries().isEmpty()) return 1;
-        // Mismatched desired paths must not start a lifecycle-only replacement.
-        control.setStorageSelection(ownedFixture + QStringLiteral("/index"), ownedFixture + QStringLiteral("/raw"));
+        // Invalid saved paths must not start a lifecycle-only replacement.
+        control.setStorageSelection(ownedFixture + QStringLiteral("/missing"), ownedFixture + QStringLiteral("/index"));
         control.startManager();
         if (!waitFor([&] { return control.canStart(); }) || control.tone() != 0 || timeline.configured()) return 1;
         control.setStorageSelection(storagePreview.savedRaw(), storagePreview.savedIndex());
         control.startManager();
         if (!waitFor([&] { return timeline.configured(); }) || !control.shutdown()) return 1;
-        std::cout << "UX13 desktop-owned approved settings, query, stop and mismatch refusal: PASS\n";
+        std::cout << "UX14 desktop-owned personal storage, query, stop and invalid path refusal: PASS\n";
         return 0;
     }
     if (parser.isSet(timeline_test)) {
@@ -1359,10 +1364,6 @@ int main(int argc, char *argv[]) {
             field = item(name);
             return field && field->property("text").toString() == value;
         };
-        const auto click = [&](const char* name) {
-            auto* button = item(name);
-            return button && button->property("enabled").toBool() && QMetaObject::invokeMethod(button, "clicked");
-        };
         const auto complete = [&] {
             QEventLoop exchange;
             QTimer deadline;
@@ -1384,86 +1385,37 @@ int main(int argc, char *argv[]) {
             const auto* icon = item(name);
             return icon ? icon->property("previewState").toInt() : -1;
         };
-        if (!navigate(QStringLiteral("settings")) || item("storageRefreshButton") || item("storageBrowsePath") ||
-            item("storageChoices") || !item("storageBrowseRaw") || !item("storageBrowseIndex") ||
-            !item("storageRawFolder") || !item("storageIndexFolder") ||
-            !item("storageRawHelpTip") || !item("storageIndexHelpTip") || !item("storageSaveButton") ||
+        if (!navigate(QStringLiteral("settings")) || !item("storageBrowseRaw") || !item("storageBrowseIndex") ||
+            !item("storageRawFolder") || !item("storageIndexFolder") || !item("storageRawHelpTip") || !item("storageIndexHelpTip") ||
             !item("settingsNetworkSeparator") || !item("settingsPreferencesSeparator") ||
-            state("storageRawIcon") != 0 || state("storageIndexIcon") != 0 ||
-            !storagePreview.draft().isEmpty()) { return fail("ux8-layout"); }
+            item("storageSaveButton") || item("storagePrepareButton") || item("storageClearButton") ||
+            item("storageInspectRaw") || item("storageInspectIndex") || state("storageRawIcon") != 0 || state("storageIndexIcon") != 0) return fail("ux14-layout");
         const auto local = QUrl::fromLocalFile(fixture + QStringLiteral("/raw"));
         if (storagePreview.localDirectory(local) != fixture + QStringLiteral("/raw") ||
             !storagePreview.localDirectory(QUrl(QStringLiteral("smb://server/share"))).isEmpty() ||
-            !storagePreview.localDirectory(QUrl(QStringLiteral("file://server/share"))).isEmpty()) {
-            return fail("ux8-url");
-        }
+            !storagePreview.localDirectory(QUrl(QStringLiteral("file://server/share"))).isEmpty()) return fail("ux8-url");
+        const auto submit = [&](const char* field, const QString& path) {
+            return text(field, path) && QMetaObject::invokeMethod(item(field), "editingFinished") && complete();
+        };
         const bool available = mode == QStringLiteral("available");
-        if (!text("storageRawPath", fixture + QStringLiteral("/raw"))) { return fail("raw-field"); }
-        if (!QMetaObject::invokeMethod(item("storageRawPath"), "accepted")) { return fail("raw-control"); }
-        if (!storagePreview.busy() || state("storageRawIcon") != 1 || state("storageIndexIcon") != 0) { return fail("raw-submit"); }
-        if (!complete()) { return fail("raw-completion"); }
-        if (state("storageRawIcon") != (available ? 2 : 3) ||
-            storagePreview.rawPreview().isEmpty() == available || !storagePreview.indexPreview().isEmpty() ||
-            std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("raw-preview"); }
-        const auto rawSnapshot = storagePreview.rawPreview();
-        if (!text("storageIndexPath", fixture + QStringLiteral("/index"))) { return fail("index-field"); }
-        if (!click("storageInspectIndex")) { return fail("index-control"); }
-        if (!storagePreview.busy()) { return fail("index-submit"); }
-        if (!complete()) { return fail("index-completion"); }
-        if (state("storageIndexIcon") != (available ? 2 : 3) || state("storageRawIcon") != (available ? 2 : 3) ||
-            storagePreview.indexPreview().isEmpty() == available || storagePreview.rawPreview() != rawSnapshot ||
-            std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("index-preview"); }
-        const auto indexSnapshot = storagePreview.indexPreview();
-        if (!click("storageInspectRaw") || !storagePreview.busy() || !complete() ||
-            storagePreview.rawPreview().isEmpty() == available || storagePreview.indexPreview() != indexSnapshot ||
-            std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("raw-reinspection"); }
-        if (!click("storagePrepareButton") || storagePreview.draft().isEmpty() ||
-            !storagePreview.draft().contains(fixture + QStringLiteral("/raw")) ||
-            !storagePreview.draft().contains(fixture + QStringLiteral("/index")) ||
-            !item("storageDraftText") || !item("storageDraftText")->property("readOnly").toBool()) { return fail("draft"); }
-        if (!text("storageIndexPath", fixture + QStringLiteral("/raw")) || !storagePreview.draft().isEmpty() ||
-            !storagePreview.indexPreview().isEmpty() || state("storageIndexIcon") != 0 || !click("storagePrepareButton") || !storagePreview.draft().isEmpty()) { return fail("overlap"); }
-        if (!text("storageRawPath", fixture + QStringLiteral("/link")) || !click("storageInspectRaw") || !complete() ||
-            !storagePreview.rawPreview().isEmpty()) { return fail("symlink"); }
-        if (!text("storageRawPath", QStringLiteral("/tmp/../unsafe")) || !click("storageInspectRaw") ||
-            storagePreview.busy() || !storagePreview.rawPreview().isEmpty() || state("storageRawIcon") != 3) { return fail("traversal"); }
-        if (!text("storageRawPath", fixture + QStringLiteral("/raw")) || !text("storageIndexPath", fixture + QStringLiteral("/index")) ||
-            !click("storagePrepareButton") || storagePreview.draft().isEmpty() || !click("storageClearButton") ||
-            !storagePreview.draft().isEmpty() || !storagePreview.rawPreview().isEmpty()) { return fail("clear"); }
-        if (!text("storageRawPath", fixture + QStringLiteral("/raw")) || !text("storageIndexPath", fixture + QStringLiteral("/index")) ||
-            !click("storagePrepareButton") || storagePreview.draft().isEmpty() || !navigate(QStringLiteral("dashboard")) ||
-            !storagePreview.draft().isEmpty() || !storagePreview.choices().isEmpty() || !navigate(QStringLiteral("settings")) ||
-            !item("storageRawPath") || !item("storageRawPath")->property("text").toString().isEmpty() ||
-            !text("storageRawPath", fixture + QStringLiteral("/raw")) || !click("storageInspectRaw") || !storagePreview.busy() || !navigate(QStringLiteral("dashboard")) || !complete() ||
-            !storagePreview.choices().isEmpty() || !storagePreview.status().isEmpty()) { return fail("navigation-clear"); }
-        if (!navigate(QStringLiteral("settings")) || !text("storageIndexPath", fixture + QStringLiteral("/index")) ||
-            !click("storageInspectIndex") || !storagePreview.busy() || !complete() ||
-            storagePreview.indexPreview().isEmpty() == available || !storagePreview.rawPreview().isEmpty() ||
-            std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("post-cancel-inspection"); }
-        if (!click("storageClearButton") || !storagePreview.indexPreview().isEmpty() ||
-            state("storageRawIcon") != 0 || state("storageIndexIcon") != 0) { return fail("final-clear"); }
-        if (!text("storageRawPath", fixture + QStringLiteral("/raw")) || !click("storageInspectRaw") || !complete() ||
-            !text("storageIndexPath", fixture + QStringLiteral("/index")) || !click("storageInspectIndex") || !complete()) {
-            return fail("ux9-save-inspection");
-        }
+        if (!submit("storageRawPath", fixture + QStringLiteral("/raw")) || state("storageRawIcon") != (available ? 2 : 3) ||
+            state("storageIndexIcon") != 0 || !submit("storageIndexPath", fixture + QStringLiteral("/index")) ||
+            state("storageIndexIcon") != (available ? 2 : 3)) return fail("ux14-selection");
         if (available) {
-            if (!click("storageSaveButton") || storagePreview.savedRaw() != fixture + QStringLiteral("/raw") ||
-                storagePreview.savedIndex() != fixture + QStringLiteral("/index")) { return fail("ux9-save"); }
             knetsentry::desktop::StoragePreviewModel restored(true);
-            if (restored.savedRaw() != storagePreview.savedRaw() || restored.savedIndex() != storagePreview.savedIndex() ||
-                restored.rawState() != 0 || restored.indexState() != 0) { return fail("ux9-restore"); }
-            if (!navigate(QStringLiteral("dashboard")) || !navigate(QStringLiteral("settings")) ||
-                item("storageRawPath")->property("text").toString() != restored.savedRaw() ||
-                item("storageIndexPath")->property("text").toString() != restored.savedIndex() || storagePreview.canSave()) {
-                return fail("ux9-restore");
-            }
-        } else if (item("storageSaveButton")->property("enabled").toBool() || !storagePreview.savedRaw().isEmpty()) {
-            return fail("ux9-save-denial");
+            if (restored.savedRaw() != fixture + QStringLiteral("/raw") || restored.savedIndex() != fixture + QStringLiteral("/index") ||
+                restored.rawState() != 2 || restored.indexState() != 2) return fail("ux14-restore");
         }
+        if (!navigate(QStringLiteral("dashboard")) || !navigate(QStringLiteral("settings")) ||
+            state("storageRawIcon") != (available ? 2 : 3) || state("storageIndexIcon") != (available ? 2 : 3)) return fail("ux14-navigation");
+        if (!submit("storageRawPath", fixture + QStringLiteral("/link")) || state("storageRawIcon") != 3 ||
+            !storagePreview.savedRaw().isEmpty() || !submit("storageRawPath", QStringLiteral("/tmp/../unsafe")) ||
+            state("storageRawIcon") != 3) return fail("ux14-refusal");
+        if (!submit("storageRawPath", QString{}) || state("storageRawIcon") != 0 || !storagePreview.savedRaw().isEmpty() ||
+            !submit("storageRawPath", fixture + QStringLiteral("/raw")) || state("storageRawIcon") != (available ? 2 : 3)) return fail("ux14-clear");
+        std::cout << "UX14 automatic storage persistence, stable indicators and clearing: PASS\n";
         std::cout << "UX9 saved storage locations and invalid selection refusal: PASS\n";
         std::cout << "UX8 independent storage controls, URL refusal and preview states: PASS\n";
-        std::cout << "M8.10 sequential worker completion and cancellation recovery: PASS\n";
-        std::cout << "M8.10 rendered storage selection, draft and clearing: PASS\n";
         return 0;
     }
     if (parser.isSet(performance_test)) {

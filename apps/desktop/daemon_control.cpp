@@ -129,23 +129,35 @@ QString DaemonControl::status() const {
     if (phase_ == Phase::Stopping) { return tr("Stopping desktop-owned daemon…"); }
     if (phase_ == Phase::Failed) {
         return child_.state() == QProcess::NotRunning
-            ? (storage_requested_ ? tr("Approved storage startup failed — check saved paths, approval and audit directory; start to retry")
+            ? (storage_requested_ ? tr("Storage startup failed — check directory access; start to retry")
                                   : tr("Desktop-owned daemon failed — start to retry"))
             : tr("Daemon transition timed out — stop to retry shutdown");
     }
     if (external_) { return tr("%1 — externally managed; controls disabled").arg(health_.status()); }
     if (storage_child_ && phase_ == Phase::Running && health_.available()) {
-        return tr("%1 — approved storage opened; monitoring coverage not established").arg(health_.status());
+        return tr("%1 — storage opened; monitoring coverage not established").arg(health_.status());
     }
     return health_.status();
 }
 
-void DaemonControl::configureStorage(const QString& approval, const QString& auditRoot) {
+void DaemonControl::configureStorage(const QString& auditRoot) {
     if (external_ || phase_ != Phase::Idle) return;
-    approval_ = approval; audit_root_ = auditRoot;
+    audit_root_ = auditRoot;
 }
 void DaemonControl::setStorageSelection(const QString& raw, const QString& index) {
     selected_raw_ = raw; selected_index_ = index;
+}
+void DaemonControl::applyStorageSelection(const QString& raw, const QString& index) {
+    if (selected_raw_ == raw && selected_index_ == index) return;
+    setStorageSelection(raw, index);
+    if (canStop() && phase_ == Phase::Running) {
+        storage_restart_ = true;
+        stopManager();
+    } else if (phase_ == Phase::Starting) {
+        storage_restart_ = true;
+    } else if (phase_ == Phase::Failed && canStart()) {
+        startManager();
+    }
 }
 QString DaemonControl::approvedQueryDirectory() const {
     return storage_child_ && phase_ == Phase::Running && health_.available() && directory_
@@ -160,19 +172,16 @@ void DaemonControl::startManager() {
         Q_EMIT changed();
         return;
     }
-    // A published approval opts this ordinary desktop into approved storage.
-    // Never silently fall back after an approval has been observed this session.
-    if (!approval_.isEmpty()) {
-        struct stat info{};
-        const auto path = QFile::encodeName(approval_);
-        if (::lstat(path.constData(), &info) == 0 || errno != ENOENT) storage_requested_ = true;
-    }
+    storage_requested_ = !audit_root_.isEmpty() && !selected_raw_.isEmpty() && !selected_index_.isEmpty();
     storage_child_ = storage_requested_;
     QStringList storageArguments;
     if (storage_child_) {
         struct stat info{};
         const auto root = QFile::encodeName(audit_root_);
-        if (selected_raw_.isEmpty() || selected_index_.isEmpty() ||
+        const auto parent = QFileInfo(audit_root_).absolutePath();
+        if (!QDir().mkpath(parent) ||
+            (::mkdir(root.constData(), 0700) != 0 && errno != EEXIST) ||
+            selected_raw_.isEmpty() || selected_index_.isEmpty() ||
             !QDir::isAbsolutePath(audit_root_) || QFileInfo(audit_root_).canonicalFilePath() != audit_root_ ||
             ::lstat(root.constData(), &info) != 0 || !S_ISDIR(info.st_mode) ||
             info.st_uid != ::geteuid() || (info.st_mode & 07777U) != 0700U) {
@@ -187,9 +196,8 @@ void DaemonControl::startManager() {
         const bool durable = ::fsync(auditParent) == 0;
         static_cast<void>(::close(auditParent));
         if (!durable) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
-        storageArguments = QStringList{QStringLiteral("--approved-storage-file"), approval_,
-            QStringLiteral("--expected-storage-raw"), selected_raw_,
-            QStringLiteral("--expected-storage-index"), selected_index_,
+        storageArguments = QStringList{QStringLiteral("--storage-raw"), selected_raw_,
+            QStringLiteral("--storage-index"), selected_index_,
             QStringLiteral("--audit-dir"), audit.path(), QStringLiteral("--index-pending"), QStringLiteral("yes")};
     }
     directory_ = std::make_unique<QTemporaryDir>(QStringLiteral("/tmp/ks29-XXXXXX"));
@@ -228,6 +236,7 @@ void DaemonControl::healthChanged() {
     if (phase_ == Phase::Starting && health_.available() && child_.state() == QProcess::Running) {
         phase_ = Phase::Running;
         transition_.stop();
+        if (storage_restart_) { stopManager(); return; }
     }
     if (health_.available() && (external_ || phase_ == Phase::Running)) {
         pulse_ = true;
@@ -253,6 +262,7 @@ void DaemonControl::tick() {
 }
 
 void DaemonControl::finished(int code, QProcess::ExitStatus status) {
+    const bool superseded_start = phase_ == Phase::Starting && storage_restart_;
     const bool stale = directory_ && QFileInfo::exists(directory_->filePath(QStringLiteral("manager.sock")));
     const bool stopped = phase_ == Phase::Stopping && code == 0 &&
                          status == QProcess::NormalExit && !stale;
@@ -262,7 +272,12 @@ void DaemonControl::finished(int code, QProcess::ExitStatus status) {
     phase_ = stopped && !timed_out_ ? Phase::Stopped : Phase::Failed;
     health_.setDirectory(QString{});
     // Preserve stale entries and any unexpected data; never reuse a directory.
-    if (!removeEmptyDirectory()) { phase_ = Phase::Failed; }
+    const bool clean = removeEmptyDirectory();
+    if (!clean) { phase_ = Phase::Failed; }
+    const bool restart = storage_restart_ && clean && !timed_out_ && !stale &&
+        (phase_ == Phase::Stopped || superseded_start);
+    storage_restart_ = false;
     Q_EMIT changed();
+    if (restart) startManager();
 }
 } // namespace knetsentry::desktop

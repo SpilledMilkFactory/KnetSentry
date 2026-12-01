@@ -328,8 +328,6 @@ Kirigami.ApplicationWindow {
     // integration test to exercise exactly the same routing as primary navigation buttons.
     property string activeSection: "dashboard"
     onActiveSectionChanged: {
-        if (window.storageModel && activeSection !== "settings")
-            window.storageModel.clear()
         if (window.timelineModel && activeSection !== "investigations")
             window.timelineModel.clear()
         if (window.dashboardModel && activeSection !== "dashboard")

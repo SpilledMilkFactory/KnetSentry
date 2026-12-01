@@ -23,7 +23,11 @@ struct SplitStorageConfig {
     std::uint64_t reserve_bytes{1024 * 1024};
     std::string expected_pair{}; // Administrator-pinned existing store identity; empty for KSA1.
 };
-enum class SplitOpenMode { CreateNew, Existing };
+// Same-user storage uses private child directories for new pairs and reopens
+// existing direct-layout pairs without migration. No external approval record.
+[[nodiscard]] SplitStorageConfig personal_storage_locations(const std::string& raw,
+    const std::string& index, bool development_overlay = false);
+enum class SplitOpenMode { CreateNew, Existing, OpenOrCreate };
 struct SplitCapacity {
     StorageUsage usage;
     bool raw_reserve_available{}, index_reserve_available{};

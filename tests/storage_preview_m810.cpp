@@ -94,6 +94,10 @@ int main() try {
     check(!decode_locations("KSP1\n/raw\n/raw/nested\n"));
     check(!decode_locations("KSP1\n/raw\n/index\nextra\n"));
     check(!decode_locations("KSP1\n/raw\n"));
+    check(save_locations(temporary, {"/raw evidence", ""}));
+    check(load_locations(temporary) == StorageLocations{"/raw evidence", ""});
+    check(save_locations(temporary, {"", ""}));
+    check(load_locations(temporary) == StorageLocations{"", ""});
     check(save_locations(temporary, chosen));
     check(load_locations(temporary) == chosen);
     check(!save_locations(temporary, {"/raw", "/raw/nested"}));

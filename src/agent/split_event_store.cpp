@@ -342,6 +342,48 @@ std::vector<EventId> load_index(const Location& loc, const StoragePolicy& policy
 LocationApproval inspect_storage_location(const std::string& path, bool overlay) try {
     const Fd fd(directory_fd(path)); return identify(fd.get(), path, overlay);
 } catch (const Failure&) { throw std::runtime_error("storage location rejected"); }
+SplitStorageConfig personal_storage_locations(const std::string& raw, const std::string& index, bool overlay) try {
+    require(geteuid() != 0 && raw != index && !raw.starts_with(index + '/') &&
+        !index.starts_with(raw + '/'), StoreStatus::Invalid);
+    const Fd raw_fd(directory_fd(raw)), index_fd(directory_fd(index));
+    const auto check = [overlay](const Fd& fd) {
+        struct stat st{};
+        struct statfs fs{};
+        struct statvfs space{};
+        require(fstat(fd.get(), &st) == 0 && S_ISDIR(st.st_mode) && fstatfs(fd.get(), &fs) == 0 &&
+            (allowed_storage_filesystem(fs.f_type) || (overlay && fs.f_type == OVERLAYFS_SUPER_MAGIC)) &&
+            fstatvfs(fd.get(), &space) == 0 && (space.f_flag & ST_RDONLY) == 0 &&
+            faccessat(fd.get(), ".", R_OK | W_OK | X_OK, AT_EACCESS) == 0, StoreStatus::Unavailable);
+        return st;
+    };
+    const auto r = check(raw_fd), i = check(index_fd);
+    require(r.st_dev != i.st_dev || r.st_ino != i.st_ino, StoreStatus::Invalid);
+    const auto present = [](const Fd& fd, const char* name) {
+        struct stat st{};
+        if (fstatat(fd.get(), name, &st, AT_SYMLINK_NOFOLLOW) == 0) return true;
+        require(errno == ENOENT, StoreStatus::Unavailable);
+        return false;
+    };
+    // If any legacy store marker exists, never fall back to a new child pair.
+    if (present(raw_fd, "store.id") || present(raw_fd, "head") || present(index_fd, index_name)) {
+        return {inspect_storage_location(raw, overlay), inspect_storage_location(index, overlay)};
+    }
+    const auto child = [overlay](const Fd& parent, const std::string& path, const char* name) {
+        const auto full = path + '/' + name;
+        require(agent::valid_journal_directory(full), StoreStatus::Invalid);
+        if (mkdirat(parent.get(), name, 0700) == 0) {
+            require(fsync(parent.get()) == 0, StoreStatus::IoError);
+        } else { require(errno == EEXIST, StoreStatus::Unavailable); }
+        struct open_how how{};
+        how.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+        how.resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV;
+        const Fd fd(static_cast<int>(syscall(SYS_openat2, parent.get(), name, &how, sizeof(how))));
+        const auto observed = identify(fd.get(), full, overlay);
+        require(inspect_storage_location(full, overlay) == observed, StoreStatus::Unavailable);
+        return observed;
+    };
+    return {child(raw_fd, raw, ".knetsentry-raw"), child(index_fd, index, ".knetsentry-index")};
+} catch (const Failure&) { throw std::runtime_error("personal storage location unavailable"); }
 struct SplitEventStore::Impl {
     SplitStorageConfig config;
     Location raw_location, index_location;
@@ -352,6 +394,11 @@ struct SplitEventStore::Impl {
         require(valid_storage_policy(c.policy) && c.policy.retention_ms == 0 && c.reserve_bytes <= (std::uint64_t{1} << 50U) &&
             !(c.raw.device == c.index.device && c.raw.inode == c.index.inode) &&
             !c.raw.path.starts_with(c.index.path + '/') && !c.index.path.starts_with(c.raw.path + '/'), StoreStatus::Invalid);
+        if (mode == SplitOpenMode::OpenOrCreate) {
+            require(c.expected_pair.empty(), StoreStatus::Invalid);
+            mode = names(raw_location).empty() && names(index_location).empty()
+                ? SplitOpenMode::CreateNew : SplitOpenMode::Existing;
+        }
         if (mode == SplitOpenMode::CreateNew) {
             require(c.expected_pair.empty() && names(raw_location).empty() && names(index_location).empty(), StoreStatus::Invalid);
             raw_location.space(c.reserve_bytes, 32); index_location.space(c.reserve_bytes, index_cap(c.policy));

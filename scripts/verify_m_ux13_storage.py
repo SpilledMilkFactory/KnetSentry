@@ -15,10 +15,10 @@ def main():
             '--expected-storage-raw', '--expected-storage-index', 'approved_storage->raw.path != expected_raw'),
         'src/agent/split_event_store.cpp': ('c.expected_pair.empty() || c.expected_pair == pair', 'c.expected_pair.empty() && names'),
         'apps/desktop/daemon_control.cpp': ('storage_requested_', 'QTemporaryDir audit', 'fsync(auditParent)',
-            'approvedQueryDirectory()', '--approved-storage-file', '--expected-storage-raw', '--expected-storage-index'),
+            'approvedQueryDirectory()', '--storage-raw', '--storage-index'),
         'apps/desktop/main.cpp': ('storagePreview.savedRaw()', 'storagePreview.savedIndex()', 'control.configureStorage(',
             'events.setDirectory(directory); dashboard.setDirectory(directory); timeline.setDirectory(directory);',
-            'UX13 desktop-owned approved settings, query, stop and mismatch refusal: PASS'),
+            'UX14 desktop-owned personal storage, query, stop and invalid path refusal: PASS'),
         'tests/split_storage_m610.cpp': ('UX13 pinned pair, prior-boot rebind and replacement refusal: PASS',),
         'scripts/live_manager_ingress_fixture.py': ('KSA2', 'self-test-owned-storage', 'desktop-owned query changed existing evidence'),
         'docs/README.md': ('UI_REFINEMENT_UX13.md',),
@@ -31,7 +31,7 @@ def main():
         source = (ROOT / 'apps/desktop' / (name + '.cpp')).read_text()
         if 'directory_ = next; clear();' not in source:
             raise ValueError(f'UX13 stale snapshot on endpoint change: {name}')
-    print('UX13 approved desktop storage and persistent pair source contract: PASS (runtime separate)')
+    print('UX13 legacy pinned approval and desktop storage source contract: PASS (runtime separate)')
 
 
 if __name__ == '__main__':

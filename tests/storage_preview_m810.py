@@ -18,19 +18,16 @@ def require(value, stage):
         raise ValueError('M8.10 ' + stage)
 
 
-MARKER = b'M8.10 rendered storage selection, draft and clearing: PASS'
-LIFECYCLE = b'M8.10 sequential worker completion and cancellation recovery: PASS'
+MARKER = b'UX14 automatic storage persistence, stable indicators and clearing: PASS'
 UX8 = b'UX8 independent storage controls, URL refusal and preview states: PASS'
 UX9 = b'UX9 saved storage locations and invalid selection refusal: PASS'
 
 
 def verify_rendered_result(result):
-    if result.returncode != 0 or any(result.stdout.splitlines().count(value) != 1 for value in (MARKER, LIFECYCLE, UX8, UX9)):
+    if result.returncode != 0 or any(result.stdout.splitlines().count(value) != 1 for value in (MARKER, UX8, UX9)):
         stages = [line for line in result.stderr.splitlines() if line.startswith(b'M8.10 storage preview self-test: FAIL ')]
-        allowed = {b'ux8-layout', b'ux8-url', b'raw-preview', b'index-preview',
-                   b'draft', b'overlap', b'symlink', b'traversal', b'clear', b'navigation-clear',
-                   b'raw-field', b'raw-control', b'raw-submit', b'raw-completion', b'index-field', b'index-control',
-                   b'index-submit', b'index-completion', b'raw-reinspection', b'post-cancel-inspection', b'final-clear', b'ux9-save-inspection', b'ux9-save', b'ux9-restore', b'ux9-save-denial'}
+        allowed = {b'ux14-layout', b'ux8-url', b'ux14-selection', b'ux14-restore',
+                   b'ux14-navigation', b'ux14-refusal', b'ux14-clear'}
         stage = stages[0].rsplit(b' ', 1)[-1] if len(stages) == 1 else b'unknown'
         outcomes = [line for line in result.stderr.splitlines() if line.startswith(b'M8.10 storage preview outcome: ')]
         codes = {b'none', b'pending', b'success', b'worker-refused', b'invalid-response', b'invalid-path',
@@ -108,21 +105,20 @@ def run():
         for path in (root / 'link', root / 'missing', '/tmp/../raw', '/', '/proc/self', 'relative', 'a' * 4096):
             verify_denial(path)
         result = subprocess.run([executable, '--ipc-dir', str(root / 'ipc'), '--self-test-storage-preview',
-                                 'available' if expected else 'unavailable'], env=env,
+                                 'available' if expected and selected[0] in writer else 'unavailable'], env=env,
                                 capture_output=True, timeout=50, check=False, preexec_fn=unprivileged if DROP else None)
         verify_rendered_result(result)
         for name in ('raw', 'index', 'ipc'):
             require(not any((root / name).iterdir()), 'fixture invariance')
         require(not (root / 'config' / 'knetsentry-workspace').exists(), 'workspace invariance')
         saved = root / 'config' / 'knetsentry-storage' / 'locations.v1'
-        if expected:
+        if expected and selected[0] in writer:
             require(saved.read_bytes() == b'KSP1\n' + os.fsencode(root / 'raw') + b'\n' + os.fsencode(root / 'index') + b'\n', 'saved pair')
             require(saved.stat().st_mode & 0o777 == 0o600 and saved.parent.stat().st_mode & 0o777 == 0o700, 'private saved pair')
         else:
-            require(not saved.exists(), 'invalid pair persisted')
+            require(saved.read_bytes() == b'KSP1\n\n\n', 'invalid pair persisted')
         require((root / 'link').is_symlink(), 'symlink invariance')
         print('M8.10 filesystem-identified preview or explicit refusal: PASS')
-        print(LIFECYCLE.decode('ascii'))
         print(MARKER.decode('ascii'))
         print(UX8.decode('ascii'))
         print(UX9.decode('ascii'))
