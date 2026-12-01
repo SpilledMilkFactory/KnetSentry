@@ -7,6 +7,7 @@
 #include "knetsentry/service/local_ipc.hpp"
 #include "knetsentry/service/audit.hpp"
 #include <knetsentry/storage/sqlite_event_store.hpp>
+#include "storage_approval.hpp"
 #include <memory>
 #include <filesystem>
 #include <knetsentry/service/manager_ingress.hpp>
@@ -44,7 +45,8 @@ using knetsentry::service::AuditLog;
                       std::string_view event_dir = {}, std::string_view alert_dir = {},
                       std::string_view alert_access = {}, bool index_pending = false,
                       std::string_view ingress_profile = {}, std::string_view device_profile = {},
-                      std::string_view device_evidence = {}, std::string_view schedule_dir = {}, bool operational = false) {
+                      std::string_view device_evidence = {}, std::string_view schedule_dir = {}, bool operational = false,
+                      std::string_view approval_path = {}) {
     // A management service must never accidentally inherit root authority.
     if (geteuid() == 0) {
         std::cerr << "knetsentryd: root execution prohibited\n";
@@ -123,6 +125,31 @@ using knetsentry::service::AuditLog;
             }
         }
     }
+    std::optional<knetsentry::storage::SplitStorageConfig> approved_storage;
+    if (!approval_path.empty()) {
+        if (ipc_dir.empty() || audit_dir.empty() || !event_dir.empty() || !alert_dir.empty() ||
+            !enrollment_dir.empty() || !ingress_profile.empty() || !device_profile.empty() ||
+            !device_evidence.empty() || !schedule_dir.empty() || index_pending || operational) return 2;
+        try {
+            using namespace knetsentry::storage;
+            approved_storage = load_approval(std::string(approval_path));
+            if (!approved_storage) return 4;
+            std::error_code scope_error;
+            const auto canonical_ipc = std::filesystem::canonical(ipc_dir, scope_error);
+            if (scope_error) return 4;
+            const auto canonical_audit = std::filesystem::canonical(audit_dir, scope_error);
+            if (scope_error || !independent_locations(canonical_ipc.string(), canonical_audit.string()) ||
+                std::filesystem::equivalent(canonical_ipc, canonical_audit, scope_error) || scope_error) return 4;
+            for (const auto* location : {&approved_storage->raw, &approved_storage->index}) {
+                for (const auto scope : {ipc_dir, audit_dir}) {
+                    std::error_code error;
+                    const auto canonical = std::filesystem::canonical(scope, error);
+                    if (error || !independent_locations(location->path, canonical.string()) ||
+                        std::filesystem::equivalent(location->path, scope, error) || error) return 4;
+                }
+            }
+        } catch (...) { return 4; }
+    }
     DiagnosticLogger logger(std::cerr);
     Lifecycle lifecycle;
     AuditLog audit;
@@ -184,6 +211,15 @@ using knetsentry::service::AuditLog;
 
     // M2.3: local socket is strictly opt-in; bind and validate BEFORE ready.
     // Invalid directories, existing socket entries, and bind errors deny startup.
+    std::unique_ptr<knetsentry::storage::SplitEventStore> split_store;
+    if (approved_storage) {
+        try {
+            split_store = std::make_unique<knetsentry::storage::SplitEventStore>(
+                *approved_storage, knetsentry::storage::SplitOpenMode::Existing);
+        } catch (...) { std::cerr << "knetsentryd: approved split storage unavailable (no fallback)\n"; return fail(4); }
+        if (!audit.record(AuditEvent::StorageActivated)) return audit_failure();
+        std::cerr << "knetsentryd: approved split store opened; receipt/index/query integration unavailable\n";
+    }
     std::unique_ptr<knetsentry::storage::SqliteEventStore> event_store;
     knetsentry::service::ManagerIngress ingress;
     knetsentry::service::ManagerDevice device;
@@ -284,6 +320,7 @@ int main(int argc, char* argv[]) {
     }
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::cout << "Usage: knetsentryd [--help|--version|--config ABS_PATH|--check-config ABS_PATH|--ipc-dir ABS_DIR|--audit-dir ABS_DIR|--enrollment-dir ABS_DIR|--event-store-dir ABS_DIR|--alert-dir ABS_DIR|--alert-access read|ack|--index-pending yes|--ingress-profile ABS_DIR|--device-profile ABS_DIR|--device-evidence-dir ABS_DIR|--schedule-dir ABS_DIR|--operational yes]\n"
+                     "Storage: --describe-storage-pair RAW INDEX; --initialize-approved-storage ABS_FILE; --approved-storage-file ABS_FILE with separate IPC and audit (no ingress).\n"
                      "Run options may be combined once each; audit requires a fresh private directory.\n"
                      "Foreground-only, unprivileged lifecycle foundation.\n"
                      "Explicit pending indexing requires existing event store, IPC and audit; incompatible with alert scope unless --operational yes is explicitly approved.\n"
@@ -298,6 +335,30 @@ int main(int argc, char* argv[]) {
         std::cout << "KnetSentry configuration schema v1: valid (lifecycle only)\n";
         return 0;
     }
+    if (argc == 4 && std::string_view(argv[1]) == "--describe-storage-pair") {
+        if (geteuid() == 0) return 3;
+        try {
+            using namespace knetsentry::storage;
+            if (!independent_locations(argv[2], argv[3])) return 2;
+            const SplitStorageConfig config{inspect_storage_location(argv[2]), inspect_storage_location(argv[3])};
+            const auto encoded = encode_approval(config);
+            if (!decode_approval(encoded)) return 4;
+            std::cout << encoded;
+            return std::cout.good() ? 0 : 4;
+        } catch (...) { return 4; }
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--initialize-approved-storage") {
+        if (geteuid() == 0) return 3;
+        try {
+            using namespace knetsentry::storage;
+            const auto config = load_approval(argv[2]);
+            if (!config) return 4;
+            const SplitEventStore store(*config, SplitOpenMode::CreateNew);
+            std::cout << "Approved split store initialized (no monitoring or ingestion enabled)\n";
+            return 0;
+        } catch (...) { std::cerr << "knetsentryd: initialization refused (no fallback)\n"; return 4; }
+    }
+    std::string_view approval_path;
     std::string_view config_path;
     std::string_view ipc_dir;
     std::string_view audit_dir;
@@ -309,13 +370,14 @@ int main(int argc, char* argv[]) {
     std::string_view device_profile, device_evidence;
     std::string_view schedule_dir;
     bool operational = false;
-    if (argc <= 27 && argc % 2 == 1) {
+    if (argc <= 29 && argc % 2 == 1) {
         bool valid = true;
         for (int i = 1; i < argc; i += 2) {
             const std::string_view option(argv[i]);
             const std::string_view value(argv[i + 1]);
             if (value.empty()) { valid = false; break; }
             if (option == "--operational" && !operational && value == "yes") { operational = true; }
+            else if (option == "--approved-storage-file" && approval_path.empty()) { approval_path = value; }
             else if (option == "--config" && config_path.empty()) { config_path = value; }
             else if (option == "--ipc-dir" && ipc_dir.empty()) { ipc_dir = value; }
             else if (option == "--audit-dir" && audit_dir.empty()) { audit_dir = value; }
@@ -330,7 +392,7 @@ int main(int argc, char* argv[]) {
             else if (option == "--schedule-dir" && schedule_dir.empty()) { schedule_dir = value; }
             else { valid = false; break; }
         }
-        if (valid) { return run(config_path, ipc_dir, audit_dir, enrollment_dir, event_dir, alert_dir, alert_access, index_pending, ingress_profile, device_profile, device_evidence, schedule_dir, operational); }
+        if (valid) { return run(config_path, ipc_dir, audit_dir, enrollment_dir, event_dir, alert_dir, alert_access, index_pending, ingress_profile, device_profile, device_evidence, schedule_dir, operational, approval_path); }
     }
     std::cerr << "knetsentryd: unsupported argument (see --help)\n";
     return 2;

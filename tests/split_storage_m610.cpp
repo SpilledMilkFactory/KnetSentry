@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include <knetsentry/storage/split_event_store.hpp>
+#include "../apps/manager/storage_approval.hpp"
 #include <sqlite3.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
@@ -61,6 +62,27 @@ void inspect_index(const Fixture& f) {
     while (file.get(byte)) { bytes.push_back(byte); }
     require(file.eof() && !file.bad(), "read persisted index");
     require(bytes.find("private-cursor") == bytes.npos && bytes.find(std::string(96, 'a')) == bytes.npos && bytes.find(wire("private-cursor")) == bytes.npos, "raw fields in index");
+}
+void approval_contract() {
+    Fixture f;
+    const auto c = f.config();
+    const auto bytes = encode_approval(c);
+    const auto parsed = decode_approval(bytes);
+    require(parsed.has_value(), "approval parse");
+    auto expected = c.raw;
+    expected.development_overlay = false;
+    require(parsed->raw == expected && !parsed->index.development_overlay, "approval identity");
+    require(!decode_approval(bytes + "extra\n") && !decode_approval("KSP1\n/a\n/b\n"), "malformed approval");
+    auto bad = c;
+    bad.index = bad.raw;
+    require(!decode_approval(encode_approval(bad)), "overlapping approval");
+    bad = c; bad.raw.mount_id = 0;
+    require(!decode_approval(encode_approval(bad)), "missing mount identity");
+    const auto untrusted = f.root + "/approval";
+    std::ofstream(untrusted) << bytes;
+    require(!load_approval(untrusted), "untrusted ancestry accepted");
+    require(fs::is_empty(f.raw()) && fs::is_empty(f.index()), "approval parsing wrote evidence");
+    std::cout << "UX10 canonical approval and untrusted configuration refusal: PASS\n";
 }
 void exercise() {
     Fixture f; const auto c = f.config();
@@ -221,7 +243,7 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); return 0;
+        require(argc == 1, "unknown test mode"); approval_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

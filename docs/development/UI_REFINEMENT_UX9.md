@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # UX9 — Native directory chooser and durable desired storage locations
 
-Candidate following accepted UX8. This is a scoped delivery, not closure of the
+Accepted following maintainer qualification and merge; see [UX10](UI_REFINEMENT_UX10.md). This is a scoped delivery, not closure of the
 operational storage and network-wide capture requirements (#148/#149).
 
 ## Desktop behavior

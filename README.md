@@ -105,4 +105,5 @@ consolidates manager status into the heartbeat tooltip and relocates Local LAN
 to Settings (accepted).
 [UX8](docs/development/UI_REFINEMENT_UX8.md) adds independent native-preferred directory
 selection, truthful preview indicators, Settings separators and centered footer content (accepted).
-[UX9](docs/development/UI_REFINEMENT_UX9.md) adds desktop-native chooser helpers, icon help and durable desired storage paths (candidate; operational activation remains outstanding).
+[UX9](docs/development/UI_REFINEMENT_UX9.md) adds desktop-native chooser helpers, icon help and durable desired storage paths (accepted; operational integration remains outstanding).
+[UX10](docs/development/UI_REFINEMENT_UX10.md) adds a restricted root-approved native split-store activation foundation (candidate; installed-service and receipt/index/query integration remain outstanding).
