@@ -1428,6 +1428,24 @@ int main(int argc, char *argv[]) {
             !item("settingsNetworkSeparator") || !item("settingsPreferencesSeparator") || !item("storageRoleSeparator") ||
             item("storageSaveButton") || item("storagePrepareButton") || item("storageClearButton") ||
             item("storageInspectRaw") || item("storageInspectIndex") || state("storageRawIcon") != 0 || state("storageIndexIcon") != 0) return fail("ux14-layout");
+        const auto frameMatches = [&](const char* frameName, const char* artworkName) {
+            const auto* frame = qobject_cast<QQuickItem*>(item(frameName));
+            const auto* artwork = qobject_cast<QQuickItem*>(item(artworkName));
+            if (!frame || !artwork || artwork->width() <= 0 || artwork->height() <= 0) { return false; }
+            const auto offset = artwork->mapToItem(frame, QPointF(0, 0));
+            return std::abs(offset.x() - 6.0) <= 0.75 && std::abs(offset.y() - 6.0) <= 0.75 &&
+                std::abs(frame->width() - offset.x() - artwork->width() - 6.0) <= 0.75 &&
+                std::abs(frame->height() - offset.y() - artwork->height() - 6.0) <= 0.75;
+        };
+        const auto framesMatch = [&] {
+            return frameMatches("storageRawSelectionFrame", "storageRawArtwork") &&
+                frameMatches("storageIndexSelectionFrame", "storageIndexArtwork");
+        };
+        QElapsedTimer frameWait; frameWait.start();
+        while (!framesMatch() && frameWait.elapsed() < 1000) {
+            QEventLoop loop; QTimer::singleShot(25, &loop, &QEventLoop::quit); loop.exec();
+        }
+        if (!framesMatch()) return fail("ux17-frame-padding");
         const auto local = QUrl::fromLocalFile(fixture + QStringLiteral("/raw"));
         if (storagePreview.localDirectory(local) != fixture + QStringLiteral("/raw") ||
             !storagePreview.localDirectory(QUrl(QStringLiteral("smb://server/share"))).isEmpty() ||
@@ -1471,6 +1489,11 @@ int main(int argc, char *argv[]) {
         const auto clickSlot = [&](const char* name) {
             auto* button = item(name);
             if (!button || !QMetaObject::invokeMethod(button, "clicked")) { return false; }
+            if (QString::fromLatin1(name).startsWith(QStringLiteral("storageRawIcon")) ||
+                QString::fromLatin1(name).startsWith(QStringLiteral("storageIndexIcon"))) {
+                const auto* clickedIcon = item(name);
+                if (!clickedIcon || !clickedIcon->property("tipDismissed").toBool()) { return false; }
+            }
             QCoreApplication::processEvents();
             return true;
         };
@@ -1511,6 +1534,7 @@ int main(int argc, char *argv[]) {
             alerts.notificationHistoryText().contains(QStringLiteral("Raw evidence 0"))) return fail("ux16-history");
         alerts.setNotificationsEnabled(false);
         if (alerts.notificationCount() != 0) return fail("ux16-history");
+        std::cout << "UX17 rendered frame padding and activation dismissal: PASS\n";
         std::cout << "UX16 rendered storage slots, primary isolation and notice history: PASS\n";
         std::cout << "UX15 rendered capacity, separator and selection isolation: PASS\n";
         std::cout << "UX14 automatic storage persistence, stable indicators and clearing: PASS\n";

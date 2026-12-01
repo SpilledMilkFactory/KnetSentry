@@ -115,6 +115,7 @@ qualification targets, not measured results.
 - [UX14 — Automatic personal storage configuration](development/UI_REFINEMENT_UX14.md)
 - [UX15 — Storage capacity information and visual separation](development/UI_REFINEMENT_UX15.md)
 - [UX16 — Numbered storage pools and primary preferences](development/UI_REFINEMENT_UX16.md)
+- [UX17 — Storage Settings visual polish](development/UI_REFINEMENT_UX17.md)
 - [M9.1 — Authenticated asset inventory foundation (#78)](development/ASSET_INVENTORY_M91.md)
 - [M9.2 — Asset identification and correlation (#79)](development/ASSET_CORRELATION_M92.md)
 - [M9.3 — Endpoint network connection telemetry (#80)](development/CONNECTION_TELEMETRY_M93.md)

@@ -23,10 +23,11 @@ UX8 = b'UX8 independent storage controls, URL refusal and preview states: PASS'
 UX9 = b'UX9 saved storage locations and invalid selection refusal: PASS'
 UX15 = b'UX15 rendered capacity, separator and selection isolation: PASS'
 UX16 = b'UX16 rendered storage slots, primary isolation and notice history: PASS'
+UX17 = b'UX17 rendered frame padding and activation dismissal: PASS'
 
 
 def verify_rendered_result(result):
-    if result.returncode != 0 or any(result.stdout.splitlines().count(value) != 1 for value in (MARKER, UX8, UX9, UX15, UX16)):
+    if result.returncode != 0 or any(result.stdout.splitlines().count(value) != 1 for value in (MARKER, UX8, UX9, UX15, UX16, UX17)):
         stages = [line for line in result.stderr.splitlines() if line.startswith(b'M8.10 storage preview self-test: FAIL ')]
         allowed = {b'ux14-layout', b'ux8-url', b'ux14-selection', b'ux14-restore',
                    b'ux14-navigation', b'ux14-refusal', b'ux14-clear', b'ux15-capacity', b'ux15-clear', b'ux16-add', b'ux16-select', b'ux16-restore', b'ux16-history', b'ux16-primary'}
@@ -137,6 +138,7 @@ def run():
         print(UX9.decode('ascii'))
         print(UX15.decode('ascii'))
         print(UX16.decode('ascii'))
+        print(UX17.decode('ascii'))
         print('M8.10 read-only evidence fixture and workspace invariance: PASS')
 
 
