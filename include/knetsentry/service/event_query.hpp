@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <knetsentry/storage/event_store.hpp>
+#include <knetsentry/storage/split_event_store.hpp>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,6 +26,8 @@ struct EventPage {
 [[nodiscard]] std::string encode_event_request(const EventQuery& q, std::string_view id);
 [[nodiscard]] std::optional<EventQuery> decode_event_request(std::string_view payload, std::string_view id);
 [[nodiscard]] std::string query_events(const storage::EventStore* store, std::string_view session,
+    const EventQuery& q, std::string_view id);
+[[nodiscard]] std::string query_events(const storage::SplitEventStore& store, std::string_view session,
     const EventQuery& q, std::string_view id);
 [[nodiscard]] std::optional<EventPage> decode_event_page(std::string_view payload, std::string_view id,
     const EventQuery& q);

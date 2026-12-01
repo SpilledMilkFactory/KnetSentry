@@ -232,8 +232,7 @@ bool LocalIpcServer::set_enrollment_directory(std::string_view directory) noexce
     return true;
 }
 
-bool LocalIpcServer::set_event_store(const storage::EventStore& store) noexcept {
-    if (event_store_ || split_index_) { return false; }
+bool LocalIpcServer::prepare_event_session() noexcept {
     std::array<unsigned char, 16> bytes{};
     if (::getrandom(bytes.data(), bytes.size(), GRND_NONBLOCK) != static_cast<ssize_t>(bytes.size())) { return false; }
     constexpr std::string_view digits = "0123456789abcdef";
@@ -241,11 +240,24 @@ bool LocalIpcServer::set_event_store(const storage::EventStore& store) noexcept 
         event_session_[2 * i] = digits[bytes[i] >> 4U];
         event_session_[2 * i + 1] = digits[bytes[i] & 15U];
     }
-    event_store_ = &store; return true;
+    return true;
+}
+
+bool LocalIpcServer::set_event_store(const storage::EventStore& store) noexcept {
+    if (listen_fd_ >= 0 || event_store_ || split_events_ || split_index_ || !prepare_event_session()) return false;
+    event_store_ = &store;
+    return true;
+}
+
+bool LocalIpcServer::set_split_event_store(const storage::SplitEventStore& store) noexcept {
+    if (listen_fd_ >= 0 || event_store_ || split_events_ || split_index_ || index_store_ || operational_ ||
+        alert_policy_ || device_ || !prepare_event_session()) return false;
+    split_events_ = &store;
+    return true;
 }
 
 bool LocalIpcServer::enable_operational() noexcept {
-    if (listen_fd_ >= 0 || operational_ || event_store_ || index_store_ || split_index_ || alert_policy_) return false;
+    if (listen_fd_ >= 0 || operational_ || event_store_ || split_events_ || index_store_ || split_index_ || alert_policy_) return false;
     operational_ = true;
     return true;
 }
@@ -258,7 +270,7 @@ bool LocalIpcServer::enable_pending_index(storage::EventStore& store) noexcept {
 }
 
 bool LocalIpcServer::enable_split_index(storage::SplitEventStore& store) noexcept {
-    if (listen_fd_ >= 0 || split_index_ || index_store_ || event_store_ || operational_ || alert_policy_) return false;
+    if (listen_fd_ >= 0 || split_index_ || index_store_ || event_store_ || split_events_ != &store || operational_ || alert_policy_) return false;
     split_index_ = &store;
     return true;
 }
@@ -418,7 +430,7 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
     if (size > max_frame_size) {
         // Extended frames are exclusively EVENTS, and only on an opted-in server.
         // Old lifecycle-only servers keep the original immediate 64-byte rejection.
-        if (!event_store_) { report(HealthError::Rejected, AuditEvent::RequestRejected); return; }
+        if (!event_store_ && !split_events_) { report(HealthError::Rejected, AuditEvent::RequestRejected); return; }
     }
     if (!read_exact(client, request.data(), size)) {
         report(HealthError::Transport, AuditEvent::TransportFailed);
@@ -504,11 +516,13 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
         const auto id = payload.substr(events_prefix.size(), 16);
         try {
             const auto query = decode_event_request(payload, id);
-            if (!query || !event_store_ || !audit.persistent() || !authorize_local_peer(peer.uid, peer.gid, ::geteuid(), ::getegid(), IpcAction::Events)) {
+            if (!query || (!event_store_ && !split_events_) || !audit.persistent() || !authorize_local_peer(peer.uid, peer.gid, ::geteuid(), ::getegid(), IpcAction::Events)) {
                 report(HealthError::Rejected, AuditEvent::RequestRejected); return;
             }
             if (!audit.record(AuditEvent::EventsAuthorized, actor)) { return; }
-            const auto response = query_events(event_store_, std::string_view(event_session_.data(), event_session_.size()), *query, id);
+            const std::string_view session(event_session_.data(), event_session_.size());
+            const auto response = split_events_ ? query_events(*split_events_, session, *query, id) :
+                query_events(event_store_, session, *query, id);
             if (!send_frame(client, response, max_event_response)) { report(HealthError::Transport, AuditEvent::TransportFailed); }
         } catch (...) { report(HealthError::Sampling, AuditEvent::SamplingFailed); }
         return;
@@ -582,13 +596,13 @@ bool LocalIpcServer::set_ingress(ManagerIngress& ingress) noexcept {
 }
 
 bool LocalIpcServer::set_device(ManagerDevice& device) noexcept {
-    if (device_ || split_index_ || (!operational_ && (ingress_ || event_store_ || enrollment_fd_ >= 0)) || listen_fd_ < 0) return false;
+    if (device_ || split_events_ || split_index_ || (!operational_ && (ingress_ || event_store_ || enrollment_fd_ >= 0)) || listen_fd_ < 0) return false;
     device_ = &device;
     return true;
 }
 
 bool LocalIpcServer::serve(const Lifecycle& lifecycle, HealthTracker& health, AuditLog& audit) noexcept {
-    if (listen_fd_ < 0 || signal_fd_ < 0 || ((index_store_ || split_index_ || ingress_ || device_ || !detection_identity_.empty()) && !audit.persistent())) { return false; }
+    if (listen_fd_ < 0 || signal_fd_ < 0 || ((index_store_ || split_events_ || split_index_ || ingress_ || device_ || !detection_identity_.empty()) && !audit.persistent())) { return false; }
     using Clock = std::chrono::steady_clock;
     const auto interval = std::chrono::milliseconds(index_interval_ms);
     auto next_index = Clock::now() + interval;

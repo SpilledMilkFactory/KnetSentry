@@ -39,6 +39,7 @@ public:
     // Explicit private registry; no initialization or mutation.
     [[nodiscard]] bool set_enrollment_directory(std::string_view directory) noexcept;
     [[nodiscard]] bool set_event_store(const storage::EventStore& store) noexcept;
+    [[nodiscard]] bool set_split_event_store(const storage::SplitEventStore& store) noexcept;
     // Explicit startup-only authority for the same serialized durable store.
     [[nodiscard]] bool enable_operational() noexcept;
     [[nodiscard]] bool enable_pending_index(storage::EventStore& store) noexcept;
@@ -52,6 +53,7 @@ public:
     [[nodiscard]] bool serve(const Lifecycle& lifecycle, HealthTracker& health, AuditLog& audit) noexcept;
 
 private:
+    [[nodiscard]] bool prepare_event_session() noexcept;
     [[nodiscard]] bool process_split(AuditLog& audit) noexcept;
     [[nodiscard]] bool index_pending(AuditLog& audit) noexcept;
     [[nodiscard]] bool detection_current() const noexcept;
@@ -69,6 +71,7 @@ private:
     std::array<int, 4> detection_fds_{-1, -1, -1, -1};
     std::string detection_identity_;
     const storage::EventStore* event_store_{};
+    const storage::SplitEventStore* split_events_{};
     storage::EventStore* index_store_{};
     storage::SplitEventStore* split_index_{};
     bool split_pressure_{};

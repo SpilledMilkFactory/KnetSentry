@@ -27,6 +27,7 @@ def main():
     parser.add_argument('--manager', required=True, type=Path)
     parser.add_argument('--agent', type=Path)
     parser.add_argument('--split-storage', action='store_true')
+    parser.add_argument('--desktop', type=Path, help='optional rendered split-store investigation probe')
     parser.add_argument('--operational-probe', type=Path)
     parser.add_argument('--binary', required=True, type=Path)
     args = parser.parse_args()
@@ -34,6 +35,8 @@ def main():
     agent = args.agent.resolve(strict=True) if args.agent else None
     probe = args.operational_probe.resolve(strict=True) if args.operational_probe else None
     split = args.split_storage
+    desktop = args.desktop.resolve(strict=True) if args.desktop else None
+    require(not desktop or split, 'desktop probe requires split mode')
     require(not split or (not probe and not agent), 'split fixture does not compose legacy or production-agent scenarios')
     require(os.geteuid() == 0, 'explicit administrator invocation required')
     uid, gid = int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID'])
@@ -193,6 +196,11 @@ def main():
                           's.sendall(len(b).to_bytes(4,"big")+b); f=s.makefile("rb"); '
                           'n=int.from_bytes(f.read(4),"big"); assert 0<n<=4096; '
                           'sys.stdout.buffer.write(f.read(n))')
+            def split_exchange(message):
+                result = invoke('/usr/bin/python3', '-I', '-c', query_code, base/'ipc/manager.sock', message.hex())
+                require(result.returncode == 0, 'split event IPC exchange')
+                return result.stdout.splitlines()
+
             if split:
                 end = time.monotonic() + 12
                 while True:
@@ -204,6 +212,27 @@ def main():
                     time.sleep(0.1)
                 with closing(sqlite3.connect((base/'store/events-m64.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
                     require(db.execute('SELECT COUNT(*) FROM events').fetchone()[0] == 0, 'legacy fallback wrote evidence')
+                before_query = {p: hashlib.sha256(p.read_bytes()).digest() for d in ('raw', 'index') for p in (base/d).iterdir()}
+                page = split_exchange(request)
+                require(len(page) == 3 and page[0].split()[3] == b'OK' and page[0].endswith(b' 0'), 'split event page')
+                require([row.split()[0] for row in page[1:]] == [b'1', b'2'] and
+                        all(row.split()[3:9] == [b'3002', b'1', b'2', b'0', b'1', b'ssh.service'] for row in page[1:]),
+                        'split normalized event proof')
+                old_session, old_revision = page[0].split()[4:6]
+                continuation = b'KSIPC/1 EVENTS 0123456789abcdef A - - - 1 ' + old_revision + b' ' + old_session + b'\n'
+                require(split_exchange(continuation)[1:] == page[2:], 'split continuation')
+                filtered = request.replace(b' A - - - ', b' D 1 2 ssh.service ')
+                require(split_exchange(filtered)[1:] == page[:0:-1], 'split filter and ordering')
+                require(len(split_exchange(request.replace(b' - - - ', b' - 1 - '))) == 1, 'split outcome filter')
+                bad = invoke('/usr/bin/python3', '-I', '-c', query_code, base/'ipc/manager.sock',
+                             request.replace(b' - - - ', b' - - *.service ').hex())
+                require(bad.returncode != 0 and not bad.stdout, 'split wildcard accepted')
+                # Root is a different peer UID/GID even though it can traverse the private directory.
+                denied = subprocess.run(['/usr/bin/python3', '-I', '-c', query_code, str(base/'ipc/manager.sock'), request.hex()],
+                                        env=ENV, capture_output=True, timeout=5, check=False)
+                require(denied.returncode != 0 and not denied.stdout, 'foreign UID accepted split query')
+                require(before_query == {p: hashlib.sha256(p.read_bytes()).digest() for d in ('raw', 'index') for p in (base/d).iterdir()},
+                        'split query changed evidence bytes')
             else:
                 end = time.monotonic() + 8
                 while True:
@@ -241,9 +270,11 @@ def main():
                     ['ingress_authorized'] + ['ingress_receipt_authorized', 'ingress_receipt_committed'] * expected_count, 'receipt audit ordering')
             require(events.count('pending_indexed') == expected_count and counts() == expected_count, 'index or evidence duplication')
             if split:
+                require(events.count('events_authorized') == 4 and 'authentication_failed' in events, 'split query audit contract')
+            if split:
                 # A fresh audit session is required by the existing audit contract.
                 before = {p: hashlib.sha256(p.read_bytes()).digest() for d in ('raw', 'index') for p in (base/d).iterdir()}
-                proc = subprocess.Popen([str(manager), '--approved-storage-file', str(approval), '--index-pending', 'yes',
+                proc = subprocess.Popen([str(manager), '--approved-storage-file', str(approval),
                     '--ipc-dir', str(base/'ipc'), '--audit-dir', str(base/'reopen-audit')],
                     user=uid, group=gid, extra_groups=[], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 data = b''
@@ -252,7 +283,29 @@ def main():
                     require(time.monotonic() < end and proc.poll() is None and len(data) < 8192, 'split reopen readiness')
                     if select.select([proc.stderr], [], [], 0.2)[0]:
                         data += os.read(proc.stderr.fileno(), 1024)
-                time.sleep(1.2)
+                # Reopen without enabling indexing or ingress. Old session cursors fail closed.
+                require(split_exchange(continuation)[0].split()[3] == b'STALE', 'split old session accepted')
+                reopened = split_exchange(request)
+                require(reopened[1:] == page[1:] and reopened[0].split()[4] != old_session, 'split reopen query proof')
+                if desktop:
+                    def event_audit_count():
+                        return sum(json.loads(line)['event'] == 'events_authorized'
+                                   for line in (base/'reopen-audit/service-audit.jsonl').read_text().splitlines())
+                    query_count = event_audit_count()
+                    gui_root = base / 'gui-private'
+                    gui_root.mkdir(mode=0o700)
+                    os.chown(gui_root, uid, gid)
+                    gui_env = {**ENV, 'HOME': str(gui_root), 'XDG_CONFIG_HOME': str(gui_root),
+                               'XDG_DATA_HOME': str(gui_root), 'XDG_CACHE_HOME': str(gui_root),
+                               'XDG_RUNTIME_DIR': str(gui_root), 'QT_QPA_PLATFORM': 'offscreen',
+                               'QT_QUICK_BACKEND': 'software', 'QT_QUICK_CONTROLS_STYLE': 'Basic'}
+                    rendered = subprocess.run([str(desktop), '--ipc-dir', str(base/'ipc'), '--self-test-timeline', 'events-only'],
+                                              user=uid, group=gid, extra_groups=[], env=gui_env,
+                                              capture_output=True, timeout=25, check=False)
+                    require(rendered.returncode == 0 and b'UX12 rendered event-only investigation and clearing: PASS' in rendered.stdout,
+                            'rendered split investigation failed')
+                    require(event_audit_count() == query_count + 1, 'rendered split timeline query count')
+                    print('UX12 rendered event-only investigation and clearing: PASS')
                 proc.send_signal(signal.SIGTERM)
                 proc.communicate(timeout=8)
                 require(proc.returncode == 0, 'split reopen shutdown')
@@ -274,6 +327,7 @@ def main():
         print('LIVE6D.4.3 actual agent virtual attachment refusal: PASS')
     if split:
         print('UX11 isolated authenticated split receipt, SQLite projection and reopening: PASS')
+        print('UX12 isolated split event IPC, authorization, filtering and restart: PASS')
     elif probe:
         print('LIVE6D.6 isolated classified receipt, concurrent device evidence, alert and withdrawal: PASS')
     else:

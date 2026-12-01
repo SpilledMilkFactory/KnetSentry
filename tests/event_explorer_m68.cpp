@@ -4,6 +4,8 @@
 #include <knetsentry/service/health_client.hpp>
 #include <knetsentry/service/local_ipc.hpp>
 #include <knetsentry/storage/sqlite_event_store.hpp>
+#include <knetsentry/storage/split_event_store.hpp>
+#include <type_traits>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -31,7 +33,8 @@ public:
     Fixture& operator=(const Fixture&) = delete;
     std::string directory;
 };
-void populate(EventStore& store, std::uint64_t count = 21, bool leave_pending = true,
+template<class Store>
+void populate(Store& store, std::uint64_t count = 21, bool leave_pending = true,
               std::uint64_t pending_count = 1) {
     const std::string binding(96, 'a');
     for (std::uint64_t i = 1; i <= count; ++i) {
@@ -44,16 +47,23 @@ void populate(EventStore& store, std::uint64_t count = 21, bool leave_pending = 
         if (!leave_pending || i <= count - pending_count) { require(store.index(i).status == StoreStatus::Ok, "index"); }
     }
 }
-EventPage fetch(const EventStore& store, const EventQuery& q) {
+template<class Store>
+std::string response_for(const Store& store, const EventQuery& q) {
+    if constexpr (std::is_same_v<Store, SplitEventStore>) return query_events(store, session, q, request_id);
+    else return query_events(&store, session, q, request_id);
+}
+template<class Store>
+EventPage fetch(const Store& store, const EventQuery& q) {
     const auto request = encode_event_request(q, request_id);
     const auto decoded = decode_event_request(request, request_id);
     require(decoded.has_value(), "request roundtrip");
-    const auto response = query_events(&store, session, *decoded, request_id);
+    const auto response = response_for(store, *decoded);
     require(response.find("fixture-cursor") == response.npos && response.find(std::string(96, 'a')) == response.npos, "private evidence leaked");
     auto page = decode_event_page(response, request_id, q); require(page.has_value(), "response roundtrip");
     return std::move(*page);
 }
-void verify(EventStore& store) {
+template<class Store>
+void verify(Store& store) {
     EventQuery q;
     const auto first = fetch(store, q);
     require(first.page.events.size() == 8 && first.page.events.front().id == 1 && first.page.events.back().id == 8 && first.page.more, "first page");
@@ -74,7 +84,7 @@ void verify(EventStore& store) {
     q = {}; q.mode = 2; const auto empty = fetch(store, q); require(empty.page.status == StoreStatus::Ok && empty.page.events.empty(), "empty filter");
     q.source = "*.service"; require(encode_event_request(q, request_id).empty(), "wildcard");
     require(!decode_event_request("KSIPC/1 EVENTS 0123456789abcdef A - - - 0 0 - extra\n", request_id), "extra field");
-    q = {}; const auto good = query_events(&store, session, q, request_id);
+    q = {}; const auto good = response_for(store, q);
     require(!decode_event_page(good + "extra\n", request_id, q), "trailing data");
     require(!decode_event_page(good, "ffffffffffffffff", q), "wrong request id");
     require(!decode_event_page(good.substr(0, good.size() - 1), request_id, q), "truncation");
@@ -134,6 +144,26 @@ int main(int argc, char** argv) try {
     require(refused && std::filesystem::is_empty(fixture.directory), "inspection created a database");
     { SqliteEventStore store(fixture.directory); populate(store); }
     { SqliteEventStore store(fixture.directory, LegacyIntegrityPolicy::Reject, {}, StorageOpenMode::ExistingV4); verify(store); }
+    Fixture split;
+    const auto raw = split.directory + "/raw", index = split.directory + "/index";
+    require(mkdir(raw.c_str(), 0700) == 0 && mkdir(index.c_str(), 0700) == 0, "split directories");
+    const SplitStorageConfig config{inspect_storage_location(raw, true), inspect_storage_location(index, true)};
+    { SplitEventStore store(config, SplitOpenMode::CreateNew); populate(store); }
+    {
+        SplitEventStore store(config, SplitOpenMode::Existing); verify(store);
+        // The index is independently required; never substitute pending raw rows.
+        std::filesystem::rename(index, index + "-saved");
+        require(mkdir(index.c_str(), 0700) == 0, "replacement index");
+        const auto unavailable = fetch(store, {});
+        require(unavailable.page.status != StoreStatus::Ok && unavailable.page.events.empty(), "unavailable index exposed rows");
+        require(std::filesystem::is_empty(index), "query created fallback index");
+        std::filesystem::remove(index); std::filesystem::rename(index + "-saved", index);
+    }
+    {
+        SplitEventStore store(config, SplitOpenMode::Existing);
+        require(fetch(store, {}).page.events.size() == 8, "split reopen query");
+    }
+    std::cout << "UX12 split event protocol, pagination, pending exclusion and unavailable index refusal: PASS\n";
     std::cout << "M6.8 bounded explorer protocol, global ordering, filter parity and continuation: PASS\n";
     return 0;
 } catch (const std::exception& e) { std::cerr << "M6.8 test failure: " << e.what() << '\n'; return 1; }
