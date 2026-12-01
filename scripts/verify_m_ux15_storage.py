@@ -18,7 +18,7 @@ def main():
         'apps/desktop/storage_preview_model.cpp': ('visible_capacity_interval = 10000',
             'background_capacity_interval = 60000', 'capacityDeadline_.start(3000)',
             'sampledGeneration_ == capacityGeneration_', 'Free space: %1 MB (%2 GB)',
-            'capacityPaths_[0].isEmpty() && capacityPaths_[1].isEmpty()', 'capacityProcess_.write(capacityInput_)'),
+            '!hasCapacityPaths()', 'capacityProcess_.write(capacityInput_)'),
         'apps/desktop/storage_preview.cpp': ('operation == "capacity"', 'fstatvfs(selected.fd()',
             'space.f_bavail', 'parse_capacity', 'capacity_pressure', 'std::from_chars'),
         'tests/storage_preview_m810.cpp': ('UX15 bounded capacity response and pressure thresholds: PASS',),

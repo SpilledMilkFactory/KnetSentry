@@ -23,7 +23,7 @@ ColumnLayout {
         wrapMode: Text.WordWrap
     }
     Controls.Label {
-        text: qsTr("Choose two separate writable directories on ext4, XFS, Btrfs or F2FS (including mounted external drives). Locations are saved automatically. A running manager restarts to use changed locations. Clear a field to remove its location. NTFS/NTFS3, NTFS-3G (FUSE block volumes), FAT32, exFAT, NFS/NFS4 and SMB/CIFS (Samba) are recognized by filesystem inspection but do not yet support evidence writing. Automounted locations must already be mounted and use a supported writer filesystem.")
+        text: qsTr("Choose separate writable directories on ext4, XFS, Btrfs or F2FS (including mounted external drives). Locations are saved automatically. Location 0 is used by the current writer; additional numbered locations and the preferred primary are saved for future overflow support. The preferred primary does not switch the active writer yet. Selecting an icon only changes the displayed fields. A running manager restarts to use changed primary locations. Clear a field to remove its location. NTFS/NTFS3, NTFS-3G (FUSE block volumes), FAT32, exFAT, NFS/NFS4 and SMB/CIFS (Samba) are recognized by filesystem inspection but do not yet support evidence writing. Automounted locations must already be mounted and use a supported writer filesystem.")
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
     }
@@ -87,37 +87,94 @@ ColumnLayout {
             Layout.preferredWidth: 400
             Layout.alignment: Qt.AlignTop
             spacing: 8
-            Item {
-                id: rawGlyph
-                objectName: "storageRawIcon"
+            Column {
+                id: rawPool
                 Layout.alignment: Qt.AlignHCenter
-                Layout.preferredWidth: 64
-                Layout.preferredHeight: 58
-                readonly property int previewState: rawPath.text === panel.storageModel.rawPath ? panel.storageModel.rawState : (rawPath.text.length === 0 ? 0 : 1)
-                readonly property color ink: panel.stateColor(previewState)
-                activeFocusOnTab: true
-                Accessible.role: Accessible.StaticText
-                Accessible.name: panel.rawHelp
-                HoverHandler { id: rawHover }
-                Controls.ToolTip {
-                    id: rawHelpTip
-                    objectName: "storageRawHelpTip"
-                    parent: rawGlyph
-                    visible: rawHover.hovered || rawGlyph.activeFocus
-                    delay: 350
-                    width: Math.min(440, Math.max(160, panel.width - 24))
-                    text: panel.rawHelp
-                    contentItem: Controls.Label {
-                        text: rawHelpTip.text
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 6
+                readonly property int tileWidth: 72
+                readonly property int columnsPerRow: Math.max(1, Math.floor(width / tileWidth))
+                readonly property var slotValues: panel.storageModel.rawSlotStates
+                readonly property int selectedSlot: panel.storageModel.selectedRawSlot
+                readonly property int tileCount: slotValues.length + 1
+                Repeater {
+                    model: Math.ceil(rawPool.tileCount / rawPool.columnsPerRow)
+                    delegate: Row {
+                        id: rawRow
+                        required property int index
+                        anchors.horizontalCenter: rawPool.horizontalCenter
+                        readonly property int first: index * rawPool.columnsPerRow
+                        Repeater {
+                            model: Math.min(rawPool.columnsPerRow, rawPool.tileCount - rawRow.first)
+                            delegate: Controls.AbstractButton {
+                                id: rawGlyph
+                                required property int index
+                                readonly property int number: rawRow.first + index
+                                readonly property bool addButton: number === rawPool.slotValues.length
+                                readonly property bool selected: number === rawPool.selectedSlot
+                                readonly property int previewState: addButton ? 0 : Number(rawPool.slotValues[number])
+                                readonly property color ink: panel.stateColor(previewState)
+                                objectName: addButton ? "storageAddRaw" : number === 0 ? "storageRawIcon" : "storageRawIcon" + number
+                                width: rawPool.tileWidth
+                                height: 70
+                                hoverEnabled: true
+                                enabled: !panel.storageModel.busy
+                                Accessible.name: addButton ? qsTr("Add raw evidence location") : qsTr("raw evidence location %1").arg(number)
+                                Accessible.description: panel.rawHelp
+                                onClicked: {
+                                    if (panel.storageModel.busy) return
+                                    if (addButton) panel.storageModel.addSlot(true)
+                                    else panel.storageModel.selectSlot(true, number)
+                                    rawPath.text = panel.storageModel.rawPath
+                                }
+                                background: Rectangle {
+                                    color: "transparent"
+                                    border.color: Kirigami.Theme.highlightColor
+                                    border.width: rawGlyph.selected || rawGlyph.activeFocus ? 1 : 0
+                                    radius: 4
+                                }
+                                contentItem: Item {
+                                    Item {
+                                        visible: !rawGlyph.addButton
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        width: 64; height: 58
+                                        Rectangle { x: 14; y: 3; width: 36; height: 51; radius: 4; color: "transparent"; border.width: 3; border.color: rawGlyph.ink }
+                                        Rectangle { x: 21; y: 16; width: 22; height: 3; radius: 1; color: rawGlyph.ink }
+                                        Rectangle { x: 21; y: 26; width: 22; height: 3; radius: 1; color: rawGlyph.ink }
+                                        Rectangle { x: 21; y: 36; width: 16; height: 3; radius: 1; color: rawGlyph.ink }
+                                        Controls.Label {
+                                            anchors.right: parent.right
+                                            anchors.bottom: parent.bottom
+                                            text: String(rawGlyph.number)
+                                            color: rawGlyph.ink
+                                            font.pixelSize: Math.round(12 * panel.textScale)
+                                        }
+                                    }
+                                    Controls.Label {
+                                        anchors.centerIn: parent
+                                        visible: rawGlyph.addButton
+                                        text: "+"
+                                        font.pixelSize: Math.round(28 * panel.textScale)
+                                    }
+                                }
+                                Controls.ToolTip {
+                                    id: rawHelpTip
+                                    objectName: rawGlyph.number === 0 ? "storageRawHelpTip" : ""
+                                    visible: rawGlyph.hovered || rawGlyph.activeFocus
+                                    delay: 350
+                                    width: Math.min(440, Math.max(160, panel.width - 24))
+                                    text: rawGlyph.addButton ? qsTr("Add another raw evidence location") : panel.rawHelp
+                                    contentItem: Controls.Label {
+                                        text: rawHelpTip.text
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.WordWrap
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                Rectangle { anchors.fill: parent; color: "transparent"; border.color: Kirigami.Theme.highlightColor; visible: rawGlyph.activeFocus; radius: 4 }
-                Rectangle { x: 14; y: 3; width: 36; height: 51; radius: 4; color: "transparent"; border.width: 3; border.color: rawGlyph.ink }
-                Rectangle { x: 21; y: 16; width: 22; height: 3; radius: 1; color: rawGlyph.ink }
-                Rectangle { x: 21; y: 26; width: 22; height: 3; radius: 1; color: rawGlyph.ink }
-                Rectangle { x: 21; y: 36; width: 16; height: 3; radius: 1; color: rawGlyph.ink }
             }
             Controls.Label {
                 text: qsTr("Raw evidence")
@@ -139,6 +196,13 @@ ColumnLayout {
                     Accessible.name: qsTr("Raw evidence directory")
                     enabled: !panel.storageModel.busy
                     text: panel.storageModel.rawPath
+                    Connections {
+                        target: panel.storageModel
+                        function onChanged(): void {
+                            if (rawPath.text !== panel.storageModel.rawPath && !rawPath.activeFocus)
+                                rawPath.text = panel.storageModel.rawPath
+                        }
+                    }
                     onTextEdited: if (rawPath.text.length === 0) panel.inspectField(rawPath.text, true)
                     onEditingFinished: {
                         panel.rawPickerError = ""
@@ -164,15 +228,30 @@ ColumnLayout {
                 wrapMode: Text.WordWrap
                 color: Kirigami.Theme.negativeTextColor
             }
-            Controls.Label {
-                objectName: "storageRawStateLabel"
+            GridLayout {
+                columns: panel.compactStorage ? 1 : 2
                 Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                text: panel.stateLabel(rawPath.text, rawGlyph.previewState) + "  •  "
-                    + (rawGlyph.previewState === 2 ? panel.storageModel.rawCapacity : qsTr("Free space: unavailable"))
-                textFormat: Text.PlainText
-                color: Kirigami.Theme.textColor
-                Accessible.name: text
+                Controls.Label {
+                    objectName: "storageRawStateLabel"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.WordWrap
+                    text: panel.stateLabel(rawPath.text, rawPath.text === panel.storageModel.rawPath ? panel.storageModel.rawState : (rawPath.text.length === 0 ? 0 : 1)) + "  •  "
+                        + (rawPath.text === panel.storageModel.rawPath && panel.storageModel.rawState === 2 ? panel.storageModel.rawCapacity : qsTr("Free space: unavailable"))
+                    textFormat: Text.PlainText
+                    color: Kirigami.Theme.textColor
+                    Accessible.name: text
+                }
+                Controls.CheckBox {
+                    id: rawPrimary
+                    objectName: "storageRawPreferredPrimary"
+                    text: qsTr("Preferred primary")
+                    checked: panel.storageModel.selectedRawSlot === panel.storageModel.preferredRawSlot
+                    enabled: !panel.storageModel.busy && panel.storageModel.rawState === 2 && !checked
+                    nextCheckState: function() { return rawPrimary.checkState }
+                    Accessible.description: qsTr("Save the preferred primary for future rollover; does not change the active writer.")
+                    onClicked: panel.storageModel.preferSelectedSlot(true)
+                }
             }
 
         }
@@ -195,37 +274,94 @@ ColumnLayout {
             Layout.preferredWidth: 400
             Layout.alignment: Qt.AlignTop
             spacing: 8
-            Item {
-                id: indexGlyph
-                objectName: "storageIndexIcon"
+            Column {
+                id: indexPool
                 Layout.alignment: Qt.AlignHCenter
-                Layout.preferredWidth: 64
-                Layout.preferredHeight: 58
-                readonly property int previewState: indexPath.text === panel.storageModel.indexPath ? panel.storageModel.indexState : (indexPath.text.length === 0 ? 0 : 1)
-                readonly property color ink: panel.stateColor(previewState)
-                activeFocusOnTab: true
-                Accessible.role: Accessible.StaticText
-                Accessible.name: panel.indexHelp
-                HoverHandler { id: indexHover }
-                Controls.ToolTip {
-                    id: indexHelpTip
-                    objectName: "storageIndexHelpTip"
-                    parent: indexGlyph
-                    visible: indexHover.hovered || indexGlyph.activeFocus
-                    delay: 350
-                    width: Math.min(440, Math.max(160, panel.width - 24))
-                    text: panel.indexHelp
-                    contentItem: Controls.Label {
-                        text: indexHelpTip.text
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 6
+                readonly property int tileWidth: 72
+                readonly property int columnsPerRow: Math.max(1, Math.floor(width / tileWidth))
+                readonly property var slotValues: panel.storageModel.indexSlotStates
+                readonly property int selectedSlot: panel.storageModel.selectedIndexSlot
+                readonly property int tileCount: slotValues.length + 1
+                Repeater {
+                    model: Math.ceil(indexPool.tileCount / indexPool.columnsPerRow)
+                    delegate: Row {
+                        id: indexRow
+                        required property int index
+                        anchors.horizontalCenter: indexPool.horizontalCenter
+                        readonly property int first: index * indexPool.columnsPerRow
+                        Repeater {
+                            model: Math.min(indexPool.columnsPerRow, indexPool.tileCount - indexRow.first)
+                            delegate: Controls.AbstractButton {
+                                id: indexGlyph
+                                required property int index
+                                readonly property int number: indexRow.first + index
+                                readonly property bool addButton: number === indexPool.slotValues.length
+                                readonly property bool selected: number === indexPool.selectedSlot
+                                readonly property int previewState: addButton ? 0 : Number(indexPool.slotValues[number])
+                                readonly property color ink: panel.stateColor(previewState)
+                                objectName: addButton ? "storageAddIndex" : number === 0 ? "storageIndexIcon" : "storageIndexIcon" + number
+                                width: indexPool.tileWidth
+                                height: 70
+                                hoverEnabled: true
+                                enabled: !panel.storageModel.busy
+                                Accessible.name: addButton ? qsTr("Add indexed evidence location") : qsTr("indexed evidence location %1").arg(number)
+                                Accessible.description: panel.indexHelp
+                                onClicked: {
+                                    if (panel.storageModel.busy) return
+                                    if (addButton) panel.storageModel.addSlot(false)
+                                    else panel.storageModel.selectSlot(false, number)
+                                    indexPath.text = panel.storageModel.indexPath
+                                }
+                                background: Rectangle {
+                                    color: "transparent"
+                                    border.color: Kirigami.Theme.highlightColor
+                                    border.width: indexGlyph.selected || indexGlyph.activeFocus ? 1 : 0
+                                    radius: 4
+                                }
+                                contentItem: Item {
+                                    Item {
+                                        visible: !indexGlyph.addButton
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        width: 64; height: 58
+                                        Rectangle { x: 9; y: 12; width: 46; height: 38; radius: 7; color: "transparent"; border.width: 3; border.color: indexGlyph.ink }
+                                        Rectangle { x: 9; y: 4; width: 46; height: 17; radius: 8; color: Kirigami.Theme.backgroundColor; border.width: 3; border.color: indexGlyph.ink }
+                                        Rectangle { x: 12; y: 28; width: 40; height: 3; radius: 1; color: indexGlyph.ink }
+                                        Rectangle { x: 12; y: 39; width: 40; height: 3; radius: 1; color: indexGlyph.ink }
+                                        Controls.Label {
+                                            anchors.right: parent.right
+                                            anchors.bottom: parent.bottom
+                                            text: String(indexGlyph.number)
+                                            color: indexGlyph.ink
+                                            font.pixelSize: Math.round(12 * panel.textScale)
+                                        }
+                                    }
+                                    Controls.Label {
+                                        anchors.centerIn: parent
+                                        visible: indexGlyph.addButton
+                                        text: "+"
+                                        font.pixelSize: Math.round(28 * panel.textScale)
+                                    }
+                                }
+                                Controls.ToolTip {
+                                    id: indexHelpTip
+                                    objectName: indexGlyph.number === 0 ? "storageIndexHelpTip" : ""
+                                    visible: indexGlyph.hovered || indexGlyph.activeFocus
+                                    delay: 350
+                                    width: Math.min(440, Math.max(160, panel.width - 24))
+                                    text: indexGlyph.addButton ? qsTr("Add another indexed evidence location") : panel.indexHelp
+                                    contentItem: Controls.Label {
+                                        text: indexHelpTip.text
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.WordWrap
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                Rectangle { anchors.fill: parent; color: "transparent"; border.color: Kirigami.Theme.highlightColor; visible: indexGlyph.activeFocus; radius: 4 }
-                Rectangle { x: 9; y: 12; width: 46; height: 38; radius: 7; color: "transparent"; border.width: 3; border.color: indexGlyph.ink }
-                Rectangle { x: 9; y: 4; width: 46; height: 17; radius: 8; color: Kirigami.Theme.backgroundColor; border.width: 3; border.color: indexGlyph.ink }
-                Rectangle { x: 12; y: 28; width: 40; height: 3; radius: 1; color: indexGlyph.ink }
-                Rectangle { x: 12; y: 39; width: 40; height: 3; radius: 1; color: indexGlyph.ink }
             }
             Controls.Label {
                 text: qsTr("Indexed evidence (SQLite database)")
@@ -247,6 +383,13 @@ ColumnLayout {
                     Accessible.name: qsTr("Indexed evidence (SQLite database) directory")
                     enabled: !panel.storageModel.busy
                     text: panel.storageModel.indexPath
+                    Connections {
+                        target: panel.storageModel
+                        function onChanged(): void {
+                            if (indexPath.text !== panel.storageModel.indexPath && !indexPath.activeFocus)
+                                indexPath.text = panel.storageModel.indexPath
+                        }
+                    }
                     onTextEdited: if (indexPath.text.length === 0) panel.inspectField(indexPath.text, false)
                     onEditingFinished: {
                         panel.indexPickerError = ""
@@ -272,15 +415,30 @@ ColumnLayout {
                 wrapMode: Text.WordWrap
                 color: Kirigami.Theme.negativeTextColor
             }
-            Controls.Label {
-                objectName: "storageIndexStateLabel"
+            GridLayout {
+                columns: panel.compactStorage ? 1 : 2
                 Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                text: panel.stateLabel(indexPath.text, indexGlyph.previewState) + "  •  "
-                    + (indexGlyph.previewState === 2 ? panel.storageModel.indexCapacity : qsTr("Free space: unavailable"))
-                textFormat: Text.PlainText
-                color: Kirigami.Theme.textColor
-                Accessible.name: text
+                Controls.Label {
+                    objectName: "storageIndexStateLabel"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.WordWrap
+                    text: panel.stateLabel(indexPath.text, indexPath.text === panel.storageModel.indexPath ? panel.storageModel.indexState : (indexPath.text.length === 0 ? 0 : 1)) + "  •  "
+                        + (indexPath.text === panel.storageModel.indexPath && panel.storageModel.indexState === 2 ? panel.storageModel.indexCapacity : qsTr("Free space: unavailable"))
+                    textFormat: Text.PlainText
+                    color: Kirigami.Theme.textColor
+                    Accessible.name: text
+                }
+                Controls.CheckBox {
+                    id: indexPrimary
+                    objectName: "storageIndexPreferredPrimary"
+                    text: qsTr("Preferred primary")
+                    checked: panel.storageModel.selectedIndexSlot === panel.storageModel.preferredIndexSlot
+                    enabled: !panel.storageModel.busy && panel.storageModel.indexState === 2 && !checked
+                    nextCheckState: function() { return indexPrimary.checkState }
+                    Accessible.description: qsTr("Save the preferred primary for future rollover; does not change the active writer.")
+                    onClicked: panel.storageModel.preferSelectedSlot(false)
+                }
             }
 
         }

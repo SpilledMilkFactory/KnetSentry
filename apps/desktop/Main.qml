@@ -898,7 +898,7 @@ Kirigami.ApplicationWindow {
                 Controls.Label {
                     Layout.fillWidth: true
                     visible: window.alertModel.notificationsEnabled && window.alertModel.notificationCount > 0
-                    text: qsTr("Alert-page request notice available — Settings contains session history.")
+                    text: qsTr("Session notice available — Settings contains session history.")
                     wrapMode: Text.WordWrap
                     Accessible.name: text
                 }

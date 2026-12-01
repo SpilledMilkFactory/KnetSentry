@@ -2124,7 +2124,7 @@ Kirigami.Page {
                 Controls.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: qsTr("Both are off by default and reset at restart. Window attention is optional and platform-dependent; no desktop notification content is sent. History holds at most eight generic notices, not alert results or evidence. Disabling history clears it.")
+                    text: qsTr("Both are off by default and reset at restart. Window attention is optional and platform-dependent; no desktop notification content is sent. History holds at most eight generic notices, including storage capacity changes, not alert results or evidence. Disabling history clears it.")
                 }
                 Controls.Label {
                     id: historyLabel

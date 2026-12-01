@@ -21,12 +21,19 @@ StoragePreviewModel::StoragePreviewModel(bool persistent, bool nativePicker, QOb
         configRoot_ = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
         if (!QDir::isAbsolutePath(configRoot_)) { configRoot_.clear(); }
         if (const auto saved = load_locations(QFile::encodeName(configRoot_).constData())) {
-            savedRaw_ = QString::fromStdString(saved->raw);
-            savedIndex_ = QString::fromStdString(saved->index);
-            rawPath_ = savedRaw_; indexPath_ = savedIndex_;
-            rawState_ = savedRaw_.isEmpty() ? 0 : 2;
-            indexState_ = savedIndex_.isEmpty() ? 0 : 2;
-            restoreRaw_ = !savedRaw_.isEmpty(); restoreIndex_ = !savedIndex_.isEmpty();
+            const auto restore = [this](std::size_t role, const std::string& primary, const std::vector<std::string>& overflow) {
+                slots_[role].resize(overflow.size() + 1);
+                for (std::size_t i = 0; i < slots_[role].size(); ++i) {
+                    auto& entry = slots_[role][i];
+                    entry.saved = QString::fromStdString(i == 0 ? primary : overflow[i - 1]);
+                    entry.path = entry.saved;
+                    entry.state = entry.saved.isEmpty() ? 0 : 2;
+                    entry.restore = !entry.saved.isEmpty();
+                }
+            };
+            restore(0, saved->raw, saved->raw_overflow);
+            restore(1, saved->index, saved->index_overflow);
+            preferred_ = {saved->raw_primary, saved->index_primary};
         }
     }
     picker_.setStandardErrorFile(QProcess::nullDevice());
@@ -102,7 +109,9 @@ StoragePreviewModel::StoragePreviewModel(bool persistent, bool nativePicker, QOb
     connect(&capacityDeadline_, &QTimer::timeout, this, [this] {
         capacityAborted_ = true;
         if (sampledGeneration_ == capacityGeneration_) {
-            capacities_[sampledRole_].reset(); capacityFailed_[sampledRole_] = true;
+            auto& entry = slot(sampledSlot_);
+            entry.capacity.reset(); entry.capacityFailed = true;
+            reportCapacityNotice(sampledSlot_);
             Q_EMIT capacityChanged();
         }
         capacityProcess_.kill();
@@ -146,15 +155,61 @@ StoragePreviewModel::~StoragePreviewModel() {
     deadline_.stop();
     if (workerActive_) { process_.kill(); }
 }
+QVariantList StoragePreviewModel::slotStates(std::size_t role) const {
+    QVariantList result;
+    for (const auto& entry : slots_[role]) { result.append(QVariant(entry.state)); }
+    return result;
+}
+void StoragePreviewModel::selectSlot(bool rawRole, int number) {
+    const std::size_t role = rawRole ? 0U : 1U;
+    if (busy() || number < 0 || static_cast<std::size_t>(number) >= slots_[role].size()) { return; }
+    selected_[role] = static_cast<std::size_t>(number);
+    status_.clear();
+    Q_EMIT changed();
+    if (capacityVisible_ && !capacityRunning_ && hasCapacityPaths()) { capacityTimer_.start(0); }
+}
+void StoragePreviewModel::preferSelectedSlot(bool rawRole) {
+    const std::size_t role = rawRole ? 0U : 1U;
+    const auto number = selected_[role];
+    if (busy() || selectedSlot(role).state != 2 || selectedSlot(role).saved.isEmpty() || preferred_[role] == number) { return; }
+    const auto previous = preferred_[role];
+    preferred_[role] = number;
+    if (!persist({role, number}, selectedSlot(role).saved)) { preferred_[role] = previous; }
+    Q_EMIT changed();
+}
+void StoragePreviewModel::addSlot(bool rawRole) {
+    const std::size_t role = rawRole ? 0U : 1U;
+    if (busy()) { return; }
+    if (slots_[role].size() >= storage_slot_limit) {
+        saveStatus_ = tr("Maximum of 128 storage locations per evidence type reached.");
+        Q_EMIT changed(); return;
+    }
+    slots_[role].emplace_back();
+    const auto number = slots_[role].size() - 1;
+    if (!persist({role, number}, {})) { slots_[role].pop_back(); }
+    else { selected_[role] = number; }
+    Q_EMIT changed();
+}
+bool StoragePreviewModel::hasCapacityPaths() const {
+    for (const auto& entries : slots_) {
+        for (const auto& entry : entries) { if (!entry.capacityPath.isEmpty()) { return true; } }
+    }
+    return false;
+}
 void StoragePreviewModel::syncCapacitySelection() {
-    const std::array<QString, 2> paths{
-        rawState_ == 2 && rawPath_ == savedRaw_ ? savedRaw_ : QString{},
-        indexState_ == 2 && indexPath_ == savedIndex_ ? savedIndex_ : QString{}};
     bool replaced = false;
-    for (std::size_t role = 0; role < paths.size(); ++role) {
-        if (paths[role] != capacityPaths_[role]) {
-            capacityPaths_[role] = paths[role]; capacities_[role].reset(); capacityFailed_[role] = false;
-            replaced = true;
+    for (std::size_t role = 0; role < slots_.size(); ++role) {
+        for (std::size_t i = 0; i < slots_[role].size(); ++i) {
+            auto& entry = slots_[role][i];
+            const auto path = entry.state == 2 && entry.path == entry.saved ? entry.saved : QString{};
+            if (path != entry.capacityPath) {
+                entry.capacityPath = path; entry.capacity.reset(); entry.capacityFailed = false; entry.lastNotice = 0;
+                replaced = true;
+            }
+            if (entry.state == 3 && !entry.saved.isEmpty()) {
+                entry.capacityFailed = true;
+                reportCapacityNotice({role, i});
+            }
         }
     }
     if (replaced) {
@@ -169,31 +224,38 @@ void StoragePreviewModel::setCapacityVisible(bool visible) {
     capacityVisible_ = visible;
     if (!capacityRunning_) {
         capacityTimer_.stop();
-        if (!capacityPaths_[0].isEmpty() || !capacityPaths_[1].isEmpty()) {
-            capacityTimer_.start(visible ? 0 : background_capacity_interval);
-        }
+        if (hasCapacityPaths()) { capacityTimer_.start(visible ? 0 : background_capacity_interval); }
     }
 }
 void StoragePreviewModel::refreshCapacity() {
-    if (capacityRunning_ || (capacityPaths_[0].isEmpty() && capacityPaths_[1].isEmpty())) { return; }
+    if (capacityRunning_ || !hasCapacityPaths()) { return; }
     capacityRunning_ = true;
-    capacityPending_ = false;
-    nextCapacityRole_ = 0;
+    capacityPending_ = true;
     nextCapacity();
 }
 void StoragePreviewModel::nextCapacity() {
-    if (capacityPending_) { nextCapacityRole_ = 0; capacityPending_ = false; }
-    while (nextCapacityRole_ < capacityPaths_.size() && capacityPaths_[nextCapacityRole_].isEmpty()) { ++nextCapacityRole_; }
-    if (nextCapacityRole_ == capacityPaths_.size()) {
-        capacityRunning_ = false;
-        if (!capacityPaths_[0].isEmpty() || !capacityPaths_[1].isEmpty()) {
-            capacityTimer_.start(capacityVisible_ ? visible_capacity_interval : background_capacity_interval);
+    if (capacityPending_) {
+        capacityQueue_.clear();
+        // Selected locations first, then every other configured location once per cycle.
+        for (std::size_t role = 0; role < slots_.size(); ++role) {
+            capacityQueue_.push_back({role, selected_[role]});
         }
+        for (std::size_t role = 0; role < slots_.size(); ++role) {
+            for (std::size_t i = 0; i < slots_[role].size(); ++i) {
+                if (i != selected_[role]) { capacityQueue_.push_back({role, i}); }
+            }
+        }
+        nextCapacityRole_ = 0; capacityPending_ = false;
+    }
+    while (nextCapacityRole_ < capacityQueue_.size() && slot(capacityQueue_[nextCapacityRole_]).capacityPath.isEmpty()) { ++nextCapacityRole_; }
+    if (nextCapacityRole_ == capacityQueue_.size()) {
+        capacityRunning_ = false;
+        if (hasCapacityPaths()) { capacityTimer_.start(capacityVisible_ ? visible_capacity_interval : background_capacity_interval); }
         return;
     }
-    sampledRole_ = nextCapacityRole_++;
+    sampledSlot_ = capacityQueue_[nextCapacityRole_++];
     sampledGeneration_ = capacityGeneration_;
-    capacityInput_ = capacityPaths_[sampledRole_].toUtf8();
+    capacityInput_ = slot(sampledSlot_).capacityPath.toUtf8();
     capacityOutput_.clear(); capacityAborted_ = false;
     capacityProcess_.setProgram(QCoreApplication::applicationFilePath());
     capacityProcess_.setArguments({QStringLiteral("--storage-preview-worker"), QStringLiteral("capacity")});
@@ -203,30 +265,38 @@ void StoragePreviewModel::nextCapacity() {
 void StoragePreviewModel::finishCapacity(bool success) {
     capacityDeadline_.stop(); capacityInput_.clear();
     if (sampledGeneration_ == capacityGeneration_) {
-        capacities_[sampledRole_] = success ? storage_preview::parse_capacity(capacityOutput_.toStdString()) : std::nullopt;
-        capacityFailed_[sampledRole_] = !capacities_[sampledRole_].has_value();
+        auto& entry = slot(sampledSlot_);
+        entry.capacity = success ? storage_preview::parse_capacity(capacityOutput_.toStdString()) : std::nullopt;
+        entry.capacityFailed = !entry.capacity.has_value();
+        reportCapacityNotice(sampledSlot_);
         Q_EMIT capacityChanged();
     }
     capacityOutput_.clear();
     QTimer::singleShot(0, this, &StoragePreviewModel::nextCapacity);
 }
 QString StoragePreviewModel::capacityText(std::size_t role) const {
-    if (!capacities_[role]) { return tr("Free space: unavailable"); }
-    const auto available = capacities_[role]->available;
+    const auto& capacity = selectedSlot(role).capacity;
+    if (!capacity) { return tr("Free space: unavailable"); }
+    const auto available = capacity->available;
     const QLocale locale;
     return tr("Free space: %1 MB (%2 GB)")
         .arg(locale.toString(static_cast<qulonglong>(available / 1'000'000U)),
              locale.toString(static_cast<double>(available) / 1'000'000'000.0, 'f', 2));
 }
-QString StoragePreviewModel::roleWarning(std::size_t role) const {
-    const bool raw = role == 0;
-    const auto& saved = raw ? savedRaw_ : savedIndex_;
-    const auto state = raw ? rawState_ : indexState_;
-    if (saved.isEmpty()) { return {}; }
-    const auto name = raw ? tr("Raw evidence") : tr("Indexed evidence");
-    if (state == 3 || capacityFailed_[role]) { return tr("%1 storage capacity unavailable").arg(name); }
-    if (!capacities_[role]) { return {}; }
-    switch (storage_preview::capacity_pressure(*capacities_[role])) {
+void StoragePreviewModel::reportCapacityNotice(SlotRef ref) {
+    auto& entry = slot(ref);
+    const int pressure = entry.capacityFailed ? 4 : entry.capacity ? static_cast<int>(storage_preview::capacity_pressure(*entry.capacity)) : 0;
+    if (pressure == entry.lastNotice) { return; }
+    entry.lastNotice = pressure;
+    Q_EMIT storageNotice(ref.role == 0, static_cast<int>(ref.number), pressure);
+}
+QString StoragePreviewModel::roleWarning(SlotRef ref) const {
+    const auto& entry = slots_[ref.role][ref.number];
+    if (entry.saved.isEmpty()) { return {}; }
+    const auto name = (ref.role == 0 ? tr("Raw evidence %1") : tr("Indexed evidence %1")).arg(static_cast<qulonglong>(ref.number));
+    if (entry.state == 3 || entry.capacityFailed) { return tr("%1 storage capacity unavailable").arg(name); }
+    if (!entry.capacity) { return {}; }
+    switch (storage_preview::capacity_pressure(*entry.capacity)) {
     case storage_preview::CapacityPressure::Full: return tr("%1 drive full").arg(name);
     case storage_preview::CapacityPressure::Critical: return tr("%1 drive critically low on space").arg(name);
     case storage_preview::CapacityPressure::Low: return tr("%1 drive low on space").arg(name);
@@ -236,42 +306,64 @@ QString StoragePreviewModel::roleWarning(std::size_t role) const {
 }
 QString StoragePreviewModel::capacityWarning() const {
     QStringList warnings;
-    for (std::size_t role = 0; role < capacityPaths_.size(); ++role) {
-        const auto warning = roleWarning(role);
-        if (!warning.isEmpty()) { warnings.append(warning); }
+    int remaining = 0;
+    for (std::size_t role = 0; role < slots_.size(); ++role) {
+        for (std::size_t i = 0; i < slots_[role].size(); ++i) {
+            const auto warning = roleWarning({role, i});
+            if (!warning.isEmpty()) {
+                if (warnings.size() < 2) { warnings.append(warning); } else { ++remaining; }
+            }
+        }
     }
+    if (remaining > 0) { warnings.append(tr("%1 more storage warnings — see Settings").arg(remaining)); }
     return warnings.join(QStringLiteral(" • "));
 }
 bool StoragePreviewModel::capacityCritical() const {
-    for (const auto& capacity : capacities_) {
-        if (capacity && storage_preview::capacity_pressure(*capacity) >= storage_preview::CapacityPressure::Critical) { return true; }
+    for (const auto& entries : slots_) {
+        for (const auto& entry : entries) {
+            if (entry.capacity && storage_preview::capacity_pressure(*entry.capacity) >= storage_preview::CapacityPressure::Critical) { return true; }
+        }
     }
     return false;
 }
 void StoragePreviewModel::restoreNext() {
     if (busy()) return;
-    if (restoreRaw_) { restoreRaw_ = false; start(Operation::Raw, savedRaw_, true); }
-    else if (restoreIndex_) { restoreIndex_ = false; start(Operation::Index, savedIndex_, true); }
+    for (std::size_t role = 0; role < slots_.size(); ++role) {
+        for (std::size_t i = 0; i < slots_[role].size(); ++i) {
+            if (slots_[role][i].restore) {
+                start(role == 0 ? Operation::Raw : Operation::Index, i, slots_[role][i].saved, true);
+                return;
+            }
+        }
+    }
 }
-void StoragePreviewModel::start(Operation operation, const QString& path, bool restoring) {
+bool StoragePreviewModel::independentOfOthers(SlotRef ref, const QString& path) const {
+    for (std::size_t role = 0; role < slots_.size(); ++role) {
+        for (std::size_t i = 0; i < slots_[role].size(); ++i) {
+            if (ref.role == role && ref.number == i) { continue; }
+            const auto& other = slots_[role][i].saved;
+            if (!other.isEmpty() && !storage_preview::independent(path.toStdString(), other.toStdString())) { return false; }
+        }
+    }
+    return true;
+}
+void StoragePreviewModel::start(Operation operation, std::size_t number, const QString& path, bool restoring) {
     if (busy() || operation_ != Operation::None) { return; }
-    const bool rawRole = operation == Operation::Raw;
-    auto& selected = rawRole ? rawPath_ : indexPath_;
-    auto& state = rawRole ? rawState_ : indexState_;
-    if (!restoring && selected == path && (state == 0 || state == 2)) { return; }
-    if (rawRole) restoreRaw_ = false; else restoreIndex_ = false;
+    const SlotRef ref{operation == Operation::Raw ? 0U : 1U, number};
+    auto& entry = slot(ref);
+    if (!restoring && entry.path == path && (entry.state == 0 || entry.state == 2)) { return; }
+    entry.restore = false;
     restoring_ = restoring;
-    selected = path;
-    state = path.isEmpty() ? 0 : 1;
-    const auto other = rawRole ? savedIndex_ : savedRaw_;
-    if (path.isEmpty() || !storage_preview::valid_path(path.toStdString()) ||
-        (!other.isEmpty() && !storage_preview::independent(path.toStdString(), other.toStdString()))) {
-        const bool persisted = restoring || persist(rawRole ? QString{} : savedRaw_, rawRole ? savedIndex_ : QString{});
-        state = path.isEmpty() && persisted ? 0 : 3;
+    entry.path = path;
+    entry.state = path.isEmpty() ? 0 : 1;
+    if (path.isEmpty() || !storage_preview::valid_path(path.toStdString()) || !independentOfOthers(ref, path)) {
+        const bool persisted = restoring || persist(ref, {});
+        entry.state = path.isEmpty() && persisted ? 0 : 3;
         completionCode_ = path.isEmpty() && persisted ? "success" : "invalid-path";
         Q_EMIT changed(); QTimer::singleShot(0, this, &StoragePreviewModel::restoreNext); return;
     }
     inspectedPath_ = path;
+    inspectedSlot_ = ref;
     operation_ = operation;
     workerActive_ = true;
     completionCode_ = "pending";
@@ -306,16 +398,29 @@ bool StoragePreviewModel::browseNative(bool rawRole) {
     }
     return false; // Existing Qt directory chooser is the fallback if neither helper is installed.
 }
-bool StoragePreviewModel::persist(const QString& raw, const QString& index) {
-    const StorageLocations value{raw.toStdString(), index.toStdString()};
+bool StoragePreviewModel::persist(SlotRef ref, const QString& path) {
+    StorageLocations value;
+    const auto encode = [&](std::size_t role, std::string& primary, std::vector<std::string>& overflow) {
+        for (std::size_t i = 0; i < slots_[role].size(); ++i) {
+            const auto saved = (ref.role == role && ref.number == i ? path : slots_[role][i].saved).toStdString();
+            if (i == 0) { primary = saved; }
+            else { overflow.push_back(saved); }
+        }
+    };
+    encode(0, value.raw, value.raw_overflow);
+    encode(1, value.index, value.index_overflow);
+    auto nextPreferred = preferred_;
+    if (path.isEmpty() && ref.number == nextPreferred[ref.role]) { nextPreferred[ref.role] = 0; }
+    value.raw_primary = nextPreferred[0];
+    value.index_primary = nextPreferred[1];
     if (configRoot_.isEmpty() || !QDir().mkpath(configRoot_) ||
         !save_locations(QFile::encodeName(configRoot_).constData(), value)) {
-        savedRaw_.clear(); savedIndex_.clear();
-        rawState_ = rawPath_.isEmpty() ? 0 : 3; indexState_ = indexPath_.isEmpty() ? 0 : 3;
         saveStatus_ = tr("Could not save storage locations. Check configuration directory permissions.");
         return false;
     }
-    savedRaw_ = raw; savedIndex_ = index; saveStatus_.clear();
+    preferred_ = nextPreferred;
+    slot(ref).saved = path;
+    saveStatus_.clear();
     return true;
 }
 QString StoragePreviewModel::localDirectory(const QUrl& url) const {
@@ -325,7 +430,7 @@ QString StoragePreviewModel::localDirectory(const QUrl& url) const {
     const auto path = url.toLocalFile();
     return path.size() <= 4095 ? path : QString{};
 }
-void StoragePreviewModel::inspect(const QString& path, bool rawRole) { start(rawRole ? Operation::Raw : Operation::Index, path); }
+void StoragePreviewModel::inspect(const QString& path, bool rawRole) { start(rawRole ? Operation::Raw : Operation::Index, selected_[rawRole ? 0U : 1U], path); }
 void StoragePreviewModel::finish(bool success, const char* failureCode) {
     deadline_.stop(); pendingPath_.clear();
     const auto operation = operation_;
@@ -336,12 +441,11 @@ void StoragePreviewModel::finish(bool success, const char* failureCode) {
     output_.clear();
     if (!restoring_) {
         const auto committed = success ? inspectedPath_ : QString{};
-        success = persist(operation == Operation::Raw ? committed : savedRaw_,
-                          operation == Operation::Index ? committed : savedIndex_) && success;
+        success = persist(inspectedSlot_, committed) && success;
     }
     restoring_ = false;
-    if (operation == Operation::Raw) { rawState_ = success ? 2 : 3; }
-    if (operation == Operation::Index) { indexState_ = success ? 2 : 3; }
+    slot(inspectedSlot_).state = success ? 2 : 3;
+
     completionCode_ = success ? "success" : (transportSuccess ? "invalid-response" : failureCode);
     status_.clear();
     Q_EMIT changed();

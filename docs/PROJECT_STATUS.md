@@ -7,7 +7,13 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current candidate: UX15 — Storage capacity information and visual separation. M10 remains deferred.**
+**Current candidate: UX16 / UX16.1 / UX16.2 — Numbered storage pools and primary preferences (configuration only). M10 remains deferred.**
+
+Initial UX16 target acceptance (2026-12-01 UTC): 10 PASS, 1 FAIL, 2 SKIPPED, 0 BLOCKED; 7m59s. Analysis and sanitizer builds and CTest suites passed, including the UX16 native and rendered markers in Analysis. Clazy rejected non-const iteration of `QQuickItem::childItems()` in the rendered test. UX16.1 corrects the iteration and strengthens the early source contract; final target qualification remains pending. UX16-A/B/C scope is unchanged.
+
+UX16.1 target acceptance (2026-12-01 UTC): 14 PASS, 1 FAIL, 1 SKIPPED, 0 BLOCKED; 11m20s. Analysis, sanitizer and Clazy builds and CTest suites passed, as did the Release build. Strict QML analysis refused duplicate `row` and `glyph` IDs in StoragePanel.qml. UX16.2 assigns unique role-specific IDs, updates tooltip assertions and checks duplicate declarations during preflight. Final target qualification remains pending. UX16-A/B/C scope is unchanged.
+
+UX15 maintainer acceptance (2026-12-01 UTC; hosted checks on `c5277ad`): 258 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 27m31s; nine hosted checks and manual review and merge reported. UX16 adds numbered storage preferences and per-slot capacity notices. Automatic evidence rollover remains unavailable. See [UX16](development/UI_REFINEMENT_UX16.md).
 
 UX14/UX14.1 maintainer acceptance (2026-12-01 UTC; hosted checks on `7a702a0`): 257 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 116 structural verifiers, 682 configured CTests, nine hosted checks, manual review and merge reported. Elapsed 27m05s. UX15 adds independent read-only capacity sampling and globally visible storage pressure warnings. See [UX15](development/UI_REFINEMENT_UX15.md).
 
