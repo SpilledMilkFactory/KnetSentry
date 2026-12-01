@@ -5,6 +5,8 @@
 #include <QByteArray>
 #include <QProcess>
 #include <QStringList>
+#include <QVariant>
+#include <vector>
 #include <QTimer>
 #include <QUrl>
 #include <QtQmlIntegration/qqmlintegration.h>
@@ -16,6 +18,12 @@ class StoragePreviewModel : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("Desktop owns the storage preview")
+    Q_PROPERTY(QVariantList rawSlotStates READ rawSlotStates NOTIFY changed FINAL)
+    Q_PROPERTY(QVariantList indexSlotStates READ indexSlotStates NOTIFY changed FINAL)
+    Q_PROPERTY(int selectedRawSlot READ selectedRawSlot NOTIFY changed FINAL)
+    Q_PROPERTY(int selectedIndexSlot READ selectedIndexSlot NOTIFY changed FINAL)
+    Q_PROPERTY(int preferredRawSlot READ preferredRawSlot NOTIFY changed FINAL)
+    Q_PROPERTY(int preferredIndexSlot READ preferredIndexSlot NOTIFY changed FINAL)
     Q_PROPERTY(bool busy READ busy NOTIFY changed FINAL)
     Q_PROPERTY(QString status READ status NOTIFY changed FINAL)
     Q_PROPERTY(int rawState READ rawState NOTIFY changed FINAL)
@@ -35,17 +43,26 @@ public:
     [[nodiscard]] bool busy() const { return workerActive_ || pickerActive_; }
     [[nodiscard]] QString status() const { return status_; }
     // 0 empty, 1 validating, 2 valid, 3 invalid.
-    [[nodiscard]] int rawState() const { return rawState_; }
-    [[nodiscard]] int indexState() const { return indexState_; }
-    [[nodiscard]] QString rawPath() const { return rawPath_; }
-    [[nodiscard]] QString indexPath() const { return indexPath_; }
-    [[nodiscard]] QString savedRaw() const { return savedRaw_; }
-    [[nodiscard]] QString savedIndex() const { return savedIndex_; }
+    [[nodiscard]] int rawState() const { return selectedSlot(0).state; }
+    [[nodiscard]] int indexState() const { return selectedSlot(1).state; }
+    [[nodiscard]] QString rawPath() const { return selectedSlot(0).path; }
+    [[nodiscard]] QString indexPath() const { return selectedSlot(1).path; }
+    [[nodiscard]] QString savedRaw() const { return slots_[0].front().saved; }
+    [[nodiscard]] QString savedIndex() const { return slots_[1].front().saved; }
     [[nodiscard]] QString saveStatus() const { return saveStatus_; }
     [[nodiscard]] QString rawCapacity() const { return capacityText(0); }
     [[nodiscard]] QString indexCapacity() const { return capacityText(1); }
     [[nodiscard]] QString capacityWarning() const;
     [[nodiscard]] bool capacityCritical() const;
+    [[nodiscard]] QVariantList rawSlotStates() const { return slotStates(0); }
+    [[nodiscard]] QVariantList indexSlotStates() const { return slotStates(1); }
+    [[nodiscard]] int selectedRawSlot() const { return static_cast<int>(selected_[0]); }
+    [[nodiscard]] int selectedIndexSlot() const { return static_cast<int>(selected_[1]); }
+    [[nodiscard]] int preferredRawSlot() const { return static_cast<int>(preferred_[0]); }
+    [[nodiscard]] int preferredIndexSlot() const { return static_cast<int>(preferred_[1]); }
+    Q_INVOKABLE void preferSelectedSlot(bool rawRole);
+    Q_INVOKABLE void selectSlot(bool rawRole, int number);
+    Q_INVOKABLE void addSlot(bool rawRole);
     Q_INVOKABLE void setCapacityVisible(bool visible);
     Q_INVOKABLE bool browseNative(bool rawRole);
     Q_INVOKABLE QString localDirectory(const QUrl& url) const;
@@ -55,10 +72,28 @@ public:
 Q_SIGNALS:
     void changed();
     void capacityChanged();
+    // Fixed role, slot number and state only; never a filesystem path or evidence.
+    void storageNotice(bool rawRole, int number, int pressure);
 private:
     enum class Operation { None, Raw, Index };
-    bool persist(const QString& raw, const QString& index);
-    void start(Operation operation, const QString& path, bool restoring = false);
+    struct Slot {
+        QString saved, path;
+        int state{0};
+        bool restore{false};
+        QString capacityPath;
+        std::optional<storage_preview::Capacity> capacity;
+        bool capacityFailed{false};
+        int lastNotice{0};
+    };
+    struct SlotRef { std::size_t role{}, number{}; };
+    std::array<std::vector<Slot>, 2> slots_{std::vector<Slot>(1), std::vector<Slot>(1)};
+    std::array<std::size_t, 2> selected_{}, preferred_{};
+    [[nodiscard]] Slot& slot(SlotRef ref) { return slots_[ref.role][ref.number]; }
+    [[nodiscard]] const Slot& selectedSlot(std::size_t role) const { return slots_[role][selected_[role]]; }
+    [[nodiscard]] QVariantList slotStates(std::size_t role) const;
+    bool persist(SlotRef ref, const QString& path);
+    [[nodiscard]] bool independentOfOthers(SlotRef ref, const QString& path) const;
+    void start(Operation operation, std::size_t number, const QString& path, bool restoring = false);
     void restoreNext();
     void finish(bool success, const char* failureCode);
     void syncCapacitySelection();
@@ -66,27 +101,27 @@ private:
     void nextCapacity();
     void finishCapacity(bool success);
     [[nodiscard]] QString capacityText(std::size_t role) const;
-    [[nodiscard]] QString roleWarning(std::size_t role) const;
+    [[nodiscard]] bool hasCapacityPaths() const;
+    [[nodiscard]] QString roleWarning(SlotRef ref) const;
+    void reportCapacityNotice(SlotRef ref);
     QProcess capacityProcess_;
     QTimer capacityTimer_, capacityDeadline_;
-    std::array<QString, 2> capacityPaths_;
-    std::array<std::optional<storage_preview::Capacity>, 2> capacities_;
-    std::array<bool, 2> capacityFailed_{};
+    std::vector<SlotRef> capacityQueue_;
     std::uint64_t capacityGeneration_{0}, sampledGeneration_{0};
-    std::size_t nextCapacityRole_{0}, sampledRole_{0};
+    std::size_t nextCapacityRole_{0};
+    SlotRef sampledSlot_{}, inspectedSlot_{};
     bool capacityVisible_{false}, capacityRunning_{false}, capacityPending_{false}, capacityAborted_{false};
     QByteArray capacityOutput_, capacityInput_;
     QProcess process_, picker_;
     QTimer pickerDeadline_;
     bool pickerActive_{false}, pickerCanceled_{false}, pickerRaw_{false}, nativePicker_{false};
     QByteArray pickerOutput_;
-    QString configRoot_, savedRaw_, savedIndex_, saveStatus_, rawPath_, indexPath_, inspectedPath_;
+    QString configRoot_, saveStatus_, inspectedPath_;
     QTimer deadline_;
     Operation operation_{Operation::None};
-    bool workerActive_{false}, restoring_{false}, restoreRaw_{false}, restoreIndex_{false};
+    bool workerActive_{false}, restoring_{false};
     const char* completionCode_{"none"};
     QString status_;
-    int rawState_{0}, indexState_{0};
     QByteArray output_, pendingPath_;
 };
 } // namespace knetsentry::desktop

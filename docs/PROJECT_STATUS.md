@@ -7,7 +7,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current candidate: UX15 — Storage capacity information and visual separation. M10 remains deferred.**
+**Current candidate: UX16 — Numbered storage pools and primary preferences (configuration only). M10 remains deferred.**
+
+UX15 maintainer acceptance (2026-12-01 UTC; hosted checks on `c5277ad`): 258 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 27m31s; nine hosted checks and manual review and merge reported. UX16 adds numbered storage preferences and per-slot capacity notices. Automatic evidence rollover remains unavailable. See [UX16](development/UI_REFINEMENT_UX16.md).
 
 UX14/UX14.1 maintainer acceptance (2026-12-01 UTC; hosted checks on `7a702a0`): 257 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 116 structural verifiers, 682 configured CTests, nine hosted checks, manual review and merge reported. Elapsed 27m05s. UX15 adds independent read-only capacity sampling and globally visible storage pressure warnings. See [UX15](development/UI_REFINEMENT_UX15.md).
 

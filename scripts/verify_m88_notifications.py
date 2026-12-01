@@ -27,9 +27,14 @@ def main():
     require('request_.operation == service::AlertQuery::Operation::List' in model, 'list only')
     require('if (!enabled) { notification_history_.clear(); }' in model, 'disable clears')
     require('notification_history_.size() >= 8' in model and 'notification_history_.removeLast()' in model, 'bounded history')
-    require(model.count('notification_history_.prepend(') == 1 and
+    require(model.count('notification_history_.prepend(') == 2 and
             'notification_history_.prepend(tr("Stored alert page request ended. Consult Alerts for current status."))' in model,
-            'fixed generic content only')
+            'fixed generic content and bounded storage notices only')
+    storage_notice = model.split('void AlertModel::recordStorageNotice(', 1)[1].split('void AlertModel::setAttentionEnabled(', 1)[0]
+    require('if (!notifications_enabled_ || number < 0 || number >= 128)' in storage_notice and
+            'switch (pressure)' in storage_notice and 'default: return;' in storage_notice and
+            'notification_history_.prepend(notice)' in storage_notice and
+            'notification_history_.size() >= 8' in storage_notice, 'storage notice privacy and bounds')
     require('alerts.attentionEnabled() && !window->isActive()' in main_cpp and
             'window->alert(3000)' in main_cpp, 'opt-in bounded window attention')
     for marker in ('palette.highlightedText : palette.windowText', 'palette.highlight : palette.window'):

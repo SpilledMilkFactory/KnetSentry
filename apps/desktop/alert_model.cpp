@@ -86,6 +86,22 @@ void AlertModel::setNotificationsEnabled(bool enabled) {
     if (!enabled) { notification_history_.clear(); }
     Q_EMIT notificationsChanged();
 }
+void AlertModel::recordStorageNotice(bool rawRole, int number, int pressure) {
+    if (!notifications_enabled_ || number < 0 || number >= 128) { return; }
+    const auto role = rawRole ? tr("Raw evidence %1").arg(number) : tr("Indexed evidence %1").arg(number);
+    QString notice;
+    switch (pressure) {
+    case 0: notice = tr("%1 drive capacity returned to normal.").arg(role); break;
+    case 1: notice = tr("%1 drive low on space.").arg(role); break;
+    case 2: notice = tr("%1 drive critically low on space.").arg(role); break;
+    case 3: notice = tr("%1 drive full.").arg(role); break;
+    case 4: notice = tr("%1 storage capacity unavailable.").arg(role); break;
+    default: return;
+    }
+    if (notification_history_.size() >= 8) { notification_history_.removeLast(); }
+    notification_history_.prepend(notice);
+    Q_EMIT notificationsChanged();
+}
 void AlertModel::setAttentionEnabled(bool enabled) {
     if (attention_enabled_ == enabled) { return; }
     attention_enabled_ = enabled;

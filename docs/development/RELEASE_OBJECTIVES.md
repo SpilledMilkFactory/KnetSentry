@@ -357,3 +357,7 @@ Extend the existing native storage and rendered Settings tests; require
 `UX15 bounded capacity response and pressure thresholds: PASS` and
 `UX15 rendered capacity, separator and selection isolation: PASS`.
 Full qualification expectation: 258 PASS; visual and hosted CI remain separate.
+
+### UX16 numbered storage pools (candidate)
+
+See [UX16](UI_REFINEMENT_UX16.md). Retain 682 configured CTests and the five-execution cumulative per-preset cap; 118 structural verifiers and 259 full acceptance gates expected. Require `UX16 ordered storage pools, legacy migration and bounds: PASS` and `UX16 rendered storage slots, primary isolation and notice history: PASS`. Preferred-primary configuration does not change the active writer; automatic rollover and cross-volume evidence queries remain outstanding.

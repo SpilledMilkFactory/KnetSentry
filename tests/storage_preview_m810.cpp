@@ -124,6 +124,32 @@ int main() try {
     check(::chmod(config.c_str(), 0600) == 0);
     const StorageLocations changed{"/other raw", "/other index"};
     check(save_locations(temporary, changed) && load_locations(temporary) == changed);
+    const StorageLocations pool{"/raw", "/index", {"/raw2", "", "/raw4"}, {"/index2"}};
+    check(save_locations(temporary, pool) && load_locations(temporary) == pool);
+    check(encode_locations(pool) == "KSP2\n4\n/raw\n/raw2\n\n/raw4\n2\n/index\n/index2\n0\n0\n");
+    check(decode_locations(encode_locations(pool)) == pool);
+    auto preferred = pool;
+    preferred.raw_primary = 3;
+    preferred.index_primary = 1;
+    check(save_locations(temporary, preferred) && load_locations(temporary) == preferred);
+    preferred.raw_primary = 2;
+    check(!save_locations(temporary, preferred));
+    preferred.raw_primary = 4;
+    check(!save_locations(temporary, preferred));
+    check(decode_locations("KSP1\n/raw\n/index\n") == StorageLocations{"/raw", "/index"});
+    for (const auto* malformed : {"KSP2\n0\n1\n/index\n", "KSP2\n129\n", "KSP2\n01\n/raw\n1\n/index\n",
+            "KSP2\n2\n/raw\n/raw\n1\n/index\n", "KSP2\n2\n/raw\n/index/child\n1\n/index\n",
+            "KSP2\n1\n/raw\n1\n/index\nextra\n", "KSP2\n2\n/raw\n"}) {
+        check(!decode_locations(malformed));
+    }
+    StorageLocations maximum{"/raw", "/index"};
+    maximum.raw_overflow.resize(storage_slot_limit - 1);
+    maximum.index_overflow.resize(storage_slot_limit - 1);
+    check(save_locations(temporary, maximum) && load_locations(temporary) == maximum);
+    maximum.raw_overflow.emplace_back();
+    check(!save_locations(temporary, maximum));
+    check(!save_locations(temporary, StorageLocations{"/raw", "/index", {"/index"}, {}}));
+    std::cout << "UX16 ordered storage pools, legacy migration and bounds: PASS\n";
     check(std::filesystem::remove(config));
     std::filesystem::create_symlink("/dev/null", config);
     check(!load_locations(temporary) && !save_locations(temporary, chosen));

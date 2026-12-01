@@ -30,7 +30,7 @@ def main():
                 f'panel.inspectField(path, {raw})', f'panel.storageModel.{lower}State')),
                 role + ' independent selection, inspection or state missing')
     require(all(token in model for token in ('url.isLocalFile()', 'url.host().isEmpty()',
-            'url.toLocalFile()', 'rawState_ = success ? 2 : 3', 'indexState_ = success ? 2 : 3',
+            'url.toLocalFile()', 'slot(inspectedSlot_).state = success ? 2 : 3',
             'state = path.isEmpty() ? 0 : 1', 'persist(')),
             'URL or preview state boundary missing')
     require(all(token in panel for token in ('positiveTextColor', 'negativeTextColor', '#808080',

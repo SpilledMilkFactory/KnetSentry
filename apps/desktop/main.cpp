@@ -565,6 +565,8 @@ int main(int argc, char *argv[]) {
     });
     knetsentry::desktop::EventExplorerModel events(parser.value(QStringLiteral("ipc-dir")));
     knetsentry::desktop::AlertModel alerts(parser.value(QStringLiteral("ipc-dir")));
+    QObject::connect(&storagePreview, &knetsentry::desktop::StoragePreviewModel::storageNotice,
+                     &alerts, &knetsentry::desktop::AlertModel::recordStorageNotice);
     knetsentry::desktop::DashboardModel dashboard(parser.value(QStringLiteral("ipc-dir")));
     QObject::connect(&health, &knetsentry::desktop::ServiceHealthModel::changed, &dashboard, [&] {
         const auto state = health.queryState();
@@ -1377,7 +1379,17 @@ int main(int argc, char *argv[]) {
         };
         const auto item = [&](const char* name) -> QObject* {
             auto* current = root.property("currentSectionPage").value<QObject*>();
-            return current ? current->findChild<QObject*>(QString::fromLatin1(name)) : nullptr;
+            if (!current) { return nullptr; }
+            const auto wanted = QString::fromLatin1(name);
+            if (auto* found = current->findChild<QObject*>(wanted)) { return found; }
+            const auto findVisual = [&](auto&& self, QQuickItem* visual) -> QObject* {
+                if (!visual) { return nullptr; }
+                if (visual->objectName() == wanted) { return visual; }
+                if (auto* found = visual->findChild<QObject*>(wanted)) { return found; }
+                for (auto* child : visual->childItems()) { if (auto* found = self(self, child)) { return found; } }
+                return nullptr;
+            };
+            return findVisual(findVisual, qobject_cast<QQuickItem*>(current));
         };
         const auto text = [&](const char* name, const QString& value) {
             auto* field = item(name);
@@ -1452,6 +1464,50 @@ int main(int argc, char *argv[]) {
             storagePreview.rawCapacity() != QStringLiteral("Free space: unavailable")) return fail("ux15-clear");
         if (!submit("storageRawPath", fixture + QStringLiteral("/raw")) || state("storageRawIcon") != (available ? 2 : 3)) return fail("ux14-clear");
         if (!available && (hasCapacity("storageRawStateLabel") || hasCapacity("storageIndexStateLabel"))) return fail("ux15-capacity");
+        const auto clickSlot = [&](const char* name) {
+            auto* button = item(name);
+            if (!button || !QMetaObject::invokeMethod(button, "clicked")) { return false; }
+            QCoreApplication::processEvents();
+            return true;
+        };
+        const auto primaryRaw = storagePreview.savedRaw();
+        const auto primaryIndex = storagePreview.savedIndex();
+        if (!clickSlot("storageAddRaw") || storagePreview.selectedRawSlot() != 1 ||
+            !item("storageRawIcon1") || state("storageRawIcon1") != 0 ||
+            !submit("storageRawPath", fixture + QStringLiteral("/raw2")) ||
+            state("storageRawIcon1") != (available ? 2 : 3) ||
+            !clickSlot("storageAddIndex") || storagePreview.selectedIndexSlot() != 1 ||
+            !submit("storageIndexPath", fixture + QStringLiteral("/index2")) ||
+            state("storageIndexIcon1") != (available ? 2 : 3) ||
+            storagePreview.savedRaw() != primaryRaw || storagePreview.savedIndex() != primaryIndex) return fail("ux16-add");
+        if (!clickSlot("storageRawIcon") || storagePreview.selectedRawSlot() != 0 ||
+            !clickSlot("storageIndexIcon") || storagePreview.selectedIndexSlot() != 0 ||
+            storagePreview.savedRaw() != primaryRaw || storagePreview.savedIndex() != primaryIndex ||
+            item("storageRawPath")->property("text").toString() != storagePreview.rawPath() ||
+            !clickSlot("storageRawIcon1") || storagePreview.rawPath() != fixture + QStringLiteral("/raw2")) return fail("ux16-select");
+        if (available) {
+            if (!clickSlot("storageRawPreferredPrimary") || storagePreview.preferredRawSlot() != 1 ||
+                !clickSlot("storageRawIcon") || storagePreview.preferredRawSlot() != 1 ||
+                !clickSlot("storageRawPreferredPrimary") || storagePreview.preferredRawSlot() != 0 ||
+                !clickSlot("storageRawIcon1") || !clickSlot("storageRawPreferredPrimary") ||
+                storagePreview.preferredRawSlot() != 1 || storagePreview.preferredIndexSlot() != 0 ||
+                storagePreview.savedRaw() != primaryRaw || storagePreview.savedIndex() != primaryIndex) return fail("ux16-primary");
+        }
+        {
+            knetsentry::desktop::StoragePreviewModel restored(true);
+            if (restored.preferredRawSlot() != (available ? 1 : 0) || restored.preferredIndexSlot() != 0 ||
+                restored.rawSlotStates().size() != 2 || restored.indexSlotStates().size() != 2 ||
+                restored.savedRaw() != primaryRaw || restored.savedIndex() != primaryIndex) return fail("ux16-restore");
+        }
+        alerts.recordStorageNotice(true, 1, 3);
+        if (alerts.notificationCount() != 0) return fail("ux16-history");
+        alerts.setNotificationsEnabled(true);
+        for (int i = 0; i < 10; ++i) { alerts.recordStorageNotice(true, i, 3); }
+        if (alerts.notificationCount() != 8 || !alerts.notificationHistoryText().contains(QStringLiteral("Raw evidence 9")) ||
+            alerts.notificationHistoryText().contains(QStringLiteral("Raw evidence 0"))) return fail("ux16-history");
+        alerts.setNotificationsEnabled(false);
+        if (alerts.notificationCount() != 0) return fail("ux16-history");
+        std::cout << "UX16 rendered storage slots, primary isolation and notice history: PASS\n";
         std::cout << "UX15 rendered capacity, separator and selection isolation: PASS\n";
         std::cout << "UX14 automatic storage persistence, stable indicators and clearing: PASS\n";
         std::cout << "UX9 saved storage locations and invalid selection refusal: PASS\n";

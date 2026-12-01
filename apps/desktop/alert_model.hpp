@@ -41,6 +41,7 @@ public:
     [[nodiscard]] int notificationCount() const noexcept { return static_cast<int>(notification_history_.size()); }
     [[nodiscard]] QString notificationHistoryText() const { return notification_history_.join(QLatin1Char('\n')); }
     void setNotificationsEnabled(bool enabled);
+    void recordStorageNotice(bool rawRole, int number, int pressure);
     void setAttentionEnabled(bool enabled);
     Q_INVOKABLE void clearNotificationHistory();
     Q_INVOKABLE void search(int severity);
