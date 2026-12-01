@@ -81,3 +81,20 @@ No warning suppression or change to compiler policy is introduced.
 Repeat the full 259-gate local qualification and nine hosted checks on the
 combined revision. UX16-A/B/C remain the scope; operational handoff, rollover
 and cross-volume investigation (UX16-D/E/F/G) remain outstanding.
+
+## UX16.2 corrective qualification
+
+The UX16.1 target run on 2026-12-01 UTC completed with 14 PASS, 1 FAIL,
+1 SKIPPED and 0 BLOCKED (11m20s). Analysis, sanitizer and Clazy builds and
+CTest suites passed, followed by the Release build. Strict QML analysis
+reported duplicate `row` and `glyph` identifiers in StoragePanel.qml.
+The remaining qualification was not executed.
+
+UX16.2 uses `rawRow`, `rawGlyph`, `indexRow` and `indexGlyph` and updates
+all corresponding delegate bindings. The inherited tooltip contract checks
+both role-specific hover/focus bindings. The UX16 preflight checks unique
+ID declarations in this component. This targeted source guard supplements,
+not replaces, the mandatory strict QML diagnostic gate. Object names,
+layout, storage configuration, notification behavior and writer scope are
+unchanged. Repeat the full 259-gate acceptance and nine hosted checks.
+Operational handoff and rollover remain outside UX16-A/B/C.

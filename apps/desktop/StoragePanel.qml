@@ -101,16 +101,16 @@ ColumnLayout {
                 Repeater {
                     model: Math.ceil(rawPool.tileCount / rawPool.columnsPerRow)
                     delegate: Row {
-                        id: row
+                        id: rawRow
                         required property int index
                         anchors.horizontalCenter: rawPool.horizontalCenter
                         readonly property int first: index * rawPool.columnsPerRow
                         Repeater {
-                            model: Math.min(rawPool.columnsPerRow, rawPool.tileCount - row.first)
+                            model: Math.min(rawPool.columnsPerRow, rawPool.tileCount - rawRow.first)
                             delegate: Controls.AbstractButton {
-                                id: glyph
+                                id: rawGlyph
                                 required property int index
-                                readonly property int number: row.first + index
+                                readonly property int number: rawRow.first + index
                                 readonly property bool addButton: number === rawPool.slotValues.length
                                 readonly property bool selected: number === rawPool.selectedSlot
                                 readonly property int previewState: addButton ? 0 : Number(rawPool.slotValues[number])
@@ -131,40 +131,40 @@ ColumnLayout {
                                 background: Rectangle {
                                     color: "transparent"
                                     border.color: Kirigami.Theme.highlightColor
-                                    border.width: glyph.selected || glyph.activeFocus ? 1 : 0
+                                    border.width: rawGlyph.selected || rawGlyph.activeFocus ? 1 : 0
                                     radius: 4
                                 }
                                 contentItem: Item {
                                     Item {
-                                        visible: !glyph.addButton
+                                        visible: !rawGlyph.addButton
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         width: 64; height: 58
-                                        Rectangle { x: 14; y: 3; width: 36; height: 51; radius: 4; color: "transparent"; border.width: 3; border.color: glyph.ink }
-                                        Rectangle { x: 21; y: 16; width: 22; height: 3; radius: 1; color: glyph.ink }
-                                        Rectangle { x: 21; y: 26; width: 22; height: 3; radius: 1; color: glyph.ink }
-                                        Rectangle { x: 21; y: 36; width: 16; height: 3; radius: 1; color: glyph.ink }
+                                        Rectangle { x: 14; y: 3; width: 36; height: 51; radius: 4; color: "transparent"; border.width: 3; border.color: rawGlyph.ink }
+                                        Rectangle { x: 21; y: 16; width: 22; height: 3; radius: 1; color: rawGlyph.ink }
+                                        Rectangle { x: 21; y: 26; width: 22; height: 3; radius: 1; color: rawGlyph.ink }
+                                        Rectangle { x: 21; y: 36; width: 16; height: 3; radius: 1; color: rawGlyph.ink }
                                         Controls.Label {
                                             anchors.right: parent.right
                                             anchors.bottom: parent.bottom
-                                            text: String(glyph.number)
-                                            color: glyph.ink
+                                            text: String(rawGlyph.number)
+                                            color: rawGlyph.ink
                                             font.pixelSize: Math.round(12 * panel.textScale)
                                         }
                                     }
                                     Controls.Label {
                                         anchors.centerIn: parent
-                                        visible: glyph.addButton
+                                        visible: rawGlyph.addButton
                                         text: "+"
                                         font.pixelSize: Math.round(28 * panel.textScale)
                                     }
                                 }
                                 Controls.ToolTip {
                                     id: rawHelpTip
-                                    objectName: glyph.number === 0 ? "storageRawHelpTip" : ""
-                                    visible: glyph.hovered || glyph.activeFocus
+                                    objectName: rawGlyph.number === 0 ? "storageRawHelpTip" : ""
+                                    visible: rawGlyph.hovered || rawGlyph.activeFocus
                                     delay: 350
                                     width: Math.min(440, Math.max(160, panel.width - 24))
-                                    text: glyph.addButton ? qsTr("Add another raw evidence location") : panel.rawHelp
+                                    text: rawGlyph.addButton ? qsTr("Add another raw evidence location") : panel.rawHelp
                                     contentItem: Controls.Label {
                                         text: rawHelpTip.text
                                         textFormat: Text.PlainText
@@ -288,16 +288,16 @@ ColumnLayout {
                 Repeater {
                     model: Math.ceil(indexPool.tileCount / indexPool.columnsPerRow)
                     delegate: Row {
-                        id: row
+                        id: indexRow
                         required property int index
                         anchors.horizontalCenter: indexPool.horizontalCenter
                         readonly property int first: index * indexPool.columnsPerRow
                         Repeater {
-                            model: Math.min(indexPool.columnsPerRow, indexPool.tileCount - row.first)
+                            model: Math.min(indexPool.columnsPerRow, indexPool.tileCount - indexRow.first)
                             delegate: Controls.AbstractButton {
-                                id: glyph
+                                id: indexGlyph
                                 required property int index
-                                readonly property int number: row.first + index
+                                readonly property int number: indexRow.first + index
                                 readonly property bool addButton: number === indexPool.slotValues.length
                                 readonly property bool selected: number === indexPool.selectedSlot
                                 readonly property int previewState: addButton ? 0 : Number(indexPool.slotValues[number])
@@ -318,40 +318,40 @@ ColumnLayout {
                                 background: Rectangle {
                                     color: "transparent"
                                     border.color: Kirigami.Theme.highlightColor
-                                    border.width: glyph.selected || glyph.activeFocus ? 1 : 0
+                                    border.width: indexGlyph.selected || indexGlyph.activeFocus ? 1 : 0
                                     radius: 4
                                 }
                                 contentItem: Item {
                                     Item {
-                                        visible: !glyph.addButton
+                                        visible: !indexGlyph.addButton
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         width: 64; height: 58
-                                        Rectangle { x: 9; y: 12; width: 46; height: 38; radius: 7; color: "transparent"; border.width: 3; border.color: glyph.ink }
-                                        Rectangle { x: 9; y: 4; width: 46; height: 17; radius: 8; color: Kirigami.Theme.backgroundColor; border.width: 3; border.color: glyph.ink }
-                                        Rectangle { x: 12; y: 28; width: 40; height: 3; radius: 1; color: glyph.ink }
-                                        Rectangle { x: 12; y: 39; width: 40; height: 3; radius: 1; color: glyph.ink }
+                                        Rectangle { x: 9; y: 12; width: 46; height: 38; radius: 7; color: "transparent"; border.width: 3; border.color: indexGlyph.ink }
+                                        Rectangle { x: 9; y: 4; width: 46; height: 17; radius: 8; color: Kirigami.Theme.backgroundColor; border.width: 3; border.color: indexGlyph.ink }
+                                        Rectangle { x: 12; y: 28; width: 40; height: 3; radius: 1; color: indexGlyph.ink }
+                                        Rectangle { x: 12; y: 39; width: 40; height: 3; radius: 1; color: indexGlyph.ink }
                                         Controls.Label {
                                             anchors.right: parent.right
                                             anchors.bottom: parent.bottom
-                                            text: String(glyph.number)
-                                            color: glyph.ink
+                                            text: String(indexGlyph.number)
+                                            color: indexGlyph.ink
                                             font.pixelSize: Math.round(12 * panel.textScale)
                                         }
                                     }
                                     Controls.Label {
                                         anchors.centerIn: parent
-                                        visible: glyph.addButton
+                                        visible: indexGlyph.addButton
                                         text: "+"
                                         font.pixelSize: Math.round(28 * panel.textScale)
                                     }
                                 }
                                 Controls.ToolTip {
                                     id: indexHelpTip
-                                    objectName: glyph.number === 0 ? "storageIndexHelpTip" : ""
-                                    visible: glyph.hovered || glyph.activeFocus
+                                    objectName: indexGlyph.number === 0 ? "storageIndexHelpTip" : ""
+                                    visible: indexGlyph.hovered || indexGlyph.activeFocus
                                     delay: 350
                                     width: Math.min(440, Math.max(160, panel.width - 24))
-                                    text: glyph.addButton ? qsTr("Add another indexed evidence location") : panel.indexHelp
+                                    text: indexGlyph.addButton ? qsTr("Add another indexed evidence location") : panel.indexHelp
                                     contentItem: Controls.Label {
                                         text: indexHelpTip.text
                                         textFormat: Text.PlainText

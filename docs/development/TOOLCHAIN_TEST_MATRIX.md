@@ -963,3 +963,10 @@ object lookup using const iteration. The existing UX16 early source contract
 checks the corrected traversal. Initial Analysis and sanitizer suites passed;
 full qualification of the corrective revision is still required. No test or
 gate inventory, warning policy, or repetition budget is changed.
+
+UX16.2 corrects duplicate QML IDs in the raw and indexed icon delegates.
+UX16.1 target qualification passed Clazy compilation and CTests, but stopped
+at strict Release QML analysis (14 PASS, 1 FAIL, 1 SKIPPED, 0 BLOCKED).
+The UX9 tooltip contract and UX16 preflight now check the role-specific IDs
+and reject duplicate declarations in StoragePanel.qml. Strict QML analysis
+remains mandatory; the test inventory and repetition budget are unchanged.
