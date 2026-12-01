@@ -99,4 +99,7 @@ operational status and bounded audit rotation. The implemented scope is accepted
 
 [UX6](docs/development/UI_REFINEMENT_UX6.md) refines the desktop shell with
 responsive primary navigation, Settings-only reduced motion and global footer
-manager controls. Target qualification of this refinement is pending.
+manager controls (accepted).
+[UX7](docs/development/UI_REFINEMENT_UX7.md) moves local observations to the footer,
+consolidates manager status into the heartbeat tooltip and relocates Local LAN
+to Settings. Target qualification of UX7 is pending.

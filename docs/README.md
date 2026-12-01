@@ -105,6 +105,7 @@ qualification targets, not measured results.
 - [UX4 — Dedicated SOC Wallboard](development/UI_REFINEMENT_UX4.md)
 - [UX5 — Shared visual and interaction polish](development/UI_REFINEMENT_UX5.md)
 - [UX6 — Streamlined navigation and global status controls](development/UI_REFINEMENT_UX6.md)
+- [UX7 — Consolidated status bar and Local LAN settings](development/UI_REFINEMENT_UX7.md)
 - [M9.1 — Authenticated asset inventory foundation (#78)](development/ASSET_INVENTORY_M91.md)
 - [M9.2 — Asset identification and correlation (#79)](development/ASSET_CORRELATION_M92.md)
 - [M9.3 — Endpoint network connection telemetry (#80)](development/CONNECTION_TELEMETRY_M93.md)

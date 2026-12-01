@@ -30,8 +30,8 @@ chart count, availability badge or monitoring coverage state is animated.
 
 ## Operation feedback and notification
 
-The footer displays the actual daemon control status, not a synthetic success
-or alarm. One pending indicator is bound to the currently active Dashboard,
+The footer heartbeat provides the actual daemon control status, not a synthetic
+success or alarm ([UX7](UI_REFINEMENT_UX7.md): hover or keyboard focus tooltip). One pending indicator is bound to the currently active Dashboard,
 Events, Alerts or Investigations model's busy property. Its text and static
 marker are available without motion. If motion is permitted, the marker rotates
 once per 900 ms while the real request is pending; it stops on completion,

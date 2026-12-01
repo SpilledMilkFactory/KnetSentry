@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # UX6 — Streamlined navigation and global status controls
 
-**Status:** candidate; maintainer-directed pre-M10 UI refinement, no numbered issue.
+**Status:** accepted and merged; maintainer-directed pre-M10 UI refinement, no numbered issue.
 The accepted [LIVE6D.6](LIVE_UNIFIED_OPERATION_LIVE6D6.md) implementation is the
 baseline; physical production-agent, retention, supervision and endurance
 requirements remain outstanding. This increment does not close LIVE6.
@@ -66,5 +66,6 @@ light/dark themes. Confirm there is no empty top row, the footer fits and its
 controls work on every page, the Settings-only preference persists across
 navigation and resets at restart, and external manager lifecycle controls remain
 disabled. Check Wallboard fullscreen entry, Escape, exit and restoration.
-Rendered qualification, strict QML lint, performance and target CI remain
-required; source checks do not establish rendering or runtime behavior.
+Maintainer qualification: 247 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; nine hosted
+checks on `5950d8b`, manual review and merge reported. [UX7](UI_REFINEMENT_UX7.md)
+supersedes the two visible footer status labels and moves Local LAN into Settings.

@@ -311,7 +311,8 @@ if args.build_dir:
             need(result.returncode == 0 and
                  "M1.5 visual system: PASS (platform palette; no telemetry)" in result.stdout and
                  "UX5 shared panel hierarchy and selected navigation: PASS" in result.stdout and
-                 "UX6 compact navigation, Settings motion and global footer controls: PASS" in result.stdout,
+                 "UX6 compact navigation, Settings motion and global footer controls: PASS" in result.stdout and
+                 "UX7 footer observations, combined status and denied-session LAN control: PASS" in result.stdout,
                  f"Qt/Kirigami visual test failed: exit={result.returncode}\n"
                  f"stdout={result.stdout}\nstderr={result.stderr}")
         except (OSError, subprocess.TimeoutExpired) as exc:

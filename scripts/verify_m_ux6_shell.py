@@ -22,7 +22,7 @@ def main():
     require('Kirigami.GlobalDrawer' not in window and 'drawerOpen' not in window and
             'id: toolbarRow' not in window and 'M8 · UI refinement 5' not in window,
             'obsolete shell row, drawer or development label remains')
-    require(header.index('id: wideNavigation') < header.index('visible: window.liveLanModel.sessionEnabled'),
+    require(header.index('id: wideNavigation') < header.index('id: coverageBand'),
             'primary navigation must precede observation and coverage controls')
     require('visible: !window.wallboardFullscreen\n' in header and ' ? 7\n' in header and ' ? 4 : 3' in header,
             'compact primary navigation or fullscreen withdrawal missing')
