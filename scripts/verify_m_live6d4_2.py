@@ -26,7 +26,7 @@ def main():
             raise ValueError('missing ingress boundary: ' + token)
     if not owner.index('audit.record(AuditEvent::IngressAuthorized)') < owner.index('::socket(') < owner.index('::bind('):
         raise ValueError('listener authorization ordering')
-    if not owner.index('audit_.record(AuditEvent::IngressReceiptAuthorized)') < owner.index('sink_.commit(') < owner.index('audit_.record(AuditEvent::IngressReceiptCommitted)'):
+    if not owner.index('audit_.record(AuditEvent::IngressReceiptAuthorized)') < owner.index('sink.commit(') < owner.index('audit_.record(AuditEvent::IngressReceiptCommitted)'):
         raise ValueError('receipt audit ordering')
     for forbidden in ('::connect(', 'SO_REUSEADDR', 'SO_REUSEPORT', 'getaddrinfo(', 'enrollment::approve('):
         if forbidden in owner:

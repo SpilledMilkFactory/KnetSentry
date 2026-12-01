@@ -109,6 +109,7 @@ qualification targets, not measured results.
 - [UX8 — Settings storage selection and footer alignment](development/UI_REFINEMENT_UX8.md)
 - [UX9 — Native directory chooser and durable desired storage locations](development/UI_REFINEMENT_UX9.md)
 - [UX10 — Explicit administrator approval and split store reopening](development/UI_REFINEMENT_UX10.md)
+- [UX11 — Authenticated split-store processing and capacity supervision](development/UI_REFINEMENT_UX11.md)
 - [M9.1 — Authenticated asset inventory foundation (#78)](development/ASSET_INVENTORY_M91.md)
 - [M9.2 — Asset identification and correlation (#79)](development/ASSET_CORRELATION_M92.md)
 - [M9.3 — Endpoint network connection telemetry (#80)](development/CONNECTION_TELEMETRY_M93.md)

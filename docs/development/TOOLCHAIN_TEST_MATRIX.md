@@ -890,10 +890,18 @@ storage runtime. Native helper integration requires manual review; KDE users may
 install `kdialog`, GNOME users `zenity`. Saved preferences are not active manager
 storage approval or packet retention configuration.
 
-### UX10 explicit storage approval (candidate)
+### UX10 explicit storage approval (accepted within scope)
 
 See [UX10](UI_REFINEMENT_UX10.md). Retain 682 configured CTests; 112 structural
 verifiers and 252 consolidated full gates (253 with optional GUI review). The private
 runner caps each named CTest at five total executions per preset and reuses
 same-run verified evidence for overlapping groups. Preserve privileged scenario
 coverage and hosted CI. Native activation is separate from operational ingestion.
+
+### UX11 authenticated split-store processing (candidate)
+
+See [UX11](UI_REFINEMENT_UX11.md). Retain 682 configured CTests, 113 structural
+verifiers and 254 full local gates (255 with optional GUI review). Retain five
+executions per named CTest/preset, add the split receipt marker and isolated
+manager split-storage fixture. Sustainable retention and investigation remain
+outstanding; no implicit deletion or additional capture authority.

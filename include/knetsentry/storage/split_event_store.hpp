@@ -23,14 +23,20 @@ struct SplitStorageConfig {
     std::uint64_t reserve_bytes{1024 * 1024};
 };
 enum class SplitOpenMode { CreateNew, Existing };
-// Bounded independent raw segment and SQLite projection foundation. No implicit
-// migration, deletion, operational receipt adapter or desktop access.
+struct SplitCapacity {
+    StorageUsage usage;
+    bool raw_reserve_available{}, index_reserve_available{};
+    bool admission_full{};
+};
+// Bounded independent raw segment and SQLite projection. No implicit migration,
+// deletion or desktop access.
 class SplitEventStore final {
 public:
     explicit SplitEventStore(const SplitStorageConfig& config, SplitOpenMode mode);
     ~SplitEventStore();
     SplitEventStore(const SplitEventStore&) = delete;
     SplitEventStore& operator=(const SplitEventStore&) = delete;
+    [[nodiscard]] ReadResult<SplitCapacity> capacity() const;
     [[nodiscard]] AppendResult append(const RawInput& input);
     [[nodiscard]] IndexResult index(EventId id);
     [[nodiscard]] ReadResult<RawEvidence> raw(EventId id) const;

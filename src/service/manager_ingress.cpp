@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 #include <knetsentry/service/manager_ingress.hpp>
 #include <knetsentry/storage/sqlite_receipt_sink.hpp>
+#include <knetsentry/storage/split_receipt_sink.hpp>
+#include <type_traits>
+#include <variant>
 #include <knetsentry/core/live_lan.hpp>
 #include <knetsentry/core/tcp_ciphertext.hpp>
 #include <algorithm>
@@ -86,12 +89,14 @@ bool bound_device(int fd, const std::string& expected) noexcept {
 }
 class AuditedSink final : public agent::ReceiptSink {
 public:
-    AuditedSink(storage::SqliteEventStore& store, enrollment::EndpointId id,
+    template<class Store>
+    AuditedSink(Store& store, enrollment::EndpointId id,
         identity::Fingerprint manager, std::string_view unit, agent::JournalMode mode, AuditLog& audit)
-        : sink_(store, id, manager, mode, unit), audit_(audit) {}
+        : sink_(std::in_place_type<std::conditional_t<std::is_same_v<Store, storage::SqliteEventStore>,
+            storage::SqliteReceiptSink, storage::SplitReceiptSink>>, store, id, manager, mode, unit), audit_(audit) {}
     bool commit(const enrollment::EndpointId& endpoint, std::string_view binding, std::string_view row) noexcept override {
         if (!audit_.persistent() || !audit_.record(AuditEvent::IngressReceiptAuthorized) ||
-            !sink_.commit(endpoint, binding, row) || !audit_.record(AuditEvent::IngressReceiptCommitted)) return false;
+            !std::visit([&](auto& sink) { return sink.commit(endpoint, binding, row); }, sink_) || !audit_.record(AuditEvent::IngressReceiptCommitted)) return false;
         last_ = Clock::now();
         return true;
     }
@@ -101,7 +106,7 @@ public:
     }
 private:
     std::optional<Clock::time_point> last_;
-    storage::SqliteReceiptSink sink_;
+    std::variant<storage::SqliteReceiptSink, storage::SplitReceiptSink> sink_;
     AuditLog& audit_;
 };
 } // namespace
@@ -145,7 +150,8 @@ struct ManagerIngress::Impl final {
     tls::Credentials credentials() const noexcept {
         return {identity::Role::Manager, key.get(), certificate, root, pin, tls::Protocol::Telemetry};
     }
-    bool start(std::string_view path, std::string_view registry_dir, storage::SqliteEventStore& store) {
+    template<class Store>
+    bool start(std::string_view path, std::string_view registry_dir, Store& store) {
         profile_path = path; registry_path = registry_dir;
         if (!audit.persistent() || !open_directory(profile, profile_path) || !open_directory(registry, registry_path)) return false;
         struct stat a{}, b{};
@@ -236,6 +242,16 @@ struct ManagerIngress::Impl final {
 ManagerIngress::ManagerIngress() = default;
 ManagerIngress::~ManagerIngress() = default;
 bool ManagerIngress::start(std::string_view profile, std::string_view registry, storage::SqliteEventStore& store, AuditLog& audit) noexcept {
+    if (attempted_) return false;
+    attempted_ = true;
+    if (::geteuid() == 0) return false;
+    try {
+        impl_ = std::make_unique<Impl>(audit);
+        if (impl_->start(profile, registry, store)) return true;
+    } catch (...) {}
+    stop(); return false;
+}
+bool ManagerIngress::start(std::string_view profile, std::string_view registry, storage::SplitEventStore& store, AuditLog& audit) noexcept {
     if (attempted_) return false;
     attempted_ = true;
     if (::geteuid() == 0) return false;

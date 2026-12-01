@@ -6,6 +6,7 @@
 #include "knetsentry/service/audit.hpp"
 #include "knetsentry/service/event_query.hpp"
 #include "knetsentry/service/alert_query.hpp"
+#include <knetsentry/storage/split_event_store.hpp>
 
 #include <csignal>
 #include <string>
@@ -41,6 +42,7 @@ public:
     // Explicit startup-only authority for the same serialized durable store.
     [[nodiscard]] bool enable_operational() noexcept;
     [[nodiscard]] bool enable_pending_index(storage::EventStore& store) noexcept;
+    [[nodiscard]] bool enable_split_index(storage::SplitEventStore& store) noexcept;
     [[nodiscard]] bool set_alert_scope(detection::SchedulePolicy policy, std::string_view directory, bool writable);
     [[nodiscard]] bool enable_stored_detection(std::string_view schedule, std::string_view events, std::string_view audit);
     // SIGINT/SIGTERM must be blocked by the calling thread before this call.
@@ -50,6 +52,7 @@ public:
     [[nodiscard]] bool serve(const Lifecycle& lifecycle, HealthTracker& health, AuditLog& audit) noexcept;
 
 private:
+    [[nodiscard]] bool process_split(AuditLog& audit) noexcept;
     [[nodiscard]] bool index_pending(AuditLog& audit) noexcept;
     [[nodiscard]] bool detection_current() const noexcept;
     [[nodiscard]] bool detect_stored(AuditLog& audit) noexcept;
@@ -67,6 +70,8 @@ private:
     std::string detection_identity_;
     const storage::EventStore* event_store_{};
     storage::EventStore* index_store_{};
+    storage::SplitEventStore* split_index_{};
+    bool split_pressure_{};
     ManagerIngress* ingress_{};
     ManagerDevice* device_{};
     std::array<char, 32> event_session_{};

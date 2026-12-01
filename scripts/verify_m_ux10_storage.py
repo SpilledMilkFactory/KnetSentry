@@ -13,7 +13,7 @@ def main():
             'st_nlink != 1', 'encode_approval(result) != bytes', 'trusted_approval_directory', 'approval_limit'),
         'apps/manager/main.cpp': ('--describe-storage-pair', '--initialize-approved-storage',
             '--approved-storage-file', 'SplitOpenMode::CreateNew', 'SplitOpenMode::Existing',
-            'AuditEvent::StorageActivated', 'load_approval(', 'receipt/index/query integration unavailable'),
+            'AuditEvent::StorageActivated', 'load_approval(', 'query/detection integration unavailable'),
         'apps/manager/CMakeLists.txt': ('KnetSentry::SplitStorage',),
         'src/service/audit.cpp': ('storage_activated',),
         'tests/split_storage_m610.cpp': ('UX10 canonical approval and untrusted configuration refusal: PASS',),

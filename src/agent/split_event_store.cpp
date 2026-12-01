@@ -392,6 +392,22 @@ struct SplitEventStore::Impl {
 SplitEventStore::SplitEventStore(const SplitStorageConfig& config, SplitOpenMode mode) try
     : impl_(std::make_unique<Impl>(config, mode)) {} catch (const Failure&) { throw std::runtime_error("split storage activation rejected"); }
 SplitEventStore::~SplitEventStore() = default;
+ReadResult<SplitCapacity> SplitEventStore::capacity() const try {
+    auto raw = impl_->load();
+    static_cast<void>(impl_->read_index(*raw));
+    const auto usage = raw->reference.usage();
+    require(usage.status == StoreStatus::Ok && usage.value.has_value());
+    const auto& policy = impl_->config.policy;
+    const auto available = [&](const Location& loc, std::size_t bytes) {
+        try { loc.space(impl_->config.reserve_bytes, bytes); return true; }
+        catch (const Failure& e) { if (e.status == StoreStatus::Capacity) return false; throw; }
+    };
+    // Conservative publication-space check; index replacement must fit alongside the old file.
+    const bool raw_space = available(impl_->raw_location, 0);
+    const bool index_space = available(impl_->index_location, index_cap(policy));
+    return {StoreStatus::Ok, SplitCapacity{*usage.value, raw_space, index_space,
+        usage.value->records >= policy.record_limit || usage.value->wire_bytes >= policy.wire_byte_limit}};
+} catch (const Failure& e) { return {e.status, std::nullopt}; }
 AppendResult SplitEventStore::append(const RawInput& input) try {
     auto raw = impl_->load(true); const auto result = raw->reference.append(input);
     if (result.status == StoreStatus::ExactRetry) {

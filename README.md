@@ -106,4 +106,6 @@ to Settings (accepted).
 [UX8](docs/development/UI_REFINEMENT_UX8.md) adds independent native-preferred directory
 selection, truthful preview indicators, Settings separators and centered footer content (accepted).
 [UX9](docs/development/UI_REFINEMENT_UX9.md) adds desktop-native chooser helpers, icon help and durable desired storage paths (accepted; operational integration remains outstanding).
-[UX10](docs/development/UI_REFINEMENT_UX10.md) adds a restricted root-approved native split-store activation foundation (candidate; installed-service and receipt/index/query integration remain outstanding).
+[UX10](docs/development/UI_REFINEMENT_UX10.md) adds a restricted root-approved native split-store activation foundation (accepted within its delivered scope; installed-service integration remains outstanding).
+
+[UX11](docs/development/UI_REFINEMENT_UX11.md) adds explicitly approved authenticated split-store receipt, pending projection processing and capacity supervision (candidate; sustainable retention and query integration remain outstanding).
