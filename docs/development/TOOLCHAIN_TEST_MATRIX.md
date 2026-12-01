@@ -923,3 +923,9 @@ prior-boot rebinding, matching saved paths, refusal and actual desktop-owned
 query/stop/restart. Full host, rendered, physical reboot and CI qualification
 remain required. Sustainable retention and independent index search remain
 mandatory before storage integration closure; no raw deletion is enabled.
+
+UX13.1: the inherited M8.10 preview source contract checks the current explicit
+non-activation, separate administrator approval and service-level access
+warning. Run it before builds in the private runner and again in the original
+115-verifier sweep. The full 256-gate expectation and five-execution cap remain
+unchanged; the initial UX13 run did not execute privileged qualification.

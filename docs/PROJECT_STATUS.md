@@ -9,6 +9,11 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Current candidate: UX13 — Approved desktop storage activation and persistent pair identity (scoped; independent index retention and operational composition outstanding). M10 remains deferred.**
 
+UX13 initial qualification (2026-12-01 UTC): 242 PASS, 1 FAIL, 4 SKIPPED,
+0 BLOCKED; all seven configured CTest suites passed. UX13.1 corrects the
+inherited M8.10 preview wording assertion; privileged qualification was not
+executed. Full requalification remains required. See [UX13](development/UI_REFINEMENT_UX13.md#ux131-corrective-qualification).
+
 UX12 maintainer acceptance (2026-12-01 UTC, applied working tree based on `c6fbf0a`; hosted checks on `f24cfcb`): 255 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 114 structural verifiers, 682 configured CTests, nine hosted checks and merge reported. Elapsed 26m34s. See [UX13](development/UI_REFINEMENT_UX13.md).
 
 UX11 maintainer acceptance (2026-12-01 UTC, working tree based on `bb0489e`; hosted checks on `c6fbf0a`): 254 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 113 structural verifiers, 682 configured CTests, nine hosted checks, manual review and merge reported. Elapsed 26m18s. See [UX12](development/UI_REFINEMENT_UX12.md).

@@ -109,3 +109,25 @@ records, stops and verifies clearing, refuses a mismatched desired pair, and
 reopens with matching paths. Verify separate audit files and evidence invariance.
 The simulated old boot is not a physical reboot; perform actual representative
 reboot and mount checks manually before acceptance of cross-boot deployment.
+
+## UX13.1 corrective qualification
+
+The first target acceptance run (2026-12-01 UTC, applied tree based on
+`f24cfcb`) completed with 242 PASS, 1 FAIL, 4 SKIPPED and 0 BLOCKED in
+25m38s. All seven configured CTest suites passed. The inherited M8.10 source
+verifier still required the literal `manager access`, whereas UX13's updated
+StoragePanel warning explicitly states that service-level access, evidence
+integrity and operational storage health are not established by the preview.
+The corrective patch verifies the current full warning and separate
+administrator approval and non-activation wording. All original native
+preview, writer-policy, privacy and registration assertions are retained.
+No application code or authorization behavior changes in this correction.
+
+The private runner now checks the M8.10 source contract before compilation or
+administrator authentication, without increasing the successful gate count;
+the original complete structural sweep remains mandatory. The first run's
+privileged firewall, network, mount and installed-service qualification was
+skipped after the failure, including the composed UX13 scenario. Repeat the
+full acceptance workflow; 256 PASS, zero failures, skips or blocks remain
+required (257 with optional GUI review). The five-execution cap is unchanged.
+Actual approved desktop activation and physical reboot remain unqualified.
