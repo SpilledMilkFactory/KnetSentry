@@ -311,6 +311,47 @@ def main():
                 require(proc.returncode == 0, 'split reopen shutdown')
                 require(before == {p: hashlib.sha256(p.read_bytes()).digest() for d in ('raw', 'index') for p in (base/d).iterdir()},
                         'split reopen changed existing evidence')
+                if desktop:
+                    described = invoke(manager, '--describe-existing-storage-pair', base/'raw', base/'index')
+                    require(described.returncode == 0 and described.stdout.startswith(b'KSA2\n'), 'persistent existing approval')
+                    lines = described.stdout.decode('ascii').splitlines()
+                    require(len(lines) == 8 and len(lines[-1]) == 32, 'persistent approval schema')
+                    old_boot = ('00000000-0000-0000-0000-000000000000' if lines[2] != '00000000-0000-0000-0000-000000000000'
+                                else 'ffffffff-ffff-ffff-ffff-ffffffffffff')
+                    lines[2] = lines[5] = old_boot
+                    # A simulated previous boot exercises production rebind without rebooting the host.
+                    temporary = approval.with_name('pending')
+                    with temporary.open('xb') as stream:
+                        stream.write(('\n'.join(lines) + '\n').encode('ascii'))
+                        stream.flush()
+                        os.fchown(stream.fileno(), 0, gid)
+                        os.fchmod(stream.fileno(), 0o640)
+                        os.fsync(stream.fileno())
+                    temporary.replace(approval)
+                    require(invoke(manager, '--initialize-approved-storage', approval).returncode != 0,
+                            'persistent approval allowed initialization')
+                    preferences = gui_root / 'knetsentry-storage'
+                    preferences.mkdir(mode=0o700)
+                    os.chown(preferences, uid, gid)
+                    record = preferences / 'locations.v1'
+                    record.write_text(f'KSP1\n{base / "raw"}\n{base / "index"}\n')
+                    record.chmod(0o600)
+                    os.chown(record, uid, gid)
+                    audit_root = base / 'desktop-audit'
+                    audit_root.mkdir(mode=0o700)
+                    os.chown(audit_root, uid, gid)
+                    owned = subprocess.run([str(desktop), '--self-test-owned-storage', str(base)],
+                                           user=uid, group=gid, extra_groups=[],
+                                           env={**gui_env, 'KNETSENTRY_TEST_STORAGE_APPROVAL': str(approval)},
+                                           capture_output=True, timeout=40, check=False)
+                    require(owned.returncode == 0 and b'UX13 desktop-owned approved settings, query, stop and mismatch refusal: PASS' in owned.stdout,
+                            'desktop-owned persistent storage qualification failed')
+                    sessions = list(audit_root.glob('session-*/service-audit.jsonl'))
+                    require(len(sessions) == 2 and all('storage_activated' in p.read_text() for p in sessions),
+                            'desktop-owned storage audit sessions missing')
+                    require(before == {p: hashlib.sha256(p.read_bytes()).digest() for d in ('raw', 'index') for p in (base/d).iterdir()},
+                            'desktop-owned query changed existing evidence')
+                    print('UX13 desktop-owned approved settings, query, stop and mismatch refusal: PASS')
             os.write(go_w, b'Q')
         finally:
             if proc is not None and proc.poll() is None:

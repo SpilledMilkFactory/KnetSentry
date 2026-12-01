@@ -21,6 +21,7 @@ struct SplitStorageConfig {
     LocationApproval raw, index;
     StoragePolicy policy{};
     std::uint64_t reserve_bytes{1024 * 1024};
+    std::string expected_pair{}; // Administrator-pinned existing store identity; empty for KSA1.
 };
 enum class SplitOpenMode { CreateNew, Existing };
 struct SplitCapacity {
@@ -36,6 +37,7 @@ public:
     ~SplitEventStore();
     SplitEventStore(const SplitEventStore&) = delete;
     SplitEventStore& operator=(const SplitEventStore&) = delete;
+    [[nodiscard]] std::string pair_id() const;
     [[nodiscard]] ReadResult<SplitCapacity> capacity() const;
     [[nodiscard]] AppendResult append(const RawInput& input);
     [[nodiscard]] IndexResult index(EventId id);

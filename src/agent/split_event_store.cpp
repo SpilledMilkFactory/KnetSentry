@@ -353,7 +353,7 @@ struct SplitEventStore::Impl {
             !(c.raw.device == c.index.device && c.raw.inode == c.index.inode) &&
             !c.raw.path.starts_with(c.index.path + '/') && !c.index.path.starts_with(c.raw.path + '/'), StoreStatus::Invalid);
         if (mode == SplitOpenMode::CreateNew) {
-            require(names(raw_location).empty() && names(index_location).empty(), StoreStatus::Invalid);
+            require(c.expected_pair.empty() && names(raw_location).empty() && names(index_location).empty(), StoreStatus::Invalid);
             raw_location.space(c.reserve_bytes, 32); index_location.space(c.reserve_bytes, index_cap(c.policy));
             pair = token(); publish(raw_location, "store.id", pair, c.reserve_bytes);
             const RawSet raw(c.policy); publish(raw_location, "head", head_value(pair, raw.records, 0), c.reserve_bytes);
@@ -361,6 +361,7 @@ struct SplitEventStore::Impl {
         } else {
             require(mode == SplitOpenMode::Existing, StoreStatus::Invalid);
             pair = read_file(raw_location, "store.id", 32); require(is_hex(pair, 32));
+            require(c.expected_pair.empty() || c.expected_pair == pair);
         }
         auto raw = load_raw(raw_location, config.policy, pair);
         static_cast<void>(read_index(*raw));
@@ -392,6 +393,7 @@ struct SplitEventStore::Impl {
 SplitEventStore::SplitEventStore(const SplitStorageConfig& config, SplitOpenMode mode) try
     : impl_(std::make_unique<Impl>(config, mode)) {} catch (const Failure&) { throw std::runtime_error("split storage activation rejected"); }
 SplitEventStore::~SplitEventStore() = default;
+std::string SplitEventStore::pair_id() const { return impl_->pair; }
 ReadResult<SplitCapacity> SplitEventStore::capacity() const try {
     auto raw = impl_->load();
     static_cast<void>(impl_->read_index(*raw));

@@ -4,6 +4,10 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QFile>
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <QStringList>
 #include <unistd.h>
 #include <csignal>
@@ -125,11 +129,27 @@ QString DaemonControl::status() const {
     if (phase_ == Phase::Stopping) { return tr("Stopping desktop-owned daemon…"); }
     if (phase_ == Phase::Failed) {
         return child_.state() == QProcess::NotRunning
-            ? tr("Desktop-owned daemon failed — start to retry")
+            ? (storage_requested_ ? tr("Approved storage startup failed — check saved paths, approval and audit directory; start to retry")
+                                  : tr("Desktop-owned daemon failed — start to retry"))
             : tr("Daemon transition timed out — stop to retry shutdown");
     }
     if (external_) { return tr("%1 — externally managed; controls disabled").arg(health_.status()); }
+    if (storage_child_ && phase_ == Phase::Running && health_.available()) {
+        return tr("%1 — approved storage opened; monitoring coverage not established").arg(health_.status());
+    }
     return health_.status();
+}
+
+void DaemonControl::configureStorage(const QString& approval, const QString& auditRoot) {
+    if (external_ || phase_ != Phase::Idle) return;
+    approval_ = approval; audit_root_ = auditRoot;
+}
+void DaemonControl::setStorageSelection(const QString& raw, const QString& index) {
+    selected_raw_ = raw; selected_index_ = index;
+}
+QString DaemonControl::approvedQueryDirectory() const {
+    return storage_child_ && phase_ == Phase::Running && health_.available() && directory_
+        ? directory_->path() : QString{};
 }
 
 void DaemonControl::startManager() {
@@ -139,6 +159,38 @@ void DaemonControl::startManager() {
         phase_ = Phase::Failed;
         Q_EMIT changed();
         return;
+    }
+    // A published approval opts this ordinary desktop into approved storage.
+    // Never silently fall back after an approval has been observed this session.
+    if (!approval_.isEmpty()) {
+        struct stat info{};
+        const auto path = QFile::encodeName(approval_);
+        if (::lstat(path.constData(), &info) == 0 || errno != ENOENT) storage_requested_ = true;
+    }
+    storage_child_ = storage_requested_;
+    QStringList storageArguments;
+    if (storage_child_) {
+        struct stat info{};
+        const auto root = QFile::encodeName(audit_root_);
+        if (selected_raw_.isEmpty() || selected_index_.isEmpty() ||
+            !QDir::isAbsolutePath(audit_root_) || QFileInfo(audit_root_).canonicalFilePath() != audit_root_ ||
+            ::lstat(root.constData(), &info) != 0 || !S_ISDIR(info.st_mode) ||
+            info.st_uid != ::geteuid() || (info.st_mode & 07777U) != 0700U) {
+            phase_ = Phase::Failed; Q_EMIT changed(); return;
+        }
+        // Never reuse/truncate an audit session; preserve it on close/failure.
+        QTemporaryDir audit(audit_root_ + QStringLiteral("/session-XXXXXX"));
+        if (!audit.isValid()) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
+        audit.setAutoRemove(false);
+        const int auditParent = ::open(root.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (auditParent < 0) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
+        const bool durable = ::fsync(auditParent) == 0;
+        static_cast<void>(::close(auditParent));
+        if (!durable) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
+        storageArguments = QStringList{QStringLiteral("--approved-storage-file"), approval_,
+            QStringLiteral("--expected-storage-raw"), selected_raw_,
+            QStringLiteral("--expected-storage-index"), selected_index_,
+            QStringLiteral("--audit-dir"), audit.path(), QStringLiteral("--index-pending"), QStringLiteral("yes")};
     }
     directory_ = std::make_unique<QTemporaryDir>(QStringLiteral("/tmp/ks29-XXXXXX"));
     if (!directory_->isValid()) {
@@ -152,7 +204,7 @@ void DaemonControl::startManager() {
     timed_out_ = false;
     health_.setDirectory(directory_->path());
     child_.setProgram(program_);
-    child_.setArguments({QStringLiteral("--ipc-dir"), directory_->path()});
+    child_.setArguments(QStringList{QStringLiteral("--ipc-dir"), directory_->path()} + storageArguments);
     deadline_.start();
     transition_.start();
     child_.start();

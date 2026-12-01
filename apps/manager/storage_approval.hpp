@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <locale>
@@ -13,7 +14,8 @@
 #include <string>
 
 namespace knetsentry::storage {
-// Root-published approval, distinct from desktop KSP1. Boot/namespace-bound.
+// Root-published approval, distinct from desktop KSP1. KSA1 is boot-bound;
+// KSA2 pins an existing pair and permits verified cross-boot rebinding.
 inline constexpr std::size_t approval_limit = 16384;
 inline bool independent_locations(const std::string& a, const std::string& b) {
     return agent::valid_journal_directory(a) && agent::valid_journal_directory(b) &&
@@ -22,16 +24,18 @@ inline bool independent_locations(const std::string& a, const std::string& b) {
 inline std::string encode_approval(const SplitStorageConfig& config) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "KSA1\n";
+    out << (config.expected_pair.empty() ? "KSA1\n" : "KSA2\n");
     for (const auto* loc : {&config.raw, &config.index}) {
         out << loc->path << '\n' << loc->boot_id << '\n' << loc->mount_id << ' '
             << loc->device << ' ' << loc->inode << ' ' << loc->filesystem_type << ' '
             << loc->filesystem_id[0] << ' ' << loc->filesystem_id[1] << '\n';
     }
+    if (!config.expected_pair.empty()) out << config.expected_pair << '\n';
     return out.str();
 }
 inline std::optional<SplitStorageConfig> decode_approval(const std::string& bytes) {
-    if (bytes.size() > approval_limit || !bytes.starts_with("KSA1\n")) return std::nullopt;
+    const bool existing = bytes.starts_with("KSA2\n");
+    if (bytes.size() > approval_limit || (!existing && !bytes.starts_with("KSA1\n"))) return std::nullopt;
     std::istringstream in(bytes);
     in.imbue(std::locale::classic());
     std::string line;
@@ -50,10 +54,42 @@ inline std::optional<SplitStorageConfig> decode_approval(const std::string& byte
         if (!(fields >> loc->mount_id >> loc->device >> loc->inode >> loc->filesystem_type >>
               loc->filesystem_id[0] >> loc->filesystem_id[1]) || loc->mount_id == 0 || loc->inode == 0) return std::nullopt;
     }
+    if (existing) {
+        if (!std::getline(in, result.expected_pair) || result.expected_pair.size() != 32 ||
+            !std::ranges::all_of(result.expected_pair, [](char c) {
+                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            })) return std::nullopt;
+    }
     if (!independent_locations(result.raw.path, result.index.path) ||
         (result.raw.device == result.index.device && result.raw.inode == result.index.inode) ||
         result.raw.boot_id != result.index.boot_id || encode_approval(result) != bytes) return std::nullopt;
     return result;
+}
+// A different boot invalidates mount IDs and device numbers. Retain the
+// approved filesystem identity and directory inode; the native store must
+// additionally match the root-pinned pair before recovery or any query.
+// If approval and current boot match, mount/device IDs must also match.
+// In later boots each open rebinds a fresh snapshot; the live Location checks
+// enforce that snapshot for the lifetime of the store.
+inline std::optional<SplitStorageConfig> rebind_existing_approval(
+    const SplitStorageConfig& approved, const LocationApproval& raw, const LocationApproval& index) {
+    if (approved.expected_pair.empty()) return approved;
+    const auto matches = [](const LocationApproval& old, const LocationApproval& current) {
+        if (old.boot_id == current.boot_id) return old == current;
+        return !old.development_overlay && !current.development_overlay &&
+            old.path == current.path && old.inode == current.inode &&
+            old.filesystem_type == current.filesystem_type && old.filesystem_id == current.filesystem_id &&
+            old.filesystem_id != std::array<int, 2>{};
+    };
+    if (raw.boot_id != index.boot_id || !matches(approved.raw, raw) || !matches(approved.index, index))
+        return std::nullopt;
+    auto result = approved; result.raw = raw; result.index = index;
+    return result;
+}
+inline std::optional<SplitStorageConfig> resolve_existing_approval(const SplitStorageConfig& approved) {
+    if (approved.expected_pair.empty()) return approved;
+    return rebind_existing_approval(approved, inspect_storage_location(approved.raw.path),
+        inspect_storage_location(approved.index.path));
 }
 class ApprovalFd final {
 public:

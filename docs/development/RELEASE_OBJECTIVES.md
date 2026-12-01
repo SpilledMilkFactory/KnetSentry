@@ -321,10 +321,20 @@ executions per named CTest/preset, add the split receipt marker and isolated
 manager split-storage fixture. Sustainable retention and investigation remain
 outstanding; no implicit deletion or additional capture authority.
 
-### UX12 approved split-store event investigation (candidate)
+### UX12 approved split-store event investigation (accepted within scope)
 
 See [UX12](UI_REFINEMENT_UX12.md). Retain 682 configured CTests, 114 structural
 verifiers and 255 standard local gates (256 with optional GUI). Reuse the
 five-execution per-test/preset budget. Extend the existing explorer CTest and
 isolated split ingress fixture with protocol, authorization, revision, restart
 and index-outage cases. No new capture or retention authority.
+
+### UX13 approved desktop storage and persistent pair identity (candidate)
+
+See [UX13](UI_REFINEMENT_UX13.md). Retain 682 configured CTests, 115 structural
+verifiers and the five-execution cumulative per-preset CTest cap. Extend the
+existing M6.10 contract and isolated split-store fixture to verify pinned pair,
+prior-boot rebinding, matching saved paths, refusal and actual desktop-owned
+query/stop/restart. Full host, rendered, physical reboot and CI qualification
+remain required. Sustainable retention and independent index search remain
+mandatory before storage integration closure; no raw deletion is enabled.

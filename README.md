@@ -109,4 +109,4 @@ selection, truthful preview indicators, Settings separators and centered footer 
 [UX10](docs/development/UI_REFINEMENT_UX10.md) adds a restricted root-approved native split-store activation foundation (accepted within its delivered scope; installed-service integration remains outstanding).
 
 [UX11](docs/development/UI_REFINEMENT_UX11.md) adds explicitly approved authenticated split-store receipt, pending projection processing and capacity supervision (accepted within implemented scope; sustainable retention remains outstanding).
-[UX12](docs/development/UI_REFINEMENT_UX12.md) adds approved split-store event queries through existing bounded manager IPC (candidate; detection, alert and full operational integration remain outstanding).
+[UX12](docs/development/UI_REFINEMENT_UX12.md) adds approved split-store event queries through existing bounded manager IPC (accepted within scope). [UX13](docs/development/UI_REFINEMENT_UX13.md) connects saved locations to the administrator-approved desktop manager and permits verified existing-pair reopening across boots (candidate; retention, independent index search and full operational composition remain outstanding).

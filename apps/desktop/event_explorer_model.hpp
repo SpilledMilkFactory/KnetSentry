@@ -29,6 +29,7 @@ public:
     Q_INVOKABLE void search(const QString& source, int mode, int outcome, bool descending);
     Q_INVOKABLE void next();
     Q_INVOKABLE void select(int row);
+    void setDirectory(const QString& directory); // C++ only; clears any previous snapshot.
     Q_INVOKABLE void clear();
 Q_SIGNALS:
     void changed();
@@ -37,7 +38,7 @@ private:
     void advance();
     void discard();
     enum Role { EventLabel = Qt::UserRole + 1, EventIdText, EventSourceText, EventOutcomeText };
-    const QByteArray directory_;
+    QByteArray directory_;
     service::HealthClient client_;
     service::EventQuery query_;
     std::vector<storage::EventSummary> rows_;

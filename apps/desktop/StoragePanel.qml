@@ -23,7 +23,12 @@ ColumnLayout {
         wrapMode: Text.WordWrap
     }
     Controls.Label {
-        text: qsTr("Save your preferred raw and indexed directories. Saving does not activate a manager evidence store. Administrator approval and explicit manager startup are separate; the UX10 native storage approval workflow is documented in the project guide. Active locations, evidence integrity, manager access and operational storage health remain unavailable here. Mounted ext4, XFS, Btrfs, F2FS, NTFS, FUSE block volumes, FAT, exFAT, NFS and SMB/CIFS are eligible for preview. The system folder picker and inspection may contact network mounts using existing OS credentials; the picker may activate mounts through the desktop. The inspection worker does not deliberately activate dormant automounts. Additional filesystems are not approved evidence stores.")
+        text: qsTr("Save your preferred raw and indexed directories. Saving does not activate a manager evidence store. Administrator approval is separate; the UX13 project guide explains approved desktop manager startup. Current evidence integrity, service-level access and operational storage health are not established by this preview. Mounted ext4, XFS, Btrfs, F2FS, NTFS, FUSE block volumes, FAT, exFAT, NFS and SMB/CIFS are eligible for preview. The system folder picker and inspection may contact network mounts using existing OS credentials; the picker may activate mounts through the desktop. The inspection worker does not deliberately activate dormant automounts. Additional filesystems are not approved evidence stores.")
+        Layout.fillWidth: true
+        wrapMode: Text.WordWrap
+    }
+    Controls.Label {
+        text: qsTr("To use saved paths, an administrator must publish a matching existing-store approval and provision a private audit directory (see UX13 guide). The next ordinary manager start uses the approved pair; Stop and Play apply saved changes. Saving alone does not change the running store. A refused approval does not fall back to another evidence store.")
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
     }

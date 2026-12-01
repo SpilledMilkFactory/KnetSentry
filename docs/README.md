@@ -111,6 +111,7 @@ qualification targets, not measured results.
 - [UX10 — Explicit administrator approval and split store reopening](development/UI_REFINEMENT_UX10.md)
 - [UX11 — Authenticated split-store processing and capacity supervision](development/UI_REFINEMENT_UX11.md)
 - [UX12 — Approved split-store event investigation](development/UI_REFINEMENT_UX12.md)
+- [UX13 — Approved desktop storage and persistent pair identity](development/UI_REFINEMENT_UX13.md)
 - [M9.1 — Authenticated asset inventory foundation (#78)](development/ASSET_INVENTORY_M91.md)
 - [M9.2 — Asset identification and correlation (#79)](development/ASSET_CORRELATION_M92.md)
 - [M9.3 — Endpoint network connection telemetry (#80)](development/CONNECTION_TELEMETRY_M93.md)

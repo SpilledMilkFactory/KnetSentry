@@ -127,6 +127,39 @@ void approval_contract() {
     require(fs::is_empty(f.raw()) && fs::is_empty(f.index()), "approval parsing wrote evidence");
     std::cout << "UX10 canonical approval and untrusted configuration refusal: PASS\n";
 }
+void persistent_approval_contract() {
+    Fixture f; auto c = f.config();
+    {
+        SplitEventStore store(c, SplitOpenMode::CreateNew);
+        c.expected_pair = store.pair_id();
+        require(append(store, wire("persistent")).status == StoreStatus::Ok &&
+            store.index(1).durability == Durability::Durable, "persistent approval seed");
+    }
+    const auto parsed = decode_approval(encode_approval(c));
+    require(parsed && parsed->expected_pair == c.expected_pair, "KSA2 canonical round trip");
+    auto wrong = c; wrong.expected_pair = std::string(32, '0');
+    require(rejected(wrong, SplitOpenMode::Existing) && rejected(c, SplitOpenMode::CreateNew), "pair pin or create refusal");
+    { SplitEventStore store(c, SplitOpenMode::Existing); require(store.search({}).events.size() == 1, "pinned query"); }
+    // Deterministic identity transition, not an actual host reboot.
+    auto old = *parsed; auto raw = old.raw; auto index = old.index;
+    raw.filesystem_id = {11, 22}; index.filesystem_id = {33, 44};
+    old.raw = raw; old.index = index;
+    old.raw.boot_id = old.index.boot_id = "00000000-0000-0000-0000-000000000000";
+    if (raw.boot_id == old.raw.boot_id) old.raw.boot_id = old.index.boot_id = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+    ++raw.mount_id; ++index.mount_id; ++raw.device; ++index.device;
+    const auto rebound = rebind_existing_approval(old, raw, index);
+    require(rebound && rebound->raw == raw && rebound->index == index && rebound->expected_pair == c.expected_pair,
+        "prior boot stable identity rebind");
+    auto changed = raw; ++changed.inode;
+    require(!rebind_existing_approval(old, changed, index), "different directory inode");
+    changed = raw; changed.filesystem_id[0] ^= 1;
+    require(!rebind_existing_approval(old, changed, index), "different filesystem identity");
+    changed = raw; changed.development_overlay = true;
+    require(!rebind_existing_approval(old, changed, index), "overlay rebind");
+    old.raw.boot_id = raw.boot_id; old.index.boot_id = index.boot_id;
+    require(!rebind_existing_approval(old, raw, index), "same boot mount change");
+    std::cout << "UX13 pinned pair, prior-boot rebind and replacement refusal: PASS\n";
+}
 void exercise() {
     Fixture f; const auto c = f.config();
     auto invalid = c; ++invalid.raw.mount_id;
@@ -286,7 +319,7 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); approval_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); return 0;
+        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }
