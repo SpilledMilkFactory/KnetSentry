@@ -6,5 +6,5 @@ add_library(knetsentry_service STATIC lifecycle.cpp configuration.cpp local_ipc.
 add_library(KnetSentry::Service ALIAS knetsentry_service)
 target_include_directories(knetsentry_service PUBLIC "${PROJECT_SOURCE_DIR}/include")
 target_compile_features(knetsentry_service PUBLIC cxx_std_23)
-target_link_libraries(knetsentry_service PRIVATE KnetSentry::Registry KnetSentry::EventStorage KnetSentry::Detection KnetSentry::SqliteStorage KnetSentry::SyslogIngestion OpenSSL::Crypto)
+target_link_libraries(knetsentry_service PRIVATE KnetSentry::Registry KnetSentry::EventStorage KnetSentry::Detection KnetSentry::SqliteStorage KnetSentry::SplitStorage KnetSentry::SyslogIngestion OpenSSL::Crypto)
 knetsentry_apply_project_options(knetsentry_service)

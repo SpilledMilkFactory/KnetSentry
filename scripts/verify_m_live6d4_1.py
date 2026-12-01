@@ -20,7 +20,7 @@ def main():
     manager = read('apps/manager/main.cpp')
     ipc = read('src/service/local_ipc.cpp')
     audit = read('src/service/audit.cpp')
-    for token in ('value == "yes"', 'index_pending && (event_dir.empty()',
+    for token in ('value == "yes"', 'index_pending && ((event_dir.empty() && approval_path.empty())',
                   'StorageOpenMode::ExistingV4', 'ipc.enable_pending_index(*event_store)'):
         require(token in manager, token)
     for token in ('event_store_ != &store', 'store.durability() != storage::Durability::Durable',
@@ -28,9 +28,10 @@ def main():
                   '!audit.persistent()', 'result.durability != Durability::Durable',
                   'next_index = Clock::now() + interval'):
         require(token in ipc, token)
-    require(ipc.index('audit.record(AuditEvent::PendingIndexAuthorized)') <
-            ipc.index('index_store_->index(page.ids.front())') <
-            ipc.index('audit.record(AuditEvent::PendingIndexed)'), 'audit ordering')
+    worker = ipc[ipc.index('bool LocalIpcServer::index_pending'):ipc.index('bool LocalIpcServer::set_alert_scope')]
+    require(worker.index('audit.record(AuditEvent::PendingIndexAuthorized)') <
+            worker.index('index_store_->index(page.ids.front())') <
+            worker.index('audit.record(AuditEvent::PendingIndexed)'), 'audit ordering')
     serve = ipc[ipc.index('bool LocalIpcServer::serve'):]
     require(serve.index('::read(signal_fd_') < serve.index('index_pending(audit)') <
             serve.index('::accept4'), 'shutdown priority')

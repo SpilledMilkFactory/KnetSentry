@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include <knetsentry/storage/split_event_store.hpp>
+#include <knetsentry/storage/split_receipt_sink.hpp>
 #include "../apps/manager/storage_approval.hpp"
 #include <sqlite3.h>
 #include <sys/stat.h>
@@ -62,6 +63,48 @@ void inspect_index(const Fixture& f) {
     while (file.get(byte)) { bytes.push_back(byte); }
     require(file.eof() && !file.bad(), "read persisted index");
     require(bytes.find("private-cursor") == bytes.npos && bytes.find(std::string(96, 'a')) == bytes.npos && bytes.find(wire("private-cursor")) == bytes.npos, "raw fields in index");
+}
+void operational_receipt_contract() {
+    Fixture f; const auto config = f.config();
+    knetsentry::enrollment::EndpointId endpoint{}, other{};
+    knetsentry::identity::Fingerprint manager{};
+    endpoint[0] = 17; other[0] = 18; manager[0] = 42;
+    const auto binding = knetsentry::agent::delivery_binding(endpoint, manager);
+    using Mode = knetsentry::agent::JournalMode;
+    {
+        SplitEventStore store(config, SplitOpenMode::CreateNew);
+        SplitReceiptSink sink(store, endpoint, manager, Mode::Authentication, "ssh.service");
+        require(!sink.commit(other, binding, wire("wrong-peer")) &&
+            !sink.commit(endpoint, std::string(96, 'a'), wire("wrong-binding")) &&
+            !sink.commit(endpoint, binding, "malformed"), "invalid receipt acknowledged");
+        require(store.capacity().value->usage.records == 0, "refused receipt wrote raw");
+        require(sink.commit(endpoint, binding, wire("receipt-1")), "durable raw receipt");
+        require(store.search({}).events.empty() && store.capacity().value->usage.pending == 1, "ACK implied index");
+        require(sink.commit(endpoint, binding, wire("receipt-1")) &&
+            store.capacity().value->usage.records == 1, "exact retry duplicated raw");
+        auto conflict = wire("receipt-1"); conflict.replace(conflict.find("ssh-failed"), 10, "ssh-accepted");
+        require(!sink.commit(endpoint, binding, conflict), "conflicting receipt acknowledged");
+        require(store.index(1).durability == Durability::Durable, "first projection");
+        fs::rename(f.index(), f.index() + "-saved"); require(mkdir(f.index().c_str(), 0700) == 0, "replacement index");
+        require(sink.commit(endpoint, binding, wire("receipt-2")), "index outage prevented durable raw receipt");
+        require(store.capacity().status != StoreStatus::Ok && fs::is_empty(f.index()), "false capacity or fallback");
+        fs::remove(f.index()); fs::rename(f.index() + "-saved", f.index());
+    }
+    {
+        SplitEventStore store(config, SplitOpenMode::Existing);
+        SplitReceiptSink sink(store, endpoint, manager, Mode::Authentication, "ssh.service");
+        require(store.pending(0, {}, 1).ids == std::vector<EventId>{2}, "restart lost pending receipt");
+        require(store.index(2).durability == Durability::Durable, "restart projection");
+        require(sink.commit(endpoint, binding, wire("receipt-3")) && sink.commit(endpoint, binding, wire("receipt-4")), "fill quota");
+        const auto capacity = store.capacity();
+        require(capacity.status == StoreStatus::Ok && capacity.value && capacity.value->admission_full &&
+            capacity.value->usage.record_warning && capacity.value->usage.pending == 2, "capacity not reported");
+        require(!sink.commit(endpoint, binding, wire("receipt-5")) && sink.commit(endpoint, binding, wire("receipt-1")), "quota or retry behavior");
+        require(store.index(3).durability == Durability::Durable && store.index(4).durability == Durability::Durable &&
+            store.capacity().value->usage.records == 4 && store.capacity().value->usage.pending == 0 &&
+            store.search({}).events.size() == 4, "full raw quota prevented backlog drain or removed evidence");
+    }
+    std::cout << "UX11 split receipt, restart projection, capacity refusal and exact retry: PASS\n";
 }
 void approval_contract() {
     Fixture f;
@@ -243,7 +286,7 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); approval_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); return 0;
+        require(argc == 1, "unknown test mode"); approval_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

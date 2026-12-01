@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # UX10 — Explicit administrator approval and split store reopening
 
-Candidate after accepted UX9. UX9-C durable desired paths are retained. This
+Accepted within implemented scope after UX9 (252 local gates, nine hosted checks and manual merge reported). See [UX11](UI_REFINEMENT_UX11.md) for subsequent split processing integration. The following describes UX10 at delivery. UX9-C durable desired paths are retained. This
 increment implements a restricted native activation foundation for UX9-D/E,
 not a complete program-wide storage transition. GUI submission, installed
 service integration, and a stable cross-boot approval policy remain outstanding.

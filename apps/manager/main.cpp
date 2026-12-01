@@ -75,7 +75,7 @@ using knetsentry::service::AuditLog;
             }
         }
     }
-    if (index_pending && (event_dir.empty() || ipc_dir.empty() || audit_dir.empty() || (!operational && !alert_dir.empty()))) {
+    if (index_pending && ((event_dir.empty() && approval_path.empty()) || ipc_dir.empty() || audit_dir.empty() || (!operational && !alert_dir.empty()))) {
         std::cerr << "knetsentryd: pending indexing requires explicit event store, IPC and audit; no alert scope\n";
         return 2;
     }
@@ -88,7 +88,9 @@ using knetsentry::service::AuditLog;
     if (!ingress_profile.empty()) {
         const std::array<std::string_view, 5> paths{ingress_profile, enrollment_dir, event_dir, ipc_dir, audit_dir};
         for (std::size_t i = 0; i < paths.size(); ++i) {
+            if (paths[i].empty() && !approval_path.empty()) continue;
             for (std::size_t j = 0; j < i; ++j) {
+                if (paths[j].empty() && !approval_path.empty()) continue;
                 std::error_code error;
                 if (std::filesystem::equivalent(paths[i], paths[j], error) || error) {
                     std::cerr << "knetsentryd: ingress directories must exist and be distinct\n";
@@ -128,8 +130,9 @@ using knetsentry::service::AuditLog;
     std::optional<knetsentry::storage::SplitStorageConfig> approved_storage;
     if (!approval_path.empty()) {
         if (ipc_dir.empty() || audit_dir.empty() || !event_dir.empty() || !alert_dir.empty() ||
-            !enrollment_dir.empty() || !ingress_profile.empty() || !device_profile.empty() ||
-            !device_evidence.empty() || !schedule_dir.empty() || index_pending || operational) return 2;
+            !alert_access.empty() || !device_profile.empty() || !device_evidence.empty() ||
+            !schedule_dir.empty() || operational ||
+            (enrollment_dir.empty() != ingress_profile.empty()) || (!ingress_profile.empty() && !index_pending)) return 2;
         try {
             using namespace knetsentry::storage;
             approved_storage = load_approval(std::string(approval_path));
@@ -140,8 +143,22 @@ using knetsentry::service::AuditLog;
             const auto canonical_audit = std::filesystem::canonical(audit_dir, scope_error);
             if (scope_error || !independent_locations(canonical_ipc.string(), canonical_audit.string()) ||
                 std::filesystem::equivalent(canonical_ipc, canonical_audit, scope_error) || scope_error) return 4;
+            const std::array<std::string_view, 4> scopes{ipc_dir, audit_dir, enrollment_dir, ingress_profile};
+            for (std::size_t i = 0; i < scopes.size(); ++i) {
+                if (scopes[i].empty()) continue;
+                for (std::size_t j = 0; j < i; ++j) {
+                    if (scopes[j].empty()) continue;
+                    std::error_code error;
+                    const auto a = std::filesystem::canonical(scopes[i], error);
+                    if (error) return 4;
+                    const auto b = std::filesystem::canonical(scopes[j], error);
+                    if (error || !independent_locations(a.string(), b.string()) ||
+                        std::filesystem::equivalent(a, b, error) || error) return 4;
+                }
+            }
             for (const auto* location : {&approved_storage->raw, &approved_storage->index}) {
-                for (const auto scope : {ipc_dir, audit_dir}) {
+                for (const auto scope : scopes) {
+                    if (scope.empty()) continue;
                     std::error_code error;
                     const auto canonical = std::filesystem::canonical(scope, error);
                     if (error || !independent_locations(location->path, canonical.string()) ||
@@ -165,7 +182,7 @@ using knetsentry::service::AuditLog;
         file_limit.sa_handler = SIG_IGN;
         if (sigemptyset(&file_limit.sa_mask) != 0 ||
             sigaction(SIGXFSZ, &file_limit, nullptr) != 0 ||
-            (operational && !audit.enable_rotation()) || !audit.open(audit_dir)) { return audit_failure(); }
+            ((operational || (approved_storage && index_pending)) && !audit.enable_rotation()) || !audit.open(audit_dir)) { return audit_failure(); }
     }
     const auto fail = [&](int status) {
         return audit.record(AuditEvent::Failed) ? status : audit_failure();
@@ -218,13 +235,14 @@ using knetsentry::service::AuditLog;
                 *approved_storage, knetsentry::storage::SplitOpenMode::Existing);
         } catch (...) { std::cerr << "knetsentryd: approved split storage unavailable (no fallback)\n"; return fail(4); }
         if (!audit.record(AuditEvent::StorageActivated)) return audit_failure();
-        std::cerr << "knetsentryd: approved split store opened; receipt/index/query integration unavailable\n";
+        std::cerr << "knetsentryd: approved split store opened; query/detection integration unavailable\n";
     }
     std::unique_ptr<knetsentry::storage::SqliteEventStore> event_store;
     knetsentry::service::ManagerIngress ingress;
     knetsentry::service::ManagerDevice device;
     knetsentry::service::LocalIpcServer ipc;
     if (operational && !ipc.enable_operational()) return fail(1);
+    if (split_store && index_pending && !ipc.enable_split_index(*split_store)) return fail(1);
     if (!event_dir.empty()) {
         try {
             using namespace knetsentry::storage;
@@ -261,7 +279,9 @@ using knetsentry::service::AuditLog;
     if (!ipc_dir.empty() && !audit.record(AuditEvent::IpcReady)) { return audit_failure(); }
 
     if (!ingress_profile.empty()) {
-        if (!event_store || !ingress.start(ingress_profile, enrollment_dir, *event_store, audit)) { return fail(5); }
+        if (split_store) {
+            if (!ingress.start(ingress_profile, enrollment_dir, *split_store, audit)) return fail(5);
+        } else if (!event_store || !ingress.start(ingress_profile, enrollment_dir, *event_store, audit)) { return fail(5); }
         if (!ipc.set_ingress(ingress)) { return fail(5); }
     }
 
@@ -320,7 +340,7 @@ int main(int argc, char* argv[]) {
     }
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::cout << "Usage: knetsentryd [--help|--version|--config ABS_PATH|--check-config ABS_PATH|--ipc-dir ABS_DIR|--audit-dir ABS_DIR|--enrollment-dir ABS_DIR|--event-store-dir ABS_DIR|--alert-dir ABS_DIR|--alert-access read|ack|--index-pending yes|--ingress-profile ABS_DIR|--device-profile ABS_DIR|--device-evidence-dir ABS_DIR|--schedule-dir ABS_DIR|--operational yes]\n"
-                     "Storage: --describe-storage-pair RAW INDEX; --initialize-approved-storage ABS_FILE; --approved-storage-file ABS_FILE with separate IPC and audit (no ingress).\n"
+                     "Storage: --describe-storage-pair RAW INDEX; --initialize-approved-storage ABS_FILE; --approved-storage-file ABS_FILE with separate IPC and audit; optional --index-pending yes and explicit ingress profile/registry.\n"
                      "Run options may be combined once each; audit requires a fresh private directory.\n"
                      "Foreground-only, unprivileged lifecycle foundation.\n"
                      "Explicit pending indexing requires existing event store, IPC and audit; incompatible with alert scope unless --operational yes is explicitly approved.\n"
