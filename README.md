@@ -102,4 +102,6 @@ responsive primary navigation, Settings-only reduced motion and global footer
 manager controls (accepted).
 [UX7](docs/development/UI_REFINEMENT_UX7.md) moves local observations to the footer,
 consolidates manager status into the heartbeat tooltip and relocates Local LAN
-to Settings. Target qualification of UX7 is pending.
+to Settings (accepted).
+[UX8](docs/development/UI_REFINEMENT_UX8.md) adds independent native-preferred directory
+selection, truthful preview indicators, Settings separators and centered footer content (candidate).

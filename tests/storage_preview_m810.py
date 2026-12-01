@@ -20,12 +20,13 @@ def require(value, stage):
 
 MARKER = b'M8.10 rendered storage selection, draft and clearing: PASS'
 LIFECYCLE = b'M8.10 sequential worker completion and cancellation recovery: PASS'
+UX8 = b'UX8 independent storage controls, URL refusal and preview states: PASS'
 
 
 def verify_rendered_result(result):
-    if result.returncode != 0 or any(result.stdout.splitlines().count(value) != 1 for value in (MARKER, LIFECYCLE)):
+    if result.returncode != 0 or any(result.stdout.splitlines().count(value) != 1 for value in (MARKER, LIFECYCLE, UX8)):
         stages = [line for line in result.stderr.splitlines() if line.startswith(b'M8.10 storage preview self-test: FAIL ')]
-        allowed = {b'mount-list', b'browse', b'children', b'unsupported-children', b'raw-preview', b'index-preview',
+        allowed = {b'ux8-layout', b'ux8-url', b'raw-preview', b'index-preview',
                    b'draft', b'overlap', b'symlink', b'traversal', b'clear', b'navigation-clear',
                    b'raw-field', b'raw-control', b'raw-submit', b'raw-completion', b'index-field', b'index-control',
                    b'index-submit', b'index-completion', b'raw-reinspection', b'post-cancel-inspection', b'final-clear'}
@@ -116,6 +117,7 @@ def run():
         print('M8.10 filesystem-identified preview or explicit refusal: PASS')
         print(LIFECYCLE.decode('ascii'))
         print(MARKER.decode('ascii'))
+        print(UX8.decode('ascii'))
         print('M8.10 read-only fixture and configuration invariance: PASS')
 
 

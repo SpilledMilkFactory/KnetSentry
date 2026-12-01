@@ -19,7 +19,7 @@ PRESETS = {
 }
 BASIC = {'build-essential', 'cmake', 'ninja-build', 'python3', 'libssl-dev', 'pkg-config', 'libsystemd-dev', 'libsqlite3-dev'}
 DESKTOP = {'qt6-base-dev', 'qt6-declarative-dev', 'libkirigami-dev',
-           'qml6-module-org-kde-kirigami', 'qml6-module-qtquick-controls'}
+           'qml6-module-org-kde-kirigami', 'qml6-module-qtquick-controls', 'qml6-module-qtquick-dialogs'}
 
 
 def require(ok: bool, message: str) -> None:

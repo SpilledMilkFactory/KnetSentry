@@ -6,6 +6,7 @@
 #include <QProcess>
 #include <QStringList>
 #include <QTimer>
+#include <QUrl>
 #include <QtQmlIntegration/qqmlintegration.h>
 
 namespace knetsentry::desktop {
@@ -18,6 +19,8 @@ class StoragePreviewModel : public QObject {
     Q_PROPERTY(QString status READ status NOTIFY changed FINAL)
     Q_PROPERTY(QString rawPreview READ rawPreview NOTIFY changed FINAL)
     Q_PROPERTY(QString indexPreview READ indexPreview NOTIFY changed FINAL)
+    Q_PROPERTY(int rawState READ rawState NOTIFY changed FINAL)
+    Q_PROPERTY(int indexState READ indexState NOTIFY changed FINAL)
     Q_PROPERTY(QString draft READ draft NOTIFY changed FINAL)
 public:
     explicit StoragePreviewModel(QObject* parent = nullptr);
@@ -28,6 +31,10 @@ public:
     [[nodiscard]] QString rawPreview() const { return raw_; }
     [[nodiscard]] QString indexPreview() const { return index_; }
     [[nodiscard]] QString draft() const { return draft_; }
+    // 0 unverified, 1 checking, 2 inspected, 3 refused, 4 expired.
+    [[nodiscard]] int rawState() const { return rawState_; }
+    [[nodiscard]] int indexState() const { return indexState_; }
+    Q_INVOKABLE QString localDirectory(const QUrl& url) const;
     // Fixed, non-sensitive outcome for the explicit integration self-test.
     [[nodiscard]] const char* completionCode() const { return completionCode_; }
     Q_INVOKABLE void refresh();
@@ -49,6 +56,7 @@ private:
     const char* completionCode_{"none"};
     QStringList choices_;
     QString status_, raw_, index_, draft_;
+    int rawState_{0}, indexState_{0};
     QByteArray output_, pendingPath_;
 };
 } // namespace knetsentry::desktop

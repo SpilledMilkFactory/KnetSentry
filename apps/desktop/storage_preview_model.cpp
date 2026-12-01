@@ -13,8 +13,8 @@ StoragePreviewModel::StoragePreviewModel(QObject* parent) : QObject(parent) {
     deadline_.setSingleShot(true);
     rawExpiry_.setSingleShot(true);
     indexExpiry_.setSingleShot(true);
-    connect(&rawExpiry_, &QTimer::timeout, this, [this] { raw_.clear(); Q_EMIT changed(); });
-    connect(&indexExpiry_, &QTimer::timeout, this, [this] { index_.clear(); Q_EMIT changed(); });
+    connect(&rawExpiry_, &QTimer::timeout, this, [this] { raw_.clear(); rawState_ = 4; Q_EMIT changed(); });
+    connect(&indexExpiry_, &QTimer::timeout, this, [this] { index_.clear(); indexState_ = 4; Q_EMIT changed(); });
     process_.setStandardErrorFile(QProcess::nullDevice());
     connect(&process_, &QProcess::readyReadStandardOutput, this, [this] {
         const auto chunk = process_.readAllStandardOutput();
@@ -60,9 +60,11 @@ void StoragePreviewModel::start(Operation operation, const QString& path) {
     if (busy() || operation_ != Operation::None) { return; }
     draft_.clear();
     if (operation == Operation::List || operation == Operation::Browse) { choices_.clear(); }
-    if (operation == Operation::Raw) { rawExpiry_.stop(); raw_.clear(); }
-    if (operation == Operation::Index) { indexExpiry_.stop(); index_.clear(); }
+    if (operation == Operation::Raw) { rawExpiry_.stop(); raw_.clear(); rawState_ = 1; }
+    if (operation == Operation::Index) { indexExpiry_.stop(); index_.clear(); indexState_ = 1; }
     if (operation != Operation::List && !storage_preview::valid_path(path.toStdString(), operation == Operation::Browse)) {
+        if (operation == Operation::Raw) { rawState_ = 3; }
+        if (operation == Operation::Index) { indexState_ = 3; }
         completionCode_ = "invalid-path";
         status_ = tr("Rejected directory syntax. Use an absolute mounted directory without traversal.");
         Q_EMIT changed(); return;
@@ -80,6 +82,13 @@ void StoragePreviewModel::start(Operation operation, const QString& path) {
     deadline_.start(3000);
     process_.start();
     Q_EMIT changed();
+}
+QString StoragePreviewModel::localDirectory(const QUrl& url) const {
+    // Do not coerce remote URLs or file URLs with an authority into local paths.
+    if (!url.isValid() || !url.isLocalFile() || !url.host().isEmpty() ||
+        url.hasQuery() || url.hasFragment()) { return {}; }
+    const auto path = url.toLocalFile();
+    return path.size() <= 4095 ? path : QString{};
 }
 void StoragePreviewModel::refresh() { start(Operation::List); }
 void StoragePreviewModel::browse(const QString& path) { start(Operation::Browse, path); }
@@ -120,6 +129,8 @@ void StoragePreviewModel::finish(bool success, const char* failureCode) {
             status_ = tr("Snapshot complete; no manager authorization or storage integrity check was performed.");
         }
     } else { success = false; }
+    if (operation == Operation::Raw) { rawState_ = success ? 2 : 3; }
+    if (operation == Operation::Index) { indexState_ = success ? 2 : 3; }
     completionCode_ = success ? "success" : (transportSuccess ? "invalid-response" : failureCode);
     if (!success) { status_ = tr("Preview unavailable — unsupported, inaccessible, changed, over limit or timed out. No fallback."); }
     Q_EMIT changed();
@@ -135,7 +146,8 @@ void StoragePreviewModel::prepare(const QString& rawPath, const QString& indexPa
 }
 void StoragePreviewModel::invalidate(bool rawRole) {
     draft_.clear();
-    if (rawRole) { rawExpiry_.stop(); raw_.clear(); } else { indexExpiry_.stop(); index_.clear(); }
+    if (rawRole) { rawExpiry_.stop(); raw_.clear(); rawState_ = 0; }
+    else { indexExpiry_.stop(); index_.clear(); indexState_ = 0; }
     if (operation_ == (rawRole ? Operation::Raw : Operation::Index)) {
         operation_ = Operation::None;
         completionCode_ = "canceled";
@@ -149,6 +161,7 @@ void StoragePreviewModel::clear() {
     deadline_.stop(); rawExpiry_.stop(); indexExpiry_.stop();
     if (busy()) { process_.kill(); }
     output_.clear(); pendingPath_.clear(); choices_.clear(); status_.clear(); raw_.clear(); index_.clear(); draft_.clear();
+    rawState_ = 0; indexState_ = 0;
     Q_EMIT changed();
 }
 } // namespace knetsentry::desktop

@@ -38,6 +38,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVariant>
+#include <QUrl>
 
 #include <algorithm>
 #include <array>
@@ -937,6 +938,15 @@ int main(int argc, char *argv[]) {
             !within(itemProperty("fullscreenControl"), footer) ||
             !itemProperty("fullscreenControl")->isVisible() ||
             !select_dashboard_tab(*root, "dashboardOverviewTab", 0)) { return 1; }
+        QCoreApplication::processEvents();
+        const auto centered = [footer](const QQuickItem* item) {
+            return item && std::abs(item->mapToItem(footer, QPointF(0, item->height() / 2)).y() -
+                                    footer->height() / 2) <= 2.0;
+        };
+        if (!centered(observation) || !centered(managerGroup) ||
+            !centered(itemProperty("managerIndicatorControl")) ||
+            !centered(itemProperty("toolbarStartButton")) || !centered(itemProperty("toolbarStopButton"))) { return 1; }
+        std::cout << "UX8 vertically centered global footer: PASS\n";
         std::cout << "UX7 footer observations, combined status and denied-session LAN control: PASS\n";
         std::cout << "UX6 compact navigation, Settings motion and global footer controls: PASS\n";
         std::cout << "UX1 persistent coverage and responsive navigation: PASS\n";
@@ -1281,25 +1291,37 @@ int main(int argc, char *argv[]) {
             QCoreApplication::processEvents();
             return !expired && !storagePreview.busy() && std::string_view(storagePreview.completionCode()) != "pending";
         };
-        if (!navigate(QStringLiteral("settings")) || !item("storageRefreshButton") || !storagePreview.draft().isEmpty() ||
-            !click("storageRefreshButton") || !complete() || storagePreview.status().isEmpty()) { return fail("mount-list"); }
-        if (!text("storageBrowsePath", fixture) || !click("storageBrowseButton") || !complete()) { return fail("browse"); }
+        const auto state = [&](const char* name) {
+            const auto* icon = item(name);
+            return icon ? icon->property("previewState").toInt() : -1;
+        };
+        if (!navigate(QStringLiteral("settings")) || item("storageRefreshButton") || item("storageBrowsePath") ||
+            item("storageChoices") || !item("storageBrowseRaw") || !item("storageBrowseIndex") ||
+            !item("storageRawFolder") || !item("storageIndexFolder") ||
+            !item("settingsNetworkSeparator") || !item("settingsPreferencesSeparator") ||
+            state("storageRawIcon") != 0 || state("storageIndexIcon") != 0 ||
+            !storagePreview.draft().isEmpty()) { return fail("ux8-layout"); }
+        const auto local = QUrl::fromLocalFile(fixture + QStringLiteral("/raw"));
+        if (storagePreview.localDirectory(local) != fixture + QStringLiteral("/raw") ||
+            !storagePreview.localDirectory(QUrl(QStringLiteral("smb://server/share"))).isEmpty() ||
+            !storagePreview.localDirectory(QUrl(QStringLiteral("file://server/share"))).isEmpty()) {
+            return fail("ux8-url");
+        }
         const bool available = mode == QStringLiteral("available");
-        if (available && (!storagePreview.choices().contains(fixture + QStringLiteral("/raw")) ||
-            !storagePreview.choices().contains(fixture + QStringLiteral("/index")))) { return fail("children"); }
-        if (!available && !storagePreview.choices().isEmpty()) { return fail("unsupported-children"); }
         if (!text("storageRawPath", fixture + QStringLiteral("/raw"))) { return fail("raw-field"); }
-        if (!click("storageInspectRaw")) { return fail("raw-control"); }
-        if (!storagePreview.busy()) { return fail("raw-submit"); }
+        if (!QMetaObject::invokeMethod(item("storageRawPath"), "accepted")) { return fail("raw-control"); }
+        if (!storagePreview.busy() || state("storageRawIcon") != 1 || state("storageIndexIcon") != 0) { return fail("raw-submit"); }
         if (!complete()) { return fail("raw-completion"); }
-        if (storagePreview.rawPreview().isEmpty() == available || !storagePreview.indexPreview().isEmpty() ||
+        if (state("storageRawIcon") != (available ? 2 : 3) ||
+            storagePreview.rawPreview().isEmpty() == available || !storagePreview.indexPreview().isEmpty() ||
             std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("raw-preview"); }
         const auto rawSnapshot = storagePreview.rawPreview();
         if (!text("storageIndexPath", fixture + QStringLiteral("/index"))) { return fail("index-field"); }
         if (!click("storageInspectIndex")) { return fail("index-control"); }
         if (!storagePreview.busy()) { return fail("index-submit"); }
         if (!complete()) { return fail("index-completion"); }
-        if (storagePreview.indexPreview().isEmpty() == available || storagePreview.rawPreview() != rawSnapshot ||
+        if (state("storageIndexIcon") != (available ? 2 : 3) || state("storageRawIcon") != (available ? 2 : 3) ||
+            storagePreview.indexPreview().isEmpty() == available || storagePreview.rawPreview() != rawSnapshot ||
             std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("index-preview"); }
         const auto indexSnapshot = storagePreview.indexPreview();
         if (!click("storageInspectRaw") || !storagePreview.busy() || !complete() ||
@@ -1310,11 +1332,11 @@ int main(int argc, char *argv[]) {
             !storagePreview.draft().contains(fixture + QStringLiteral("/index")) ||
             !item("storageDraftText") || !item("storageDraftText")->property("readOnly").toBool()) { return fail("draft"); }
         if (!text("storageIndexPath", fixture + QStringLiteral("/raw")) || !storagePreview.draft().isEmpty() ||
-            !storagePreview.indexPreview().isEmpty() || !click("storagePrepareButton") || !storagePreview.draft().isEmpty()) { return fail("overlap"); }
+            !storagePreview.indexPreview().isEmpty() || state("storageIndexIcon") != 0 || !click("storagePrepareButton") || !storagePreview.draft().isEmpty()) { return fail("overlap"); }
         if (!text("storageRawPath", fixture + QStringLiteral("/link")) || !click("storageInspectRaw") || !complete() ||
             !storagePreview.rawPreview().isEmpty()) { return fail("symlink"); }
         if (!text("storageRawPath", QStringLiteral("/tmp/../unsafe")) || !click("storageInspectRaw") ||
-            storagePreview.busy() || !storagePreview.rawPreview().isEmpty()) { return fail("traversal"); }
+            storagePreview.busy() || !storagePreview.rawPreview().isEmpty() || state("storageRawIcon") != 3) { return fail("traversal"); }
         if (!text("storageRawPath", fixture + QStringLiteral("/raw")) || !text("storageIndexPath", fixture + QStringLiteral("/index")) ||
             !click("storagePrepareButton") || storagePreview.draft().isEmpty() || !click("storageClearButton") ||
             !storagePreview.draft().isEmpty() || !storagePreview.rawPreview().isEmpty()) { return fail("clear"); }
@@ -1322,13 +1344,15 @@ int main(int argc, char *argv[]) {
             !click("storagePrepareButton") || storagePreview.draft().isEmpty() || !navigate(QStringLiteral("dashboard")) ||
             !storagePreview.draft().isEmpty() || !storagePreview.choices().isEmpty() || !navigate(QStringLiteral("settings")) ||
             !item("storageRawPath") || !item("storageRawPath")->property("text").toString().isEmpty() ||
-            !click("storageRefreshButton") || !storagePreview.busy() || !navigate(QStringLiteral("dashboard")) || !complete() ||
+            !text("storageRawPath", fixture + QStringLiteral("/raw")) || !click("storageInspectRaw") || !storagePreview.busy() || !navigate(QStringLiteral("dashboard")) || !complete() ||
             !storagePreview.choices().isEmpty() || !storagePreview.status().isEmpty()) { return fail("navigation-clear"); }
         if (!navigate(QStringLiteral("settings")) || !text("storageIndexPath", fixture + QStringLiteral("/index")) ||
             !click("storageInspectIndex") || !storagePreview.busy() || !complete() ||
             storagePreview.indexPreview().isEmpty() == available || !storagePreview.rawPreview().isEmpty() ||
             std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("post-cancel-inspection"); }
-        if (!click("storageClearButton") || !storagePreview.indexPreview().isEmpty()) { return fail("final-clear"); }
+        if (!click("storageClearButton") || !storagePreview.indexPreview().isEmpty() ||
+            state("storageRawIcon") != 0 || state("storageIndexIcon") != 0) { return fail("final-clear"); }
+        std::cout << "UX8 independent storage controls, URL refusal and preview states: PASS\n";
         std::cout << "M8.10 sequential worker completion and cancellation recovery: PASS\n";
         std::cout << "M8.10 rendered storage selection, draft and clearing: PASS\n";
         return 0;
