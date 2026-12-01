@@ -304,3 +304,11 @@ verifiers and 250 consolidated gates (251 with optional GUI review). Require
 storage runtime. Native helper integration requires manual review; KDE users may
 install `kdialog`, GNOME users `zenity`. Saved preferences are not active manager
 storage approval or packet retention configuration.
+
+### UX10 explicit storage approval (candidate)
+
+See [UX10](UI_REFINEMENT_UX10.md). Retain 682 configured CTests; 112 structural
+verifiers and 252 consolidated full gates (253 with optional GUI review). The private
+runner caps each named CTest at five total executions per preset and reuses
+same-run verified evidence for overlapping groups. Preserve privileged scenario
+coverage and hosted CI. Native activation is separate from operational ingestion.

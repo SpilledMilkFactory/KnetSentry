@@ -70,3 +70,6 @@ delivery.conf
 # Explicit private device ingress policy and unauthenticated device evidence.
 device.conf
 device-observations-v1.bin
+
+# Private UX10 administrator storage approval (never publish).
+storage.approval
