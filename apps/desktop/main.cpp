@@ -1032,11 +1032,13 @@ int main(int argc, char *argv[]) {
     }
     if (parser.isSet(timeline_test)) {
         const auto mode = parser.value(timeline_test);
-        if (!timeline.configured() || (mode != QStringLiteral("read") && mode != QStringLiteral("denied"))) { return 1; }
+        if (!timeline.configured() || (mode != QStringLiteral("read") && mode != QStringLiteral("denied") &&
+            mode != QStringLiteral("events-only"))) { return 1; }
         QObject* root = engine.rootObjects().constFirst();
         if (!root->setProperty("navigationRequest", QStringLiteral("investigations"))) { return 1; }
-        auto* refresh = root->property("timelineRefreshButton").value<QObject*>();
-        if (refresh == nullptr || !QMetaObject::invokeMethod(refresh, "clicked")) { return 1; }
+        auto* refresh = mode == QStringLiteral("events-only") ? search_control(*root, "timelineEventsOnlyButton") :
+            root->property("timelineRefreshButton").value<QObject*>();
+        if (refresh == nullptr || !refresh->property("enabled").toBool() || !QMetaObject::invokeMethod(refresh, "clicked")) { return 1; }
         QEventLoop loop;
         QTimer check, deadline;
         int stage = 0;
@@ -1044,6 +1046,18 @@ int main(int argc, char *argv[]) {
         QObject::connect(&deadline, &QTimer::timeout, &loop, [&loop] { loop.exit(1); });
         QObject::connect(&check, &QTimer::timeout, &loop, [&] {
             if (timeline.busy()) { return; }
+            if (mode == QStringLiteral("events-only")) {
+                if (root->property("currentTimelineCount").toInt() != 2 || timeline.entries().size() != 2 ||
+                    !timeline.entries().at(0).contains(QStringLiteral("Event #1 | ssh.service")) ||
+                    !timeline.entries().at(1).contains(QStringLiteral("Event #2 | ssh.service")) ||
+                    !timeline.status().contains(QStringLiteral("Alerts not requested."))) { loop.exit(1); return; }
+                timeline.select(0);
+                if (!timeline.detail().startsWith(QStringLiteral("Event #1\n")) || !timeline.related().isEmpty() ||
+                    !timeline.evidence().isEmpty() || !root->setProperty("navigationRequest", QStringLiteral("dashboard")) ||
+                    !timeline.entries().isEmpty() || !timeline.detail().isEmpty()) { loop.exit(1); return; }
+                std::cout << "UX12 rendered event-only investigation and clearing: PASS\n";
+                loop.exit(0); return;
+            }
             if (mode == QStringLiteral("denied")) {
                 loop.exit(timeline.entries().isEmpty() && timeline.status().startsWith(QStringLiteral("Unavailable")) &&
                     root->property("currentTimelineCount").toInt() == 0 ? 0 : 1); return;

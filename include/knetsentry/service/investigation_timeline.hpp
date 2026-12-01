@@ -12,6 +12,22 @@ struct TimelineEntry {
     std::size_t index{};
     [[nodiscard]] bool alert() const noexcept { return generation != 0; }
 };
+// Explicit event-only scope: never substitute an empty alert page for a refused alert query.
+[[nodiscard]] inline std::optional<std::vector<TimelineEntry>> event_only_timeline(const EventPage& events) {
+    if (events.session.empty() || !summarize_events(events)) { return {}; }
+    std::vector<TimelineEntry> rows;
+    rows.reserve(event_page_size);
+    for (std::size_t i = 0; i < events.page.events.size(); ++i) {
+        const auto& e = events.page.events[i];
+        if (!e.id || !e.received_ms || e.source_unit.empty() ||
+            std::ranges::any_of(rows, [&e](const auto& row) { return row.id == e.id; })) { return {}; }
+        rows.push_back({e.received_ms, 0, e.id, i});
+    }
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+        return std::tie(a.time, a.id) < std::tie(b.time, b.id);
+    });
+    return rows;
+}
 [[nodiscard]] inline std::optional<std::vector<TimelineEntry>> investigation_timeline(
     const EventPage& events, const AlertPage& alerts) {
     if (events.session.empty() || events.session != alerts.session ||

@@ -108,4 +108,5 @@ selection, truthful preview indicators, Settings separators and centered footer 
 [UX9](docs/development/UI_REFINEMENT_UX9.md) adds desktop-native chooser helpers, icon help and durable desired storage paths (accepted; operational integration remains outstanding).
 [UX10](docs/development/UI_REFINEMENT_UX10.md) adds a restricted root-approved native split-store activation foundation (accepted within its delivered scope; installed-service integration remains outstanding).
 
-[UX11](docs/development/UI_REFINEMENT_UX11.md) adds explicitly approved authenticated split-store receipt, pending projection processing and capacity supervision (candidate; sustainable retention and query integration remain outstanding).
+[UX11](docs/development/UI_REFINEMENT_UX11.md) adds explicitly approved authenticated split-store receipt, pending projection processing and capacity supervision (accepted within implemented scope; sustainable retention remains outstanding).
+[UX12](docs/development/UI_REFINEMENT_UX12.md) adds approved split-store event queries through existing bounded manager IPC (candidate; detection, alert and full operational integration remain outstanding).

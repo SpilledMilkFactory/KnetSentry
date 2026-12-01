@@ -313,10 +313,18 @@ runner caps each named CTest at five total executions per preset and reuses
 same-run verified evidence for overlapping groups. Preserve privileged scenario
 coverage and hosted CI. Native activation is separate from operational ingestion.
 
-### UX11 authenticated split-store processing (candidate)
+### UX11 authenticated split-store processing (accepted within scope)
 
 See [UX11](UI_REFINEMENT_UX11.md). Retain 682 configured CTests, 113 structural
 verifiers and 254 full local gates (255 with optional GUI review). Retain five
 executions per named CTest/preset, add the split receipt marker and isolated
 manager split-storage fixture. Sustainable retention and investigation remain
 outstanding; no implicit deletion or additional capture authority.
+
+### UX12 approved split-store event investigation (candidate)
+
+See [UX12](UI_REFINEMENT_UX12.md). Retain 682 configured CTests, 114 structural
+verifiers and 255 standard local gates (256 with optional GUI). Reuse the
+five-execution per-test/preset budget. Extend the existing explorer CTest and
+isolated split ingress fixture with protocol, authorization, revision, restart
+and index-outage cases. No new capture or retention authority.

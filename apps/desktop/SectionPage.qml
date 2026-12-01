@@ -113,6 +113,7 @@ Kirigami.Page {
     required property StoragePreviewModel storageModel
     required property TimelineModel timelineModel
     readonly property alias timelineRefreshButton: timelineRefresh
+    readonly property alias timelineEventsOnlyButton: timelineEventsOnly
     readonly property int timelineCount: timelineList.count
     readonly property string timelineDetail: timelineDetailLabel.text
     readonly property string timelineEvidence: timelineEvidenceLabel.text
@@ -439,11 +440,23 @@ Kirigami.Page {
                     text: qsTr("Oldest to newest by event receiver time and alert creation time (Unix ms). Different clock semantics; not proof of causality. At most eight records per store, not an atomic or complete timeline. Asset identity is unavailable.")
                     wrapMode: Text.WordWrap
                 }
-                Controls.Button {
-                    id: timelineRefresh
-                    text: qsTr("Refresh investigation timeline")
-                    enabled: page.timelineModel.configured && !page.timelineModel.busy
-                    onClicked: page.timelineModel.refresh()
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: page.compactLayout ? 1 : 2
+                    Controls.Button {
+                        id: timelineRefresh
+                        text: qsTr("Refresh events and alerts")
+                        Layout.fillWidth: true
+                        enabled: page.timelineModel.configured && !page.timelineModel.busy
+                        onClicked: page.timelineModel.refresh()
+                    }
+                    Controls.Button {
+                        id: timelineEventsOnly
+                        text: qsTr("Refresh events only")
+                        Layout.fillWidth: true
+                        enabled: page.timelineModel.configured && !page.timelineModel.busy
+                        onClicked: page.timelineModel.refreshEventsOnly()
+                    }
                 }
                 Controls.Label {
                     Layout.fillWidth: true

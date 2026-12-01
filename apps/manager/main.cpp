@@ -235,14 +235,15 @@ using knetsentry::service::AuditLog;
                 *approved_storage, knetsentry::storage::SplitOpenMode::Existing);
         } catch (...) { std::cerr << "knetsentryd: approved split storage unavailable (no fallback)\n"; return fail(4); }
         if (!audit.record(AuditEvent::StorageActivated)) return audit_failure();
-        std::cerr << "knetsentryd: approved split store opened; query/detection integration unavailable\n";
+        std::cerr << "knetsentryd: approved split store opened; scoped event queries available; detection integration unavailable\n";
     }
     std::unique_ptr<knetsentry::storage::SqliteEventStore> event_store;
     knetsentry::service::ManagerIngress ingress;
     knetsentry::service::ManagerDevice device;
     knetsentry::service::LocalIpcServer ipc;
     if (operational && !ipc.enable_operational()) return fail(1);
-    if (split_store && index_pending && !ipc.enable_split_index(*split_store)) return fail(1);
+    if (split_store && (!ipc.set_split_event_store(*split_store) ||
+        (index_pending && !ipc.enable_split_index(*split_store)))) return fail(1);
     if (!event_dir.empty()) {
         try {
             using namespace knetsentry::storage;

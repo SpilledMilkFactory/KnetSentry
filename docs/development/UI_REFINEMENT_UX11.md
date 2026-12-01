@@ -10,7 +10,11 @@ UX10 native activation is accepted within its delivered scope: local 252 PASS,
 reported. Local qualification took 26m26s (03:08:59–03:35:25 UTC). Retain the
 five-execution budget per named CTest/preset.
 
-## Candidate scope
+## Accepted scope
+
+Maintainer qualification: 254 PASS, 0 FAIL/SKIPPED/BLOCKED; nine hosted checks on
+`c6fbf0a`, manual review and merge reported. Retention remains outstanding.
+See [UX12](UI_REFINEMENT_UX12.md) for the subsequent query integration.
 
 The existing explicitly scoped, authenticated single-peer manager ingress can
 now use an administrator-approved existing split store. No change to TLS,
@@ -69,8 +73,8 @@ is not a complete storage health UI, sustained-load or endurance qualification.
 
 GUI-driven approval, installed-service activation, cross-boot approval renewal,
 full packet spooling, device-domain integration, detection and investigation
-queries remain outstanding. UX12 is planned for investigation integration after
-UX11 retention completion; M10 remains deferred.
+queries were outstanding at UX11 acceptance. UX12 now addresses scoped event
+query integration while retention remains outstanding; M10 remains deferred.
 
 ## Qualification
 

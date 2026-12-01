@@ -101,7 +101,9 @@ std::optional<EventQuery> decode_event_request(std::string_view payload, std::st
     if (!valid_event_query(q)) { return {}; }
     return q;
 }
-std::string query_events(const storage::EventStore* store, std::string_view session, const EventQuery& q, std::string_view id) {
+namespace {
+template<class Store>
+std::string query_events_impl(const Store* store, std::string_view session, const EventQuery& q, std::string_view id) {
     if (!valid_event_query(q) || !hex(id, 16) || !hex(session, 32)) { return {}; }
     storage::SearchPage page;
     if (!store) { page.status = StoreStatus::Unavailable; }
@@ -127,6 +129,13 @@ std::string query_events(const storage::EventStore* store, std::string_view sess
         }
     }
     return result.size() <= max_event_response ? result : std::string{};
+}
+} // namespace
+std::string query_events(const storage::EventStore* store, std::string_view session, const EventQuery& q, std::string_view id) {
+    return query_events_impl(store, session, q, id);
+}
+std::string query_events(const storage::SplitEventStore& store, std::string_view session, const EventQuery& q, std::string_view id) {
+    return query_events_impl(&store, session, q, id);
 }
 std::optional<EventPage> decode_event_page(std::string_view payload, std::string_view id, const EventQuery& q) {
     if (!valid_event_query(q) || !hex(id, 16) || payload.empty() || payload.size() > max_event_response || !payload.ends_with('\n')) { return {}; }

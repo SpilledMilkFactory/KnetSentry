@@ -16,6 +16,13 @@ void verify() {
     events.page.events.push_back(e); e.id = 8; e.received_ms = 20; e.time_ms = 100; events.page.events.push_back(e);
     AlertRow a; a.generation = 1; a.trigger = 9; a.revision = 1; a.created = 20; a.updated = 30; a.rule = "rule";
     a.source = "ssh.service"; a.evidence = {1, 9}; alerts.rows.push_back(a);
+    const auto only = event_only_timeline(events);
+    require(only && only->size() == 2 && only->front().id == 8 && only->back().id == 9 &&
+        !only->front().alert() && !only->back().alert(), "explicit event-only chronology");
+    events.page.events.push_back(e); require(!event_only_timeline(events), "event-only duplicate"); events.page.events.pop_back();
+    events.page.status = knetsentry::storage::StoreStatus::IntegrityFailure;
+    require(!event_only_timeline(events), "event-only integrity denial");
+    events.page.status = knetsentry::storage::StoreStatus::Ok;
     const auto rows = investigation_timeline(events, alerts);
     require(rows && rows->size() == 3 && rows->at(0).id == 8 && !rows->at(0).alert() && rows->at(1).alert() && rows->at(2).id == 9, "receipt/creation and deterministic tie order");
     require(timeline_link(events.page.events.at(0), a) && !timeline_link(events.page.events.at(1), a), "explicit ID only");
@@ -34,6 +41,6 @@ void verify() {
 }
 } // namespace
 int main() {
-    try { verify(); std::cout << "M8.4 chronology, explicit links and refusal: PASS\n"; return 0; }
+    try { verify(); std::cout << "M8.4 chronology, explicit links and refusal: PASS\nUX12 explicit event-only chronology and refusal: PASS\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -32,6 +32,7 @@ public:
     [[nodiscard]] bool busy() const noexcept { return exchange_.isActive(); }
     [[nodiscard]] bool configured() const noexcept;
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE void refreshEventsOnly();
     Q_INVOKABLE void clear();
     Q_INVOKABLE void select(int row);
     Q_INVOKABLE void follow(int row);
@@ -40,6 +41,8 @@ Q_SIGNALS:
     void changed();
 private:
     void advance();
+    void beginRefresh(bool eventsOnly);
+    void publishRows();
     void reset();
     void fail();
     void requestAlert(const service::AlertQuery& query);
@@ -55,5 +58,6 @@ private:
     int selected_{-1};
     enum class Phase { Events, Alerts, Evidence };
     Phase phase_{Phase::Events};
+    bool events_only_{};
 };
 } // namespace knetsentry::desktop

@@ -25,14 +25,17 @@ void TimelineModel::reset() {
     exchange_.stop(); expiry_.stop(); client_.cancel();
     events_ = {}; alerts_ = {}; rows_.clear(); related_rows_.clear();
     entries_.clear(); related_.clear(); evidence_.clear(); detail_.clear(); evidence_detail_.clear(); selected_ = -1;
-    phase_ = Phase::Events;
+    phase_ = Phase::Events; events_only_ = false;
     status_ = configured() ? tr("Unavailable — refresh to request stored timeline pages.") : tr("Unavailable — explicit non-root manager IPC selection required.");
 }
 void TimelineModel::clear() { reset(); Q_EMIT changed(); }
 void TimelineModel::fail() { reset(); status_ = tr("Unavailable — denied, invalid, stale or inaccessible timeline response."); Q_EMIT changed(); }
-void TimelineModel::refresh() {
+void TimelineModel::refresh() { beginRefresh(false); }
+void TimelineModel::refreshEventsOnly() { beginRefresh(true); }
+void TimelineModel::beginRefresh(bool eventsOnly) {
     if (!configured() || busy()) { return; }
-    reset(); status_ = tr("Requesting approved stored timeline pages…");
+    reset(); events_only_ = eventsOnly;
+    status_ = events_only_ ? tr("Requesting stored events only…") : tr("Requesting approved stored timeline pages…");
     service::EventQuery query; query.descending = true;
     const auto id = requestId(); client_.begin_events(view(directory_), view(id), query);
     expiry_.start(); exchange_.start(); Q_EMIT changed();
@@ -47,7 +50,16 @@ void TimelineModel::advance() {
     if (client_.state() != service::HealthQueryState::Available) { fail(); return; }
     if (phase_ == Phase::Events) {
         if (!client_.events() || !service::summarize_events(*client_.events())) { fail(); return; }
-        events_ = *client_.events(); phase_ = Phase::Alerts; requestAlert({}); return;
+        events_ = *client_.events();
+        if (events_only_) {
+            const auto timeline = service::event_only_timeline(events_);
+            if (!timeline) { fail(); return; }
+            rows_ = *timeline; publishRows();
+            status_ = tr("%1 stored events on returned page. %2 Alerts not requested. Not a complete timeline.")
+                .arg(entries_.size()).arg(events_.page.more ? tr("More records exist.") : tr("End of returned scope."));
+            client_.cancel(); exchange_.stop(); Q_EMIT changed(); return;
+        }
+        phase_ = Phase::Alerts; requestAlert({}); return;
     }
     if (!client_.alerts() || client_.alerts()->result != "OK" || client_.alerts()->session != events_.session) { fail(); return; }
     if (phase_ == Phase::Evidence) {
@@ -60,19 +72,22 @@ void TimelineModel::advance() {
         const auto timeline = service::investigation_timeline(events_, alerts_);
         if (!timeline) { fail(); return; }
         rows_ = *timeline;
-        for (const auto& row : rows_) {
-            if (row.alert()) {
-                const auto& a = alerts_.rows.at(row.index);
-                entries_.append(tr("%1 | Alert %2/%3 | %4 (creation)").arg(number(row.time), number(row.generation), number(row.id), QString::fromStdString(a.source)));
-            } else {
-                const auto& e = events_.page.events.at(row.index);
-                entries_.append(tr("%1 | Event #%2 | %3 (receipt)").arg(number(row.time), number(row.id), QString::fromStdString(e.source_unit)));
-            }
-        }
+        publishRows();
         status_ = tr("%1 records on returned pages. Events: %2; alerts: %3. Not a complete timeline.")
             .arg(entries_.size()).arg(events_.page.more ? tr("more records") : tr("end of scope"), alerts_.more ? tr("more records") : tr("end of scope"));
     }
     client_.cancel(); exchange_.stop(); Q_EMIT changed();
+}
+void TimelineModel::publishRows() {
+    for (const auto& row : rows_) {
+        if (row.alert()) {
+            const auto& a = alerts_.rows.at(row.index);
+            entries_.append(tr("%1 | Alert %2/%3 | %4 (creation)").arg(number(row.time), number(row.generation), number(row.id), QString::fromStdString(a.source)));
+        } else {
+            const auto& e = events_.page.events.at(row.index);
+            entries_.append(tr("%1 | Event #%2 | %3 (receipt)").arg(number(row.time), number(row.id), QString::fromStdString(e.source_unit)));
+        }
+    }
 }
 void TimelineModel::select(int row) {
     if (busy() || row < 0 || static_cast<std::size_t>(row) >= rows_.size()) { return; }
