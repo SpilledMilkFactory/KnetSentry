@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "storage_preview.hpp"
+#include "storage_locations.hpp"
+#include <filesystem>
+#include <cstdlib>
 #include <knetsentry/storage/location_policy.hpp>
 #include <iostream>
 #include <stdexcept>
@@ -78,6 +81,33 @@ int main() try {
     try { static_cast<void>(preview::inspect("/tmp/../raw")); }
     catch (const std::runtime_error&) { rejected = true; }
     check(rejected);
+    using namespace knetsentry::desktop;
+    char temporary[] = "/var/tmp/ks-storage-locations-XXXXXX";
+    check(::mkdtemp(temporary) != nullptr);
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code error; std::filesystem::remove_all(path, error); }
+    } cleanup{temporary};
+    const auto config = cleanup.path / locations_directory / locations_file;
+    const StorageLocations chosen{"/raw evidence", "/indexed evidence"};
+    check(!load_locations(temporary));
+    check(!decode_locations("KSP1\n/raw\n/raw/nested\n"));
+    check(!decode_locations("KSP1\n/raw\n/index\nextra\n"));
+    check(!decode_locations("KSP1\n/raw\n"));
+    check(save_locations(temporary, chosen));
+    check(load_locations(temporary) == chosen);
+    check(!save_locations(temporary, {"/raw", "/raw/nested"}));
+    check(load_locations(temporary) == chosen);
+    check(::chmod(config.c_str(), 0644) == 0);
+    check(!load_locations(temporary) && !save_locations(temporary, chosen));
+    check(::chmod(config.c_str(), 0600) == 0);
+    const StorageLocations changed{"/other raw", "/other index"};
+    check(save_locations(temporary, changed) && load_locations(temporary) == changed);
+    check(std::filesystem::remove(config));
+    std::filesystem::create_symlink("/dev/null", config);
+    check(!load_locations(temporary) && !save_locations(temporary, chosen));
+    check(std::filesystem::is_symlink(config));
+    std::cout << "UX9 private storage preferences, atomic replacement and unsafe file refusal: PASS\n";
     std::cout << "M8.10 expanded preview policy and unchanged writer eligibility: PASS\n";
     std::cout << "M8.10 bounded mount parsing, path and filesystem policy: PASS\n";
     return 0;

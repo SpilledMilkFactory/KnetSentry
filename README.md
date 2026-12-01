@@ -104,4 +104,5 @@ manager controls (accepted).
 consolidates manager status into the heartbeat tooltip and relocates Local LAN
 to Settings (accepted).
 [UX8](docs/development/UI_REFINEMENT_UX8.md) adds independent native-preferred directory
-selection, truthful preview indicators, Settings separators and centered footer content (candidate).
+selection, truthful preview indicators, Settings separators and centered footer content (accepted).
+[UX9](docs/development/UI_REFINEMENT_UX9.md) adds desktop-native chooser helpers, icon help and durable desired storage paths (candidate; operational activation remains outstanding).

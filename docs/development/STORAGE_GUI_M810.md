@@ -12,6 +12,8 @@ manager-authorized change submission or migration.
 
 ## Settings workflow
 
+[UX9](UI_REFINEMENT_UX9.md) adds optional native desktop helpers and a private, durable desired path pair. Only capacity previews and unsaved drafts expire or clear; saved locations survive navigation and restart. They do not activate evidence writers. The historical M8.10 workflow below describes the original preview-only foundation.
+
 Open Settings (Ctrl+7), then Storage locations — desktop preview. Since [UX8](UI_REFINEMENT_UX8.md),
 choose independent raw and indexed directories with their own native-preferred folder
 pickers, or enter each absolute path and press Enter / Check again. The former mount

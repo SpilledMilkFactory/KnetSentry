@@ -24,3 +24,11 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 | `DEP-013` | Qt Graphs / other Qt GPL-only add-ons | Optional rich visualizations | **GPL-only open-source option may conflict with MIT-app distribution goal**; not an approved default | M8.2 | `REVIEW_REQUIRED` |
 
 The `CANDIDATE` label means **not approved**. DEP-005 is limited to maintained distro 3.5.x packages for this development build; exact package versions are recorded by CI and the acceptance runner. DEP-008 is limited to distro shared libsystemd for local metadata reads; target package version review is pending. DEP-006 is restricted to maintained distro shared SQLite for this development build, with no third-party extensions or bundled source. Exact target package provenance and distribution clearance remain pending. No provider, bundled artifact or release approval follows. Other candidates remain a review queue. Future distribution entries must include version/source digest, exact licenses and artifact approval evidence. Relevant security risk: `TH-031` / `TB-10` / `TV-24` in the [threat model](../security/THREAT_MODEL.md) and [verification matrix](../security/THREAT_VERIFICATION_MATRIX.md).
+
+### UX9 host folder chooser integration
+
+Optional distribution-provided `/usr/bin/kdialog` (KDE) and `/usr/bin/zenity`
+(GNOME) are invoked with fixed argument vectors, never bundled or linked.
+The existing Qt Quick Dialogs dependency remains as a fallback. Review exact
+package licensing before any future redistribution; no additional required build
+dependency or core-only dependency is introduced.

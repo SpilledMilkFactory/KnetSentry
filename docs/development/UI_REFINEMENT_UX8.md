@@ -5,10 +5,12 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # UX8 — Settings storage selection and footer alignment
 
-**Status:** candidate; maintainer-directed pre-M10 refinement. No numbered issue.
+**Status:** accepted and merged; maintainer-directed pre-M10 refinement. No numbered issue.
 [UX7](UI_REFINEMENT_UX7.md) is accepted and merged; LIVE6 remaining scope is unchanged.
 
 ## Settings
+
+[UX9](UI_REFINEMENT_UX9.md) supersedes the chooser preference and adds durable desired locations. The UX8 behavior below describes the accepted historical increment.
 
 Add two theme-aware dividers with 20 logical pixels of padding above and below
 between Storage, Network scope and Notifications & accessibility. Existing scroll

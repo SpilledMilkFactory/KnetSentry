@@ -15,7 +15,7 @@ ColumnLayout {
     spacing: 8
     readonly property bool compactStorage: width < 1000 * Math.max(1, textScale)
     Controls.Label {
-        text: qsTr("Storage locations — desktop preview")
+        text: qsTr("Storage locations — saved preferences and preview")
         font.pixelSize: Math.round(18 * panel.textScale)
         font.weight: Font.DemiBold
         Accessible.role: Accessible.Heading
@@ -23,12 +23,12 @@ ColumnLayout {
         wrapMode: Text.WordWrap
     }
     Controls.Label {
-        text: qsTr("Active raw/index locations, evidence integrity, manager access and operational storage health are unavailable. Preview is read-only and is not an approval. Mounted ext4, XFS, Btrfs, F2FS, NTFS, FUSE block volumes, FAT, exFAT, NFS and SMB/CIFS are eligible for preview. The system folder picker and inspection may contact network mounts using existing OS credentials; the picker may activate mounts through the desktop. The inspection worker does not deliberately activate dormant automounts. Additional filesystems are not approved evidence stores.")
+        text: qsTr("Save your preferred raw and indexed directories. Saving does not activate a manager evidence store. Active locations, evidence integrity, manager access and operational storage health remain unavailable here. Mounted ext4, XFS, Btrfs, F2FS, NTFS, FUSE block volumes, FAT, exFAT, NFS and SMB/CIFS are eligible for preview. The system folder picker and inspection may contact network mounts using existing OS credentials; the picker may activate mounts through the desktop. The inspection worker does not deliberately activate dormant automounts. Additional filesystems are not approved evidence stores.")
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
     }
-    readonly property string rawHelp: qsTr("Raw evidence retains original collected records for investigations. It can fill a drive quickly; choose a location with enough capacity. Selection is a preview, not approval.")
-    readonly property string indexHelp: qsTr("Indexed evidence is a searchable SQLite database of selected, processed evidence for review. It can retain more useful records in less space than full raw evidence; SQLite does not automatically compress raw data. Selection is a preview, not approval.")
+    readonly property string rawHelp: qsTr("Raw evidence retains original authorized records for processing and investigations. A future packet capture spool can fill a drive quickly. Choose a location with enough capacity. Saved paths are not active storage approval.")
+    readonly property string indexHelp: qsTr("Indexed evidence is a searchable SQLite database of selected, processed and normalized evidence for review. It can retain more useful records in less space than full raw evidence; SQLite does not automatically compress raw data. Saved paths are not active storage approval.")
     property string rawPickerError: ""
     property string indexPickerError: ""
     function stateLabel(path: string, state: int): string {
@@ -48,6 +48,22 @@ ColumnLayout {
     function inspectField(path: string, rawRole: bool): void {
         if (!panel.storageModel.busy && path.length > 0)
             panel.storageModel.inspect(path, rawRole)
+    }
+    Component.onCompleted: {
+        rawPath.text = panel.storageModel.savedRaw
+        indexPath.text = panel.storageModel.savedIndex
+    }
+    Connections {
+        target: panel.storageModel
+        function onDirectorySelected(path: string, rawRole: bool): void {
+            if (rawRole) {
+                rawPath.text = path
+                panel.inspectField(rawPath.text, true)
+            } else {
+                indexPath.text = path
+                panel.inspectField(indexPath.text, false)
+            }
+        }
     }
     // Use the platform directory chooser when the Qt platform theme supports it.
     // The Qt fallback still returns a URL, never an external command or shell string.
@@ -98,7 +114,25 @@ ColumnLayout {
                 Layout.preferredHeight: 58
                 readonly property int previewState: panel.storageModel.rawState
                 readonly property color ink: panel.stateColor(previewState)
-                Accessible.ignored: true
+                activeFocusOnTab: true
+                Accessible.role: Accessible.StaticText
+                Accessible.name: panel.rawHelp
+                HoverHandler { id: rawHover }
+                Controls.ToolTip {
+                    id: rawHelpTip
+                    objectName: "storageRawHelpTip"
+                    parent: rawGlyph
+                    visible: rawHover.hovered || rawGlyph.activeFocus
+                    delay: 350
+                    width: Math.min(440, Math.max(160, panel.width - 24))
+                    text: panel.rawHelp
+                    contentItem: Controls.Label {
+                        text: rawHelpTip.text
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                    }
+                }
+                Rectangle { anchors.fill: parent; color: "transparent"; border.color: Kirigami.Theme.highlightColor; visible: rawGlyph.activeFocus; radius: 4 }
                 Rectangle { x: 14; y: 3; width: 36; height: 51; radius: 4; color: "transparent"; border.width: 3; border.color: rawGlyph.ink }
                 Rectangle { x: 21; y: 16; width: 22; height: 3; radius: 1; color: rawGlyph.ink }
                 Rectangle { x: 21; y: 26; width: 22; height: 3; radius: 1; color: rawGlyph.ink }
@@ -137,10 +171,8 @@ ColumnLayout {
                     enabled: !panel.storageModel.busy
                     onClicked: {
                         panel.rawPickerError = ""
-                        rawFolder.open()
+                        if (!panel.storageModel.browseNative(true)) rawFolder.open()
                     }
-                    Controls.ToolTip.visible: hovered || activeFocus
-                    Controls.ToolTip.text: panel.rawHelp
                 }
             }
             Controls.Label {
@@ -187,7 +219,25 @@ ColumnLayout {
                 Layout.preferredHeight: 58
                 readonly property int previewState: panel.storageModel.indexState
                 readonly property color ink: panel.stateColor(previewState)
-                Accessible.ignored: true
+                activeFocusOnTab: true
+                Accessible.role: Accessible.StaticText
+                Accessible.name: panel.indexHelp
+                HoverHandler { id: indexHover }
+                Controls.ToolTip {
+                    id: indexHelpTip
+                    objectName: "storageIndexHelpTip"
+                    parent: indexGlyph
+                    visible: indexHover.hovered || indexGlyph.activeFocus
+                    delay: 350
+                    width: Math.min(440, Math.max(160, panel.width - 24))
+                    text: panel.indexHelp
+                    contentItem: Controls.Label {
+                        text: indexHelpTip.text
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                    }
+                }
+                Rectangle { anchors.fill: parent; color: "transparent"; border.color: Kirigami.Theme.highlightColor; visible: indexGlyph.activeFocus; radius: 4 }
                 Rectangle { x: 9; y: 12; width: 46; height: 38; radius: 7; color: "transparent"; border.width: 3; border.color: indexGlyph.ink }
                 Rectangle { x: 9; y: 4; width: 46; height: 17; radius: 8; color: Kirigami.Theme.backgroundColor; border.width: 3; border.color: indexGlyph.ink }
                 Rectangle { x: 12; y: 28; width: 40; height: 3; radius: 1; color: indexGlyph.ink }
@@ -226,10 +276,8 @@ ColumnLayout {
                     enabled: !panel.storageModel.busy
                     onClicked: {
                         panel.indexPickerError = ""
-                        indexFolder.open()
+                        if (!panel.storageModel.browseNative(false)) indexFolder.open()
                     }
-                    Controls.ToolTip.visible: hovered || activeFocus
-                    Controls.ToolTip.text: panel.indexHelp
                 }
             }
             Controls.Label {
@@ -264,9 +312,30 @@ ColumnLayout {
         }
     }
     Controls.Label {
-        text: qsTr("Capacity and permission hints expire after 30 seconds and apply to the desktop UID, not the service UID. Some filesystems synthesize UID, mode and inode information. No disk diagnostics, reserved capacity, mount approval or evidence integrity is asserted.")
+        text: qsTr("Capacity and permission hints expire after 30 seconds and apply to the desktop UID, not the service UID. Saved directory paths do not expire. Check both directories once before saving; an expired capacity snapshot does not prevent saving an unchanged checked path. Some filesystems synthesize UID, mode and inode information. No disk diagnostics, reserved capacity, mount approval or evidence integrity is asserted.")
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
+    }
+    Controls.Label {
+        objectName: "storageSavedStatus"
+        text: panel.storageModel.saveStatus
+        visible: text.length > 0
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+    }
+    Controls.Label {
+        visible: panel.storageModel.savedRaw.length > 0
+        text: qsTr("Saved raw: %1\nSaved index: %2").arg(panel.storageModel.savedRaw).arg(panel.storageModel.savedIndex)
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+    }
+    Controls.Button {
+        objectName: "storageSaveButton"
+        text: qsTr("Save storage locations")
+        enabled: panel.storageModel.canSave && rawPath.text !== indexPath.text
+        onClicked: panel.storageModel.save(rawPath.text, indexPath.text)
     }
     Controls.Button {
         objectName: "storagePrepareButton"
@@ -302,12 +371,12 @@ ColumnLayout {
     }
     Controls.Button {
         objectName: "storageClearButton"
-        text: qsTr("Clear storage selection and preview")
+        text: qsTr("Reset fields to saved locations")
         onClicked: {
             panel.rawPickerError = ""
             panel.indexPickerError = ""
-            rawPath.clear()
-            indexPath.clear()
+            rawPath.text = panel.storageModel.savedRaw
+            indexPath.text = panel.storageModel.savedIndex
             panel.storageModel.clear()
         }
     }

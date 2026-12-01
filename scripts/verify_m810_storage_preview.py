@@ -27,7 +27,7 @@ def main():
             'storage_preview::independent', 'QProcess::nullDevice()', 'workerActive_ = true',
             'workerActive_ = false', 'completionCode_ = success', 'Q_EMIT changed(); return;',
             'storage_preview::supported(fields.at(6).toStdString())'),
-        'apps/desktop/storage_preview_model.hpp': ('return workerActive_', 'completionCode() const'),
+        'apps/desktop/storage_preview_model.hpp': ('return workerActive_ || pickerActive_', 'completionCode() const'),
         'apps/desktop/main.cpp': ('index-submit', 'index-completion', 'raw-reinspection',
             'post-cancel-inspection', 'M8.10 sequential worker completion and cancellation recovery: PASS'),
         'apps/desktop/StoragePanel.qml': ('Dialogs.FolderDialog', 'storageBrowseRaw', 'storageBrowseIndex', 'objectName: "storageInspectIndex"',

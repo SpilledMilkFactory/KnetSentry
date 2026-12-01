@@ -504,7 +504,17 @@ int main(int argc, char *argv[]) {
         persistent = true;
     }
     knetsentry::desktop::WorkspaceModel workspace(persistent);
-    knetsentry::desktop::StoragePreviewModel storagePreview;
+    // Storage tests may write only to their disposable configuration root.
+    bool storagePersistent = persistent && !parser.isSet(workspace_test);
+    if (parser.isSet(storage_preview_test)) {
+        const auto ipc = parser.value(QStringLiteral("ipc-dir"));
+        const auto config = qEnvironmentVariable("XDG_CONFIG_HOME");
+        if (!ipc.startsWith(QStringLiteral("/var/tmp/ks810-")) || !ipc.endsWith(QStringLiteral("/ipc")) ||
+            QDir::cleanPath(ipc) != ipc || ipc.count(QLatin1Char('/')) != 4 ||
+            config != ipc.chopped(4) + QStringLiteral("/config")) { return 2; }
+        storagePersistent = true;
+    }
+    knetsentry::desktop::StoragePreviewModel storagePreview(storagePersistent, persistent && !parser.isSet(workspace_test));
 
     // The model outlives QML and is not a management authority.
     knetsentry::desktop::ServiceHealthModel health(parser.value(QStringLiteral("ipc-dir")));
@@ -1298,6 +1308,7 @@ int main(int argc, char *argv[]) {
         if (!navigate(QStringLiteral("settings")) || item("storageRefreshButton") || item("storageBrowsePath") ||
             item("storageChoices") || !item("storageBrowseRaw") || !item("storageBrowseIndex") ||
             !item("storageRawFolder") || !item("storageIndexFolder") ||
+            !item("storageRawHelpTip") || !item("storageIndexHelpTip") || !item("storageSaveButton") ||
             !item("settingsNetworkSeparator") || !item("settingsPreferencesSeparator") ||
             state("storageRawIcon") != 0 || state("storageIndexIcon") != 0 ||
             !storagePreview.draft().isEmpty()) { return fail("ux8-layout"); }
@@ -1352,6 +1363,25 @@ int main(int argc, char *argv[]) {
             std::string_view(storagePreview.completionCode()) != (available ? "success" : "worker-refused")) { return fail("post-cancel-inspection"); }
         if (!click("storageClearButton") || !storagePreview.indexPreview().isEmpty() ||
             state("storageRawIcon") != 0 || state("storageIndexIcon") != 0) { return fail("final-clear"); }
+        if (!text("storageRawPath", fixture + QStringLiteral("/raw")) || !click("storageInspectRaw") || !complete() ||
+            !text("storageIndexPath", fixture + QStringLiteral("/index")) || !click("storageInspectIndex") || !complete()) {
+            return fail("ux9-save-inspection");
+        }
+        if (available) {
+            if (!click("storageSaveButton") || storagePreview.savedRaw() != fixture + QStringLiteral("/raw") ||
+                storagePreview.savedIndex() != fixture + QStringLiteral("/index")) { return fail("ux9-save"); }
+            knetsentry::desktop::StoragePreviewModel restored(true);
+            if (restored.savedRaw() != storagePreview.savedRaw() || restored.savedIndex() != storagePreview.savedIndex() ||
+                restored.rawState() != 0 || restored.indexState() != 0) { return fail("ux9-restore"); }
+            if (!navigate(QStringLiteral("dashboard")) || !navigate(QStringLiteral("settings")) ||
+                item("storageRawPath")->property("text").toString() != restored.savedRaw() ||
+                item("storageIndexPath")->property("text").toString() != restored.savedIndex() || storagePreview.canSave()) {
+                return fail("ux9-restore");
+            }
+        } else if (item("storageSaveButton")->property("enabled").toBool() || !storagePreview.savedRaw().isEmpty()) {
+            return fail("ux9-save-denial");
+        }
+        std::cout << "UX9 saved storage locations and invalid selection refusal: PASS\n";
         std::cout << "UX8 independent storage controls, URL refusal and preview states: PASS\n";
         std::cout << "M8.10 sequential worker completion and cancellation recovery: PASS\n";
         std::cout << "M8.10 rendered storage selection, draft and clearing: PASS\n";
