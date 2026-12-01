@@ -334,12 +334,116 @@ void write_failure() {
     require(store.index(1).status == StoreStatus::Ok && append(store, wire("retry")).id == 2, "retry after failure");
     std::cout << "M6.10 isolated actual file-write failures, no false durability and replay: PASS\n";
 }
+void volume_generations() {
+    Fixture first; Fixture spare; Fixture third;
+    const auto state = first.root + "/manifest";
+    require(mkdir(state.c_str(), 0700) == 0, "manifest directory");
+    // Use child-layout paths so an unchanged role can receive a new generation
+    // without introducing files into an existing pair's private directory.
+    auto c = personal_storage_locations(first.raw(), first.index(), true);
+    c.policy.record_limit = 2;
+    const auto initial = wire("volume-first");
+    const auto input = [](std::string_view row) {
+        return RawInput{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 100};
+    };
+    { SplitEventStore store(c, SplitOpenMode::CreateNew); require(store.append(input(initial)).id == 1, "legacy seed"); }
+    std::string manifest;
+    EventId second_id{}, third_id{};
+    {
+        VolumeEventStore store(state, c); manifest = store.manifest_id();
+        require(store.rotate({1, 0, spare.raw(), first.index()}) == StoreStatus::IndexPending, "pending rotation refused");
+        require(store.index(1).durability == Durability::Durable, "legacy pending index");
+        require(store.rotate({1, 0, spare.raw(), first.index()}) == StoreStatus::Ok, "independent raw rotation");
+        require(store.active().raw_slot == 1 && store.active().index_slot == 0, "raw active slots");
+        const auto retry = store.append(input(initial));
+        require(retry.status == StoreStatus::ExactRetry && retry.id == 1 && retry.durability == Durability::Durable, "global retry");
+        auto conflict = input(initial); conflict.binding = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        require(store.append(conflict).status == StoreStatus::Conflict, "cross-volume conflict");
+        const auto row = wire("volume-second");
+        const auto appended = store.append(input(row)); second_id = appended.id;
+        require(appended.durability == Durability::Durable && second_id == StoragePolicy::record_ceiling + 1 &&
+            store.index(second_id).durability == Durability::Durable, "global second ID");
+        SearchQuery page_query; page_query.limit = 1;
+        const auto before = store.search(page_query);
+        require(before.status == StoreStatus::Ok && before.events.size() == 1 && before.events.front().id == 1 && before.more, "merged page");
+        page_query.after = 1; page_query.revision = before.revision;
+        require(store.search(page_query).events.front().id == second_id, "merged cursor");
+        require(store.rotate({1, 1, spare.raw(), spare.index()}) == StoreStatus::Ok, "independent index rotation");
+        require(store.active().raw_slot == 1 && store.active().index_slot == 1 && store.search(page_query).status == StoreStatus::Stale, "index active and stale page");
+        const auto row3 = wire("volume-third");
+        third_id = store.append(input(row3)).id;
+        require(third_id == 2 * StoragePolicy::record_ceiling + 1 && store.index(third_id).durability == Durability::Durable, "third record");
+        const auto row4 = wire("volume-fourth");
+        const auto fourth = store.append(input(row4));
+        require(fourth.id == third_id + 1 && store.index(fourth.id).durability == Durability::Durable, "quota seed");
+        const auto row5 = wire("volume-overflow");
+        require(store.append_with_overflow(input(initial), {"", spare.raw()}, {first.index(), spare.index()}).status == StoreStatus::ExactRetry, "retry before rollover");
+        const auto exhausted = store.append_with_overflow(input(row5), {"", spare.raw()}, {first.index(), spare.index()});
+        require(exhausted.status == StoreStatus::Capacity && exhausted.durability == Durability::None && store.active().raw_slot == 1, "no spare capacity");
+        require(store.rotate({2, 1, first.root + "/missing", spare.index()}) != StoreStatus::Ok && store.active().raw_slot == 1, "failed target retains primary");
+        const auto overflow = store.append_with_overflow(input(row5), {first.raw(), spare.raw(), "", third.raw()}, {first.index(), spare.index()});
+        require(overflow.durability == Durability::Durable && overflow.id == 3 * StoragePolicy::record_ceiling + 1 &&
+            store.active().raw_slot == 3 && store.active().index_slot == 1, "circular quota overflow skipping empty slot");
+        require(store.index(overflow.id).durability == Durability::Durable, "overflow index");
+        require(VolumeEventStore::circular_order(2, 4) == std::vector<std::size_t>{3, 0, 1}, "wraparound includes zero");
+        const auto row6 = wire("volume-sixth");
+        const auto sixth = store.append(input(row6));
+        require(sixth.durability == Durability::Durable && store.index(sixth.id).durability == Durability::Durable, "fill last slot");
+        const auto row7 = wire("volume-wrap");
+        const auto wrap = store.append_with_overflow(input(row7), {first.raw(), spare.raw(), "", third.raw()}, {first.index(), spare.index()});
+        require(wrap.id == 4 * StoragePolicy::record_ceiling + 1 && wrap.durability == Durability::Durable &&
+            store.active().raw_slot == 0 && store.active().index_slot == 1 && store.index(wrap.id).durability == Durability::Durable, "actual wrap to slot zero");
+    }
+    {
+        VolumeEventStore store(state, c.policy, c.reserve_bytes, true);
+        require(store.manifest_id() == manifest && store.active().raw_slot == 0 && store.active().index_slot == 1, "manifest reopen");
+        const auto history = store.search({});
+        require(history.status == StoreStatus::Ok && history.events.size() == 7 && store.raw(second_id).value.has_value(), "historical query after restart");
+        SearchQuery newest; newest.descending = true; newest.limit = 2;
+        const auto desc = store.search(newest);
+        require(desc.events.size() == 2 && desc.events[0].id > desc.events[1].id && desc.more, "descending merge");
+        require(store.append(input(initial)).id == 1, "restart exact retry");
+        fs::rename(c.raw.path, c.raw.path + "-missing");
+        require(store.search({}).status != StoreStatus::Ok && store.append(input(initial)).durability == Durability::None, "missing old volume refuses partial history and ACK");
+    }
+    bool refused = false;
+    try { VolumeEventStore store(state, c.policy, c.reserve_bytes, true); }
+    catch (const std::runtime_error&) { refused = true; }
+    require(refused, "missing historical pair restart refused");
+    fs::rename(c.raw.path + "-missing", c.raw.path);
+    {
+        VolumeEventStore store(state, c.policy, c.reserve_bytes, true);
+        bool busy = false;
+        try { VolumeEventStore second(state, c.policy, c.reserve_bytes, true); }
+        catch (const std::runtime_error&) { busy = true; }
+        require(busy, "exclusive manifest owner");
+        const auto file = state + "/volumes.v1";
+        fs::copy_file(file, state + "/volumes.v1.pending");
+        require(store.search({}).status != StoreStatus::Ok, "unexpected manifest publication state refuses query");
+        fs::remove(state + "/volumes.v1.pending");
+        require(store.search({}).events.size() == 7, "unchanged committed history");
+    }
+    const auto manifest_path = state + "/volumes.v1";
+    fs::copy_file(manifest_path, state + "/volumes.v1.pending");
+    refused = false;
+    try { VolumeEventStore store(state, c.policy, c.reserve_bytes, true); }
+    catch (const std::runtime_error&) { refused = true; }
+    require(refused, "ambiguous interrupted manifest fails closed at reopen");
+    fs::remove(state + "/volumes.v1.pending");
+    { std::fstream file(manifest_path, std::ios::in | std::ios::out); require(file.good(), "manifest fixture"); file.put('!'); }
+    refused = false;
+    try { VolumeEventStore store(state, c.policy, c.reserve_bytes, true); }
+    catch (const std::runtime_error&) { refused = true; }
+    require(refused, "corrupt manifest refused");
+    std::cout << "UX18 native generations, manifest, global retries, queries and quota rollover: PASS\n";
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); return 0;
+        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }
