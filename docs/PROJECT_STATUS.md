@@ -7,7 +7,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current candidate: UX18-F — Storage unavailability, fault tolerance and automatic recovery; target qualification pending. M10 remains deferred.**
+**Current candidate: UX18-F / UX18-F.1 — Storage unavailability, fault tolerance and automatic recovery; corrected initial static-analysis failure; target requalification pending. M10 remains deferred.**
 
 UX18-E maintainer acceptance (2026-12-02 UTC; hosted checks on `116923b`): 271 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 27m18s; nine hosted checks and manual review/merge reported. UX18-F adds verified filesystem/directory binding, degraded manager operation, read-only rollover and derived index reconstruction. See [UX18-F](development/UI_REFINEMENT_UX18_F.md). Remaining planned UX18 work: UX18-G scalable persistent metadata; UX18-H sustained concurrent authenticated ingestion and operational closure; then UX19 filesystem compatibility and UX20 sustainable retention.
 

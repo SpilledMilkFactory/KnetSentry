@@ -15,6 +15,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <cerrno>
+#include <cstdarg>
+#include <cstring>
+#include <dirent.h>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
@@ -26,6 +29,10 @@ namespace {
 unsigned writes_until_enospc{};
 bool fail_next_rename{};
 bool restrict_available_blocks{};
+bool fail_directory_open{};
+bool fail_directory_stream{};
+unsigned directory_stream_calls{};
+int failed_stream_fd{-1};
 }
 extern "C" ssize_t __real_write(int fd, const void* buffer, size_t count);
 extern "C" ssize_t __wrap_write(int fd, const void* buffer, size_t count) {
@@ -49,6 +56,33 @@ extern "C" int __wrap_fstatvfs(int fd, struct statvfs* value) {
     const auto result = __real_fstatvfs(fd, value);
     if (result == 0 && restrict_available_blocks && value->f_bavail > 1) value->f_bavail = 1;
     return result;
+}
+extern "C" int __real_openat(int dirfd, const char* path, int flags, ...);
+extern "C" int __wrap_openat(int dirfd, const char* path, int flags, ...) {
+    if (fail_directory_open && flags == (O_RDONLY | O_DIRECTORY | O_CLOEXEC) && std::strcmp(path, ".") == 0) {
+        fail_directory_open = false;
+        errno = EMFILE;
+        return -1;
+    }
+    if ((flags & O_CREAT) != 0 || (flags & O_TMPFILE) == O_TMPFILE) {
+        va_list args;
+        va_start(args, flags);
+        const auto mode = va_arg(args, mode_t);
+        va_end(args);
+        return __real_openat(dirfd, path, flags, mode);
+    }
+    return __real_openat(dirfd, path, flags);
+}
+extern "C" DIR* __real_fdopendir(int fd);
+extern "C" DIR* __wrap_fdopendir(int fd) {
+    ++directory_stream_calls;
+    if (fail_directory_stream) {
+        fail_directory_stream = false;
+        failed_stream_fd = fd;
+        errno = EMFILE;
+        return nullptr;
+    }
+    return __real_fdopendir(fd);
 }
 namespace {
 using namespace knetsentry::storage;
@@ -864,6 +898,39 @@ void initial_establishment_contract() {
     }
     std::cout << "UX18-E interrupted initial establishment and verified reopen: PASS\n";
 }
+void directory_enumeration_failure_contract() {
+    Fixture first;
+    const auto state = first.root + "/manifest";
+    require(mkdir(state.c_str(), 0700) == 0, "directory enumeration state");
+    VolumeEventStore owner(state, {first.raw()}, {first.index()}, true, {}, 0, true);
+    const std::string binding(96, 'a');
+    const auto row = wire("directory-enumeration-original");
+    const RawInput input{binding, "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 100};
+    const auto original = owner.append(input);
+    require(original.durability == Durability::Durable && owner.index(original.id).durability == Durability::Durable,
+        "directory enumeration baseline evidence");
+    const auto before = directory_stream_calls;
+    fail_directory_open = true;
+    const auto unavailable = owner.search({});
+    require(!fail_directory_open && directory_stream_calls == before && unavailable.status == StoreStatus::Unavailable &&
+        unavailable.events.empty(), "failed openat must not reach fdopendir or return successful history");
+    fail_directory_open = true;
+    const auto refused = owner.append(input);
+    require(!fail_directory_open && refused.durability == Durability::None, "failed directory open cannot acknowledge receipt");
+    fail_directory_stream = true;
+    const auto io_error = owner.search({});
+    require(!fail_directory_stream && failed_stream_fd >= 0 && io_error.status == StoreStatus::IoError &&
+        io_error.events.empty(), "failed fdopendir must refuse history");
+    errno = 0;
+    require(fcntl(failed_stream_fd, F_GETFD) == -1 && errno == EBADF, "failed fdopendir descriptor must be closed");
+    require(owner.recover_locations() == StoreStatus::Ok, "directory enumeration recovery");
+    const auto retry = owner.append(input);
+    const auto history = owner.search({});
+    require(retry.status == StoreStatus::ExactRetry && retry.id == original.id && retry.durability == Durability::Durable &&
+        history.status == StoreStatus::Ok && history.events.size() == 1 && history.events.front().id == original.id,
+        "verified retry and original history after enumeration recovery");
+    std::cout << "UX18-F.1 directory enumeration failure, descriptor cleanup and exact retry: PASS\n";
+}
 void unavailable_volume_contract() {
     Fixture first; Fixture spare;
     const auto state = first.root + "/manifest";
@@ -1079,7 +1146,7 @@ int main(int argc, char** argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--ux18a-seed") { seed_manager_volume(argv[2], argv[3]); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); return 0;
+        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

@@ -132,7 +132,7 @@ bool generation_name(std::string_view name) {
 std::vector<std::string> names(const Location& loc, bool generation_children = false) {
     loc.verify();
     const int fd = openat(loc.fd(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    require(fd >= 0, StoreStatus::Unavailable);
+    if (fd < 0) { throw Failure{StoreStatus::Unavailable}; }
     auto* stream = fdopendir(fd);
     if (!stream) { close(fd); throw Failure{StoreStatus::IoError}; }
     const auto close_dir = [](DIR* value) { closedir(value); };

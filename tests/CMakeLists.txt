@@ -618,7 +618,7 @@ set_tests_properties(knetsentry_ingestion_recovery_contract PROPERTIES LABELS "i
 add_executable(knetsentry_split_storage_test split_storage_m610.cpp)
 target_link_libraries(knetsentry_split_storage_test PRIVATE KnetSentry::SplitStorage SQLite::SQLite3 OpenSSL::Crypto)
 # Test-only deterministic capacity and linked publication faults; no production fault switch.
-target_link_options(knetsentry_split_storage_test PRIVATE "LINKER:--wrap=write" "LINKER:--wrap=renameat" "LINKER:--wrap=fstatvfs")
+target_link_options(knetsentry_split_storage_test PRIVATE "LINKER:--wrap=write" "LINKER:--wrap=renameat" "LINKER:--wrap=fstatvfs" "LINKER:--wrap=openat" "LINKER:--wrap=fdopendir")
 knetsentry_apply_project_options(knetsentry_split_storage_test)
 add_test(NAME knetsentry_split_storage_contract COMMAND $<TARGET_FILE:knetsentry_split_storage_test>)
 set_tests_properties(knetsentry_split_storage_contract PROPERTIES LABELS "integration;security;regression;privacy" TIMEOUT 75)
