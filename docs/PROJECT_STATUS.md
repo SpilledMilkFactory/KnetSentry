@@ -7,7 +7,17 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current candidate: UX18-F / UX18-F.1 / UX18-F.2 — Storage unavailability, fault tolerance and automatic recovery; corrected initial static-analysis failure and fixture audit ancestor permissions; target requalification pending. M10 remains deferred.**
+**Current work in progress: UX18-G.4.1 corrective candidate — streamed catalog validation, bounded routine sealed-history scrub and extended executable-manager scalability fixture. Prior native qualification passed; the target linux-analysis build failed on two catalog null-reference diagnostics. Explicit pointer guards are corrected; target requalification is pending. Explicit full-history readiness, receipt admission availability checks, rotation and complete-history queries still traverse retained history under the existing integrity contract. Do not accept UX18-G or advance to UX18-H without resolving the remaining processing-bound interpretation and target qualification. M10 remains deferred.**
+
+UX18-G.3 maintainer qualification (2026-12-02 UTC): 274 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 38m18s; manual GUI review and intermediate commit reported, no PR. No G.3 corrective patch is required. Remaining G.3 engineering is included in G.4.
+
+UX18-G.2 maintainer qualification (2026-12-02 UTC): 274 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 39m35s; manual GUI review and intermediate commit reported, no PR. G.3 extends the catalog with cumulative receipt roots and counts; see the [UX18-G roadmap](development/UI_REFINEMENT_UX18_G.md).
+
+UX18-G.1 maintainer qualification (2026-12-02 UTC): 274 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 29m20s; manual GUI review and intermediate commit reported, no PR. G.2 introduces sealed catalog records and scoped historical access; see the [UX18-G roadmap](development/UI_REFINEMENT_UX18_G.md).
+
+UX18-G intermediate maintainer qualification (2026-12-02 UTC): 274 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 29m26s; manual GUI review and intermediate commit reported. No PR or milestone acceptance. UX18-G.1 introduces V5 persistent generation metadata; see the [UX18-G roadmap](development/UI_REFINEMENT_UX18_G.md).
+
+UX18-F maintainer acceptance (2026-12-02 UTC; hosted checks on `79ea3c1`): 273 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 26m32s; actual private mount recovery and installed systemd qualification passed; nine hosted checks, manual GUI review and merge reported. See [UX18-F](development/UI_REFINEMENT_UX18_F.md). See [UX18-G](development/UI_REFINEMENT_UX18_G.md) for the partial transition candidate and unresolved scope.
 
 UX18-E maintainer acceptance (2026-12-02 UTC; hosted checks on `116923b`): 271 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 27m18s; nine hosted checks and manual review/merge reported. UX18-F adds verified filesystem/directory binding, degraded manager operation, read-only rollover and derived index reconstruction. See [UX18-F](development/UI_REFINEMENT_UX18_F.md). Remaining planned UX18 work: UX18-G scalable persistent metadata; UX18-H sustained concurrent authenticated ingestion and operational closure; then UX19 filesystem compatibility and UX20 sustainable retention.
 

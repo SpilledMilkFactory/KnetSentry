@@ -297,17 +297,20 @@ bool LocalIpcServer::process_split(AuditLog& audit) noexcept {
             return true;
         };
         StoreStatus recovery = StoreStatus::Ok;
+        EventId next_pending{};
+        ReadResult<SplitCapacity> capacity;
         if (volume_store_) {
             const auto before = volume_store_->active();
-            recovery = volume_store_->recover_locations();
+            capacity = volume_store_->maintain_capacity(recovery, next_pending);
             // The manifest owner must remain authoritative. Poisoned control
             // state is fatal, unlike temporarily absent evidence media.
             if (volume_store_->active() != before && !audit.record(AuditEvent::StorageRotated)) return false;
             if (recovery != StoreStatus::Ok && recovery != StoreStatus::Unavailable &&
                 recovery != StoreStatus::Capacity && recovery != StoreStatus::IndexPending &&
                 recovery != StoreStatus::IoError) return false;
+        } else {
+            capacity = split_index_->capacity();
         }
-        const auto capacity = split_index_->capacity();
         if (capacity.status != StoreStatus::Ok || !capacity.value) {
             if (volume_store_ && (capacity.status == StoreStatus::Unavailable ||
                 (capacity.status == StoreStatus::IoError && recovery != StoreStatus::Ok))) return degraded(true);
@@ -343,19 +346,22 @@ bool LocalIpcServer::process_split(AuditLog& audit) noexcept {
         // The volume owner may rebuild on a different device; throttle capacity retries.
         if (state.usage.pending == 0 || (!state.index_reserve_available && !volume_store_)) return true;
         if (split_retry_ && std::chrono::steady_clock::now() < *split_retry_) return true;
-        const auto page = split_index_->pending(0, std::nullopt, 1);
-        if (volume_store_ && page.status == StoreStatus::Unavailable) return degraded(true);
-        if (page.status != StoreStatus::Ok || page.ids.size() != 1 || page.ids.front() == 0 ||
-            !audit.record(AuditEvent::PendingIndexAuthorized)) return false;
+        if (next_pending == 0) {
+            const auto page = split_index_->pending(0, std::nullopt, 1);
+            if (volume_store_ && page.status == StoreStatus::Unavailable) return degraded(true);
+            if (page.status != StoreStatus::Ok || page.ids.size() != 1 || page.ids.front() == 0) return false;
+            next_pending = page.ids.front();
+        }
+        if (!audit.record(AuditEvent::PendingIndexAuthorized)) return false;
         const auto before = volume_store_ ? std::optional{volume_store_->active()} : std::nullopt;
-        auto result = split_index_->index(page.ids.front());
+        auto result = split_index_->index(next_pending);
         if (result.status == StoreStatus::IoError && result.durability == Durability::None) {
             // Revalidate both stores and complete any canonical linked replacement.
             // Only the original global event ID may be retried after uncertainty.
             const auto recovered = split_index_->capacity();
             if (volume_store_ && recovered.status == StoreStatus::Unavailable) return degraded(true);
             if (recovered.status != StoreStatus::Ok) return false;
-            result = split_index_->index(page.ids.front());
+            result = split_index_->index(next_pending);
         }
         if (before && volume_store_->active() != *before && !audit.record(AuditEvent::StorageRotated)) return false;
         if (volume_store_ && (result.status == StoreStatus::Capacity || result.status == StoreStatus::Unavailable) &&
@@ -595,7 +601,7 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
             std::size_t after = count;
             if (cursor != "-") {
                 const auto parsed = std::from_chars(cursor.data(), cursor.data() + cursor.size(), after);
-                if (cursor.empty() || cursor.size() > 4 || (cursor.size() > 1 && cursor.front() == '0') ||
+                if (cursor.empty() || cursor.size() > 19 || (cursor.size() > 1 && cursor.front() == '0') ||
                     parsed.ec != std::errc{} || parsed.ptr != cursor.data() + cursor.size() || after > count) {
                     report(HealthError::Rejected, AuditEvent::RequestRejected); return;
                 }

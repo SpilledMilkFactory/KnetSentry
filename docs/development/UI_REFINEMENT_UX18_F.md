@@ -42,6 +42,10 @@ The second maintainer run (2026-12-02 UTC) passed all seven build and CTest conf
 
 The corrected fixture runs an actual manager audit-only negative/positive preflight in its disposable directory before creating ext4 images; the parent is readable/traversable only to root and the caller group, not writable by the caller. The leaf audit, IPC and storage state directories remain ordinary-user mode 0700; root-owned images remain private. Underlying mountpoint permissions are set explicitly before mounting because the 0077 umask masks execute bits supplied to mkdir. The ordinary-user replacement-access probe proves substitution refusal is not merely caused by inaccessible ancestors. Manager startup and later phase failures report a bounded synthetic diagnostic tail with phase and exit status before cleanup. Reconnection explicitly preserves the historical raw filesystem's read-only mode, including when old mount descriptors remain held. No original storage loss, substitution, restart, read-only rollover, index reconstruction, or recovery assertion is removed. The target private mount fixture remains mandatory; the direct audit-only reproduction does not qualify mounting or recovery. No production C++ change, new CTest registration, additional consolidated gate or manual physical test is introduced.
 
+## Maintainer acceptance
+
+2026-12-02 UTC: 273 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED (26m32s); the corrected actual-manager private mount recovery and final installed systemd checks passed. Nine hosted checks on `79ea3c1`, manual GUI review and merge were reported. Physical qualification is separate.
+
 ## Roadmap boundary
 
 UX18-G removes artificial lifetime metadata ceilings with migration and bounded access. UX18-H qualifies concurrent authenticated ingestion, handoff and recovery together. UX19 expands actual operational filesystem compatibility, and UX20 implements sustainable retention/reclamation and retained indexed access after raw expiration. M10 remains deferred. No extra planned UX18 increment is introduced.

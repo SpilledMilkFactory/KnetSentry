@@ -11,9 +11,9 @@ def main():
     checks = {
         'src/agent/split_event_store.cpp': ('SplitEventStore::relocate_projection', 'previous.size() < raw->committed',
             'load_index(*replacement', 'VolumeEventStore::relocate_index', 'check_entry(entry, true)',
-            'impl_->stores.back()->relocate_projection(destination, true, missing_index)', 'publication_error(errno)',
+            'owner->relocate_projection(destination, true, missing_index)', 'publication_error(errno)',
             'probe.status != StoreStatus::NotFound', 'eligible_volume(path, index_cap(impl_->policy), device',
-            'stores.back()->relocate_projection(destination, false, old_pending.ids.empty())'),
+            'owner->relocate_projection(destination, false, old_pending.ids.empty())'),
         'src/service/local_ipc.cpp': ('split_retry_', 'volume_store_->active() != *before', 'AuditEvent::StorageRotated'),
         'tests/CMakeLists.txt': ('LINKER:--wrap=write',),
         'tests/split_storage_m610.cpp': ('pending_relocation_contract();', 'corrupt relocation refused without publication',

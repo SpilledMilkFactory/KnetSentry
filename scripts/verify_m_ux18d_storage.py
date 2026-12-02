@@ -14,7 +14,7 @@ def main():
             'publish(loc, "head", candidate, 0, true)', 'impl_->read_index(*raw, true)'),
         'src/service/local_ipc.cpp': ('pending_rotation_ && state.usage.pending == 0', 'request.raw.value_or(current.raw_slot)',
             'request.index.value_or(current.index_slot)', 'pending_rotation_ = PendingRotation',
-            'result = split_index_->index(page.ids.front())'),
+            'result = split_index_->index(next_pending)'),
         'src/service/health_client.cpp': ('result != "OK" && result != "REFUSED" && result != "PENDING"',),
         'apps/desktop/daemon_control.cpp': ('Storage switch queued', 'active_raw_ = result->raw'),
         'tests/CMakeLists.txt': ('LINKER:--wrap=renameat', 'LINKER:--wrap=fstatvfs'),

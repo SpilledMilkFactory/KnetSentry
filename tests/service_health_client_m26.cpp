@@ -79,6 +79,12 @@ int main(int argc, char* argv[]) {
     if (!degraded || !degraded->degraded || degraded->accepted || degraded->pending ||
         !degraded_log || !degraded_log->degraded || degraded_log->accepted || slots->degraded ||
         decode_volume_status("KSIPC/1 VOLUMES 0123456789abcdef DEGRADED 128 0\n", id, false)) return 1;
+    const auto wide = decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 4098 4097 1 0\n", id, 4096);
+    const auto high = decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 9223372036854775807 9223372036854775807 1 1\n", id, INT64_MAX - 1);
+    if (!wide || wide->cursor != 4097 || wide->total != 4098 || !high || high->cursor != INT64_MAX ||
+        decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 9223372036854775808 9223372036854775808 - -\n", id, -1) ||
+        decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 4098 04097 1 0\n", id, 4096)) return 1;
+    std::cout << "UX18-G wide transition cursor and overflow refusal: PASS\n";
     std::cout << "UX18-F degraded volume status and journal decoder: PASS\n";
     std::cout << "UX18-E ordered volume journal decoder: PASS\n";
     std::cout << "UX18-B bounded volume reply decoder: PASS\n";

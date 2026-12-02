@@ -14,7 +14,7 @@ def main():
         'src/agent/split_event_store.cpp': ('SplitEventStore::capacity()', 'index_cap(policy)', 'raw->reference.usage()'),
         'src/service/manager_ingress.cpp': ('storage::SplitReceiptSink', 'std::visit', 'AuditEvent::IngressReceiptCommitted'),
         'src/service/local_ipc.cpp': ('enable_split_index', 'split_index_->capacity()', 'StoragePressure',
-            'StoragePressureCleared', 'state.index_reserve_available', 'split_index_->index(page.ids.front())'),
+            'StoragePressureCleared', 'state.index_reserve_available', 'split_index_->index(next_pending)'),
         'apps/manager/main.cpp': ('ipc.enable_split_index(*split_store)', 'ingress.start(ingress_profile, enrollment_dir, *split_store, audit)',
             'independent_locations', 'load_approval('),
         'tests/split_storage_m610.cpp': ('UX11 split receipt, restart projection, capacity refusal and exact retry: PASS',),
