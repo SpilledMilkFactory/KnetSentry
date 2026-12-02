@@ -27,9 +27,22 @@
 
 namespace knetsentry::storage {
 namespace {
-struct Failure { StoreStatus status; };
-void require(bool ok, StoreStatus status = StoreStatus::IntegrityFailure) {
-    if (!ok) { throw Failure{status}; }
+struct Failure { StoreStatus status; const char* operation{"storage operation"}; };
+void require(bool ok, StoreStatus status = StoreStatus::IntegrityFailure,
+    const char* operation = "storage operation") {
+    if (!ok) { throw Failure{status, operation}; }
+}
+// Only fixed operation/status labels reach activation diagnostics; no paths,
+// evidence or receipt identities are included.
+const char* activation_status(StoreStatus status) noexcept {
+    switch (status) {
+    case StoreStatus::Capacity: return "capacity";
+    case StoreStatus::Unavailable: return "unavailable";
+    case StoreStatus::IoError: return "I/O error";
+    case StoreStatus::IntegrityFailure: return "integrity failure";
+    case StoreStatus::Invalid: return "invalid configuration";
+    default: return "refused";
+    }
 }
 class Fd final {
 public:
@@ -122,8 +135,9 @@ public:
         require(fstatvfs(fd(), &fs) == 0 && fs.f_frsize > 0 && (fs.f_flag & ST_RDONLY) == 0, StoreStatus::Unavailable);
         const auto required = reserve + bytes;
         const auto blocks = required / fs.f_frsize + (required % fs.f_frsize != 0 ? 1U : 0U);
-        require(fs.f_bavail >= blocks && inode_capacity_possible(approval_.filesystem_type,
-            fs.f_files, fs.f_ffree, fs.f_favail), StoreStatus::Capacity);
+        require(fs.f_bavail >= blocks, StoreStatus::Capacity, "available byte capacity");
+        require(inode_capacity_possible(approval_.filesystem_type,
+            fs.f_files, fs.f_ffree, fs.f_favail), StoreStatus::Capacity, "reported inode capacity");
     }
 private:
     LocationApproval approval_;
@@ -231,13 +245,13 @@ void publish_named(const Location& loc, const char* target, std::uint64_t reserv
     discard_stage(loc);
     loc.space(reserve, bytes);
     const int temporary = openat(loc.fd(), staging_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (temporary < 0) throw Failure{publication_error(errno)};
+    if (temporary < 0) throw Failure{publication_error(errno), "named staging create or sync"};
     const Fd fd(temporary);
     try {
-        require(fchmod(fd.get(), 0600) == 0, StoreStatus::IoError);
+        require(fchmod(fd.get(), 0600) == 0, StoreStatus::IoError, "named staging chmod");
         verify_stage(loc, fd.get());
         prepare(fd.get());
-        if (fsync(fd.get()) != 0) throw Failure{publication_error(errno)};
+        if (fsync(fd.get()) != 0) throw Failure{publication_error(errno), "named staging create or sync"};
         verify_stage(loc, fd.get());
     } catch (const Failure&) {
         // No authoritative name has been published. Cleanup must itself succeed
@@ -249,14 +263,14 @@ void publish_named(const Location& loc, const char* target, std::uint64_t reserv
     // Never overwrite an existing committed or pending object. A failed rename
     // or synchronization after this point is uncertain and not a capacity retry.
     require(syscall(SYS_renameat2, loc.fd(), staging_name, loc.fd(), target, RENAME_NOREPLACE) == 0,
-        StoreStatus::IoError);
+        StoreStatus::IoError, "named staging non-replacing rename");
     const Fd published(open_regular(loc, target));
     loc.verify_file_mount(published.get());
     struct stat before{}, after{};
     require(fstat(fd.get(), &before) == 0 && fstat(published.get(), &after) == 0 &&
         before.st_dev == after.st_dev && before.st_ino == after.st_ino &&
         S_ISREG(after.st_mode) && after.st_uid == geteuid() && (after.st_mode & 07777) == 0600 && after.st_nlink == 1);
-    require(fsync(loc.fd()) == 0, StoreStatus::IoError); loc.verify();
+    require(fsync(loc.fd()) == 0, StoreStatus::IoError, "named publication directory sync"); loc.verify();
 }
 void write_publication(int fd, std::string_view bytes) {
     std::size_t offset{};
@@ -738,7 +752,10 @@ struct SplitEventStore::Impl {
     }
 };
 SplitEventStore::SplitEventStore(const SplitStorageConfig& config, SplitOpenMode mode) try
-    : impl_(std::make_unique<Impl>(config, mode)) {} catch (const Failure&) { throw std::runtime_error("split storage activation rejected"); }
+    : impl_(std::make_unique<Impl>(config, mode)) {} catch (const Failure& error) {
+        throw std::runtime_error(std::string("split storage activation rejected: ") +
+            activation_status(error.status) + " (" + error.operation + ')');
+    }
 SplitEventStore::~SplitEventStore() = default;
 void SplitEventStore::relocate_projection(const LocationApproval& destination, bool create, bool missing_index) {
     auto raw = impl_->load(missing_index);

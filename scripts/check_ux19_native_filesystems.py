@@ -59,6 +59,18 @@ def qualify(binary, uid, gid, filesystem):
         require(mounts[name].is_mount(), 'UX19 fixture mount missing')
 
     def native(mode):
+        # Record only disposable fixture metadata. A failure can otherwise
+        # conceal a driver-specific capacity or permission convention.
+        print(f'UX19 {filesystem} phase: {mode}', flush=True)
+        if mode != '--ux19-native-detached':
+            for name in ('raw', 'index'):
+                path = mounts['candidate']/name
+                st = path.stat()
+                space = os.statvfs(path)
+                print(f'UX19 {filesystem} {name}: mode={st.st_mode & 0o7777:04o} '
+                      f'uid={st.st_uid} gid={st.st_gid} f_files={space.f_files} '
+                      f'f_ffree={space.f_ffree} f_favail={space.f_favail} '
+                      f'f_bavail={space.f_bavail} f_frsize={space.f_frsize}', flush=True)
         subprocess.run([str(binary), mode, str(root), filesystem], env=ENV, user=uid,
                        group=gid, extra_groups=[], umask=0o077, check=True, timeout=90)
 

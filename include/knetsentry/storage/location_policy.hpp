@@ -16,12 +16,14 @@ inline constexpr long ntfs3_magic = 0x7366746eL;
 [[nodiscard]] constexpr bool allowed_storage_filesystem(std::string_view name) noexcept {
     return name == "ext4" || name == "xfs" || name == "btrfs" || name == "f2fs" || name == "ntfs3";
 }
-// Btrfs allocates inodes dynamically and reports an absent fixed inode
-// inventory as all zero. This is not evidence of available allocation space;
-// the caller must still check byte capacity and actual publication results.
+// Btrfs has a dynamic inode inventory; ntfs3 statfs does not report
+// inode counts (Linux 7.0 fs/ntfs3/super.c, ntfs_statfs). All-zero counts
+// on these specific filesystems mean an unspecified inventory, not proof
+// of allocation capacity. Byte capacity and actual publication still apply.
 [[nodiscard]] constexpr bool inode_capacity_possible(std::uint64_t type,
     std::uint64_t total, std::uint64_t free, std::uint64_t available) noexcept {
-    return available > 0 || (type == static_cast<std::uint64_t>(BTRFS_SUPER_MAGIC) &&
+    return available > 0 || ((type == static_cast<std::uint64_t>(BTRFS_SUPER_MAGIC) ||
+        type == static_cast<std::uint64_t>(ntfs3_magic)) &&
         total == 0 && free == 0 && available == 0);
 }
 } // namespace knetsentry::storage
