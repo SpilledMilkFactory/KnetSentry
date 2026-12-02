@@ -1,0 +1,37 @@
+<!--
+SPDX-FileCopyrightText: 2026 Chris Sutton
+SPDX-License-Identifier: CC-BY-SA-4.0
+-->
+
+# UX19 — Expanded operational filesystem compatibility
+
+Status: initial native compatibility candidate; target actual-filesystem matrix pending. UX18 accepted/merged on maintainer confirmation of 276 automated gates, nine hosted checks on `fc32a16` and GUI review. Existing history-dependent strict checks and physical qualification obligations remain. See [UX18-H](UI_REFINEMENT_UX18_H.md).
+
+## Scope and finite roadmap
+
+| Packet | Scope |
+| --- | --- |
+| UX19 initial | Existing native ext4/XFS/Btrfs/F2FS backend qualification and mounted native automount inspection |
+| UX19.1 | NTFS3, NTFS-3G and applicable FUSE block volumes: secure compatible publication and ownership backend |
+| UX19.2 | FAT32/exFAT: secure alternate storage design for missing POSIX primitives |
+| UX19.3 | NFS/NFS4 and SMB/CIFS/Samba: durability, locking, reconnect and final compatibility matrix |
+
+The original native allowlist remains unchanged. No additional filesystem is eligible for evidence writes merely because its name or magic is recognized. Generic FUSE, unresolved autofs, tmpfs and overlay are not production destinations. Future packets must preserve existing integrity, private access, publication and receipt semantics or explicitly refuse incompatible configurations. A filesystem driver and its mount options matter; no guarantee covers all versions/options or arbitrary network servers. UX20 retention and reclamation are separate.
+
+## Mounted native automount inspection
+
+Mountinfo parsing now retains and validates numeric parent mount IDs and rejects duplicate mount IDs. Selection accepts an already-mounted native descendant beneath an autofs ancestor only if its mount ancestry includes that trigger. Exactly two same-path entries may be accepted when one is an autofs trigger and the other is its direct native child. Other ambiguous overmounts, remote ancestors, unresolved triggers and inconsistent ancestry are refused. Existing descriptor-based mount ID/magic validation, symlink refusal, no-cross-mount descent and revalidation are retained. No automount activation, privilege escalation, new mount operation or network connection is deliberately initiated by the preview worker. Kernel mount changes between metadata observation and open remain a race; descriptor revalidation refuses a substituted destination, not a guarantee that a racing automount can never be triggered by the OS. The regression uses synthetic mount tables, not a running autofs daemon.
+
+## Native inode accounting
+
+Btrfs dynamically allocates inode metadata rather than reporting a fixed inode inventory. The shared capacity predicate treats all-zero inode totals/free/available on verified Btrfs as unspecified, not as proof of free inodes. Known exhausted fixed inode inventories and other filesystem types with no available inodes remain refused. Byte capacity, actual allocation and publication errors, filesystem identity, permissions, exclusive ownership, raw emergency reserve, fsync and evidence verification remain mandatory. The preview's inode indicator means no reported inode-capacity obstruction, not a guarantee of allocation success. No durability policy or persistent encoding changes.
+
+## Actual native filesystem matrix
+
+The administrator-only fixture requires `e2fsprogs`, `xfsprogs`, `btrfs-progs`, and `f2fs-tools`. They are local test prerequisites, not application dependencies. It creates a private mount namespace with private propagation, exclusively creates root-owned regular-file images and formats only those files (never physical block devices). It uses a 64 MiB ext4 control, and a candidate ext4 (64 MiB), XFS (512 MiB), Btrfs (512 MiB), or F2FS (256 MiB) in each independent case. Root provisions private ordinary-user storage directories; the unchanged production native owner is invoked by the test executable as the ordinary sudo caller. Each case checks real distinct device/mount identity and filesystem magic, durable raw admission, verified indexed image publication, exact retry, independent raw and indexed handoffs, unmount of the original historical filesystem, degraded restart with complete-history and ACK refusal, no underlying mountpoint modifications, remount of the original image, historical global identity/retry continuity, and return handoff. Temporary mounts, loop devices and images are cleaned up only after successful detachment. All four cases are mandatory, not silently skipped. This qualifies the native storage backend, not a new per-filesystem production-agent workload. The inherited manager and concurrent ingress fixtures remain mandatory.
+
+No automatic mounting or formatting behavior is added to KnetSentry. A disposable clean unmount/remount is not sudden physical removal, power failure or full hardware endurance qualification. CoW, metadata exhaustion, server behavior and real hardware constraints require their applicable qualification; the emergency extent is not a universal guarantee under all allocation failures.
+
+## Acceptance
+
+Existing native preview and split-storage CTests must report the UX19 topology and inode markers. The full runner requires 129 structural verifiers, 682 configured CTests, 279 gates (including the read-only tool prerequisite gate and four-filesystem matrix) and the cumulative five-execution cap. The complete target matrix is required; inability to create privileged namespaces or absence of a driver is not a PASS. Earlier UX18 fixtures and security checks remain unchanged. Actual external/network media support remains explicitly outstanding under UX19.1–UX19.3; no unfinished software work is a physical-testing deferral.

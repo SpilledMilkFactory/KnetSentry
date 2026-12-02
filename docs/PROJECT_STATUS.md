@@ -7,7 +7,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current work in progress: UX18-H — bounded explicit multi-peer authenticated ingress and operational storage closure candidate; combined isolated network/mount workload requires target qualification. UX19 filesystem compatibility and UX20 retention remain separate; M10 deferred.**
+**Current work in progress: UX19 initial — mounted native automount inspection and actual ext4/XFS/Btrfs/F2FS qualification candidate. UX20 retention remains separate; M10 deferred.**
+
+UX18-H and overall UX18 operational software closure accepted (2026-12-02 UTC; hosted checks on `fc32a16`): 276 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 42m19s; nine hosted checks, GUI review and merge reported. Two independently authenticated senders drained 160 distinct receipts, with conflicting receipt retained, exact raw/index/IPC reconciliation, lost-ACK restart, manual and automatic handoffs and degraded recovery (182.899s; sampled FD 4/20 and RSS 1256/14196 KiB). Strict history-dependent verification and deferred physical deployment/media/endurance remain documented limitations, not claims of arbitrary-history throughput or universal hardware qualification. See [UX18-H](development/UI_REFINEMENT_UX18_H.md) and [UX19](development/UI_REFINEMENT_UX19.md).
 
 UX18-G maintainer acceptance (2026-12-02 UTC, hosted checks on `51e72ad`): 274 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 39m06s; nine hosted checks, manual GUI review and merge reported. The extended target manager fixture passed 131 actual generations, 127 additional handoffs (23.176s), sampled FD 12/12 and RSS 11820/11832 KiB. Strict admission readiness and explicit complete-history verification still traverse retained history; this is not a constant-time admission guarantee. H evaluates sustained delivery under the existing integrity contract.
 

@@ -31,8 +31,7 @@ Only the original four local filesystem classes remain eligible for the
 preview-only; no write, durability or storage approval is implied.
 Overlay and tmpfs are not candidate volumes. A tmpfs ancestor (e.g. /run)
 is allowed for an already-mounted removable filesystem; the root overlay
-ancestor remains a development traversal exception. Known autofs ancestors,
-ambiguous stacked mounts and remote ancestors of nested mounts are refused.
+ancestor remains a development traversal exception. Ambiguous stacked mounts and remote ancestors of nested mounts are refused. The [UX19 initial candidate](UI_REFINEMENT_UX19.md) permits a verified already-mounted native descendant of an autofs mount, or one native mount stacked directly over an autofs trigger; unresolved triggers and inconsistent mount-ID ancestry remain refused.
 An automount is a mount trigger, not a storage format. Mount discovery
 reads metadata only; it never deliberately activates an unresolved autofs
 path, mounts a device, initiates a share connection or requests credentials.

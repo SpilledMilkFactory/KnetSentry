@@ -9,7 +9,7 @@
 
 namespace knetsentry::desktop::storage_preview {
 struct Mount {
-    std::uint64_t id{};
+    std::uint64_t id{}, parent_id{};
     std::string path, filesystem;
     bool operator==(const Mount&) const = default;
 };

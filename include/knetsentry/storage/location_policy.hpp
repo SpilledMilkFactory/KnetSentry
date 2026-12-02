@@ -3,6 +3,7 @@
 #pragma once
 #include <linux/magic.h>
 #include <string_view>
+#include <cstdint>
 
 namespace knetsentry::storage {
 // Common production filesystem-class policy, not a mount approval. The split
@@ -13,5 +14,13 @@ namespace knetsentry::storage {
 }
 [[nodiscard]] constexpr bool allowed_storage_filesystem(std::string_view name) noexcept {
     return name == "ext4" || name == "xfs" || name == "btrfs" || name == "f2fs";
+}
+// Btrfs allocates inodes dynamically and reports an absent fixed inode
+// inventory as all zero. This is not evidence of available allocation space;
+// the caller must still check byte capacity and actual publication results.
+[[nodiscard]] constexpr bool inode_capacity_possible(std::uint64_t type,
+    std::uint64_t total, std::uint64_t free, std::uint64_t available) noexcept {
+    return available > 0 || (type == static_cast<std::uint64_t>(BTRFS_SUPER_MAGIC) &&
+        total == 0 && free == 0 && available == 0);
 }
 } // namespace knetsentry::storage

@@ -118,7 +118,8 @@ public:
         require(fstatvfs(fd(), &fs) == 0 && fs.f_frsize > 0 && (fs.f_flag & ST_RDONLY) == 0, StoreStatus::Unavailable);
         const auto required = reserve + bytes;
         const auto blocks = required / fs.f_frsize + (required % fs.f_frsize != 0 ? 1U : 0U);
-        require(fs.f_bavail >= blocks && fs.f_favail > 0, StoreStatus::Capacity);
+        require(fs.f_bavail >= blocks && inode_capacity_possible(approval_.filesystem_type,
+            fs.f_files, fs.f_ffree, fs.f_favail), StoreStatus::Capacity);
     }
 private:
     LocationApproval approval_;
@@ -1292,7 +1293,8 @@ bool eligible_volume(const std::string& path, std::size_t bytes, std::optional<s
     if (fstat(fd, &st) != 0 || (exclude && static_cast<std::uint64_t>(st.st_dev) == *exclude) ||
         fstatfs(fd, &fs) != 0 || !(allowed_storage_filesystem(fs.f_type) || (overlay && fs.f_type == OVERLAYFS_SUPER_MAGIC)) ||
         fstatvfs(fd, &space) != 0 || space.f_frsize == 0 || (space.f_flag & ST_RDONLY) != 0 ||
-        space.f_favail == 0 || faccessat(fd, ".", W_OK | X_OK, AT_EACCESS) != 0) return false;
+        !inode_capacity_possible(static_cast<std::uint64_t>(fs.f_type), space.f_files, space.f_ffree, space.f_favail) ||
+        faccessat(fd, ".", W_OK | X_OK, AT_EACCESS) != 0) return false;
     const auto required = reserve + bytes;
     return space.f_bavail >= required / space.f_frsize + (required % space.f_frsize != 0 ? 1U : 0U);
 }
