@@ -1004,3 +1004,7 @@ See [UX18-B](UI_REFINEMENT_UX18_B.md). Extend existing health-client parser and 
 ### UX18-C pending projection relocation (scoped candidate)
 
 See [UX18-C](UI_REFINEMENT_UX18_C.md). Extend the existing split-storage native regression with pending-index rebuild, failed-candidate preservation, interrupted replacement recovery and test-only ENOSPC injection. Retain 682 CTests and five executions per test/preset; require 123 structural verifiers and 266 full gates. Positive distinct-device automatic rollover and actual ingress handoff remain outstanding.
+
+### UX18-D linked publication recovery and queued handoff (scoped candidate)
+
+See [UX18-D](UI_REFINEMENT_UX18_D.md). Retain the 682 configured CTests and cumulative five-execution maximum per test/preset. Extend the existing native split-storage and volume reply parser contracts. Require 124 structural verifiers and 269 full gates: the extra gates are the source verifier, ordinary-user executable queued handoff, and explicitly privileged private mount fixture (native test drops to the sudo caller). The latter uses two 32 MiB disposable ext4 images and test-only ENOSPC, not physical drive exhaustion. Target-host qualification remains pending.

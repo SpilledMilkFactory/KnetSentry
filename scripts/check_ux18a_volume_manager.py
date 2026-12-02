@@ -22,6 +22,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manager', required=True, type=Path)
     parser.add_argument('--seed', required=True, type=Path)
+    parser.add_argument('--pending-handoff', action='store_true')
     args = parser.parse_args()
     require(os.geteuid() != 0, 'Run as ordinary user')
     manager, seed = (str(p.resolve(strict=True)) for p in (args.manager, args.seed))
@@ -29,7 +30,8 @@ def main():
         root = Path(root_name)
         for name in ('raw0', 'raw1', 'index0', 'index1', 'manifest', 'ipc', 'audit0', 'audit1', 'audit2'):
             (root / name).mkdir(mode=0o700)
-        subprocess.run([seed, '--ux18a-seed', str(root/'raw0'), str(root/'index0')], check=True, timeout=20)
+        subprocess.run([seed, '--ux18d-seed-pending' if args.pending_handoff else '--ux18a-seed',
+                        str(root/'raw0'), str(root/'index0')], check=True, timeout=20)
         common = [manager, '--storage-raw', str(root/'raw0'), '--storage-index', str(root/'index0'),
                   '--storage-raw-next', str(root/'raw1'), '--storage-index-next', str(root/'index1'),
                   '--storage-volume-state', str(root/'manifest'), '--ipc-dir', str(root/'ipc'), '--index-pending', 'yes']
@@ -49,6 +51,43 @@ def main():
                     return payload.decode('ascii').splitlines()
         request = 'KSIPC/1 EVENTS 0123456789abcdef A - - - 0 0 -\n'
         status = 'KSIPC/1 VOLUMES 0123456789abcdef\n'
+        if args.pending_handoff:
+            with tempfile.TemporaryFile() as output:
+                proc = subprocess.Popen(common + ['--audit-dir', str(root/'audit0'), '--storage-volume-init', 'yes'],
+                                        stdout=output, stderr=output, umask=0o077)
+                try:
+                    deadline = time.monotonic() + 15
+                    while b'"event":"manager_ready"' not in os.pread(output.fileno(), 65536, 0):
+                        require(proc.poll() is None and time.monotonic() < deadline, 'manager readiness')
+                        time.sleep(0.02)
+                    reply = exchange('KSIPC/1 ROTATE 0123456789abcdef 1 -\n')
+                    require(reply[0].split()[3:] == ['PENDING', '0', '0'], 'pending raw handoff accepted')
+                    require(exchange(status)[0].split()[3:] == ['PENDING', '0', '0'], 'queued state visible')
+                    # Supersede with a combined handoff while the backlog remains.
+                    reply = exchange('KSIPC/1 ROTATE 0123456789abcdef 1 1\n')
+                    require(reply[0].split()[3:] == ['PENDING', '0', '0'], 'combined handoff queued')
+                    deadline = time.monotonic() + 20
+                    while True:
+                        observed = exchange(status)[0].split()[3:]
+                        if observed == ['OK', '1', '1']:
+                            break
+                        require(observed == ['PENDING', '0', '0'] and proc.poll() is None and
+                                time.monotonic() < deadline, 'queued handoff completion')
+                        time.sleep(0.1)
+                    page = exchange(request)
+                    require(len(page) == 7 and page[0].split()[3] == 'OK' and
+                            [int(row.split()[0]) for row in page[1:]] == list(range(1, 7)), 'historical evidence after queued handoff')
+                    proc.send_signal(signal.SIGTERM)
+                    require(proc.wait(timeout=10) == 0, 'queued manager shutdown')
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+            records = [json.loads(line)['event'] for line in (root/'audit0'/'service-audit.jsonl').read_text().splitlines()]
+            require(records.count('storage_rotation_authorized') == 2 and records.count('storage_rotated') == 1 and
+                    records.count('pending_indexed') == 6, 'queued handoff audit')
+            print('UX18-D actual manager queued primary handoff and historical IPC: PASS')
+            return
         for stage in (0, 1):
             extra = ['--storage-volume-init', 'yes'] if stage == 0 else []
             with tempfile.TemporaryFile() as output:

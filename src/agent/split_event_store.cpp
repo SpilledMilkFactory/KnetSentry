@@ -106,7 +106,7 @@ std::vector<std::string> names(const Location& loc) {
         if (!entry) { require(errno == 0, StoreStatus::IoError); break; }
         const std::string_view name(entry->d_name);
         if (name == "." || name == "..") { continue; }
-        require(result.size() < StoragePolicy::record_ceiling + 2);
+        require(result.size() < StoragePolicy::record_ceiling + 3);
         result.emplace_back(name);
     }
     return result;
@@ -171,6 +171,17 @@ void publish(const Location& loc, const char* name, std::string_view bytes,
     }
     require(fsync(loc.fd()) == 0, StoreStatus::IoError); loc.verify();
 }
+// Complete only an already validated replacement; never delete an ambiguous candidate.
+void finish_pending(const Location& loc, const char* pending, const char* target,
+    std::string_view previous, std::string_view candidate, std::size_t cap) {
+    const Fd fd(open_regular(loc, pending));
+    loc.verify_file_mount(fd.get());
+    require(read_file(loc, target, cap) == previous && read_file(loc, pending, cap) == candidate);
+    require(fsync(fd.get()) == 0, StoreStatus::IoError);
+    loc.verify();
+    require(renameat(loc.fd(), pending, loc.fd(), target) == 0 && fsync(loc.fd()) == 0, StoreStatus::IoError);
+    loc.verify();
+}
 std::string hex(const unsigned char* data, std::size_t size) {
     constexpr std::string_view digits{"0123456789abcdef"}; std::string result;
     for (std::size_t i = 0; i < size; ++i) {
@@ -213,6 +224,7 @@ struct RawSet {
     MemoryEventStore reference;
     std::vector<RawEvidence> records;
     std::size_t committed{};
+    bool head_pending{};
 };
 std::string head_value(const std::string& pair, const std::vector<RawEvidence>& records, std::size_t count) {
     auto input = "KNETSENTRY-RAW-HEAD-V1\n" + pair + '\n';
@@ -220,7 +232,8 @@ std::string head_value(const std::string& pair, const std::vector<RawEvidence>& 
     return std::to_string(count) + '\n' + digest(input);
 }
 std::unique_ptr<RawSet> load_raw(const Location& loc, const StoragePolicy& policy, const std::string& pair) {
-    const auto files = names(loc);
+    auto files = names(loc);
+    const bool pending = std::erase(files, "head.pending") == 1;
     require(std::ranges::find(files, "store.id") != files.end() && std::ranges::find(files, "head") != files.end() && files.size() >= 2 && files.size() <= policy.record_limit + 2);
     require(read_file(loc, "store.id", 32) == pair);
     auto result = std::make_unique<RawSet>(policy);
@@ -246,6 +259,11 @@ std::unique_ptr<RawSet> load_raw(const Location& loc, const StoragePolicy& polic
     require(count <= result->records.size() && result->records.size() - count <= 1 &&
         head == head_value(pair, result->records, static_cast<std::size_t>(count)));
     result->committed = static_cast<std::size_t>(count);
+    if (pending) {
+        require(result->records.size() == result->committed + 1 &&
+            read_file(loc, "head.pending", 80) == head_value(pair, result->records, result->records.size()));
+        result->head_pending = true;
+    }
     loc.verify(); return result;
 }
 constexpr char schema[] = "CREATE TABLE projection(id INTEGER PRIMARY KEY,sha TEXT NOT NULL,unit TEXT NOT NULL,mode INTEGER NOT NULL,received INTEGER NOT NULL,time_ms INTEGER NOT NULL,class_uid INTEGER NOT NULL,status_id INTEGER NOT NULL,activity_id INTEGER NOT NULL,mapping INTEGER NOT NULL) STRICT";
@@ -324,9 +342,7 @@ void save_index(const Location& loc, const StoragePolicy& policy, std::uint64_t 
     require(bytes && length > 0 && static_cast<std::uint64_t>(length) <= index_cap(policy), StoreStatus::Capacity);
     publish(loc, index_name, {reinterpret_cast<const char*>(bytes.get()), static_cast<std::size_t>(length)}, reserve, replace);
 }
-std::vector<EventId> load_index(const Location& loc, const StoragePolicy& policy, const std::string& pair, RawSet& raw) {
-    const auto files = names(loc); require(files == std::vector<std::string>{index_name});
-    auto bytes = read_file(loc, index_name, index_cap(policy));
+std::vector<EventId> decode_index(std::string bytes, const std::string& pair, const RawSet& raw) {
     Db db; // Buffer outlives db. No SQLite filesystem pathname or sidecar access.
     sqlcheck(sqlite3_deserialize(db.db, "main", reinterpret_cast<unsigned char*>(bytes.data()),
         static_cast<sqlite3_int64>(bytes.size()), static_cast<sqlite3_int64>(bytes.size()), SQLITE_DESERIALIZE_READONLY));
@@ -342,8 +358,17 @@ std::vector<EventId> load_index(const Location& loc, const StoragePolicy& policy
         require(s.text(1) == record.integrity.value().sha256 && s.text(2) == record.unit);
         const auto values = projection(record);
         for (std::size_t i = 0; i < values.size(); ++i) { require(s.num(static_cast<int>(i) + 3) == values[i]); }
-        require(raw.reference.index(id).status == StoreStatus::Ok); ids.push_back(id);
+        ids.push_back(id);
     }
+    return ids;
+}
+void apply_index(RawSet& raw, const std::vector<EventId>& ids) {
+    for (const auto id : ids) require(raw.reference.index(id).status == StoreStatus::Ok);
+}
+std::vector<EventId> load_index(const Location& loc, const StoragePolicy& policy, const std::string& pair, RawSet& raw) {
+    require(names(loc) == std::vector<std::string>{index_name});
+    auto ids = decode_index(read_file(loc, index_name, index_cap(policy)), pair, raw);
+    apply_index(raw, ids);
     loc.verify(); return ids;
 }
 } // namespace
@@ -420,11 +445,26 @@ struct SplitEventStore::Impl {
             require(c.expected_pair.empty() || c.expected_pair == pair);
         }
         auto raw = load_raw(raw_location, config.policy, pair);
-        static_cast<void>(read_index(*raw));
+        static_cast<void>(read_index(*raw, true));
         static_cast<void>(load(true));
     }
-    [[nodiscard]] std::vector<EventId> read_index(RawSet& raw) const {
-        auto ids = load_index(*index_location, config.policy, pair, raw);
+    [[nodiscard]] std::vector<EventId> read_index(RawSet& raw, bool recover = false) const {
+        auto files = names(*index_location);
+        std::ranges::sort(files);
+        auto ids = std::vector<EventId>{};
+        if (recover && files == std::vector<std::string>{index_name, "projection.sqlite3.pending"}) {
+            const auto cap = index_cap(config.policy);
+            const auto previous = read_file(*index_location, index_name, cap);
+            const auto candidate = read_file(*index_location, "projection.sqlite3.pending", cap);
+            const auto old_ids = decode_index(previous, pair, raw);
+            ids = decode_index(candidate, pair, raw);
+            require(std::includes(old_ids.begin(), old_ids.end(), observed_index.begin(), observed_index.end()) &&
+                ids.size() == old_ids.size() + 1 && std::includes(ids.begin(), ids.end(), old_ids.begin(), old_ids.end()));
+            finish_pending(*index_location, "projection.sqlite3.pending", index_name, previous, candidate, cap);
+            apply_index(raw, ids);
+        } else {
+            ids = load_index(*index_location, config.policy, pair, raw);
+        }
         require(std::includes(ids.begin(), ids.end(), observed_index.begin(), observed_index.end()));
         observed_index = ids; return ids;
     }
@@ -440,7 +480,15 @@ struct SplitEventStore::Impl {
             const Fd fd(open_regular(raw_location, name.c_str()));
             raw_location.verify_file_mount(fd.get());
             require(fsync(fd.get()) == 0 && fsync(raw_location.fd()) == 0, StoreStatus::IoError);
-            publish(raw_location, "head", head_value(pair, raw->records, raw->records.size()), config.reserve_bytes, true);
+            const auto candidate = head_value(pair, raw->records, raw->records.size());
+            if (raw->head_pending) {
+                finish_pending(raw_location, "head.pending", "head",
+                    head_value(pair, raw->records, raw->committed), candidate, 80);
+            } else {
+                // Use the reserved space only to finish an existing raw commitment,
+                // not for admission of any new evidence record.
+                publish(raw_location, "head", candidate, 0, true);
+            }
             raw->committed = raw->records.size();
         }
         observed = std::move(digests); return raw;
@@ -476,8 +524,8 @@ void SplitEventStore::relocate_projection(const LocationApproval& destination, b
 
 std::string SplitEventStore::pair_id() const { return impl_->pair; }
 ReadResult<SplitCapacity> SplitEventStore::capacity() const try {
-    auto raw = impl_->load();
-    static_cast<void>(impl_->read_index(*raw));
+    auto raw = impl_->load(true);
+    static_cast<void>(impl_->read_index(*raw, true));
     const auto usage = raw->reference.usage();
     require(usage.status == StoreStatus::Ok && usage.value.has_value());
     const auto& policy = impl_->config.policy;
@@ -518,7 +566,7 @@ AppendResult SplitEventStore::probe_receipt(const RawInput& input) try {
     return {result.status, result.id, Durability::None};
 } catch (const Failure& e) { return {e.status, 0, Durability::None}; }
 IndexResult SplitEventStore::index(EventId id) try {
-    auto raw = impl_->load(); auto ids = impl_->read_index(*raw);
+    auto raw = impl_->load(true); auto ids = impl_->read_index(*raw, true);
     if (id == 0 || id > raw->records.size()) { return {StoreStatus::NotFound, Durability::None}; }
     const auto raw_file = raw_name(id);
     const Fd raw_fd(open_regular(impl_->raw_location, raw_file.c_str()));

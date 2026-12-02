@@ -97,7 +97,7 @@ std::optional<VolumeStatus> decode_volume_status(std::string_view payload, std::
     const auto first = payload.find(' ');
     if (first == payload.npos) return {};
     const auto result = payload.substr(0, first);
-    if (result != "OK" && (!rotation || (result != "REFUSED" && result != "PENDING"))) return {};
+    if (result != "OK" && result != "REFUSED" && result != "PENDING") return {};
     payload.remove_prefix(first + 1);
     const auto second = payload.find(' ');
     std::uint64_t raw{}, index{};

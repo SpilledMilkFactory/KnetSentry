@@ -205,11 +205,12 @@ void DaemonControl::advanceVolumes() {
         if (last_raw_ >= 0 && last_raw_ != active_raw_) Q_EMIT primaryChanged(true, active_raw_);
         if (last_index_ >= 0 && last_index_ != active_index_) Q_EMIT primaryChanged(false, active_index_);
         last_raw_ = active_raw_; last_index_ = active_index_;
-        if (volume_rotation_) {
-            volume_status_ = result->accepted ? tr("Storage primary confirmed by manager.") : result->pending ?
-                tr("Storage switch blocked by pending indexing; retry after indexing completes.") : tr("Storage switch refused by manager.");
-        } else if (volume_status_.isEmpty() || volume_status_ == tr("Active storage unavailable — awaiting verified manager status.")) {
-            volume_status_ = tr("Active storage verified by manager.");
+        if (result->pending) {
+            volume_status_ = tr("Storage switch queued — waiting for pending indexing to complete.");
+        } else if (!result->accepted) {
+            volume_status_ = tr("Storage switch refused by manager.");
+        } else {
+            volume_status_ = volume_rotation_ ? tr("Storage primary confirmed by manager.") : tr("Active storage verified by manager.");
         }
     }
     volume_rotation_ = false; Q_EMIT volumeChanged();

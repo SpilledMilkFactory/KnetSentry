@@ -120,6 +120,7 @@ qualification targets, not measured results.
 - [UX18-A — Configured volume manager integration](development/UI_REFINEMENT_UX18_A.md)
 - [UX18-B — Desktop-owned volume integration](development/UI_REFINEMENT_UX18_B.md)
 - [UX18-C — Pending projection relocation and write exhaustion](development/UI_REFINEMENT_UX18_C.md)
+- [UX18-D — Linked publication recovery and queued primary handoff](development/UI_REFINEMENT_UX18_D.md)
 - [M9.1 — Authenticated asset inventory foundation (#78)](development/ASSET_INVENTORY_M91.md)
 - [M9.2 — Asset identification and correlation (#79)](development/ASSET_CORRELATION_M92.md)
 - [M9.3 — Endpoint network connection telemetry (#80)](development/CONNECTION_TELEMETRY_M93.md)
