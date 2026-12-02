@@ -277,8 +277,11 @@ bool LocalIpcServer::enable_split_index(storage::SplitStoreOwner& store) noexcep
 
 bool LocalIpcServer::enable_volume_control(storage::VolumeEventStore& store) noexcept {
     if (listen_fd_ >= 0 || volume_store_ || split_index_ != &store || split_events_ != &store) return false;
-    volume_store_ = &store;
-    return true;
+    try {
+        if (const auto intent = store.handoff()) pending_rotation_ = PendingRotation{intent->raw, intent->index, std::nullopt};
+        volume_store_ = &store;
+        return true;
+    } catch (...) { return false; }
 }
 
 bool LocalIpcServer::process_split(AuditLog& audit) noexcept {
@@ -299,7 +302,6 @@ bool LocalIpcServer::process_split(AuditLog& audit) noexcept {
         // not from the original client snapshot or a previous overflow.
         if (pending_rotation_ && state.usage.pending == 0) {
             const auto request = *pending_rotation_;
-            pending_rotation_.reset();
             const auto current = volume_store_->active();
             const auto status = volume_store_->rotate_slots(request.raw.value_or(current.raw_slot),
                 request.index.value_or(current.index_slot));
@@ -307,6 +309,9 @@ bool LocalIpcServer::process_split(AuditLog& audit) noexcept {
             // A poisoned manifest throws; never report committed status on uncertainty.
             static_cast<void>(volume_store_->active());
             if (status == StoreStatus::Ok && !audit.record(AuditEvent::StorageRotated, request.actor)) return false;
+            const auto cleared = volume_store_->set_handoff(std::nullopt);
+            if (cleared != StoreStatus::Ok && cleared != StoreStatus::ExactRetry) return false;
+            pending_rotation_.reset();
             return true;
         }
         // A single-pair store retains its backlog when reserve is unavailable.
@@ -547,6 +552,39 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
         } catch (...) { report(HealthError::Sampling, AuditEvent::SamplingFailed); }
         return;
     }
+    constexpr std::string_view journal_prefix = "KSIPC/1 VOLUMELOG ";
+    if (payload.starts_with(journal_prefix)) {
+        try {
+            const auto id = payload.substr(journal_prefix.size(), 16);
+            if (!volume_store_ || !audit.persistent() || size > max_frame_size || !hex_id(id) ||
+                !payload.ends_with('\n') || payload.size() < journal_prefix.size() + 19 ||
+                payload[journal_prefix.size() + 16] != ' ' ||
+                !authorize_local_peer(peer.uid, peer.gid, ::geteuid(), ::getegid(), IpcAction::Storage)) {
+                report(HealthError::Rejected, AuditEvent::RequestRejected); return;
+            }
+            const auto cursor = payload.substr(journal_prefix.size() + 17, payload.size() - journal_prefix.size() - 18);
+            const auto count = volume_store_->transition_count();
+            std::size_t after = count;
+            if (cursor != "-") {
+                const auto parsed = std::from_chars(cursor.data(), cursor.data() + cursor.size(), after);
+                if (cursor.empty() || cursor.size() > 4 || (cursor.size() > 1 && cursor.front() == '0') ||
+                    parsed.ec != std::errc{} || parsed.ptr != cursor.data() + cursor.size() || after > count) {
+                    report(HealthError::Rejected, AuditEvent::RequestRejected); return;
+                }
+            }
+            if (!audit.record(AuditEvent::StorageStatusAuthorized, actor)) return;
+            const auto active = volume_store_->active();
+            const auto page = volume_store_->transitions(after, 1);
+            const auto code = pending_rotation_ ? "PENDING" : rotation_refused_ ? "REFUSED" : "OK";
+            auto response = std::string(journal_prefix) + std::string(id) + " " + code + " " +
+                std::to_string(active.raw_slot) + " " + std::to_string(active.index_slot) + " " +
+                std::to_string(count) + " " + std::to_string(after + page.size());
+            if (page.empty()) response += " - -\n";
+            else response += " " + std::to_string(page.front().raw) + " " + std::to_string(page.front().index) + "\n";
+            if (!send_frame(client, response, 128)) report(HealthError::Transport, AuditEvent::TransportFailed);
+        } catch (...) { report(HealthError::Sampling, AuditEvent::SamplingFailed); }
+        return;
+    }
     constexpr std::string_view volume_prefix = "KSIPC/1 VOLUMES ";
     constexpr std::string_view rotate_prefix = "KSIPC/1 ROTATE ";
     if (payload.starts_with(volume_prefix) || payload.starts_with(rotate_prefix)) {
@@ -581,16 +619,22 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
                     report(HealthError::Rejected, AuditEvent::RequestRejected); return;
                 }
                 if (!audit.record(AuditEvent::StorageRotationAuthorized, actor)) return;
-                // A new authorized request supersedes any session-local pending request.
-                pending_rotation_.reset();
-                status = volume_store_->rotate_slots(raw, index);
+                const storage::VolumeHandoff intent{raw_arg == "-" ? std::nullopt : std::optional{raw},
+                    index_arg == "-" ? std::nullopt : std::optional{index}};
+                // Commit the intent before accepting or attempting any switch.
+                status = volume_store_->set_handoff(intent);
+                if (status == storage::StoreStatus::Ok || status == storage::StoreStatus::ExactRetry) {
+                    pending_rotation_ = PendingRotation{intent.raw, intent.index, actor};
+                    status = volume_store_->rotate_slots(raw, index);
+                    if (status != storage::StoreStatus::IndexPending) {
+                        if (status == storage::StoreStatus::Ok && !audit.record(AuditEvent::StorageRotated, actor)) return;
+                        const auto cleared = volume_store_->set_handoff(std::nullopt);
+                        if (cleared != storage::StoreStatus::Ok && cleared != storage::StoreStatus::ExactRetry) return;
+                        pending_rotation_.reset();
+                    }
+                }
                 rotation_refused_ = status != storage::StoreStatus::Ok && status != storage::StoreStatus::ExactRetry &&
                     status != storage::StoreStatus::IndexPending;
-                if (status == storage::StoreStatus::IndexPending) {
-                    pending_rotation_ = PendingRotation{raw_arg == "-" ? std::nullopt : std::optional{raw},
-                        index_arg == "-" ? std::nullopt : std::optional{index}, actor};
-                }
-                if (status == storage::StoreStatus::Ok && !audit.record(AuditEvent::StorageRotated, actor)) return;
             } else {
                 if (!args.empty()) { report(HealthError::Rejected, AuditEvent::RequestRejected); return; }
                 if (!audit.record(AuditEvent::StorageStatusAuthorized, actor)) return;

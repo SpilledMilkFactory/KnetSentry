@@ -26,3 +26,7 @@ Retain 682 configured CTests and the five-execution cap; expect 124 structural v
 ## Remaining mandatory UX18 work
 
 This increment does not complete UX18. Actual authenticated ingress during live handoff, ordinary desktop ingress composition, persistent raw-head exhaustion when even the reserve cannot be used, complete initial-establishment recovery, direct-layout rotation, startup with unavailable unused paths, starvation-resistant and restart-durable pending handoff, positive true capacity-pressure qualification, and a lossless rollover event journal remain open. Current desktop notifications still observe committed slot changes by polling. UX19 filesystem eligibility expansion and UX20 sustainable retention remain separate. No evidence migration or automatic deletion is introduced.
+
+## Maintainer acceptance and continuation
+
+UX18-D accepted and merged: 269 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 26m56s; nine hosted checks on `aa30487`. See [UX18-E](UI_REFINEMENT_UX18_E.md) for subsequent durable handoff and recovery changes; earlier limitations above describe UX18-D.

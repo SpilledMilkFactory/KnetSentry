@@ -562,7 +562,15 @@ int main(int argc, char *argv[]) {
             control.configureStorage(ownedFixture + QStringLiteral("/desktop-audit"));
         } else {
             const auto dataRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-            if (QDir::isAbsolutePath(dataRoot)) control.configureStorage(dataRoot + QStringLiteral("/knetsentry-audit"));
+            if (QDir::isAbsolutePath(dataRoot)) {
+                control.configureStorage(dataRoot + QStringLiteral("/knetsentry-audit"));
+                // Explicit provisioning of a private ingress profile and registry
+                // in these dedicated paths is the opt-in; never infer LAN authority.
+                const auto profile = dataRoot + QStringLiteral("/knetsentry-ingress");
+                const auto registry = dataRoot + QStringLiteral("/knetsentry-enrollment");
+                const QFileInfo profileInfo(profile);
+                if (profileInfo.exists() || profileInfo.isSymLink()) control.configureIngress(profile, registry);
+            }
         }
         if (live_session || testVolumes) {
             control.configureVolumeStorage();

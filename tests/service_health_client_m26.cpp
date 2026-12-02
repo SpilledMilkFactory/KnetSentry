@@ -68,6 +68,13 @@ int main(int argc, char* argv[]) {
             "KSIPC/1 VOLUMES 0123456789abcdef OK 0 1"}) {
         if (decode_volume_status(bad, id, false)) return 1;
     }
+    const auto transition = decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 2 1 1 0\n", id, 0);
+    const auto baseline = decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 2 2 - -\n", id, -1);
+    if (!transition || transition->cursor != 1 || transition->event_raw != 1 || transition->event_index != 0 ||
+        !baseline || baseline->cursor != 2 || baseline->event_raw != -1 ||
+        decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 2 2 1 1\n", id, 0) ||
+        decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 2 2 1 0\n", id, 1)) return 1;
+    std::cout << "UX18-E ordered volume journal decoder: PASS\n";
     std::cout << "UX18-B bounded volume reply decoder: PASS\n";
     HealthClient client;
     client.begin("relative", id);

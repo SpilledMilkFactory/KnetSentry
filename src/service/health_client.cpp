@@ -106,6 +106,35 @@ std::optional<VolumeStatus> decode_volume_status(std::string_view payload, std::
     return VolumeStatus{static_cast<int>(raw), static_cast<int>(index), result == "OK", result == "PENDING"};
 }
 
+std::optional<VolumeStatus> decode_volume_log(std::string_view payload, std::string_view id, int after) noexcept {
+    constexpr std::string_view prefix = "KSIPC/1 VOLUMELOG ";
+    if (!valid_id(id) || after < -1 || after > 4096 || payload.size() > 128 ||
+        !payload.starts_with(prefix) || !payload.ends_with('\n')) return {};
+    payload.remove_prefix(prefix.size()); payload.remove_suffix(1);
+    std::array<std::string_view, 8> fields{};
+    for (std::size_t n = 0; n < fields.size(); ++n) {
+        const auto end = payload.find(' ');
+        if ((n + 1 == fields.size()) != (end == payload.npos)) return {};
+        fields[n] = payload.substr(0, end);
+        if (end != payload.npos) payload.remove_prefix(end + 1);
+    }
+    if (fields[0] != id || (fields[1] != "OK" && fields[1] != "PENDING" && fields[1] != "REFUSED")) return {};
+    std::uint64_t raw{}, index{}, total{}, cursor{}, event_raw{}, event_index{};
+    if (!number(fields[2], raw) || !number(fields[3], index) || !number(fields[4], total) ||
+        !number(fields[5], cursor) || raw >= 128 || index >= 128 || total > 4096 || cursor > total) return {};
+    VolumeStatus status{static_cast<int>(raw), static_cast<int>(index), fields[1] == "OK", fields[1] == "PENDING",
+        static_cast<int>(total), static_cast<int>(cursor)};
+    if (after < 0 || static_cast<std::uint64_t>(after) == total) {
+        if (cursor != total || fields[6] != "-" || fields[7] != "-") return {};
+    } else {
+        if (static_cast<std::uint64_t>(after) >= total || cursor != static_cast<std::uint64_t>(after) + 1 ||
+            !number(fields[6], event_raw) || !number(fields[7], event_index) || event_raw >= 128 || event_index >= 128 ||
+            (cursor == total && (event_raw != raw || event_index != index))) return {};
+        status.event_raw = static_cast<int>(event_raw); status.event_index = static_cast<int>(event_index);
+    }
+    return status;
+}
+
 HealthClient::~HealthClient() noexcept { cancel(); }
 void HealthClient::finish(HealthQueryState state) noexcept {
     if (fd_ >= 0) { static_cast<void>(::close(fd_)); fd_ = -1; }
@@ -142,7 +171,8 @@ void HealthClient::begin_query(std::string_view directory, std::string_view requ
     volume_request_ = volume != nullptr;
     volume_target_ = volume ? *volume : VolumeRequest{};
     volume_rotation_ = volume && (volume->raw != -1 || volume->index != -1);
-    if (volume && (volume->raw < -1 || volume->raw >= 128 || volume->index < -1 || volume->index >= 128)) {
+    if (volume && (volume->raw < -1 || volume->raw >= 128 || volume->index < -1 || volume->index >= 128 || volume->after < -2 || volume->after > 4096 ||
+        (volume_rotation_ && volume->after != -2))) {
         finish(HealthQueryState::Invalid); return;
     }
     agents_ = agents;
@@ -184,8 +214,9 @@ void HealthClient::begin_query(std::string_view directory, std::string_view requ
             std::string payload;
             if (volume) {
                 const auto slot = [](int n) { return n == -1 ? std::string("-") : std::to_string(n); };
-                payload = std::string(volume_rotation_ ? "KSIPC/1 ROTATE " : "KSIPC/1 VOLUMES ") + std::string(request_id);
+                payload = std::string(volume_rotation_ ? "KSIPC/1 ROTATE " : volume->after >= -1 ? "KSIPC/1 VOLUMELOG " : "KSIPC/1 VOLUMES ") + std::string(request_id);
                 if (volume_rotation_) payload += " " + slot(volume->raw) + " " + slot(volume->index);
+                if (volume->after >= -1) payload += " " + slot(volume->after);
                 payload += '\n';
             } else payload = alert ? encode_alert_request(alert_query_,request_id) : encode_event_request(event_query_,request_id);
             if (payload.empty() || payload.size() > max_event_request) { finish(HealthQueryState::Invalid); return; }
@@ -255,7 +286,8 @@ void HealthClient::advance() noexcept {
             const std::string_view payload(response_.data() + 4, size);
             const std::string_view id(request_id_.data(), request_id_.size());
             if (volume_request_) {
-                volumes_ = decode_volume_status(payload, id, volume_rotation_);
+                volumes_ = volume_target_.after >= -1 ? decode_volume_log(payload, id, volume_target_.after) :
+                    decode_volume_status(payload, id, volume_rotation_);
                 if (volumes_ && volumes_->accepted &&
                     ((volume_target_.raw >= 0 && volume_target_.raw != volumes_->raw) ||
                      (volume_target_.index >= 0 && volume_target_.index != volumes_->index))) volumes_.reset();

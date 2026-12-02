@@ -38,8 +38,8 @@ def main():
         # The parent and the images remain root-owned. The test user can only
         # traverse the parent and write the deliberately provisioned children.
         base.chmod(0o711)
-        for name, children in (('a', ('raw0', 'raw-same', 'index1')),
-                               ('b', ('raw1', 'index0', 'index-same'))):
+        for name, children in (('a', ('raw0', 'raw-same', 'index1', 'pressure')),
+                               ('b', ('raw1', 'index0', 'index-same', 'pressure'))):
             image = base / (name + '.img')
             with image.open('xb') as stream:
                 stream.truncate(32 * 1024 * 1024)

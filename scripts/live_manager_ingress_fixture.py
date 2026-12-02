@@ -27,6 +27,7 @@ def main():
     parser.add_argument('--manager', required=True, type=Path)
     parser.add_argument('--agent', type=Path)
     parser.add_argument('--split-storage', action='store_true')
+    parser.add_argument('--volume-handoff', action='store_true')
     parser.add_argument('--desktop', type=Path, help='optional rendered split-store investigation probe')
     parser.add_argument('--operational-probe', type=Path)
     parser.add_argument('--binary', required=True, type=Path)
@@ -35,6 +36,8 @@ def main():
     agent = args.agent.resolve(strict=True) if args.agent else None
     probe = args.operational_probe.resolve(strict=True) if args.operational_probe else None
     split = args.split_storage
+    volume = args.volume_handoff
+    require(not volume or not (split or probe or agent or args.desktop), 'volume fixture uses its own configuration')
     desktop = args.desktop.resolve(strict=True) if args.desktop else None
     require(not desktop or split, 'desktop probe requires split mode')
     require(not split or (not probe and not agent), 'split fixture does not compose legacy or production-agent scenarios')
@@ -44,18 +47,18 @@ def main():
     os.umask(0o077)
     def invoke(*command):
         return subprocess.run(list(map(str, command)), user=uid, group=gid, extra_groups=[],
-                              env=ENV, capture_output=True, timeout=40 if probe or split else 22, check=False)
+                              env=ENV, capture_output=True, timeout=40 if probe or split or volume else 22, check=False)
     authority_context = tempfile.TemporaryDirectory(prefix='ks-ux11-approval-', dir='/run') if split else nullcontext(None)
     with tempfile.TemporaryDirectory(prefix='ks42-', dir='/var/tmp') as name, authority_context as authority_name:
         base = Path(name)
         os.chown(base, uid, gid)
-        for folder in ('profile', 'agent', 'registry', 'store', 'ipc', 'audit', 'spool', 'schedule', 'alerts', 'device', 'device-evidence') + (('raw', 'index', 'reopen-audit') if split else ()):
+        for folder in ('profile', 'agent', 'registry', 'store', 'ipc', 'audit', 'spool', 'schedule', 'alerts', 'device', 'device-evidence') + (('raw', 'index', 'reopen-audit') if split else ()) + (('raw0', 'raw1', 'index0', 'index1', 'manifest') if volume else ()):
             path = base / folder
             path.mkdir(mode=0o700)
             os.chown(path, uid, gid)
         profile = base / 'profile/ingress.conf'
-        profile.write_text(('KSI2' if probe or split else 'KSI1') + ' ksrecv0 192.168.253.10 255.255.255.0 35484 192.168.253.20 '
-                           '11000000000000000000000000000000 ' + ('ssh.service' if probe or split else 'fixture.service') + '\n')
+        profile.write_text(('KSI2' if probe or split or volume else 'KSI1') + ' ksrecv0 192.168.253.10 255.255.255.0 35484 192.168.253.20 '
+                           '11000000000000000000000000000000 ' + ('ssh.service' if probe or split or volume else 'fixture.service') + '\n')
         os.chown(profile, uid, gid)
         require(invoke(binary, '--ingress-fixture-seed', base).returncode == 0, 'disposable PKI/storage seed failed')
         if probe:
@@ -143,7 +146,7 @@ def main():
                     udp = ('import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); '
                            's.bind(("192.168.253.20",0)); s.sendto(b"<134>synthetic-only",("192.168.253.10",35483))')
                     require(invoke('/usr/bin/python3', '-I', '-c', udp).returncode == 0, 'device send')
-                result = invoke(binary, '--ingress-fixture-classified' if probe or split else '--ingress-fixture-client', base)
+                result = invoke(binary, '--ingress-fixture-volume' if volume else '--ingress-fixture-classified' if probe or split else '--ingress-fixture-client', base)
                 require(result.returncode == 0 and b'LIVE6D.4.2 fixture sender authenticated ACK: PASS' in result.stdout,
                         'approved client failed')
                 os.write(ready_w, b'T')
@@ -165,6 +168,10 @@ def main():
             extra = ['--operational', 'yes', '--schedule-dir', str(base/'schedule'), '--alert-dir', str(base/'alerts'),
                      '--alert-access', 'read', '--device-profile', str(base/'device'), '--device-evidence-dir', str(base/'device-evidence')] if probe else []
             storage = ['--approved-storage-file', str(approval)] if split else ['--event-store-dir', str(base/'store')]
+            if volume:
+                storage = ['--storage-raw', str(base/'raw0'), '--storage-index', str(base/'index0'),
+                           '--storage-raw-next', str(base/'raw1'), '--storage-index-next', str(base/'index1'),
+                           '--storage-volume-state', str(base/'manifest'), '--storage-volume-init', 'yes']
             proc = subprocess.Popen([str(manager), '--ipc-dir', str(base / 'ipc'),
                 '--audit-dir', str(base / 'audit'), *storage,
                 '--enrollment-dir', str(base / 'registry'), '--index-pending', 'yes',
@@ -177,6 +184,8 @@ def main():
                 if select.select([proc.stderr], [], [], 0.2)[0]:
                     data += os.read(proc.stderr.fileno(), 1024)
             def counts():
+                if volume:
+                    return sum(len(list((base/name).rglob('event-*.raw'))) for name in ('raw0', 'raw1'))
                 if split:
                     return len(list((base/'raw').glob('event-*.raw')))
                 with closing(sqlite3.connect((base / 'store/events-m64.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
@@ -185,9 +194,6 @@ def main():
             await_bytes(ready_r, b'D', 10)
             require(counts() == 0, 'denied numeric peer mutated evidence')
             os.write(go_w, b'A')
-            await_bytes(ready_r, b'T', 45 if probe or split else 22)
-            expected_count = 2 if probe or split else 1
-            require(counts() == expected_count, 'authenticated receipt count')
             # Read actual manager IPC as the ordinary caller. The manager
             # scheduler must publish the newly admitted evidence, not the test.
             request = b'KSIPC/1 EVENTS 0123456789abcdef A - - - 0 0 -\n'
@@ -201,6 +207,24 @@ def main():
                 require(result.returncode == 0, 'split event IPC exchange')
                 return result.stdout.splitlines()
 
+            if volume:
+                deadline = time.monotonic() + 12
+                while not (base/'handoff-ready').is_file():
+                    require(time.monotonic() < deadline and proc.poll() is None, 'first durable sender receipt')
+                    time.sleep(0.02)
+                require(counts() == 1, 'first receipt before handoff')
+                reply = split_exchange(b'KSIPC/1 ROTATE 0123456789abcdef 1 1\n')
+                require(reply[0].split()[3:] in ([b'PENDING', b'0', b'0'], [b'OK', b'1', b'1']), 'authenticated primary request')
+                deadline = time.monotonic() + 12
+                while split_exchange(b'KSIPC/1 VOLUMES 0123456789abcdef\n')[0].split()[3:] != [b'OK', b'1', b'1']:
+                    require(time.monotonic() < deadline and proc.poll() is None, 'authenticated handoff completion')
+                    time.sleep(0.05)
+                require(split_exchange(b'KSIPC/1 VOLUMELOG 0123456789abcdef 0\n')[0].split()[3:] ==
+                        [b'OK', b'1', b'1', b'1', b'1', b'1', b'1'], 'durable transition IPC')
+                (base/'handoff-go').touch(mode=0o600, exist_ok=False)
+            await_bytes(ready_r, b'T', 45 if probe or split or volume else 22)
+            expected_count = 2 if probe or split or volume else 1
+            require(counts() == expected_count, 'authenticated receipt count')
             if split:
                 end = time.monotonic() + 12
                 while True:
@@ -242,6 +266,8 @@ def main():
                         break
                     require(time.monotonic() < end, 'new receipt not searchable')
                     time.sleep(0.1)
+                if volume:
+                    require([int(row.split()[0]) for row in lines[1:]] == [1, 129], 'global receipt identity across authenticated handoff')
             if probe:
                 def exchange(message):
                     result = invoke('/usr/bin/python3', '-I', '-c', query_code, base/'ipc/manager.sock', message.hex())
@@ -405,6 +431,8 @@ def main():
     if split:
         print('UX11 isolated authenticated split receipt, SQLite projection and reopening: PASS')
         print('UX12 isolated split event IPC, authorization, filtering and restart: PASS')
+    elif volume:
+        print('UX18-E authenticated manager sender across committed handoff: PASS')
     elif probe:
         print('LIVE6D.6 isolated classified receipt, concurrent device evidence, alert and withdrawal: PASS')
     else:

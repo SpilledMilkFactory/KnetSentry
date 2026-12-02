@@ -180,7 +180,7 @@ using knetsentry::service::AuditLog;
             const std::array<std::string, 2> storage_paths = personal_storage
                 ? std::array<std::string, 2>{std::string(personal_raw), std::string(personal_index)}
                 : std::array<std::string, 2>{approved_storage->raw.path, approved_storage->index.path};
-            for (const auto& location : storage_paths) {
+            if (!volumes) for (const auto& location : storage_paths) {
                 for (const auto scope : scopes) {
                     if (scope.empty()) continue;
                     std::error_code error;
@@ -197,22 +197,43 @@ using knetsentry::service::AuditLog;
                 for (const auto* pool : {&raw_pool, &index_pool}) {
                     for (const auto& path : *pool) if (!path.empty()) paths.push_back(path);
                 }
-                // Existing configured directories must have canonical names; no
-                // symlink aliases, nested scopes, or duplicate directory identity.
+                // A missing unused spare must not block reopening retained evidence.
+                // Present paths must still be canonical; all selected destinations are
+                // validated again by descriptor before any new generation is created.
+                std::vector<bool> present;
                 for (std::size_t i = 0; i < paths.size(); ++i) {
                     std::error_code error;
                     if (!knetsentry::agent::valid_journal_directory(paths[i])) return 4;
-                    const auto canonical = std::filesystem::canonical(paths[i], error);
-                    if (error || canonical.string() != paths[i]) return 4;
+                    const auto named = std::filesystem::symlink_status(paths[i], error);
+                    const bool absent = error == std::errc::no_such_file_or_directory ||
+                        (!error && named.type() == std::filesystem::file_type::not_found);
+                    if (absent) {
+                        if (i == 0) return 4;
+                        // Check the nearest existing ancestor: do not accept a missing
+                        // path reached through a symlink or other noncanonical parent.
+                        auto ancestor = std::filesystem::path(paths[i]).parent_path();
+                        while (!ancestor.empty()) {
+                            error.clear();
+                            const auto resolved = std::filesystem::canonical(ancestor, error);
+                            if (!error) { if (resolved != ancestor) return 4; break; }
+                            if (error != std::errc::no_such_file_or_directory || ancestor == ancestor.root_path()) return 4;
+                            ancestor = ancestor.parent_path();
+                        }
+                    } else {
+                        if (error || !std::filesystem::is_directory(named)) return 4;
+                        const auto canonical = std::filesystem::canonical(paths[i], error);
+                        if (error || canonical.string() != paths[i]) return 4;
+                    }
+                    present.push_back(!absent);
                     for (std::size_t j = 0; j < i; ++j) {
-                        if (!independent_locations(paths[i], paths[j]) ||
-                            std::filesystem::equivalent(paths[i], paths[j], error) || error) return 4;
+                        if (!independent_locations(paths[i], paths[j])) return 4;
+                        if (present[i] && present[j] && (std::filesystem::equivalent(paths[i], paths[j], error) || error)) return 4;
                     }
                     for (const auto scope : scopes) {
                         if (scope.empty()) continue;
                         const auto other = std::filesystem::canonical(scope, error);
                         if (error || !independent_locations(paths[i], other.string()) ||
-                            std::filesystem::equivalent(paths[i], other, error) || error) return 4;
+                            (present[i] && (std::filesystem::equivalent(paths[i], other, error) || error))) return 4;
                     }
                 }
             } else if (personal_storage) approved_storage = personal_storage_locations(std::string(personal_raw), std::string(personal_index));

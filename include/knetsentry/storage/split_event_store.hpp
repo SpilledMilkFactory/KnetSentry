@@ -22,12 +22,13 @@ struct SplitStorageConfig {
     StoragePolicy policy{};
     std::uint64_t reserve_bytes{1024 * 1024};
     std::string expected_pair{}; // Administrator-pinned existing store identity; empty for KSA1.
+    bool raw_generation_children{}, index_generation_children{}, head_reserve{}; // Only the volume owner may enable legacy direct-layout children.
 };
 // Same-user storage uses private child directories for new pairs and reopens
 // existing direct-layout pairs without migration. No external approval record.
 [[nodiscard]] SplitStorageConfig personal_storage_locations(const std::string& raw,
     const std::string& index, bool development_overlay = false);
-enum class SplitOpenMode { CreateNew, Existing, OpenOrCreate };
+enum class SplitOpenMode { CreateNew, Existing, OpenOrCreate, ResumeInitial };
 struct SplitCapacity {
     StorageUsage usage;
     bool raw_reserve_available{}, index_reserve_available{};
@@ -80,6 +81,14 @@ struct VolumeGeneration {
     std::string raw_path, index_path, pair;
     bool operator==(const VolumeGeneration&) const = default;
 };
+struct VolumeHandoff {
+    std::optional<std::size_t> raw, index;
+    bool operator==(const VolumeHandoff&) const = default;
+};
+struct VolumeTransition {
+    std::size_t raw{}, index{};
+    bool operator==(const VolumeTransition&) const = default;
+};
 class VolumeEventStore final : public SplitStoreOwner {
 public:
     static constexpr std::size_t generation_limit = 128;
@@ -98,6 +107,10 @@ public:
     VolumeEventStore& operator=(const VolumeEventStore&) = delete;
     [[nodiscard]] std::string manifest_id() const;
     [[nodiscard]] VolumeGeneration active() const;
+    [[nodiscard]] std::optional<VolumeHandoff> handoff() const;
+    [[nodiscard]] StoreStatus set_handoff(std::optional<VolumeHandoff> request);
+    [[nodiscard]] std::vector<VolumeTransition> transitions(std::size_t after, std::size_t limit) const;
+    [[nodiscard]] std::size_t transition_count() const;
     [[nodiscard]] ReadResult<SplitCapacity> capacity() const override;
     [[nodiscard]] StoreStatus rotate_slots(std::size_t raw_slot, std::size_t index_slot);
     [[nodiscard]] StoreStatus rotate(const VolumeTarget& target);

@@ -7,7 +7,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current candidate: UX18-D — Linked publication recovery and queued primary handoff (scoped, incomplete). M10 remains deferred.**
+**Current candidate: UX18-E — Durable storage handoff and operational closure candidate; target qualification pending. M10 remains deferred.**
+
+UX18-D maintainer acceptance (2026-12-02 UTC; hosted checks on `aa30487`): 269 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 26m56s; nine hosted checks and manual review/merge reported. UX18-E introduces durable intent, ordered transition replay, initial establishment recovery, direct-layout rotation, emergency capacity reserve and explicitly provisioned desktop ingress. See [UX18-E](development/UI_REFINEMENT_UX18_E.md).
 
 UX18-C maintainer acceptance (2026-12-02 UTC; hosted checks on `a81dbe9`): 266 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 30m53s; nine hosted checks and manual review/merge reported. UX18-D recovers verified linked pending head/index images, queues manual switches during indexing, and adds isolated distinct-device automatic rollover qualification. See [UX18-D](development/UI_REFINEMENT_UX18_D.md).
 
