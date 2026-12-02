@@ -33,7 +33,7 @@ def main():
         subprocess.run([seed, '--ux18d-seed-pending' if args.pending_handoff else '--ux18a-seed',
                         str(root/'raw0'), str(root/'index0')], check=True, timeout=20)
         common = [manager, '--storage-raw', str(root/'raw0'), '--storage-index', str(root/'index0'),
-                  '--storage-raw-next', str(root/'raw1'), '--storage-index-next', str(root/'index1'),
+                  '--storage-raw-next', str(root/'raw1'), '--storage-raw-next', str(root/'unused-spare'), '--storage-index-next', str(root/'index1'),
                   '--storage-volume-state', str(root/'manifest'), '--ipc-dir', str(root/'ipc'), '--index-pending', 'yes']
         def exchange(command):
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
@@ -66,6 +66,18 @@ def main():
                     # Supersede with a combined handoff while the backlog remains.
                     reply = exchange('KSIPC/1 ROTATE 0123456789abcdef 1 1\n')
                     require(reply[0].split()[3:] == ['PENDING', '0', '0'], 'combined handoff queued')
+                    # Stop before the queued six-row backlog drains; restart must
+                    # restore the durable intent and continue processing.
+                    proc.send_signal(signal.SIGTERM)
+                    require(proc.wait(timeout=10) == 0, 'pending handoff shutdown')
+                    output.seek(0)
+                    output.truncate()
+                    proc = subprocess.Popen(common + ['--audit-dir', str(root/'audit1')],
+                                            stdout=output, stderr=output, umask=0o077)
+                    deadline = time.monotonic() + 15
+                    while b'"event":"manager_ready"' not in os.pread(output.fileno(), 65536, 0):
+                        require(proc.poll() is None and time.monotonic() < deadline, 'restart readiness')
+                        time.sleep(0.02)
                     deadline = time.monotonic() + 20
                     while True:
                         observed = exchange(status)[0].split()[3:]
@@ -74,6 +86,8 @@ def main():
                         require(observed == ['PENDING', '0', '0'] and proc.poll() is None and
                                 time.monotonic() < deadline, 'queued handoff completion')
                         time.sleep(0.1)
+                    require(exchange('KSIPC/1 VOLUMELOG 0123456789abcdef 0\n')[0].split()[3:] ==
+                            ['OK', '1', '1', '1', '1', '1', '1'], 'durable transition after restart')
                     page = exchange(request)
                     require(len(page) == 7 and page[0].split()[3] == 'OK' and
                             [int(row.split()[0]) for row in page[1:]] == list(range(1, 7)), 'historical evidence after queued handoff')
@@ -83,9 +97,11 @@ def main():
                     if proc.poll() is None:
                         proc.kill()
                         proc.wait(timeout=5)
-            records = [json.loads(line)['event'] for line in (root/'audit0'/'service-audit.jsonl').read_text().splitlines()]
+            records = [json.loads(line)['event'] for stage in (0, 1)
+                       for line in (root/f'audit{stage}'/'service-audit.jsonl').read_text().splitlines()]
             require(records.count('storage_rotation_authorized') == 2 and records.count('storage_rotated') == 1 and
                     records.count('pending_indexed') == 6, 'queued handoff audit')
+            print('UX18-E actual manager durable queued handoff and transition IPC: PASS')
             print('UX18-D actual manager queued primary handoff and historical IPC: PASS')
             return
         for stage in (0, 1):
@@ -107,6 +123,11 @@ def main():
                             require(reply[0].split()[3:] == ['OK', str(raw), str(index)], 'committed rotation')
                         require(exchange('KSIPC/1 ROTATE 0123456789abcdef 2 1\n')[0].split()[3:] == ['REFUSED', '1', '1'], 'unconfigured target')
                         require(exchange(request)[1:] == page[1:], 'history after rotation')
+                    if stage == 1:
+                        # Both intermediate transitions survive restart, in order.
+                        for cursor, expected in ((0, ['1', '0']), (1, ['1', '1'])):
+                            fields = exchange(f'KSIPC/1 VOLUMELOG 0123456789abcdef {cursor}\n')[0].split()
+                            require(fields[3:] == ['OK', '1', '1', '2', str(cursor + 1), *expected], 'ordered transition replay')
                     proc.send_signal(signal.SIGTERM)
                     require(proc.wait(timeout=10) == 0, 'graceful manager stop')
                 finally:

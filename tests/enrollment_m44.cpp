@@ -1855,7 +1855,7 @@ void ingress_fixture_seed(Fixture& f, const std::filesystem::path& base, long va
     knetsentry::storage::SqliteEventStore store((base / "store").string());
     require(store.pending(0, {}, 1).ids.empty(), "ingress fixture empty store");
 }
-void ingress_fixture_client(const std::filesystem::path& base, bool classified = false) {
+void ingress_fixture_client(const std::filesystem::path& base, bool classified = false, bool handoff = false) {
     const FixtureFd agent_dir(::open((base / "agent").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     auto key = knetsentry::identity::load_key(agent_dir.fd, Role::Agent);
     const auto load = [](const std::filesystem::path& path) {
@@ -1904,6 +1904,15 @@ void ingress_fixture_client(const std::filesystem::path& base, bool classified =
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         require(queue.count() + 1 == prior, "ingress fixture delivery deadline");
+        if (handoff && queue.count() == 1) {
+            std::ofstream ready(base / "handoff-ready", std::ios::out | std::ios::trunc);
+            require(ready.good(), "handoff ready marker"); ready << "ready\n"; ready.close();
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            while (!std::filesystem::exists(base / "handoff-go")) {
+                require(std::chrono::steady_clock::now() < deadline, "handoff fixture deadline");
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        }
     }
     std::cout << "LIVE6D.4.2 fixture sender authenticated ACK: PASS\n";
 }
@@ -1916,8 +1925,8 @@ int main(int argc, char** argv) {
             ingress_fixture_seed(physical, argv[2], 172800);
         } else if (argc == 3 && std::string_view(argv[1]) == "--ingress-fixture-seed") {
             ingress_fixture_seed(fixture, argv[2]);
-        } else if (argc == 3 && (std::string_view(argv[1]) == "--ingress-fixture-client" || std::string_view(argv[1]) == "--ingress-fixture-classified")) {
-            ingress_fixture_client(argv[2], std::string_view(argv[1]) == "--ingress-fixture-classified");
+        } else if (argc == 3 && (std::string_view(argv[1]) == "--ingress-fixture-client" || std::string_view(argv[1]) == "--ingress-fixture-classified" || std::string_view(argv[1]) == "--ingress-fixture-volume")) {
+            ingress_fixture_client(argv[2], std::string_view(argv[1]) != "--ingress-fixture-client", std::string_view(argv[1]) == "--ingress-fixture-volume");
         } else if (argc == 2 && std::string_view(argv[1]) == "--asset-inventory") {
             asset_inventory(fixture);
         } else if (argc == 2 && std::string_view(argv[1]) == "--asset-correlation") {

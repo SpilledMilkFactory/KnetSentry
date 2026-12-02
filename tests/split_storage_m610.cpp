@@ -11,6 +11,7 @@
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
@@ -681,6 +682,37 @@ void linked_publication_recovery() {
     }
     std::cout << "UX18-D linked head and index publication recovery, exact retry and refusal: PASS\n";
 }
+class FixturePressure final {
+public:
+    explicit FixturePressure(const std::string& directory) : path_(directory + "/pressure.bin") {
+        const int fd = ::open(path_.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        require(fd >= 0, "isolated capacity fixture file");
+        try {
+            struct statvfs space{};
+            require(fstatvfs(fd, &space) == 0 && space.f_frsize > 0 && space.f_blocks <= (32U * 1024U * 1024U) / space.f_frsize,
+                "fixture filesystem size bounded");
+            off_t offset{};
+            while (true) {
+                require(fstatvfs(fd, &space) == 0, "fixture free space");
+                if (space.f_bavail <= (256U * 1024U) / space.f_frsize) break;
+                const auto chunk = std::min<std::uint64_t>(256U * 1024U, (space.f_bavail - (128U * 1024U) / space.f_frsize) * space.f_frsize);
+                require(chunk > 0 && offset < 32 * 1024 * 1024, "fixture pressure allocation bound");
+                const int allocated = posix_fallocate(fd, offset, static_cast<off_t>(chunk));
+                if (allocated == ENOSPC) break;
+                require(allocated == 0, "fixture pressure allocation");
+                offset += static_cast<off_t>(chunk);
+            }
+            require(fsync(fd) == 0 && fstatvfs(fd, &space) == 0 &&
+                space.f_bavail < (1024U * 1024U) / space.f_frsize, "actual filesystem pressure below writer reserve");
+        } catch (...) { ::close(fd); ::unlink(path_.c_str()); throw; }
+        ::close(fd);
+    }
+    ~FixturePressure() { ::unlink(path_.c_str()); }
+    FixturePressure(const FixturePressure&) = delete;
+    FixturePressure& operator=(const FixturePressure&) = delete;
+private:
+    std::string path_;
+};
 void distinct_rollover(const std::string& root) {
     const std::vector<std::string> raw{root + "/a/raw0", root + "/a/raw-same", root + "/b/raw1"};
     const std::vector<std::string> index{root + "/b/index0", root + "/b/index-same", root + "/a/index1"};
@@ -721,7 +753,114 @@ void distinct_rollover(const std::string& root) {
         require(owner.active().raw_slot == 2 && owner.active().index_slot == 2 && owner.search({}).events.size() == 2 &&
             owner.raw(second).value.has_value(), "distinct restart");
     }
+    {
+        VolumeEventStore owner(state, raw, index, false);
+        const auto row3 = wire("distinct-real-pressure");
+        EventId third{};
+        {
+            FixturePressure pressure(root + "/b/pressure");
+            const auto result = owner.append(input(row3));
+            require(result.durability == Durability::Durable && owner.active().raw_slot == 0 && owner.active().index_slot == 2,
+                "real raw capacity rollover");
+            third = result.id;
+        }
+        {
+            FixturePressure pressure(root + "/a/pressure");
+            require(owner.index(third).durability == Durability::Durable && owner.active().raw_slot == 0 && owner.active().index_slot == 0,
+                "real indexed capacity relocation");
+        }
+        require(owner.search({}).events.size() == 3 && owner.append(input(row3)).id == third, "real capacity history and retry");
+    }
+    std::cout << "UX18-E actual filesystem capacity pressure, raw and indexed rollover: PASS\n";
     std::cout << "UX18-D actual distinct filesystems, injected ENOSPC, raw/index rollover and restart: PASS\n";
+}
+void durable_handoff_contract() {
+    Fixture first, second;
+    const auto state = first.root + "/manifest";
+    require(mkdir(state.c_str(), 0700) == 0, "handoff state");
+    const std::vector<std::string> raw{first.raw(), second.raw()}, index{first.index(), second.index()};
+    const auto row1 = wire("handoff-1"), row2 = wire("handoff-2");
+    const auto input = [](std::string_view row) {
+        return RawInput{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 100};
+    };
+    {
+        VolumeEventStore owner(state, raw, index, true, {}, 1024 * 1024, true);
+        require(owner.append(input(row1)).durability == Durability::Durable, "handoff seed");
+        require(owner.set_handoff(VolumeHandoff{1, std::nullopt}) == StoreStatus::Ok, "durable intent");
+        require(owner.append(input(row2)).durability == Durability::None && owner.append(input(row1)).status == StoreStatus::ExactRetry,
+            "new admission paused but exact retry permitted");
+        require(owner.rotate_slots(1, 0) == StoreStatus::IndexPending, "queued rotation");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 1024 * 1024, true);
+        require(owner.handoff() == VolumeHandoff{1, std::nullopt} && owner.index(1).durability == Durability::Durable,
+            "intent restored across restart");
+        require(owner.rotate_slots(1, 0) == StoreStatus::Ok && owner.transition_count() == 1 &&
+            owner.transitions(0, 1) == std::vector<VolumeTransition>{{1, 0}}, "committed transition journal");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 1024 * 1024, true);
+        require(owner.handoff() == VolumeHandoff{1, std::nullopt} && owner.rotate_slots(1, 0) == StoreStatus::ExactRetry &&
+            owner.transition_count() == 1, "restart after commit before clearing intent is idempotent");
+        require(owner.set_handoff(std::nullopt) == StoreStatus::Ok && owner.append(input(row2)).durability == Durability::Durable,
+            "admission resumes after handoff");
+        require(owner.index(StoragePolicy::record_ceiling + 1).durability == Durability::Durable && owner.rotate_slots(0, 1) == StoreStatus::Ok,
+            "second transition");
+        require(owner.transitions(0, 32) == std::vector<VolumeTransition>{{1, 0}, {0, 1}}, "intermediate transitions retained");
+    }
+    std::cout << "UX18-E durable handoff, admission barrier and transition journal: PASS\n";
+}
+void direct_layout_handoff_contract() {
+    Fixture first, second;
+    const auto state = first.root + "/manifest";
+    require(mkdir(state.c_str(), 0700) == 0, "legacy state");
+    auto config = first.config(); config.policy = {};
+    const auto row = wire("direct-adoption");
+    { SplitEventStore old(config, SplitOpenMode::CreateNew);
+      require(append(old, row).durability == Durability::Durable && old.index(1).durability == Durability::Durable, "direct legacy seed"); }
+    const std::vector<std::string> raw{first.raw(), second.raw(), first.root + "/missing"}, index{first.index(), second.index()};
+    {
+        VolumeEventStore owner(state, raw, index, true, {}, 1024 * 1024, true);
+        require(owner.rotate_slots(1, 0) == StoreStatus::Ok && owner.rotate_slots(1, 1) == StoreStatus::Ok &&
+            owner.rotate_slots(0, 0) == StoreStatus::Ok, "direct layout rotation both roles");
+        require(owner.search({}).events.size() == 1 && owner.raw(1).value.has_value(), "direct evidence preserved");
+        const auto next = wire("direct-after");
+        const auto receipt = owner.append({"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ssh.service", next, knetsentry::agent::JournalMode::Authentication, 100});
+        require(receipt.durability == Durability::Durable && fs::exists(owner.active().raw_path + "/.knetsentry-head-reserve"), "physical head reserve established");
+        require(owner.index(receipt.id).durability == Durability::Durable, "direct subsequent indexing");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 1024 * 1024, true);
+        require(owner.search({}).events.size() == 2 && owner.active().raw_slot == 0 && owner.active().index_slot == 0, "direct reopen with missing spare");
+    }
+    std::cout << "UX18-E direct layout rotation and reserved head extent: PASS\n";
+}
+void initial_establishment_contract() {
+    for (unsigned boundary = 1; boundary <= 5; ++boundary) {
+        Fixture fixture;
+        const auto state = fixture.root + "/manifest";
+        require(mkdir(state.c_str(), 0700) == 0, "initial state");
+        { std::ofstream marker(state + "/bootstrap"); marker << "KSB1\n"; }
+        require(chmod((state + "/bootstrap").c_str(), 0600) == 0, "initial bootstrap permissions");
+        bool interrupted = false;
+        writes_until_enospc = boundary;
+        try { VolumeEventStore owner(state, {fixture.raw()}, {fixture.index()}, true, {}, 0, true); }
+        catch (const std::runtime_error&) { interrupted = true; }
+        require(interrupted && writes_until_enospc == 0 && fs::exists(state + "/bootstrap"), "initial publication interrupted");
+        {
+            VolumeEventStore owner(state, {fixture.raw()}, {fixture.index()}, true, {}, 0, true);
+            require(!fs::exists(state + "/bootstrap") && !fs::exists(state + "/initial.v1") && owner.search({}).events.empty(),
+                "initial publication recovered before admission");
+            const auto row = wire("initial-recovered");
+            const auto receipt = owner.append({std::string(96, 'a'), "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 100});
+            require(receipt.id == 1 && receipt.durability == Durability::Durable && owner.index(1).durability == Durability::Durable, "initial recovered admission");
+        }
+        VolumeEventStore owner(state, {fixture.raw()}, {fixture.index()}, false, {}, 0, true);
+        require(owner.search({}).events.size() == 1, "initial recovery historical reopen");
+    }
+    std::cout << "UX18-E interrupted initial establishment and verified reopen: PASS\n";
 }
 void seed_pending_volume(const std::string& raw, const std::string& index) {
     auto config = personal_storage_locations(raw, index);
@@ -745,7 +884,7 @@ int main(int argc, char** argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--ux18a-seed") { seed_manager_volume(argv[2], argv[3]); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); return 0;
+        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

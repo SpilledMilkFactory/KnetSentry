@@ -151,6 +151,10 @@ void DaemonControl::configureStorage(const QString& auditRoot) {
     if (external_ || phase_ != Phase::Idle) return;
     audit_root_ = auditRoot;
 }
+void DaemonControl::configureIngress(const QString& profile, const QString& registry) {
+    if (external_ || phase_ != Phase::Idle) return;
+    ingress_profile_ = profile; ingress_registry_ = registry;
+}
 void DaemonControl::configureVolumeStorage() {
     if (!external_ && phase_ == Phase::Idle) volume_mode_ = true;
 }
@@ -176,7 +180,7 @@ void DaemonControl::pollVolumes() {
     if (!volume_mode_ || volume_busy_ || phase_ != Phase::Running || !directory_ || !storage_child_) return;
     const auto path = QFile::encodeName(directory_->path());
     const auto id = QByteArray::number(QRandomGenerator::system()->generate64(), 16).rightJustified(16, '0');
-    volume_client_.begin_volumes(path.constData(), id.constData());
+    volume_client_.begin_volumes(path.constData(), id.constData(), service::VolumeRequest{-1, -1, volume_cursor_});
     volume_busy_ = true; volume_rotation_ = false;
     volume_exchange_.start();
     Q_EMIT volumeChanged();
@@ -202,9 +206,18 @@ void DaemonControl::advanceVolumes() {
         volume_status_ = tr("Active storage unavailable — awaiting verified manager status.");
     } else {
         active_raw_ = result->raw; active_index_ = result->index;
-        if (last_raw_ >= 0 && last_raw_ != active_raw_) Q_EMIT primaryChanged(true, active_raw_);
-        if (last_index_ >= 0 && last_index_ != active_index_) Q_EMIT primaryChanged(false, active_index_);
-        last_raw_ = active_raw_; last_index_ = active_index_;
+        // Consume committed transitions in order, including intermediate switches
+        // that happened between polls. Rotation replies never advance the journal.
+        if (result->cursor >= 0) {
+            if (result->event_raw >= 0) {
+                if (last_raw_ >= 0 && last_raw_ != result->event_raw) Q_EMIT primaryChanged(true, result->event_raw);
+                if (last_index_ >= 0 && last_index_ != result->event_index) Q_EMIT primaryChanged(false, result->event_index);
+                last_raw_ = result->event_raw; last_index_ = result->event_index;
+            } else {
+                last_raw_ = active_raw_; last_index_ = active_index_;
+            }
+            volume_cursor_ = result->cursor;
+        }
         if (result->pending) {
             volume_status_ = tr("Storage switch queued — waiting for pending indexing to complete.");
         } else if (!result->accepted) {
@@ -213,7 +226,10 @@ void DaemonControl::advanceVolumes() {
             volume_status_ = volume_rotation_ ? tr("Storage primary confirmed by manager.") : tr("Active storage verified by manager.");
         }
     }
-    volume_rotation_ = false; Q_EMIT volumeChanged();
+    const bool drain = result && active_raw_ >= 0 && (volume_rotation_ || (result->cursor >= 0 && result->cursor < result->total));
+    volume_rotation_ = false;
+    if (drain) { pollVolumes(); }
+    Q_EMIT volumeChanged();
 }
 void DaemonControl::setStorageSelection(const QString& raw, const QString& index) {
     selected_raw_ = raw; selected_index_ = index;
@@ -249,6 +265,10 @@ void DaemonControl::startManager() {
          QFileInfo::exists(audit_root_ + QStringLiteral("/volume-anchor")))) {
         phase_ = Phase::Failed; Q_EMIT changed(); return;
     }
+    if ((!ingress_profile_.isEmpty() || !ingress_registry_.isEmpty()) &&
+        (!storage_requested_ || !volume_mode_ || ingress_profile_.isEmpty() || ingress_registry_.isEmpty())) {
+        phase_ = Phase::Failed; Q_EMIT changed(); return;
+    }
     storage_child_ = storage_requested_;
     QStringList storageArguments;
     if (storage_child_) {
@@ -268,22 +288,58 @@ void DaemonControl::startManager() {
             const auto statePath = audit_root_ + QStringLiteral("/volume-state");
             const auto stateName = QFile::encodeName(statePath);
             const auto anchorName = QFile::encodeName(audit_root_ + QStringLiteral("/volume-anchor"));
-            // A separate durable anchor prevents a missing state directory from
-            // being treated as a first launch while the private root survives.
-            const int anchor = ::open(anchorName.constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-            const bool created = anchor >= 0;
-            if (created) {
-                const bool anchored = ::fsync(anchor) == 0;
-                static_cast<void>(::close(anchor));
-                if (!anchored || ::mkdir(stateName.constData(), 0700) != 0) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
-            } else if (errno != EEXIST) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
-            if (::lstat(anchorName.constData(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1 ||
-                info.st_uid != ::geteuid() || (info.st_mode & 07777U) != 0600U || info.st_size != 0) {
+            // Before the external anchor exists, create and synchronize a
+            // bootstrap marker inside the state directory. The native owner
+            // removes it only after establishment is durable, before admission.
+            const bool anchored = ::lstat(anchorName.constData(), &info) == 0;
+            if (!anchored && errno != ENOENT) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
+            if (!anchored && ::mkdir(stateName.constData(), 0700) != 0 && errno != EEXIST) {
                 phase_ = Phase::Failed; Q_EMIT changed(); return;
             }
             if (::lstat(stateName.constData(), &info) != 0 || !S_ISDIR(info.st_mode) ||
                 info.st_uid != ::geteuid() || (info.st_mode & 07777U) != 0700U ||
                 QFileInfo(statePath).canonicalFilePath() != statePath) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
+            const int stateFd = ::open(stateName.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (stateFd < 0) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
+            bool created = ::fstatat(stateFd, "bootstrap", &info, AT_SYMLINK_NOFOLLOW) == 0;
+            bool valid = created || errno == ENOENT;
+            if (valid && !anchored && !created) {
+                valid = QDir(statePath).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot).isEmpty();
+                if (valid) {
+                    const int marker = ::openat(stateFd, ".", O_WRONLY | O_TMPFILE | O_CLOEXEC, 0600);
+                    if (marker < 0) valid = false;
+                    else {
+                        const auto source = QByteArrayLiteral("/proc/self/fd/") + QByteArray::number(marker);
+                        valid = ::write(marker, "KSB1\n", 5) == 5 && ::fsync(marker) == 0 &&
+                            ::linkat(AT_FDCWD, source.constData(), stateFd, "bootstrap", AT_SYMLINK_FOLLOW) == 0 && ::fsync(stateFd) == 0;
+                        static_cast<void>(::close(marker));
+                    }
+                    created = valid;
+                }
+            }
+            if (valid && created) {
+                const int marker = ::openat(stateFd, "bootstrap", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+                char bytes[6]{};
+                valid = marker >= 0 && ::fstat(marker, &info) == 0 && S_ISREG(info.st_mode) &&
+                    info.st_uid == ::geteuid() && info.st_nlink == 1 && (info.st_mode & 07777U) == 0600U &&
+                    info.st_size == 5 && ::read(marker, bytes, sizeof(bytes)) == 5 && QByteArray(bytes, 5) == QByteArrayLiteral("KSB1\n") &&
+                    ::fsync(stateFd) == 0;
+                if (marker >= 0) static_cast<void>(::close(marker));
+            }
+            static_cast<void>(::close(stateFd));
+            if (!valid) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
+            if (!anchored) {
+                if (!created) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
+                const int anchor = ::open(anchorName.constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+                if (anchor < 0) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
+                const bool durableAnchor = ::fsync(anchor) == 0;
+                static_cast<void>(::close(anchor));
+                if (!durableAnchor) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
+            }
+            if (::lstat(anchorName.constData(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1 ||
+                info.st_uid != ::geteuid() || (info.st_mode & 07777U) != 0600U || info.st_size != 0) {
+                phase_ = Phase::Failed; Q_EMIT changed(); return;
+            }
             volumeArguments << QStringLiteral("--storage-volume-state") << statePath;
             if (created) volumeArguments << QStringLiteral("--storage-volume-init") << QStringLiteral("yes");
             for (qsizetype n = 1; n < raw_pool_.size(); ++n)
@@ -303,6 +359,8 @@ void DaemonControl::startManager() {
         storageArguments = QStringList{QStringLiteral("--storage-raw"), selected_raw_,
             QStringLiteral("--storage-index"), selected_index_,
             QStringLiteral("--audit-dir"), audit.path(), QStringLiteral("--index-pending"), QStringLiteral("yes")} + volumeArguments;
+        if (!ingress_profile_.isEmpty()) storageArguments << QStringLiteral("--ingress-profile") << ingress_profile_
+            << QStringLiteral("--enrollment-dir") << ingress_registry_;
     }
     directory_ = std::make_unique<QTemporaryDir>(QStringLiteral("/tmp/ks29-XXXXXX"));
     if (!directory_->isValid()) {

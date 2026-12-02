@@ -1008,3 +1008,7 @@ See [UX18-C](UI_REFINEMENT_UX18_C.md). Extend the existing split-storage native 
 ### UX18-D linked publication recovery and queued handoff (scoped candidate)
 
 See [UX18-D](UI_REFINEMENT_UX18_D.md). Retain the 682 configured CTests and cumulative five-execution maximum per test/preset. Extend the existing native split-storage and volume reply parser contracts. Require 124 structural verifiers and 269 full gates: the extra gates are the source verifier, ordinary-user executable queued handoff, and explicitly privileged private mount fixture (native test drops to the sudo caller). The latter uses two 32 MiB disposable ext4 images and test-only ENOSPC, not physical drive exhaustion. Target-host qualification remains pending.
+
+### UX18-E durable operational handoff (closure candidate)
+
+See [UX18-E](UI_REFINEMENT_UX18_E.md). Retain 682 CTests and five executions per named test/preset. Require 125 structural verifiers and 271 full gates, including the extra isolated authenticated manager sender across a committed handoff. Extend the existing actual-manager fixture with queued restart and ordered replay; extend the existing distinct-filesystem fixture with bounded actual allocation pressure. Native fault injection covers never-admitted initial pair establishment and durable intent. Target executable, Qt and namespace qualification remains required.

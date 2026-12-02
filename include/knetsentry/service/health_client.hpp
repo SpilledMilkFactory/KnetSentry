@@ -25,10 +25,14 @@ struct OperationalSnapshot final {
 [[nodiscard]] std::optional<OperationalSnapshot> decode_operational(std::string_view payload, std::string_view id) noexcept;
 
 // A negative role means preserve the manager's current slot at execution time.
-struct VolumeRequest { int raw{-1}, index{-1}; };
-struct VolumeStatus { int raw{}, index{}; bool accepted{}, pending{}; };
+struct VolumeRequest { int raw{-1}, index{-1}, after{-2}; }; // -2 legacy, -1 journal baseline
+struct VolumeStatus {
+    int raw{}, index{}; bool accepted{}, pending{};
+    int total{-1}, cursor{-1}, event_raw{-1}, event_index{-1};
+};
 [[nodiscard]] std::optional<VolumeStatus> decode_volume_status(std::string_view payload,
     std::string_view id, bool rotation) noexcept;
+[[nodiscard]] std::optional<VolumeStatus> decode_volume_log(std::string_view payload, std::string_view id, int after) noexcept;
 
 enum class HealthQueryState { Idle, Pending, Available, Unavailable, Invalid };
 

@@ -33,6 +33,7 @@ public:
     // C++ only: ordinary same-user storage; no privileged approval.
     void configureStorage(const QString& auditRoot);
     void configureVolumeStorage();
+    void configureIngress(const QString& profile, const QString& registry);
     void setStoragePools(QStringList raw, QStringList index);
     void requestPrimary(bool raw, int slot);
     [[nodiscard]] bool volumeMode() const noexcept { return volume_mode_; }
@@ -66,10 +67,11 @@ private:
     const QString program_;
     std::unique_ptr<QTemporaryDir> directory_;
     QProcess child_;
-    QString audit_root_, selected_raw_, selected_index_;
+    QString audit_root_, selected_raw_, selected_index_, ingress_profile_, ingress_registry_;
     bool storage_requested_{false}, storage_child_{false}, storage_restart_{false};
     bool volume_mode_{false}, volume_busy_{false}, volume_rotation_{false};
     int active_raw_{-1}, active_index_{-1}, last_raw_{-1}, last_index_{-1};
+    int volume_cursor_{-1};
     QStringList raw_pool_, index_pool_;
     QString volume_status_;
     service::HealthClient volume_client_;
