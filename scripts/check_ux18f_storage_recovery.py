@@ -37,6 +37,62 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def manager_output(output):
+    # Only synthetic fixture diagnostics; bound the reported tail.
+    size = os.fstat(output.fileno()).st_size
+    return os.pread(output.fileno(), min(size, 8192), max(0, size - 8192)).decode('utf-8', errors='replace')
+
+
+def wait_ready(proc, output, stage):
+    deadline = time.monotonic() + 20
+    while True:
+        rc = proc.poll()
+        if rc is not None:
+            raise RuntimeError(f'{stage}: manager exited before readiness (exit {rc})\n{manager_output(output)}')
+        if b'"event":"manager_ready"' in os.pread(output.fileno(), 65536, 0):
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f'{stage}: manager readiness timeout\n{manager_output(output)}')
+        time.sleep(0.05)
+
+
+def prepare_audit_access(root, manager, ordinary, uid, gid):
+    # AuditLog opens every ancestor O_RDONLY|O_DIRECTORY. The old 0711
+    # fixture permitted traversal, but not that open. Reproduce the refusal
+    # with the actual manager before touching any images.
+    probe = root / 'audit-probe'
+    probe.mkdir(mode=0o700)
+    os.chown(probe, uid, gid)
+    root.chmod(0o711)
+    command = [manager, '--audit-dir', str(probe)]
+    with tempfile.TemporaryFile() as output:
+        rejected = subprocess.run(command, **ordinary, stdout=output, stderr=output, timeout=10)
+        require(rejected.returncode == 6 and 'audit unavailable or incomplete' in manager_output(output),
+                f'audit ancestor refusal not established (exit {rejected.returncode})\n{manager_output(output)}')
+        require(not any(probe.iterdir()), 'refused audit startup created files')
+    # The caller's group may read/traverse, not modify the root-owned parent.
+    # Images remain root-owned mode 0600 and private leaves remain mode 0700.
+    os.chown(root, 0, gid)
+    root.chmod(0o750)
+    with tempfile.TemporaryFile() as output:
+        proc = subprocess.Popen(command, **ordinary, stdout=output, stderr=output)
+        try:
+            wait_ready(proc, output, 'audit access preflight')
+            proc.send_signal(signal.SIGTERM)
+            require(proc.wait(timeout=10) == 0, f'audit preflight shutdown\n{manager_output(output)}')
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+    records = [json.loads(line) for line in (probe / 'service-audit.jsonl').read_text().splitlines()]
+    require([row['event'] for row in records] == ['manager_starting', 'configuration_default',
+            'manager_ready', 'manager_stopping', 'manager_stopped'] and
+            all(row['service_uid'] == uid and row['service_gid'] == gid for row in records),
+            'ordinary-user audit startup/shutdown evidence')
+    shutil.rmtree(probe)
+    print('UX18-F.2 actual manager audit ancestor refusal and readable private fixture startup: PASS', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manager', type=Path, required=True)
@@ -59,17 +115,18 @@ def main():
     run('/usr/bin/mount', '--make-rprivate', '/')
     os.umask(0o077)
     root = Path(tempfile.mkdtemp(prefix='ks-ux18f-', dir='/var/tmp'))
-    root.chmod(0o711)
     devices = {}
     names = ('raw0', 'raw1', 'index0', 'index1')
     proc = None
+    phase = "audit access preflight"
     output = tempfile.TemporaryFile()
 
     def path(name):
         return root / name / 'store'
 
-    def mount(name):
-        run('/usr/bin/mount', '-t', 'ext4', '-o', 'nodev,nosuid,noexec', devices[name], str(root/name))
+    def mount(name, mode='rw'):
+        require(mode in ('ro', 'rw'), 'invalid fixture mount mode')
+        run('/usr/bin/mount', '-t', 'ext4', '-o', f'{mode},nodev,nosuid,noexec', devices[name], str(root/name))
 
     def remount(name, mode):
         run('/usr/bin/mount', '-o', f'remount,{mode},nodev,nosuid,noexec', str(root/name))
@@ -120,12 +177,11 @@ def main():
         if stage == 0:
             command += ['--storage-volume-init', 'yes']
         proc = subprocess.Popen(command, **ordinary, stdout=output, stderr=output)
-        deadline = time.monotonic() + 20
-        while b'"event":"manager_ready"' not in os.pread(output.fileno(), 65536, 0):
-            require(proc.poll() is None and time.monotonic() < deadline, 'manager readiness')
-            time.sleep(0.05)
+        wait_ready(proc, output, f'volume manager startup {stage}')
 
     try:
+        prepare_audit_access(root, manager, ordinary, uid, gid)
+        phase = "disposable ext4 setup"
         for name in names:
             image = root / (name + '.img')
             with image.open('xb') as stream:
@@ -134,7 +190,11 @@ def main():
             devices[name] = run('/usr/sbin/losetup', '--find', '--show', str(image),
                                 capture_output=True, text=True).stdout.strip()
             require(devices[name].startswith('/dev/loop'), 'unexpected loop device')
-            (root/name).mkdir(mode=0o711)
+            (root/name).mkdir(mode=0o700)
+            # The inherited 0077 umask would strip 0711 passed to mkdir.
+            # Set the underlying mountpoint explicitly before covering it,
+            # so later absence/substitution is visible to the ordinary user.
+            (root/name).chmod(0o711)
             mount(name)
             (root/name).chmod(0o711)
             path(name).mkdir(mode=0o700)
@@ -144,48 +204,73 @@ def main():
             os.chown(root/name, uid, gid)
         subprocess.run([seed, '--ux18a-seed', str(path('raw0')), str(path('index0'))],
                        **ordinary, check=True, timeout=20)
+        phase = "initial volume manager startup"
         start(0)
         status(['OK', '0', '0'])
         query('OK')
+        phase = 'raw read-only rollover'
         remount('raw0', 'ro')
         status(['OK', '1', '0'])
         query('OK')
+        phase = 'historical raw detachment and substitution'
         detach('raw0')
         path('raw0').mkdir(mode=0o700)
         os.chown(path('raw0'), uid, gid)
+        # Demonstrate actual access to the empty replacement, not merely
+        # refusal caused by an inaccessible underlying mountpoint.
+        subprocess.run([sys.executable, '-I', '-B', '-c',
+                        'import os, sys; p=sys.argv[1]; '
+                        'sys.exit(0 if os.access(p, os.R_OK | os.W_OK | os.X_OK) '
+                        'and not os.listdir(p) else 1)', str(path('raw0'))],
+                       **ordinary, check=True, timeout=6)
         status(['DEGRADED', '1', '0'])
         query('UNAVAILABLE')
         require(not list(path('raw0').iterdir()), 'unexpected underlying replacement write')
         stop()
+        phase = "degraded restart"
         start(1)
         status(['DEGRADED', '1', '0'])
         query('UNAVAILABLE')
         require(not list(path('raw0').iterdir()), 'unexpected replacement write after restart')
-        mount('raw0')
+        phase = 'original read-only raw reconnection'
+        mount('raw0', 'ro')
         status(['OK', '1', '0'])
         query('OK')
+        phase = 'indexed read-only rollover'
         remount('index0', 'ro')
         status(['OK', '1', '1'])
         query('OK')
+        phase = 'active indexed detachment'
         detach('index1')
         status(['DEGRADED', '1', '1'])
         query('UNAVAILABLE')
+        phase = 'indexed projection reconstruction'
         remount('index0', 'rw')
         status(['OK', '1', '0'])
         query('OK')
+        phase = 'complete raw pool detachment'
         detach('raw0')
         detach('raw1')
         status(['DEGRADED', '1', '0'])
         query('UNAVAILABLE')
-        mount('raw0')
-        mount('raw1')
+        # Match the superblock mode when reconnecting a lazily detached
+        # mount which may still have retained manager descriptors.
+        phase = 'complete raw pool reconnection'
+        mount('raw0', 'ro')
+        mount('raw1', 'rw')
         status(['OK', '1', '0'])
         query('OK')
+        phase = 'final shutdown and audit verification'
         stop()
         records = [json.loads(line)['event'] for stage in (0, 1)
                    for line in (root/f'audit{stage}'/'service-audit.jsonl').read_text().splitlines()]
         require('storage_unavailable' in records and 'storage_recovered' in records and
                 records.count('storage_rotated') >= 3, 'manager-confirmed recovery and rotation audit')
+    except Exception:
+        rc = None if proc is None else proc.poll()
+        print(f'UX18-F fixture failed during {phase}; manager exit={rc}\n{manager_output(output)}',
+              file=sys.stderr, flush=True)
+        raise
     finally:
         if proc is not None and proc.poll() is None:
             proc.kill()
