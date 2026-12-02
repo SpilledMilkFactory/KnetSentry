@@ -3,6 +3,8 @@
 #include "daemon_control.hpp"
 
 #include <QDir>
+#include <QRandomGenerator>
+#include <utility>
 #include <QFileInfo>
 #include <QFile>
 #include <cerrno>
@@ -16,6 +18,10 @@
 namespace knetsentry::desktop {
 DaemonControl::DaemonControl(ServiceHealthModel& health, bool external, const QString& program)
     : health_(health), external_(external), program_(program) {
+    volume_poll_.setInterval(5000);
+    volume_exchange_.setInterval(25);
+    connect(&volume_poll_, &QTimer::timeout, this, &DaemonControl::pollVolumes);
+    connect(&volume_exchange_, &QTimer::timeout, this, &DaemonControl::advanceVolumes);
     transition_.setInterval(250);
     pulse_timer_.setSingleShot(true);
     pulse_timer_.setInterval(900);
@@ -63,6 +69,7 @@ bool DaemonControl::shutdown() {
     shutting_down_ = true;
     disconnect(&health_, nullptr, this, nullptr);
     disconnect(&child_, nullptr, this, nullptr);
+    resetVolumes();
     transition_.stop();
     pulse_timer_.stop();
     pulse_ = false;
@@ -144,6 +151,69 @@ void DaemonControl::configureStorage(const QString& auditRoot) {
     if (external_ || phase_ != Phase::Idle) return;
     audit_root_ = auditRoot;
 }
+void DaemonControl::configureVolumeStorage() {
+    if (!external_ && phase_ == Phase::Idle) volume_mode_ = true;
+}
+void DaemonControl::setStoragePools(QStringList raw, QStringList index) {
+    // Empty trailing UI slots have no effect on the running writer.
+    while (raw.size() > 1 && raw.constLast().isEmpty()) raw.removeLast();
+    while (index.size() > 1 && index.constLast().isEmpty()) index.removeLast();
+    if (raw == raw_pool_ && index == index_pool_) return;
+    raw_pool_ = std::move(raw); index_pool_ = std::move(index);
+    selected_raw_ = raw_pool_.value(0); selected_index_ = index_pool_.value(0);
+    resetVolumes();
+    if (canStop() && phase_ == Phase::Running) { storage_restart_ = true; stopManager(); }
+    else if (phase_ == Phase::Starting) { storage_restart_ = true; }
+    else if (phase_ == Phase::Failed && canStart()) startManager();
+}
+void DaemonControl::resetVolumes() {
+    volume_poll_.stop(); volume_exchange_.stop(); volume_client_.cancel();
+    volume_busy_ = false; volume_rotation_ = false; active_raw_ = active_index_ = -1;
+    volume_status_.clear();
+    Q_EMIT volumeChanged();
+}
+void DaemonControl::pollVolumes() {
+    if (!volume_mode_ || volume_busy_ || phase_ != Phase::Running || !directory_ || !storage_child_) return;
+    const auto path = QFile::encodeName(directory_->path());
+    const auto id = QByteArray::number(QRandomGenerator::system()->generate64(), 16).rightJustified(16, '0');
+    volume_client_.begin_volumes(path.constData(), id.constData());
+    volume_busy_ = true; volume_rotation_ = false;
+    volume_exchange_.start();
+    Q_EMIT volumeChanged();
+}
+void DaemonControl::requestPrimary(bool raw, int slot) {
+    if (!volumeMode() || !volumeReady() || phase_ != Phase::Running || !directory_ ||
+        slot < 0 || slot >= 128 || (raw ? raw_pool_ : index_pool_).value(slot).isEmpty()) return;
+    const auto path = QFile::encodeName(directory_->path());
+    const auto id = QByteArray::number(QRandomGenerator::system()->generate64(), 16).rightJustified(16, '0');
+    volume_client_.begin_volumes(path.constData(), id.constData(), raw ? service::VolumeRequest{slot, -1} : service::VolumeRequest{-1, slot});
+    volume_busy_ = true; volume_rotation_ = true;
+    volume_status_ = tr("Storage switch requested — waiting for manager confirmation.");
+    volume_exchange_.start(); Q_EMIT volumeChanged();
+}
+void DaemonControl::advanceVolumes() {
+    volume_client_.advance();
+    if (volume_client_.state() == service::HealthQueryState::Pending) return;
+    volume_exchange_.stop(); volume_busy_ = false;
+    const auto result = volume_client_.volumes();
+    volume_client_.cancel();
+    if (!result || raw_pool_.value(result->raw).isEmpty() || index_pool_.value(result->index).isEmpty()) {
+        active_raw_ = active_index_ = -1;
+        volume_status_ = tr("Active storage unavailable — awaiting verified manager status.");
+    } else {
+        active_raw_ = result->raw; active_index_ = result->index;
+        if (last_raw_ >= 0 && last_raw_ != active_raw_) Q_EMIT primaryChanged(true, active_raw_);
+        if (last_index_ >= 0 && last_index_ != active_index_) Q_EMIT primaryChanged(false, active_index_);
+        last_raw_ = active_raw_; last_index_ = active_index_;
+        if (volume_rotation_) {
+            volume_status_ = result->accepted ? tr("Storage primary confirmed by manager.") : result->pending ?
+                tr("Storage switch blocked by pending indexing; retry after indexing completes.") : tr("Storage switch refused by manager.");
+        } else if (volume_status_.isEmpty() || volume_status_ == tr("Active storage unavailable — awaiting verified manager status.")) {
+            volume_status_ = tr("Active storage verified by manager.");
+        }
+    }
+    volume_rotation_ = false; Q_EMIT volumeChanged();
+}
 void DaemonControl::setStorageSelection(const QString& raw, const QString& index) {
     selected_raw_ = raw; selected_index_ = index;
 }
@@ -173,6 +243,11 @@ void DaemonControl::startManager() {
         return;
     }
     storage_requested_ = !audit_root_.isEmpty() && !selected_raw_.isEmpty() && !selected_index_.isEmpty();
+    if (volume_mode_ && !audit_root_.isEmpty() && !storage_requested_ &&
+        (QFileInfo::exists(audit_root_ + QStringLiteral("/volume-state")) ||
+         QFileInfo::exists(audit_root_ + QStringLiteral("/volume-anchor")))) {
+        phase_ = Phase::Failed; Q_EMIT changed(); return;
+    }
     storage_child_ = storage_requested_;
     QStringList storageArguments;
     if (storage_child_) {
@@ -187,6 +262,34 @@ void DaemonControl::startManager() {
             info.st_uid != ::geteuid() || (info.st_mode & 07777U) != 0700U) {
             phase_ = Phase::Failed; Q_EMIT changed(); return;
         }
+        QStringList volumeArguments;
+        if (volume_mode_) {
+            const auto statePath = audit_root_ + QStringLiteral("/volume-state");
+            const auto stateName = QFile::encodeName(statePath);
+            const auto anchorName = QFile::encodeName(audit_root_ + QStringLiteral("/volume-anchor"));
+            // A separate durable anchor prevents a missing state directory from
+            // being treated as a first launch while the private root survives.
+            const int anchor = ::open(anchorName.constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+            const bool created = anchor >= 0;
+            if (created) {
+                const bool anchored = ::fsync(anchor) == 0;
+                static_cast<void>(::close(anchor));
+                if (!anchored || ::mkdir(stateName.constData(), 0700) != 0) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
+            } else if (errno != EEXIST) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
+            if (::lstat(anchorName.constData(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1 ||
+                info.st_uid != ::geteuid() || (info.st_mode & 07777U) != 0600U || info.st_size != 0) {
+                phase_ = Phase::Failed; Q_EMIT changed(); return;
+            }
+            if (::lstat(stateName.constData(), &info) != 0 || !S_ISDIR(info.st_mode) ||
+                info.st_uid != ::geteuid() || (info.st_mode & 07777U) != 0700U ||
+                QFileInfo(statePath).canonicalFilePath() != statePath) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
+            volumeArguments << QStringLiteral("--storage-volume-state") << statePath;
+            if (created) volumeArguments << QStringLiteral("--storage-volume-init") << QStringLiteral("yes");
+            for (qsizetype n = 1; n < raw_pool_.size(); ++n)
+                volumeArguments << QStringLiteral("--storage-raw-next") << (raw_pool_.at(n).isEmpty() ? QStringLiteral("-") : raw_pool_.at(n));
+            for (qsizetype n = 1; n < index_pool_.size(); ++n)
+                volumeArguments << QStringLiteral("--storage-index-next") << (index_pool_.at(n).isEmpty() ? QStringLiteral("-") : index_pool_.at(n));
+        }
         // Never reuse/truncate an audit session; preserve it on close/failure.
         QTemporaryDir audit(audit_root_ + QStringLiteral("/session-XXXXXX"));
         if (!audit.isValid()) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
@@ -198,7 +301,7 @@ void DaemonControl::startManager() {
         if (!durable) { phase_ = Phase::Failed; Q_EMIT changed(); return; }
         storageArguments = QStringList{QStringLiteral("--storage-raw"), selected_raw_,
             QStringLiteral("--storage-index"), selected_index_,
-            QStringLiteral("--audit-dir"), audit.path(), QStringLiteral("--index-pending"), QStringLiteral("yes")};
+            QStringLiteral("--audit-dir"), audit.path(), QStringLiteral("--index-pending"), QStringLiteral("yes")} + volumeArguments;
     }
     directory_ = std::make_unique<QTemporaryDir>(QStringLiteral("/tmp/ks29-XXXXXX"));
     if (!directory_->isValid()) {
@@ -221,6 +324,7 @@ void DaemonControl::startManager() {
 
 void DaemonControl::stopManager() {
     if (!canStop()) { return; }
+    resetVolumes();
     phase_ = Phase::Stopping;
     timed_out_ = false;
     pulse_timer_.stop();
@@ -237,6 +341,7 @@ void DaemonControl::healthChanged() {
         phase_ = Phase::Running;
         transition_.stop();
         if (storage_restart_) { stopManager(); return; }
+        if (volume_mode_ && storage_child_) { pollVolumes(); volume_poll_.start(); }
     }
     if (health_.available() && (external_ || phase_ == Phase::Running)) {
         pulse_ = true;
@@ -262,6 +367,7 @@ void DaemonControl::tick() {
 }
 
 void DaemonControl::finished(int code, QProcess::ExitStatus status) {
+    resetVolumes();
     const bool superseded_start = phase_ == Phase::Starting && storage_restart_;
     const bool stale = directory_ && QFileInfo::exists(directory_->filePath(QStringLiteral("manager.sock")));
     const bool stopped = phase_ == Phase::Stopping && code == 0 &&
@@ -277,6 +383,10 @@ void DaemonControl::finished(int code, QProcess::ExitStatus status) {
     const bool restart = storage_restart_ && clean && !timed_out_ && !stale &&
         (phase_ == Phase::Stopped || superseded_start);
     storage_restart_ = false;
+    if (volume_mode_ && phase_ == Phase::Failed) {
+        volume_status_ = tr("Storage manager unavailable — restore configured locations and retry; no replacement manifest created.");
+        Q_EMIT volumeChanged();
+    }
     Q_EMIT changed();
     if (restart) startManager();
 }

@@ -24,6 +24,10 @@ class StoragePreviewModel : public QObject {
     Q_PROPERTY(int selectedIndexSlot READ selectedIndexSlot NOTIFY changed FINAL)
     Q_PROPERTY(int preferredRawSlot READ preferredRawSlot NOTIFY changed FINAL)
     Q_PROPERTY(int preferredIndexSlot READ preferredIndexSlot NOTIFY changed FINAL)
+    Q_PROPERTY(bool volumeMode READ volumeMode NOTIFY changed FINAL)
+    Q_PROPERTY(bool volumeReady READ volumeReady NOTIFY changed FINAL)
+    Q_PROPERTY(QString volumeStatus READ volumeStatus NOTIFY changed FINAL)
+    Q_PROPERTY(QString volumeNotice READ volumeNotice NOTIFY capacityChanged FINAL)
     Q_PROPERTY(bool busy READ busy NOTIFY changed FINAL)
     Q_PROPERTY(QString status READ status NOTIFY changed FINAL)
     Q_PROPERTY(int rawState READ rawState NOTIFY changed FINAL)
@@ -58,8 +62,15 @@ public:
     [[nodiscard]] QVariantList indexSlotStates() const { return slotStates(1); }
     [[nodiscard]] int selectedRawSlot() const { return static_cast<int>(selected_[0]); }
     [[nodiscard]] int selectedIndexSlot() const { return static_cast<int>(selected_[1]); }
-    [[nodiscard]] int preferredRawSlot() const { return static_cast<int>(preferred_[0]); }
-    [[nodiscard]] int preferredIndexSlot() const { return static_cast<int>(preferred_[1]); }
+    [[nodiscard]] bool volumeMode() const noexcept { return volume_mode_; }
+    [[nodiscard]] bool volumeReady() const noexcept { return volume_ready_; }
+    [[nodiscard]] QString volumeStatus() const { return volume_status_; }
+    [[nodiscard]] QString volumeNotice() const { return volume_notice_; }
+    void recordPrimaryNotice(bool raw, int slot);
+    [[nodiscard]] QStringList savedPool(bool raw) const;
+    void setVolumeState(bool mode, bool ready, int raw, int index, const QString& status);
+    [[nodiscard]] int preferredRawSlot() const { return volume_mode_ ? active_raw_ : static_cast<int>(preferred_[0]); }
+    [[nodiscard]] int preferredIndexSlot() const { return volume_mode_ ? active_index_ : static_cast<int>(preferred_[1]); }
     Q_INVOKABLE void preferSelectedSlot(bool rawRole);
     Q_INVOKABLE void selectSlot(bool rawRole, int number);
     Q_INVOKABLE void addSlot(bool rawRole);
@@ -72,9 +83,14 @@ public:
 Q_SIGNALS:
     void changed();
     void capacityChanged();
+    void primaryRequested(bool raw, int slot);
     // Fixed role, slot number and state only; never a filesystem path or evidence.
     void storageNotice(bool rawRole, int number, int pressure);
 private:
+    bool volume_mode_{false}, volume_ready_{false};
+    int active_raw_{-1}, active_index_{-1};
+    QString volume_status_, volume_notice_;
+    QTimer volume_notice_timer_;
     enum class Operation { None, Raw, Index };
     struct Slot {
         QString saved, path;

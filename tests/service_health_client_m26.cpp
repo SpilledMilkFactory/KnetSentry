@@ -53,6 +53,19 @@ int main(int argc, char* argv[]) {
         if (decode_health(bad, id)) { std::cerr << "Invalid health accepted\n"; return 1; }
     }
     if (decode_health(valid, "fedcba9876543210") || decode_health(valid, "invalid")) { return 1; }
+    const auto slots = decode_volume_status("KSIPC/1 VOLUMES 0123456789abcdef OK 0 127\n", id, false);
+    const auto pending = decode_volume_status("KSIPC/1 ROTATE 0123456789abcdef PENDING 1 2\n", id, true);
+    const auto refused = decode_volume_status("KSIPC/1 ROTATE 0123456789abcdef REFUSED 1 2\n", id, true);
+    if (!slots || slots->raw != 0 || slots->index != 127 || !slots->accepted || slots->pending ||
+        !pending || pending->accepted || !pending->pending || !refused || refused->accepted || refused->pending) return 1;
+    for (const auto bad : {"KSIPC/1 VOLUMES 0123456789abcdef OK 128 0\n",
+            "KSIPC/1 VOLUMES 0123456789abcdef OK 00 0\n", "KSIPC/1 VOLUMES 0123456789abcdef OK -1 0\n",
+            "KSIPC/1 VOLUMES 0123456789abcdef REFUSED 1 2\n", "KSIPC/1 VOLUMES 0123456789abcdef OK 0 1 extra\n",
+            "KSIPC/1 VOLUMES fedcba9876543210 OK 0 1\n", "KSIPC/1 ROTATE 0123456789abcdef OK 0 1\n",
+            "KSIPC/1 VOLUMES 0123456789abcdef OK 0 1"}) {
+        if (decode_volume_status(bad, id, false)) return 1;
+    }
+    std::cout << "UX18-B bounded volume reply decoder: PASS\n";
     HealthClient client;
     client.begin("relative", id);
     if (client.state() != HealthQueryState::Unavailable || client.snapshot()) { return 1; }

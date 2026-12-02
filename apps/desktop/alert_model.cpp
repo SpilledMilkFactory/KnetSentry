@@ -96,6 +96,7 @@ void AlertModel::recordStorageNotice(bool rawRole, int number, int pressure) {
     case 2: notice = tr("%1 drive critically low on space.").arg(role); break;
     case 3: notice = tr("%1 drive full.").arg(role); break;
     case 4: notice = tr("%1 storage capacity unavailable.").arg(role); break;
+    case 5: notice = tr("%1 is now the confirmed primary.").arg(role); break;
     default: return;
     }
     if (notification_history_.size() >= 8) { notification_history_.removeLast(); }

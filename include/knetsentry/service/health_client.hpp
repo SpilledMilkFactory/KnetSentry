@@ -24,6 +24,12 @@ struct OperationalSnapshot final {
 };
 [[nodiscard]] std::optional<OperationalSnapshot> decode_operational(std::string_view payload, std::string_view id) noexcept;
 
+// A negative role means preserve the manager's current slot at execution time.
+struct VolumeRequest { int raw{-1}, index{-1}; };
+struct VolumeStatus { int raw{}, index{}; bool accepted{}, pending{}; };
+[[nodiscard]] std::optional<VolumeStatus> decode_volume_status(std::string_view payload,
+    std::string_view id, bool rotation) noexcept;
+
 enum class HealthQueryState { Idle, Pending, Available, Unavailable, Invalid };
 
 // One nonblocking Unix-domain exchange. No worker threads, network sockets,
@@ -42,13 +48,16 @@ public:
     [[nodiscard]] const std::optional<EventPage>& events() const noexcept { return events_; }
     void begin_alerts(std::string_view directory, std::string_view request_id, const AlertQuery& query) noexcept;
     [[nodiscard]] const std::optional<AlertPage>& alerts() const noexcept { return alerts_; }
+    void begin_volumes(std::string_view directory, std::string_view id,
+        const VolumeRequest& request = {}) noexcept;
+    [[nodiscard]] const std::optional<VolumeStatus>& volumes() const noexcept { return volumes_; }
     void advance() noexcept;
     void cancel() noexcept;
     [[nodiscard]] HealthQueryState state() const noexcept { return state_; }
     [[nodiscard]] const std::optional<HealthSnapshot>& snapshot() const noexcept { return snapshot_; }
     [[nodiscard]] const std::optional<enrollment::Roster>& roster() const noexcept { return roster_; }
 private:
-    void begin_query(std::string_view directory, std::string_view request_id, bool agents, const EventQuery* query = nullptr, const AlertQuery* alert = nullptr, bool operational = false) noexcept;
+    void begin_query(std::string_view directory, std::string_view request_id, bool agents, const EventQuery* query = nullptr, const AlertQuery* alert = nullptr, bool operational = false, const VolumeRequest* volume = nullptr) noexcept;
     void finish(HealthQueryState state) noexcept;
     [[nodiscard]] bool verify_peer() const noexcept;
     enum class Phase { Connect, Send, Receive };
@@ -66,6 +75,9 @@ private:
     std::optional<HealthSnapshot> snapshot_{};
     std::optional<enrollment::Roster> roster_{};
     bool agents_{};
+    bool volume_request_{}, volume_rotation_{};
+    std::optional<VolumeStatus> volumes_;
+    VolumeRequest volume_target_;
     bool operational_request_{};
     std::optional<OperationalSnapshot> operational_;
     bool event_request_{};

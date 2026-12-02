@@ -996,3 +996,7 @@ one actual manager startup/rotation/query/restart fixture. Retain 682 configured
 CTests and the cumulative five-execution cap; expect 263 full local gates.
 Actual manager fixture and complete target qualification are required. Desktop
 integration, pending index relocation and physical qualification remain open.
+
+### UX18-B desktop-owned volume integration (incomplete)
+
+See [UX18-B](UI_REFINEMENT_UX18_B.md). Extend existing health-client parser and role-specific manager IPC tests. Add a structural verifier and an actual disposable rendered desktop/manager integration fixture. Retain 682 CTests, five-execution cap, 122 structural verifiers and 265 full local gates. Physical qualification and remaining implementation requirements are separate.

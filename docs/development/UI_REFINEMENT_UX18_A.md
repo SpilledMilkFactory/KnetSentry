@@ -88,3 +88,7 @@ full crash-boundary automation, authenticated ingress during handoff and
 complete target qualification remain outstanding. UX18-A does not complete
 UX18; its opt-in manager mode must not be confused with the existing slot-0
 desktop writer. Physical test deferral does not waive missing software.
+
+## Maintainer acceptance
+
+UX18-A passed 263 gates (zero failures, skips or blocked), 27m15s, and nine hosted checks on `05fef1e`; GUI review and merge reported. Continue in [UX18-B](UI_REFINEMENT_UX18_B.md). This accepts the explicit manager integration only.
