@@ -118,29 +118,82 @@ private:
     storage::VolumeEventStore* volume_{};
 };
 } // namespace
+std::optional<IngressPolicy> parse_ingress_policy(std::string_view text) {
+    if (text.empty() || text.size() > 2048 || !std::ranges::all_of(text, [](unsigned char c) {
+        return c == '\n' || (c >= 32U && c <= 126U);
+    })) return std::nullopt;
+    std::istringstream input{std::string(text)};
+    IngressPolicy result;
+    std::string version, local, mask, port_text, extra;
+    if (!(input >> version >> result.binding.interface >> local >> mask >> port_text) ||
+        (version != "KSI1" && version != "KSI2" && version != "KSI3")) return std::nullopt;
+    const bool multi = version == "KSI3";
+    if (!multi && text.size() > 512) return std::nullopt;
+    unsigned int parsed{};
+    const auto port_result = std::from_chars(port_text.data(), port_text.data() + port_text.size(), parsed);
+    if (port_result.ec != std::errc{} || port_result.ptr != port_text.data() + port_text.size() ||
+        parsed < 1024U || parsed > 65535U) return std::nullopt;
+    result.port = static_cast<std::uint16_t>(parsed);
+    result.binding.address = numeric(local); result.binding.mask = numeric(mask);
+    // Validate the shape without consulting host interfaces in the pure parser.
+    result.binding.index = 1;
+    if (!core::live_lan::valid(result.binding)) return std::nullopt;
+    result.binding.index = 0;
+    std::size_t count = 1;
+    if (multi) {
+        std::string count_text;
+        if (!(input >> count_text) || count_text.size() != 1 || count_text.front() < '2' || count_text.front() > '9') return std::nullopt;
+        count = static_cast<std::size_t>(count_text.front() - '0');
+        if (count > ingress_peer_limit) return std::nullopt;
+    }
+    const auto network = result.binding.address & result.binding.mask;
+    for (std::size_t n = 0; n < count; ++n) {
+        IngressPeerPolicy p;
+        std::string peer_text, id, mode_text;
+        if (!(input >> peer_text >> id) || (multi && !(input >> mode_text)) || !(input >> p.unit)) return std::nullopt;
+        if (!multi) mode_text = version == "KSI2" ? "authentication" : "metadata";
+        if (mode_text != "authentication" && mode_text != "metadata") return std::nullopt;
+        p.mode = mode_text == "authentication" ? agent::JournalMode::Authentication : agent::JournalMode::Metadata;
+        if (!agent::valid_journal_unit(p.unit) || (p.mode == agent::JournalMode::Authentication && !agent::valid_auth_unit(p.unit)) ||
+            !endpoint_id(id, p.endpoint)) return std::nullopt;
+        const auto peer = numeric(peer_text);
+        if (peer == result.binding.address || (peer & result.binding.mask) != network ||
+            peer == network || peer == (network | ~result.binding.mask)) return std::nullopt;
+        p.address = peer;
+        if (std::ranges::any_of(result.peers, [&](const auto& old) { return old.address == p.address || old.endpoint == p.endpoint; })) return std::nullopt;
+        result.peers.push_back(std::move(p));
+    }
+    if (input >> extra) return std::nullopt;
+    return result;
+}
 struct ManagerIngress::Impl final {
+    static constexpr std::size_t profile_cap = 2048;
+    struct Peer final {
+        IngressPeerPolicy policy;
+        identity::Fingerprint pin{};
+        std::unique_ptr<AuditedSink> sink;
+        std::unique_ptr<agent::IngestionPipeline> pipeline;
+        std::unique_ptr<tls::Session> session;
+        std::unique_ptr<tls::TcpCiphertext> transport;
+        std::unique_ptr<agent::DeliveryReceiver> receiver;
+        void reset_connection() noexcept { receiver.reset(); transport.reset(); session.reset(); }
+    };
     Fd profile, registry, listener;
-    std::string profile_path, registry_path, unit;
+    std::string profile_path, registry_path;
     std::vector<unsigned char> policy, certificate, root;
     core::live_lan::Binding binding;
-    enrollment::EndpointId endpoint{};
-    identity::Fingerprint pin{}, manager{};
+    identity::Fingerprint manager{};
     identity::Key key;
     struct stat key_info{};
-    std::uint32_t peer{};
     std::uint16_t port{};
     AuditLog& audit;
-    std::unique_ptr<AuditedSink> sink;
-    std::unique_ptr<agent::IngestionPipeline> pipeline;
-    std::unique_ptr<tls::Session> session;
-    std::unique_ptr<tls::TcpCiphertext> transport;
-    std::unique_ptr<agent::DeliveryReceiver> receiver;
+    std::vector<Peer> peers;
     Clock::time_point next_accept{};
+    std::size_t first_peer{};
     explicit Impl(AuditLog& log) : audit(log) {}
-    void reset_connection() noexcept { receiver.reset(); transport.reset(); session.reset(); }
     bool current() const {
         if (!audit.persistent() || !current_directory(profile.value, profile_path) ||
-            !current_directory(registry.value, registry_path) || read_file(profile.value, "ingress.conf", 512) != policy) return false;
+            !current_directory(registry.value, registry_path) || read_file(profile.value, "ingress.conf", profile_cap) != policy) return false;
         struct stat current_key{};
         if (::fstatat(profile.value, "manager.key", &current_key, AT_SYMLINK_NOFOLLOW) != 0 ||
             current_key.st_dev != key_info.st_dev || current_key.st_ino != key_info.st_ino ||
@@ -149,14 +202,16 @@ struct ManagerIngress::Impl final {
             current_key.st_ctim.tv_sec != key_info.st_ctim.tv_sec || current_key.st_ctim.tv_nsec != key_info.st_ctim.tv_nsec ||
             read_file(profile.value, "manager.der", identity::max_certificate_bytes) != certificate ||
             read_file(profile.value, "root.der", identity::max_certificate_bytes) != root) return false;
-        const auto lookup = enrollment::lookup(registry.value, endpoint);
-        if (lookup.status != enrollment::Status::Ok || lookup.pin != pin) return false;
+        for (const auto& p : peers) {
+            const auto lookup = enrollment::lookup(registry.value, p.policy.endpoint);
+            if (lookup.status != enrollment::Status::Ok || lookup.pin != p.pin) return false;
+        }
         const auto bindings = core::live_lan::candidates();
         return std::ranges::count(bindings, binding) == 1 &&
             std::ranges::count_if(bindings, [this](const auto& b) { return b.address == binding.address; }) == 1;
     }
-    tls::Credentials credentials() const noexcept {
-        return {identity::Role::Manager, key.get(), certificate, root, pin, tls::Protocol::Telemetry};
+    tls::Credentials credentials(const Peer& p) const noexcept {
+        return {identity::Role::Manager, key.get(), certificate, root, p.pin, tls::Protocol::Telemetry};
     }
     template<class Store>
     bool start(std::string_view path, std::string_view registry_dir, Store& store) {
@@ -165,26 +220,12 @@ struct ManagerIngress::Impl final {
         struct stat a{}, b{};
         if (::fstat(profile.value, &a) != 0 || ::fstat(registry.value, &b) != 0 ||
             (a.st_dev == b.st_dev && a.st_ino == b.st_ino)) return false;
-        policy = read_file(profile.value, "ingress.conf", 512);
-        if (policy.empty() || !std::ranges::all_of(policy, [](unsigned char c) { return c == '\n' || (c >= 32U && c <= 126U); })) return false;
-        std::istringstream input(std::string(policy.begin(), policy.end()));
-        std::string version, local, mask, peer_text, port_text, id, extra;
-        if (!(input >> version >> binding.interface >> local >> mask >> port_text >> peer_text >> id >> unit) ||
-            (input >> extra) || (version != "KSI1" && version != "KSI2") || !agent::valid_journal_unit(unit) || !endpoint_id(id, endpoint)) return false;
-        const auto mode = version == "KSI2" ? agent::JournalMode::Authentication : agent::JournalMode::Metadata;
-        if (mode == agent::JournalMode::Authentication && !agent::valid_auth_unit(unit)) return false;
-        unsigned int parsed{};
-        const auto result = std::from_chars(port_text.data(), port_text.data() + port_text.size(), parsed);
-        if (result.ec != std::errc{} || result.ptr != port_text.data() + port_text.size() || parsed < 1024U || parsed > 65535U) return false;
-        port = static_cast<std::uint16_t>(parsed);
+        policy = read_file(profile.value, "ingress.conf", profile_cap);
+        const auto parsed = parse_ingress_policy(std::string(policy.begin(), policy.end()));
+        if (!parsed) return false;
+        binding = parsed->binding; port = parsed->port;
         binding.index = ::if_nametoindex(binding.interface.c_str());
-        binding.address = numeric(local); binding.mask = numeric(mask); peer = numeric(peer_text);
-        const auto network = binding.address & binding.mask;
-        if (!core::live_lan::valid(binding) || peer == binding.address || (peer & binding.mask) != network ||
-            peer == network || peer == (network | ~binding.mask)) return false;
-        const auto lookup = enrollment::lookup(registry.value, endpoint);
-        if (lookup.status != enrollment::Status::Ok || !lookup.pin) return false;
-        pin = *lookup.pin;
+        if (!core::live_lan::valid(binding)) return false;
         if (::fstatat(profile.value, "manager.key", &key_info, AT_SYMLINK_NOFOLLOW) != 0 ||
             !S_ISREG(key_info.st_mode) || key_info.st_uid != ::geteuid() ||
             (key_info.st_mode & 07777U) != 0600U || key_info.st_nlink != 1) return false;
@@ -196,10 +237,19 @@ struct ManagerIngress::Impl final {
         manager = *fingerprint;
         certificate = read_file(profile.value, "manager.der", identity::max_certificate_bytes);
         root = read_file(profile.value, "root.der", identity::max_certificate_bytes);
-        if (!tls::Session::create(credentials()) || !current()) return false;
-        sink = std::make_unique<AuditedSink>(store, endpoint, manager, unit, mode, audit);
-        pipeline = std::make_unique<agent::IngestionPipeline>(endpoint, manager, mode, unit, *sink);
-        if (!audit.record(AuditEvent::IngressAuthorized) || !current()) return false;
+        for (const auto& configured : parsed->peers) {
+            const auto lookup = enrollment::lookup(registry.value, configured.endpoint);
+            if (lookup.status != enrollment::Status::Ok || !lookup.pin) return false;
+            const auto approved_pin = *lookup.pin;
+            if (std::ranges::any_of(peers, [&](const auto& p) { return p.pin == approved_pin; })) return false;
+            Peer p;
+            p.policy = configured; p.pin = approved_pin;
+            if (!tls::Session::create(credentials(p))) return false;
+            p.sink = std::make_unique<AuditedSink>(store, configured.endpoint, manager, configured.unit, configured.mode, audit);
+            p.pipeline = std::make_unique<agent::IngestionPipeline>(configured.endpoint, manager, configured.mode, configured.unit, *p.sink);
+            peers.push_back(std::move(p));
+        }
+        if (!current() || !audit.record(AuditEvent::IngressAuthorized) || !current()) return false;
         listener.value = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
         sockaddr_in address{}; address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(binding.address); address.sin_port = htons(port);
@@ -211,40 +261,59 @@ struct ManagerIngress::Impl final {
             binding.interface.c_str(), static_cast<socklen_t>(binding.interface.size() + 1U)) == 0 &&
             bound_device(listener.value, binding.interface) && current() &&
             ::bind(listener.value, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0 &&
-            ::listen(listener.value, 1) == 0 && current();
+            ::listen(listener.value, static_cast<int>(peers.size())) == 0 && current();
+    }
+    bool accept_one() {
+        if (Clock::now() < next_accept || std::ranges::all_of(peers, [](const auto& p) { return p.transport != nullptr; })) return true;
+        next_accept = Clock::now() + std::chrono::seconds(1);
+        sockaddr_in address{}; socklen_t length = sizeof(address);
+        Fd accepted;
+        accepted.value = ::accept4(listener.value, reinterpret_cast<sockaddr*>(&address), &length, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (accepted.value < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+        if (length != sizeof(address) || address.sin_family != AF_INET || !bound_device(accepted.value, binding.interface)) return true;
+        const auto it = std::ranges::find_if(peers, [&](const auto& p) { return p.policy.address == ntohl(address.sin_addr.s_addr); });
+        if (it == peers.end() || it->transport) return true;
+        if (!current()) return false;
+        auto& p = *it;
+        p.session = tls::Session::create(credentials(p));
+        if (!p.session) return false;
+        // Transfer only after allocation; the connected driver owns the descriptor.
+        p.transport = std::make_unique<tls::TcpCiphertext>(accepted.value, *p.session,
+            tls::TcpEndpoint{binding.address, port}, tls::TcpEndpoint{p.policy.address, ntohs(address.sin_port)}, true);
+        accepted.value = -1;
+        if (!p.transport->active()) p.reset_connection();
+        return true;
     }
     bool step() {
-        if (!current()) return false;
-        if (!transport) {
-            if (Clock::now() < next_accept) return true;
-            next_accept = Clock::now() + std::chrono::seconds(1);
-            sockaddr_in address{}; socklen_t length = sizeof(address);
-            Fd accepted;
-            accepted.value = ::accept4(listener.value, reinterpret_cast<sockaddr*>(&address), &length, SOCK_NONBLOCK | SOCK_CLOEXEC);
-            if (accepted.value < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
-            if (length != sizeof(address) || address.sin_family != AF_INET || ntohl(address.sin_addr.s_addr) != peer ||
-                !bound_device(accepted.value, binding.interface)) return true;
+        if (!current() || !accept_one() || peers.empty()) return false;
+        // One nonblocking turn per peer, rotated first position; storage is
+        // still serialized, with independent bounded TLS/session state.
+        for (std::size_t n = 0; n < peers.size(); ++n) {
+            auto& p = peers[(first_peer + n) % peers.size()];
+            if (!p.transport) continue;
             if (!current()) return false;
-            session = tls::Session::create(credentials());
-            if (!session) return false;
-            // Transfer only after allocation; the connected driver owns the descriptor.
-            transport = std::make_unique<tls::TcpCiphertext>(accepted.value, *session,
-                tls::TcpEndpoint{binding.address, port}, tls::TcpEndpoint{peer, ntohs(address.sin_port)}, true);
-            accepted.value = -1;
-            if (!transport->active()) reset_connection();
-            return true;
+            if (!p.transport->step(true)) { p.reset_connection(); if (!audit.ok()) return false; continue; }
+            if (!current()) return false;
+            if (!p.session || !p.pipeline) return false;
+            if (p.session->state() == tls::State::Trusted) {
+                if (!p.receiver) p.receiver = std::make_unique<agent::DeliveryReceiver>(*p.session, registry.value, *p.pipeline);
+                const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+                if (now < 0) return false;
+                if (p.receiver->step(true, static_cast<std::uint64_t>(now)) == agent::DeliveryState::Failed) p.reset_connection();
+            }
+            if (!audit.ok()) return false;
         }
-        if (!transport->step(true)) { reset_connection(); return audit.ok(); }
-        if (!current()) return false;
-        if (session->state() == tls::State::Trusted) {
-            if (!receiver) receiver = std::make_unique<agent::DeliveryReceiver>(*session, registry.value, *pipeline);
-            const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
-            if (now < 0) return false;
-            // Complete receivers remain alive while the driver drains ACK ciphertext;
-            // current authority is checked on every subsequent turn until EOF/deadline.
-            if (receiver->step(true, static_cast<std::uint64_t>(now)) == agent::DeliveryState::Failed) reset_connection();
-        }
+        first_peer = (first_peer + 1) % peers.size();
         return audit.ok();
+    }
+    std::optional<std::uint64_t> receipt_age() const noexcept {
+        std::optional<std::uint64_t> youngest;
+        for (const auto& p : peers) {
+            if (!p.sink) continue;
+            const auto age = p.sink->age();
+            if (age && (!youngest || *age < *youngest)) youngest = age;
+        }
+        return youngest;
     }
 };
 ManagerIngress::ManagerIngress() = default;
@@ -274,7 +343,7 @@ bool ManagerIngress::step() noexcept {
     stop(); return false;
 }
 std::optional<std::uint64_t> ManagerIngress::receipt_age_ms() const noexcept {
-    return impl_ && impl_->sink ? impl_->sink->age() : std::nullopt;
+    return impl_ ? impl_->receipt_age() : std::nullopt;
 }
 void ManagerIngress::stop() noexcept { attempted_ = true; impl_.reset(); }
 } // namespace knetsentry::service

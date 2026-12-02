@@ -100,4 +100,8 @@ Qualify the exact target analysis configuration first, then the unchanged full c
 - UX18-G.3: persistent receipt trie and cursor-aware search/pending/revision (locally qualified). Remaining engineering incorporated in G.4.
 - UX18-G.4: catalog-backed ownership, streamed startup validation and bounded routine scrub candidate; strict full-history processing constraint and extended actual-manager target qualification remain explicit before closure.
 
-The configured-location and session-notification limits are intentional. No destructive evidence retention is introduced. UX18-H, UX19 and UX20 retain their existing scope. Do not merge or accept UX18-G until these software requirements are complete and qualified; none are physical testing deferrals.
+The configured-location and session-notification limits are intentional. No destructive evidence retention is introduced. UX18-H, UX19 and UX20 retain their existing scope. The above was the pre-acceptance development plan; see final qualification below. None of the software requirements are physical testing deferrals.
+
+## Final target qualification (2026-12-02)
+
+Maintainer reports merge after all nine hosted checks and manual GUI review. The G.4.1 consolidated target run completed 274 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED in 39m06s, including the exact target analyzer and installed systemd checks. The production-filesystem manager fixture retained 131 generations with 127 additional handoffs in 23.176s, sampled FD 12/12 and RSS 11820/11832 KiB. The operational baseline proceeds to [UX18-H](UI_REFINEMENT_UX18_H.md); strict admission readiness and explicit full-history checks remain history-dependent under the established integrity contract. This is not a claim of constant-time admission or arbitrary-history throughput.

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "knetsentry/service/local_ipc.hpp"
+#include "knetsentry/service/manager_ingress.hpp"
+#include <iostream>
 
 int main() {
     using knetsentry::service::IpcAction;
@@ -18,5 +20,29 @@ int main() {
     if (!authorize_local_peer(user, group, user, group, IpcAction::Storage)) { return 9; }
     if (authorize_local_peer(1001, group, user, group, IpcAction::Storage) ||
         authorize_local_peer(user, 1001, user, group, IpcAction::Storage)) { return 10; }
+    using knetsentry::service::parse_ingress_policy;
+    const std::string head = "KSI3 ksrecv0 192.168.253.10 255.255.255.0 35484 ";
+    const std::string first = "192.168.253.20 11000000000000000000000000000000 authentication ssh.service";
+    const std::string second = "192.168.253.22 12000000000000000000000000000000 metadata fixture.service";
+    const auto good = parse_ingress_policy(head + "2 " + first + " " + second + "\n");
+    if (!good || good->peers.size() != 2 || good->port != 35484 || good->binding.index != 0 ||
+        good->peers[0].mode != knetsentry::agent::JournalMode::Authentication ||
+        good->peers[1].mode != knetsentry::agent::JournalMode::Metadata) return 11;
+    if (!parse_ingress_policy("KSI2 ksrecv0 192.168.253.10 255.255.255.0 35484 "
+        "192.168.253.20 11000000000000000000000000000000 ssh.service\n") ||
+        !parse_ingress_policy("KSI1 ksrecv0 192.168.253.10 255.255.255.0 35484 "
+        "192.168.253.20 11000000000000000000000000000000 fixture.service\n")) return 12;
+    for (const auto& bad : {head + "5 " + first, head + "1 " + first,
+        head + "2 " + first, head + "2 " + first + " " + first,
+        head + "2 " + first + " 192.168.253.22 11000000000000000000000000000000 metadata fixture.service",
+        head + "2 " + first + " 192.168.253.20 12000000000000000000000000000000 metadata fixture.service",
+        head + "2 " + first + " 192.168.254.22 12000000000000000000000000000000 metadata fixture.service",
+        head + "2 " + first + " 192.168.253.10 12000000000000000000000000000000 metadata fixture.service",
+        head + "2 " + first + " 192.168.253.255 12000000000000000000000000000000 metadata fixture.service",
+        head + "2 " + first + " 192.168.253.22 12000000000000000000000000000000 authentication fixture.service",
+        head + "2 " + first + " " + second + " extra", head + "2 " + first + " " + second + std::string(2048, ' ')}) {
+        if (parse_ingress_policy(bad)) return 13;
+    }
+    std::cout << "UX18-H bounded explicit multi-peer profile and negative authorization parsing: PASS\n";
     return 0;
 }
