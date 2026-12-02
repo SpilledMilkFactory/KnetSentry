@@ -72,3 +72,7 @@ exist; the request is refused/pending and can be retried after indexing.
 Physical storage exhaustion, disconnect and reboot tests remain outstanding
 and are tracked privately, not counted as completed software. UX19 filesystem
 expansion and UX20 retention remain separate.
+
+## Maintainer acceptance
+
+2026-12-02 UTC: 265 PASS, zero failures/skips/blocked; 26m49s; nine hosted checks on `a8eb166` and manual review/merge reported. Accepted within UX18-B scope. Continue with [UX18-C](UI_REFINEMENT_UX18_C.md).

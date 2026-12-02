@@ -63,6 +63,8 @@ public:
     [[nodiscard]] PendingPage pending(EventId after, std::optional<std::uint64_t> revision,
         std::size_t limit) const override;
 private:
+    friend class VolumeEventStore;
+    void relocate_projection(const LocationApproval& destination, bool create);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
@@ -113,6 +115,7 @@ public:
     [[nodiscard]] static std::vector<std::size_t> circular_order(std::size_t active,
         std::size_t count);
 private:
+    [[nodiscard]] StoreStatus relocate_index(std::size_t slot, const std::string& parent);
     [[nodiscard]] AppendResult append_direct(const RawInput& input);
     struct Impl;
     std::unique_ptr<Impl> impl_;

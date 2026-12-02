@@ -100,9 +100,9 @@ public:
     }
     bool commit(const enrollment::EndpointId& endpoint, std::string_view binding, std::string_view row) noexcept override try {
         if (!audit_.persistent() || !audit_.record(AuditEvent::IngressReceiptAuthorized)) return false;
-        const auto before = volume_ ? volume_->active().pair : std::string{};
+        const auto before = volume_ ? std::optional{volume_->active()} : std::nullopt;
         const bool accepted = std::visit([&](auto& sink) { return sink.commit(endpoint, binding, row); }, sink_);
-        if (volume_ && volume_->active().pair != before && !audit_.record(AuditEvent::StorageRotated)) return false;
+        if (before && volume_->active() != *before && !audit_.record(AuditEvent::StorageRotated)) return false;
         if (!accepted || !audit_.record(AuditEvent::IngressReceiptCommitted)) return false;
         last_ = Clock::now();
         return true;

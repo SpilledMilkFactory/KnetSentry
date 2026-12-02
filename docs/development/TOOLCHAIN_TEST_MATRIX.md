@@ -1000,3 +1000,7 @@ integration, pending index relocation and physical qualification remain open.
 ### UX18-B desktop-owned volume integration (incomplete)
 
 See [UX18-B](UI_REFINEMENT_UX18_B.md). Extend existing health-client parser and role-specific manager IPC tests. Add a structural verifier and an actual disposable rendered desktop/manager integration fixture. Retain 682 CTests, five-execution cap, 122 structural verifiers and 265 full local gates. Physical qualification and remaining implementation requirements are separate.
+
+### UX18-C pending projection relocation (scoped candidate)
+
+See [UX18-C](UI_REFINEMENT_UX18_C.md). Extend the existing split-storage native regression with pending-index rebuild, failed-candidate preservation, interrupted replacement recovery and test-only ENOSPC injection. Retain 682 CTests and five executions per test/preset; require 123 structural verifiers and 266 full gates. Positive distinct-device automatic rollover and actual ingress handoff remain outstanding.

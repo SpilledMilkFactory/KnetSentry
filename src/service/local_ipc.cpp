@@ -294,13 +294,21 @@ bool LocalIpcServer::process_split(AuditLog& audit) noexcept {
             if (!audit.record(pressure ? AuditEvent::StoragePressure : AuditEvent::StoragePressureCleared)) return false;
             split_pressure_ = pressure;
         }
-        // If publication reserve is unavailable, retain the backlog. New raw admissions
-        // still obey the native quotas/reserve; never delete evidence to make room.
-        if (!state.index_reserve_available || state.usage.pending == 0) return true;
+        // A single-pair store retains its backlog when reserve is unavailable.
+        // The volume owner may rebuild on a different device; throttle capacity retries.
+        if (state.usage.pending == 0 || (!state.index_reserve_available && !volume_store_)) return true;
+        if (split_retry_ && std::chrono::steady_clock::now() < *split_retry_) return true;
         const auto page = split_index_->pending(0, std::nullopt, 1);
         if (page.status != StoreStatus::Ok || page.ids.size() != 1 || page.ids.front() == 0 ||
             !audit.record(AuditEvent::PendingIndexAuthorized)) return false;
+        const auto before = volume_store_ ? std::optional{volume_store_->active()} : std::nullopt;
         const auto result = split_index_->index(page.ids.front());
+        if (before && volume_store_->active() != *before && !audit.record(AuditEvent::StorageRotated)) return false;
+        if (volume_store_ && result.status == StoreStatus::Capacity && result.durability == Durability::None) {
+            split_retry_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            return true;
+        }
+        split_retry_.reset();
         if (result.status != StoreStatus::Ok || result.durability != Durability::Durable ||
             !audit.record(AuditEvent::PendingIndexed)) return false;
         return true;

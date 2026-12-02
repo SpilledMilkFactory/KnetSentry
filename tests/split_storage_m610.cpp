@@ -10,6 +10,7 @@
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <cerrno>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
@@ -17,6 +18,17 @@
 #include <iostream>
 #include <stdexcept>
 
+namespace {
+unsigned writes_until_enospc{};
+}
+extern "C" ssize_t __real_write(int fd, const void* buffer, size_t count);
+extern "C" ssize_t __wrap_write(int fd, const void* buffer, size_t count) {
+    if (writes_until_enospc != 0 && --writes_until_enospc == 0) {
+        errno = ENOSPC;
+        return -1;
+    }
+    return __real_write(fd, buffer, count);
+}
 namespace {
 using namespace knetsentry::storage;
 namespace fs = std::filesystem;
@@ -452,7 +464,10 @@ void configured_volume_contract() {
     std::string old_bytes, next_bytes;
     const auto read = [](const std::string& path) {
         std::ifstream file(path, std::ios::binary);
-        return std::string(std::istreambuf_iterator<char>(file), {});
+        std::string bytes; char byte{};
+        while (file.get(byte)) bytes.push_back(byte);
+        require(file.eof() && !file.bad(), "fixture read complete");
+        return bytes;
     };
     {
         VolumeEventStore owner(state, raw, index, true, policy, 0, true);
@@ -495,6 +510,87 @@ void configured_volume_contract() {
     require(refused && fs::exists(pending) && read(manifest) == next_bytes, "ambiguous configured pending refused without mutation");
     std::cout << "UX18-A configured owner receipt, rollover and interrupted manifest recovery: PASS\n";
 }
+void pending_relocation_contract() {
+    Fixture first; Fixture spare;
+    const auto state = first.root + "/manifest";
+    require(mkdir(state.c_str(), 0700) == 0, "relocation state directory");
+    const std::vector<std::string> raw{first.raw(), spare.raw()}, index{first.index(), spare.index()};
+    const auto policy = StoragePolicy{};
+    const auto row1 = wire("relocation-first"), row2 = wire("relocation-pending"), row3 = wire("relocation-after");
+    const auto input = [](std::string_view row) {
+        return RawInput{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 100};
+    };
+    const auto read = [](const std::string& path) {
+        std::ifstream file(path, std::ios::binary);
+        require(file.good(), "relocation fixture read");
+        std::string bytes; char byte{};
+        while (file.get(byte)) bytes.push_back(byte);
+        require(file.eof() && !file.bad(), "fixture read complete");
+        return bytes;
+    };
+    const auto manifest = state + "/volumes.v1";
+    std::string old_bytes, next_bytes, old_projection, new_projection, original_image, new_image;
+    VolumeGeneration original, relocated;
+    {
+        VolumeEventStore owner(state, raw, index, true, policy, 0, true);
+        original = owner.active();
+        require(owner.append(input(row1)).id == 1 && owner.index(1).durability == Durability::Durable, "relocation indexed seed");
+        require(owner.append(input(row2)).id == 2, "relocation pending seed");
+        old_projection = original.index_path + "/projection.sqlite3";
+        original_image = read(old_projection);
+        old_bytes = read(manifest);
+        require(owner.pending(0, {}, 8).ids == std::vector<EventId>{2}, "relocation pending before");
+        writes_until_enospc = 1;
+        const auto no_spare = owner.index(2);
+        require(writes_until_enospc == 0 && no_spare.status == StoreStatus::Capacity && no_spare.durability == Durability::None &&
+            owner.active() == original && read(old_projection) == original_image, "index ENOSPC same-device refusal");
+        require(owner.rotate_slots(1, 1) == StoreStatus::IndexPending, "combined pending switch atomic refusal");
+        writes_until_enospc = 1;
+        const auto failed = owner.rotate_slots(0, 1);
+        require(writes_until_enospc == 0 && failed == StoreStatus::Capacity && owner.active() == original &&
+            read(manifest) == old_bytes && read(old_projection) == original_image, "failed candidate leaves old projection and manifest");
+        require(owner.rotate_slots(0, 1) == StoreStatus::Ok, "pending index relocation");
+        relocated = owner.active();
+        require(relocated.raw_path == original.raw_path && relocated.pair == original.pair && relocated.raw_slot == 0 &&
+            relocated.index_slot == 1 && relocated.index_path != original.index_path, "relocation preserves identity");
+        const auto retained = owner.raw(2);
+        require(owner.pending(0, {}, 8).ids.empty() && owner.search({}).events.size() == 2 &&
+            retained.value && retained.value->canonical_row == row2 && owner.append(input(row2)).status == StoreStatus::ExactRetry &&
+            read(old_projection) == original_image, "relocation complete without raw migration");
+        new_projection = relocated.index_path + "/projection.sqlite3";
+        new_image = read(new_projection);
+        next_bytes = read(manifest);
+    }
+    // Model the interrupted manifest publication boundary; reject a malformed
+    // replacement, then recover the verified original candidate.
+    const auto pending = manifest + ".pending";
+    { std::ofstream file(manifest, std::ios::binary | std::ios::trunc); file << old_bytes; }
+    { std::ofstream file(pending, std::ios::binary); file << next_bytes; }
+    require(chmod(pending.c_str(), 0600) == 0, "relocation pending mode");
+    { std::ofstream file(new_projection, std::ios::binary | std::ios::trunc); file << "invalid projection"; }
+    bool refused = false;
+    try { VolumeEventStore owner(state, raw, index, false, policy, 0, true); }
+    catch (const std::runtime_error&) { refused = true; }
+    require(refused && read(manifest) == old_bytes && read(pending) == next_bytes, "corrupt relocation refused without publication");
+    { std::ofstream file(new_projection, std::ios::binary | std::ios::trunc); file << new_image; }
+    {
+        VolumeEventStore owner(state, raw, index, false, policy, 0, true);
+        require(!fs::exists(pending) && read(manifest) == next_bytes && owner.active() == relocated &&
+            owner.search({}).events.size() == 2, "interrupted relocation recovered");
+        writes_until_enospc = 1;
+        const auto absent = owner.append(input(row3));
+        require(writes_until_enospc == 0 && absent.status == StoreStatus::Capacity && absent.durability == Durability::None &&
+            owner.raw(3).status == StoreStatus::NotFound && owner.active() == relocated, "raw ENOSPC pre-publication refusal");
+        // The second write is the raw head. Recover on the original generation.
+        writes_until_enospc = 2;
+        const auto recovered = owner.append(input(row3));
+        require(writes_until_enospc == 0 && recovered.status == StoreStatus::ExactRetry && recovered.id == 3 &&
+            recovered.durability == Durability::Durable && owner.active() == relocated, "raw head ENOSPC recovered on original generation");
+        require(owner.index(3).durability == Durability::Durable && owner.search({}).events.size() == 3, "post-relocation admission and index");
+    }
+    std::cout << "UX18-C pending projection relocation, interrupted publication and ENOSPC receipt safety: PASS\n";
+}
 void seed_manager_volume(const std::string& raw, const std::string& index) {
     auto config = personal_storage_locations(raw, index);
     SplitEventStore store(config, SplitOpenMode::OpenOrCreate);
@@ -507,7 +603,7 @@ int main(int argc, char** argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--ux18a-seed") { seed_manager_volume(argv[2], argv[3]); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); return 0;
+        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }
