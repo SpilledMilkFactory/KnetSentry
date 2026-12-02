@@ -99,3 +99,10 @@ existing verbose native gate. No new repeated test group is introduced; retain
 682 configured CTests and the five-execution cap per named test and preset.
 The new structural verifier increases the inventory to 120 (261 expected full
 local gates). Passing the native candidate does not close UX18.
+
+## Subsequent status
+
+The native candidate was merged after 261 passing local gates and nine hosted
+checks on `bf19575`, with maintainer-reported manual review. This accepts
+only the delivered native scope. See [UX18-A](UI_REFINEMENT_UX18_A.md) for
+subsequent explicit manager integration and remaining work.

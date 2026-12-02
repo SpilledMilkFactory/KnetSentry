@@ -985,3 +985,14 @@ UX17 final target qualification: 260 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED (27m10s)
 ### UX18 native multi-volume generation candidate (incomplete)
 
 See [UX18](UI_REFINEMENT_UX18.md). Extend the existing split-storage test with `UX18 native generations, manifest, global retries, queries and quota rollover: PASS`. Retain 682 configured CTests and the five-execution cap per named test/preset. Expect 120 structural verifiers and 261 full acceptance gates. Actual manager handoff, UI integration, physical full-volume rollover and crash qualification remain outstanding.
+
+### UX18-A configured volume manager integration (incomplete)
+
+See [UX18-A](UI_REFINEMENT_UX18_A.md). UX18 native baseline: 261 PASS,
+0 FAIL, 0 SKIPPED, 0 BLOCKED; nine hosted checks on `bf19575`. Extend the
+existing native split-storage regression with configured receipt, rollover and
+interrupted manifest recovery. Add one structural verifier (121 total) and
+one actual manager startup/rotation/query/restart fixture. Retain 682 configured
+CTests and the cumulative five-execution cap; expect 263 full local gates.
+Actual manager fixture and complete target qualification are required. Desktop
+integration, pending index relocation and physical qualification remain open.
