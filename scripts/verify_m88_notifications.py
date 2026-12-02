@@ -27,7 +27,7 @@ def main():
     require('request_.operation == service::AlertQuery::Operation::List' in model, 'list only')
     require('if (!enabled) { notification_history_.clear(); }' in model, 'disable clears')
     require('notification_history_.size() >= 8' in model and 'notification_history_.removeLast()' in model, 'bounded history')
-    require(model.count('notification_history_.prepend(') == 2 and
+    require(model.count('notification_history_.prepend(') == 3 and
             'notification_history_.prepend(tr("Stored alert page request ended. Consult Alerts for current status."))' in model,
             'fixed generic content and bounded storage notices only')
     storage_notice = model.split('void AlertModel::recordStorageNotice(', 1)[1].split('void AlertModel::setAttentionEnabled(', 1)[0]
@@ -35,6 +35,13 @@ def main():
             'switch (pressure)' in storage_notice and 'default: return;' in storage_notice and
             'notification_history_.prepend(notice)' in storage_notice and
             'notification_history_.size() >= 8' in storage_notice, 'storage notice privacy and bounds')
+    availability_notice = model.split('void AlertModel::recordStorageAvailability(', 1)[1].split('void AlertModel::setAttentionEnabled(', 1)[0]
+    require('if (!notifications_enabled_) return;' in availability_notice and
+            'notification_history_.size() >= 8' in availability_notice and
+            'notification_history_.removeLast()' in availability_notice and
+            'notification_history_.prepend(degraded ? tr("Manager reports degraded evidence storage; complete history or admission may be unavailable.")' in availability_notice and
+            'tr("Manager verified evidence storage recovery.")' in availability_notice,
+            'fixed availability notices, opt-in and bounded history')
     require('alerts.attentionEnabled() && !window->isActive()' in main_cpp and
             'window->alert(3000)' in main_cpp, 'opt-in bounded window attention')
     for marker in ('palette.highlightedText : palette.windowText', 'palette.highlight : palette.window'):

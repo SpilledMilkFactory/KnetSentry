@@ -603,6 +603,8 @@ int main(int argc, char *argv[]) {
         &storagePreview, &knetsentry::desktop::StoragePreviewModel::recordPrimaryNotice);
     QObject::connect(&control, &knetsentry::desktop::DaemonControl::primaryChanged, &alerts,
         [&alerts](bool raw, int slot) { alerts.recordStorageNotice(raw, slot, 5); });
+    QObject::connect(&control, &knetsentry::desktop::DaemonControl::storageAvailabilityChanged,
+        &alerts, &knetsentry::desktop::AlertModel::recordStorageAvailability);
     knetsentry::desktop::DashboardModel dashboard(parser.value(QStringLiteral("ipc-dir")));
     QObject::connect(&health, &knetsentry::desktop::ServiceHealthModel::changed, &dashboard, [&] {
         const auto state = health.queryState();

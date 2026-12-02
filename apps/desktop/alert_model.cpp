@@ -103,6 +103,13 @@ void AlertModel::recordStorageNotice(bool rawRole, int number, int pressure) {
     notification_history_.prepend(notice);
     Q_EMIT notificationsChanged();
 }
+void AlertModel::recordStorageAvailability(bool degraded) {
+    if (!notifications_enabled_) return;
+    if (notification_history_.size() >= 8) { notification_history_.removeLast(); }
+    notification_history_.prepend(degraded ? tr("Manager reports degraded evidence storage; complete history or admission may be unavailable.") :
+        tr("Manager verified evidence storage recovery."));
+    Q_EMIT notificationsChanged();
+}
 void AlertModel::setAttentionEnabled(bool enabled) {
     if (attention_enabled_ == enabled) { return; }
     attention_enabled_ = enabled;

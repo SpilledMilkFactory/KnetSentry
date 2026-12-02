@@ -97,13 +97,15 @@ std::optional<VolumeStatus> decode_volume_status(std::string_view payload, std::
     const auto first = payload.find(' ');
     if (first == payload.npos) return {};
     const auto result = payload.substr(0, first);
-    if (result != "OK" && result != "REFUSED" && result != "PENDING") return {};
+    if (result != "OK" && result != "REFUSED" && result != "PENDING" && result != "DEGRADED") return {};
     payload.remove_prefix(first + 1);
     const auto second = payload.find(' ');
     std::uint64_t raw{}, index{};
     if (second == payload.npos || !number(payload.substr(0, second), raw) ||
         !number(payload.substr(second + 1), index) || raw >= 128 || index >= 128) return {};
-    return VolumeStatus{static_cast<int>(raw), static_cast<int>(index), result == "OK", result == "PENDING"};
+    VolumeStatus status{static_cast<int>(raw), static_cast<int>(index), result == "OK", result == "PENDING"};
+    status.degraded = result == "DEGRADED";
+    return status;
 }
 
 std::optional<VolumeStatus> decode_volume_log(std::string_view payload, std::string_view id, int after) noexcept {
@@ -118,12 +120,13 @@ std::optional<VolumeStatus> decode_volume_log(std::string_view payload, std::str
         fields[n] = payload.substr(0, end);
         if (end != payload.npos) payload.remove_prefix(end + 1);
     }
-    if (fields[0] != id || (fields[1] != "OK" && fields[1] != "PENDING" && fields[1] != "REFUSED")) return {};
+    if (fields[0] != id || (fields[1] != "OK" && fields[1] != "PENDING" && fields[1] != "REFUSED" && fields[1] != "DEGRADED")) return {};
     std::uint64_t raw{}, index{}, total{}, cursor{}, event_raw{}, event_index{};
     if (!number(fields[2], raw) || !number(fields[3], index) || !number(fields[4], total) ||
         !number(fields[5], cursor) || raw >= 128 || index >= 128 || total > 4096 || cursor > total) return {};
     VolumeStatus status{static_cast<int>(raw), static_cast<int>(index), fields[1] == "OK", fields[1] == "PENDING",
         static_cast<int>(total), static_cast<int>(cursor)};
+    status.degraded = fields[1] == "DEGRADED";
     if (after < 0 || static_cast<std::uint64_t>(after) == total) {
         if (cursor != total || fields[6] != "-" || fields[7] != "-") return {};
     } else {

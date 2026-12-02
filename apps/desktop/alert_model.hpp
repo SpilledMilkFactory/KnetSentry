@@ -42,6 +42,7 @@ public:
     [[nodiscard]] QString notificationHistoryText() const { return notification_history_.join(QLatin1Char('\n')); }
     void setNotificationsEnabled(bool enabled);
     void recordStorageNotice(bool rawRole, int number, int pressure);
+    void recordStorageAvailability(bool degraded);
     void setAttentionEnabled(bool enabled);
     Q_INVOKABLE void clearNotificationHistory();
     Q_INVOKABLE void search(int severity);

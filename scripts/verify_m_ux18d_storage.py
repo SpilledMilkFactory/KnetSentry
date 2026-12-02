@@ -11,7 +11,7 @@ def main():
     checks = {
         'src/agent/split_event_store.cpp': ('finish_pending(', '"head.pending"', '"projection.sqlite3.pending"',
             'result->records.size() == result->committed + 1', 'ids.size() == old_ids.size() + 1',
-            'publish(raw_location, "head", candidate, 0, true)', 'impl_->read_index(*raw, true)'),
+            'publish(loc, "head", candidate, 0, true)', 'impl_->read_index(*raw, true)'),
         'src/service/local_ipc.cpp': ('pending_rotation_ && state.usage.pending == 0', 'request.raw.value_or(current.raw_slot)',
             'request.index.value_or(current.index_slot)', 'pending_rotation_ = PendingRotation',
             'result = split_index_->index(page.ids.front())'),

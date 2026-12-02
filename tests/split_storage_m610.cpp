@@ -4,6 +4,8 @@
 #include <knetsentry/storage/split_receipt_sink.hpp>
 #include "../apps/manager/storage_approval.hpp"
 #include <sqlite3.h>
+#include <openssl/evp.h>
+#include <sstream>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/mount.h>
@@ -862,6 +864,199 @@ void initial_establishment_contract() {
     }
     std::cout << "UX18-E interrupted initial establishment and verified reopen: PASS\n";
 }
+void unavailable_volume_contract() {
+    Fixture first; Fixture spare;
+    const auto state = first.root + "/manifest";
+    require(mkdir(state.c_str(), 0700) == 0, "availability state directory");
+    const std::vector<std::string> raw{first.raw(), spare.raw()}, index{first.index(), spare.index()};
+    const auto row = wire("unavailable-original"), later = wire("unavailable-later");
+    const auto input = [](std::string_view value) { return RawInput{std::string_view("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        "ssh.service", value, knetsentry::agent::JournalMode::Authentication, 100}; };
+    std::string identity;
+    {
+        VolumeEventStore owner(state, raw, index, true, {}, 0, true);
+        identity = owner.manifest_id();
+        const auto receipt = owner.append(input(row));
+        require(receipt.id == 1 && receipt.durability == Durability::Durable, "pending original receipt");
+        fs::rename(first.raw(), first.raw() + "-saved");
+        // A byte-for-byte copy on the same filesystem is still a different
+        // directory identity. It must not be rebound or modified.
+        fs::copy(first.raw() + "-saved", first.raw(), fs::copy_options::recursive);
+        require(owner.recover_locations() == StoreStatus::Unavailable && owner.active().raw_slot == 0,
+            "replacement raw not selected");
+        require(owner.search({}).status == StoreStatus::Unavailable && owner.search({}).events.empty() &&
+            owner.pending(0, {}, 1).status == StoreStatus::Unavailable, "unavailable history not empty success");
+        require(owner.append(input(row)).durability == Durability::None && owner.append(input(later)).durability == Durability::None,
+            "missing raw blocks old and new ACKs");
+        require(owner.set_handoff(VolumeHandoff{1, {}}) == StoreStatus::Ok &&
+            owner.rotate_slots(1, 0) == StoreStatus::Unavailable, "degraded durable queued handoff");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(owner.manifest_id() == identity && owner.handoff() == VolumeHandoff{1, {}} &&
+            owner.recover_locations() == StoreStatus::Unavailable, "degraded restart preserves control state");
+        require(owner.append(input(row)).durability == Durability::None && owner.raw(1).status == StoreStatus::Unavailable,
+            "replacement after restart refused");
+        fs::remove_all(first.raw());
+        fs::rename(first.raw() + "-saved", first.raw());
+        require(owner.recover_locations() == StoreStatus::Ok && owner.index(1).durability == Durability::Durable,
+            "original raw returns; pending original indexed");
+        const auto retry = owner.append(input(row));
+        require(retry.status == StoreStatus::ExactRetry && retry.id == 1 && retry.durability == Durability::Durable,
+            "stable retry after original returns");
+        require(owner.rotate_slots(1, 0) == StoreStatus::Ok && owner.set_handoff(std::nullopt) == StoreStatus::Ok,
+            "original durable handoff completes after return");
+        const auto next = owner.append(input(later));
+        require(next.id == StoragePolicy::record_ceiling + 1 && next.durability == Durability::Durable,
+            "new receipt has next generation identity");
+        require(owner.index(next.id).durability == Durability::Durable && owner.search({}).events.size() == 2,
+            "recovered historical continuity");
+        // A historical outage blocks every receipt until uniqueness can be proven.
+        fs::rename(first.raw(), first.raw() + "-saved");
+        require(owner.recover_locations() == StoreStatus::Unavailable && owner.append(input(later)).durability == Durability::None &&
+            owner.search({}).status == StoreStatus::Unavailable, "historical raw outage cannot yield complete history or ACK");
+        fs::rename(first.raw() + "-saved", first.raw());
+        require(owner.recover_locations() == StoreStatus::Ok && owner.search({}).events.size() == 2,
+            "historical original returns during same process");
+    }
+    std::cout << "UX18-F missing and substituted raw, durable degraded restart and original receipt recovery: PASS\n";
+}
+void unavailable_index_contract() {
+    for (const bool restart : {false, true}) {
+        Fixture first; Fixture spare;
+        const auto state = first.root + "/manifest";
+        require(mkdir(state.c_str(), 0700) == 0, "missing index state directory");
+        const std::vector<std::string> raw{first.raw(), spare.raw()}, index{first.index(), spare.index()};
+        const auto row = wire("missing-index-original");
+        const auto next_row = wire("missing-index-next");
+        const std::string binding(96, 'a');
+        const RawInput input{binding, "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 100};
+        auto owner = std::make_unique<VolumeEventStore>(state, raw, index, true, StoragePolicy{}, 0, true);
+        const auto original = owner->active();
+        require(owner->append(input).durability == Durability::Durable, "raw ACK before index outage");
+        fs::rename(first.index(), first.index() + "-saved");
+        require(mkdir(first.index().c_str(), 0700) == 0, "exposed index mountpoint fixture");
+        fs::rename(spare.index(), spare.index() + "-saved");
+        require(owner->recover_locations() == StoreStatus::Unavailable && owner->search({}).status == StoreStatus::Unavailable &&
+            owner->append(input).durability == Durability::None && owner->active() == original,
+            "entire index pool unavailable; no false ACK or switch");
+        if (restart) {
+            owner.reset();
+            owner = std::make_unique<VolumeEventStore>(state, raw, index, false, StoragePolicy{}, 0, true);
+            require(owner->recover_locations() == StoreStatus::Unavailable && owner->active() == original,
+                "index pool unavailable across restart");
+        }
+        fs::rename(spare.index() + "-saved", spare.index());
+        require(owner->recover_locations() == StoreStatus::Ok, "alternate bound index recovered automatically");
+        const auto replacement = owner->active();
+        require(replacement.pair == original.pair && replacement.raw_path == original.raw_path &&
+            replacement.raw_binding == original.raw_binding && replacement.raw_slot == 0 && replacement.index_slot == 1 &&
+            owner->transition_count() == 1 && owner->pending(0, {}, 1).ids.empty(), "reconstruct all original raw without renumbering");
+        require(owner->search({}).events.size() == 1 && owner->append(input).id == 1 && fs::is_empty(first.index()),
+            "historical query and receipt preserved, exposed parent untouched");
+        require(owner->rotate_slots(0, 0) != StoreStatus::Ok && fs::is_empty(first.index()), "retired index parent pin retained");
+        owner.reset();
+        owner = std::make_unique<VolumeEventStore>(state, raw, index, false, StoragePolicy{}, 0, true);
+        require(owner->active() == replacement && owner->rotate_slots(0, 0) != StoreStatus::Ok &&
+            fs::is_empty(first.index()), "retired parent pin survives restart");
+        const auto next = owner->append({binding, "ssh.service", next_row, knetsentry::agent::JournalMode::Authentication, 101});
+        require(next.id == 2 && next.durability == Durability::Durable && owner->index(next.id).durability == Durability::Durable,
+            "new receipt after projection reconstruction");
+    }
+    std::cout << "UX18-F unavailable active index, exhausted pool, raw-derived reconstruction and retained parent pins: PASS\n";
+}
+void unavailable_pending_manifest_contract() {
+    Fixture first; Fixture spare;
+    const auto state = first.root + "/manifest";
+    require(mkdir(state.c_str(), 0700) == 0, "pending unavailable manifest directory");
+    const std::vector<std::string> raw{first.raw(), spare.raw()}, index{first.index(), spare.index()};
+    const std::string binding(96, 'a');
+    const auto row = wire("pending-unavailable-original");
+    const RawInput input{binding, "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 100};
+    {
+        VolumeEventStore owner(state, raw, index, true, {}, 0, true);
+        require(owner.append(input).durability == Durability::Durable && owner.index(1).durability == Durability::Durable,
+            "pending manifest historical seed");
+        fail_next_rename = true;
+        require(owner.rotate_slots(1, 0) == StoreStatus::IoError && !fail_next_rename &&
+            fs::exists(state + "/volumes.v1.pending"), "linked manifest extension interrupted");
+    }
+    fs::rename(first.raw(), first.raw() + "-saved");
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(owner.active().raw_slot == 0 && owner.recover_locations() == StoreStatus::Unavailable &&
+            owner.append(input).durability == Durability::None && owner.search({}).status == StoreStatus::Unavailable &&
+            fs::exists(state + "/volumes.v1.pending"), "verified linked manifest deferred while raw absent");
+        fs::rename(first.raw() + "-saved", first.raw());
+        require(owner.recover_locations() == StoreStatus::Ok && owner.active().raw_slot == 1 &&
+            owner.transition_count() == 1 && !fs::exists(state + "/volumes.v1.pending") &&
+            owner.append(input).id == 1 && owner.search({}).events.size() == 1,
+            "linked original manifest recovers after media return");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        const auto second = wire("pending-index-unavailable");
+        require(owner.append({binding, "ssh.service", second, knetsentry::agent::JournalMode::Authentication, 101}).durability == Durability::Durable,
+            "pending raw before missing-index publication");
+        // index0 contains both original and active history. Remove only the
+        // active projection directory so the historical pair remains valid.
+        const auto original = owner.active();
+        fs::rename(original.index_path, original.index_path + "-saved");
+        fail_next_rename = true;
+        require(owner.recover_locations() == StoreStatus::IoError && !fail_next_rename &&
+            fs::exists(state + "/volumes.v1.pending"), "linked missing-index replacement interrupted");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(owner.active().raw_slot == 1 && owner.active().index_slot == 1 && owner.transition_count() == 2 &&
+            owner.search({}).events.size() == 2 && !fs::exists(state + "/volumes.v1.pending"),
+            "linked replacement recovered without missing original index");
+    }
+    std::cout << "UX18-F linked manifest recovery across unavailable media and interrupted index reconstruction: PASS\n";
+}
+void volume_v2_migration_contract() {
+    Fixture first; Fixture spare;
+    const auto state = first.root + "/manifest";
+    require(mkdir(state.c_str(), 0700) == 0, "legacy migration state directory");
+    const std::vector<std::string> raw{first.raw(), spare.raw()}, index{first.index(), spare.index()};
+    const std::string binding(96, 'a'); const auto row = wire("migration-v2");
+    const RawInput input{binding, "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 100};
+    std::string identity;
+    {
+        VolumeEventStore owner(state, raw, index, true, {}, 0, true);
+        identity = owner.manifest_id();
+        require(owner.append(input).durability == Durability::Durable && owner.index(1).durability == Durability::Durable,
+            "legacy migration seed");
+    }
+    // Construct the exact accepted V2 encoding from the verified V3 seed.
+    const auto manifest = state + "/volumes.v1";
+    std::vector<std::string> lines;
+    { std::ifstream stream(manifest); for (std::string line; std::getline(stream, line);) lines.push_back(line); }
+    require(lines.size() >= 16 && lines[1] == "KNETSENTRY-VOLUMES-V3" && lines[4] == "1", "V3 migration fixture shape");
+    std::string body = "KNETSENTRY-VOLUMES-V2\n";
+    for (std::size_t n = 2; n <= 9; ++n) body += lines[n] + '\n';
+    for (std::size_t n = 12; n <= 14; ++n) body += lines[n] + '\n';
+    std::array<unsigned char, 32> sha{}; std::size_t count{};
+    require(EVP_Q_digest(nullptr, "SHA256", nullptr, body.data(), body.size(), sha.data(), &count) == 1 && count == sha.size(),
+        "legacy manifest checksum");
+    std::string hex;
+    constexpr std::string_view digits = "0123456789abcdef";
+    for (const auto byte : sha) { hex += digits[byte >> 4U]; hex += digits[byte & 15U]; }
+    { std::ofstream stream(manifest, std::ios::trunc); stream << hex << '\n' << body; }
+    {
+        fail_next_rename = true;
+        bool interrupted = false;
+        try { VolumeEventStore owner(state, raw, index, false, {}, 0, true); }
+        catch (const std::runtime_error&) { interrupted = true; }
+        require(interrupted && !fail_next_rename && fs::exists(state + "/volumes.v1.pending"), "legacy migration publication interrupted");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(owner.manifest_id() == identity && owner.append(input).id == 1 && owner.search({}).events.size() == 1 &&
+            !owner.active().raw_binding.empty() && !fs::exists(state + "/volumes.v1.pending"), "legacy V2 migration verified without ID change");
+    }
+    std::cout << "UX18-F verified V2 migration and interrupted binding publication: PASS\n";
+}
 void seed_pending_volume(const std::string& raw, const std::string& index) {
     auto config = personal_storage_locations(raw, index);
     SplitEventStore store(config, SplitOpenMode::OpenOrCreate);
@@ -884,7 +1079,7 @@ int main(int argc, char** argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--ux18a-seed") { seed_manager_volume(argv[2], argv[3]); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); return 0;
+        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

@@ -1012,3 +1012,8 @@ See [UX18-D](UI_REFINEMENT_UX18_D.md). Retain the 682 configured CTests and cumu
 ### UX18-E durable operational handoff (closure candidate)
 
 See [UX18-E](UI_REFINEMENT_UX18_E.md). Retain 682 CTests and five executions per named test/preset. Require 125 structural verifiers and 271 full gates, including the extra isolated authenticated manager sender across a committed handoff. Extend the existing actual-manager fixture with queued restart and ordered replay; extend the existing distinct-filesystem fixture with bounded actual allocation pressure. Native fault injection covers never-admitted initial pair establishment and durable intent. Target executable, Qt and namespace qualification remains required.
+
+
+### UX18-F storage unavailability and recovery
+
+See [UX18-F](UI_REFINEMENT_UX18_F.md). Keep 682 configured CTests and the cumulative five-execution cap; extend the existing native storage and health-client tests. Expect 126 structural verifiers and 273 full local gates (274 with optional synthetic GUI). New privileged gate runs the actual manager and seed as the ordinary sudo caller inside a private mount namespace with four disposable 32 MiB ext4 images. It exercises read-only rollover, missing/substituted history, degraded restart, index reconstruction, full pool loss and original-media recovery. Native GCC and Clang ASan/UBSan storage regressions passed in the implementation environment. Full target compilation, Clazy/QML, executable mount qualification, GUI and hosted CI remain pending.
