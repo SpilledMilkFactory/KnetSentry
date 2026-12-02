@@ -19,6 +19,7 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QStandardPaths>
 #include <QMetaObject>
 #include <unistd.h>
@@ -494,6 +495,9 @@ int main(int argc, char *argv[]) {
     const QCommandLineOption owned_storage_test(QStringLiteral("self-test-owned-storage"),
         QStringLiteral("Exercise approved desktop-owned storage using a disposable isolated fixture."), QStringLiteral("fixture"));
     parser.addOption(owned_storage_test);
+    const QCommandLineOption owned_volume_test(QStringLiteral("self-test-owned-volumes"),
+        QStringLiteral("Exercise desktop-owned volume storage using a disposable fixture."), QStringLiteral("fixture"));
+    parser.addOption(owned_volume_test);
     parser.process(app);
     bool persistent = true;
     const auto options = parser.optionNames();
@@ -518,7 +522,15 @@ int main(int argc, char *argv[]) {
             config != ipc.chopped(4) + QStringLiteral("/config")) { return 2; }
         storagePersistent = true;
     }
-    const auto ownedFixture = parser.value(owned_storage_test);
+    const bool testVolumes = parser.isSet(owned_volume_test);
+    const auto ownedFixture = testVolumes ? parser.value(owned_volume_test) : parser.value(owned_storage_test);
+    if (testVolumes) {
+        if (::geteuid() == 0 || options.size() != 1 || QGuiApplication::platformName() != QStringLiteral("offscreen") ||
+            !ownedFixture.startsWith(QStringLiteral("/var/tmp/ks-ux18b-")) || QDir::cleanPath(ownedFixture) != ownedFixture ||
+            ownedFixture.count(QLatin1Char('/')) != 3 ||
+            qEnvironmentVariable("XDG_CONFIG_HOME") != ownedFixture + QStringLiteral("/gui-private")) return 2;
+        storagePersistent = true;
+    }
     if (parser.isSet(owned_storage_test)) {
         if (::geteuid() == 0 || options.size() != 1 || QGuiApplication::platformName() != QStringLiteral("offscreen") ||
             !ownedFixture.startsWith(QStringLiteral("/var/tmp/ks42-")) || QDir::cleanPath(ownedFixture) != ownedFixture ||
@@ -544,17 +556,29 @@ int main(int argc, char *argv[]) {
     const bool live_session = plain_launch && ::geteuid() != 0 &&
         (graphical_platform == QStringLiteral("xcb") ||
          graphical_platform.startsWith(QStringLiteral("wayland")));
-    const bool ownedStorageSession = live_session || parser.isSet(owned_storage_test);
+    const bool ownedStorageSession = live_session || parser.isSet(owned_storage_test) || testVolumes;
     if (ownedStorageSession && !parser.isSet(QStringLiteral("ipc-dir"))) {
-        if (parser.isSet(owned_storage_test)) {
+        if (parser.isSet(owned_storage_test) || testVolumes) {
             control.configureStorage(ownedFixture + QStringLiteral("/desktop-audit"));
         } else {
             const auto dataRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
             if (QDir::isAbsolutePath(dataRoot)) control.configureStorage(dataRoot + QStringLiteral("/knetsentry-audit"));
         }
-        control.setStorageSelection(storagePreview.savedRaw(), storagePreview.savedIndex());
+        if (live_session || testVolumes) {
+            control.configureVolumeStorage();
+            QObject::connect(&control, &knetsentry::desktop::DaemonControl::volumeChanged, &storagePreview, [&] {
+                storagePreview.setVolumeState(true, control.volumeReady(), control.activeRawSlot(), control.activeIndexSlot(), control.volumeStatus());
+            });
+            QObject::connect(&storagePreview, &knetsentry::desktop::StoragePreviewModel::primaryRequested,
+                &control, &knetsentry::desktop::DaemonControl::requestPrimary);
+            storagePreview.setVolumeState(true, false, -1, -1, {});
+            control.setStoragePools(storagePreview.savedPool(true), storagePreview.savedPool(false));
+        } else control.setStorageSelection(storagePreview.savedRaw(), storagePreview.savedIndex());
         const auto updateSelection = [&control, &storagePreview] {
-            if (!storagePreview.busy()) control.applyStorageSelection(storagePreview.savedRaw(), storagePreview.savedIndex());
+            if (!storagePreview.busy()) {
+                if (control.volumeMode()) control.setStoragePools(storagePreview.savedPool(true), storagePreview.savedPool(false));
+                else control.applyStorageSelection(storagePreview.savedRaw(), storagePreview.savedIndex());
+            }
         };
         QObject::connect(&storagePreview, &knetsentry::desktop::StoragePreviewModel::changed, &control, updateSelection);
     }
@@ -567,6 +591,10 @@ int main(int argc, char *argv[]) {
     knetsentry::desktop::AlertModel alerts(parser.value(QStringLiteral("ipc-dir")));
     QObject::connect(&storagePreview, &knetsentry::desktop::StoragePreviewModel::storageNotice,
                      &alerts, &knetsentry::desktop::AlertModel::recordStorageNotice);
+    QObject::connect(&control, &knetsentry::desktop::DaemonControl::primaryChanged,
+        &storagePreview, &knetsentry::desktop::StoragePreviewModel::recordPrimaryNotice);
+    QObject::connect(&control, &knetsentry::desktop::DaemonControl::primaryChanged, &alerts,
+        [&alerts](bool raw, int slot) { alerts.recordStorageNotice(raw, slot, 5); });
     knetsentry::desktop::DashboardModel dashboard(parser.value(QStringLiteral("ipc-dir")));
     QObject::connect(&health, &knetsentry::desktop::ServiceHealthModel::changed, &dashboard, [&] {
         const auto state = health.queryState();
@@ -1062,6 +1090,65 @@ int main(int argc, char *argv[]) {
         }
         std::cout << "M3.8 Settings scope visibility and unavailable state: PASS\n";
         std::cout << "KnetSentry M1.4 primary navigation: PASS (7 sections; no telemetry)\n";
+        return 0;
+    }
+    if (testVolumes) {
+        const auto fail = [](const char* stage) {
+            std::cerr << "UX18-B owned volume self-test: FAIL " << stage << '\n'; return 1;
+        };
+        const auto waitFor = [](const auto& predicate) {
+            QElapsedTimer timer; timer.start();
+            while (!predicate() && timer.elapsed() < 12000) {
+                QEventLoop loop; QTimer::singleShot(25, &loop, &QEventLoop::quit); loop.exec();
+            }
+            return predicate();
+        };
+        if (!waitFor([&] { return !storagePreview.busy(); }) || storagePreview.savedPool(true).size() != 2 ||
+            storagePreview.savedPool(false).size() != 2) return fail("restore-pools");
+        control.startManager();
+        if (!waitFor([&] { return control.volumeReady() && timeline.configured(); }) ||
+            control.activeRawSlot() != 0 || control.activeIndexSlot() != 0) return fail("startup");
+        alerts.setNotificationsEnabled(true);
+        if (!window->setProperty("navigationRequest", QStringLiteral("settings"))) return fail("settings");
+        QCoreApplication::processEvents();
+        const auto clickPrimary = [&](bool raw, int slot) {
+            if (!waitFor([&] { return control.volumeReady() && !storagePreview.busy(); })) return false;
+            storagePreview.selectSlot(raw, slot);
+            QCoreApplication::processEvents();
+            auto* page = window->property("currentSectionPage").value<QObject*>();
+            auto* checkbox = page ? page->findChild<QObject*>(raw ? QStringLiteral("storageRawPreferredPrimary") : QStringLiteral("storageIndexPreferredPrimary")) : nullptr;
+            return checkbox && checkbox->property("enabled").toBool() && QMetaObject::invokeMethod(checkbox, "clicked");
+        };
+        if (!clickPrimary(true, 1) || !waitFor([&] { return control.volumeReady() && control.activeRawSlot() == 1; }) ||
+            control.activeIndexSlot() != 0) return fail("raw-switch");
+        if (!clickPrimary(false, 1) || !waitFor([&] { return control.volumeReady() && control.activeIndexSlot() == 1; }) ||
+            control.activeRawSlot() != 1 || storagePreview.volumeNotice().isEmpty() ||
+            !alerts.notificationHistoryText().contains(QStringLiteral("confirmed primary"))) return fail("index-switch-history");
+        const auto before = control.approvedQueryDirectory();
+        storagePreview.selectSlot(true, 0);
+        if (control.approvedQueryDirectory() != before || control.activeRawSlot() != 1) return fail("inspection-isolation");
+        control.stopManager();
+        if (!waitFor([&] { return control.canStart(); })) return fail("stop");
+        control.startManager();
+        if (!waitFor([&] { return control.volumeReady() && timeline.configured(); }) ||
+            control.activeRawSlot() != 1 || control.activeIndexSlot() != 1) return fail("restart");
+        if (!window->setProperty("navigationRequest", QStringLiteral("investigations"))) return fail("investigations");
+        QCoreApplication::processEvents();
+        auto* refresh = search_control(*window, "timelineEventsOnlyButton");
+        if (!refresh || !refresh->property("enabled").toBool() || !QMetaObject::invokeMethod(refresh, "clicked") ||
+            !waitFor([&] { return !timeline.busy(); }) || timeline.entries().isEmpty()) return fail("historical-query");
+        control.stopManager();
+        if (!waitFor([&] { return control.canStart(); })) return fail("anchor-stop");
+        const auto state = ownedFixture + QStringLiteral("/desktop-audit/volume-state");
+        const auto displaced = state + QStringLiteral("-displaced");
+        if (!QDir().rename(state, displaced)) return fail("anchor-displace");
+        control.startManager();
+        const bool refused = waitFor([&] { return control.canStart(); }) && control.tone() == 0 && !QFileInfo::exists(state);
+        if (!QDir().rename(displaced, state) || !refused) return fail("anchor-refusal");
+        control.startManager();
+        if (!waitFor([&] { return control.volumeReady(); }) || control.activeRawSlot() != 1 || control.activeIndexSlot() != 1) return fail("anchor-reopen");
+        if (!control.shutdown()) return fail("shutdown");
+        std::cout << "UX18-B rendered manager primary switching, history and restart: PASS\n";
         return 0;
     }
     if (parser.isSet(owned_storage_test)) {

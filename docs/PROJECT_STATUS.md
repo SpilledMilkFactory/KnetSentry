@@ -7,7 +7,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current candidate: UX18-A — Configured volume manager integration (incomplete). M10 remains deferred.**
+**Current candidate: UX18-B — Desktop-owned volume integration (incomplete). M10 remains deferred.**
+
+UX18-A maintainer acceptance (2026-12-02 UTC; hosted checks on `05fef1e`): 263 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 27m15s; nine hosted checks and manual review/merge reported. UX18-B connects normal desktop startup and verified primary switching to the volume manager; pending-index relocation, complete crash recovery, live ingress qualification and physical testing remain outstanding. See [UX18-B](development/UI_REFINEMENT_UX18_B.md).
 
 UX18 native candidate maintainer acceptance (2026-12-01 UTC; hosted checks on `bf19575`): 261 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 27m13s; nine hosted checks and maintainer-reported manual review and merge. Native candidate scope only. UX18-A connects an explicitly configured volume manager to the native owner and IPC, including bounded rotation and recoverable canonical pending manifest extensions. Normal desktop integration, pending-index relocation and physical qualification remain outstanding. See [UX18-A](development/UI_REFINEMENT_UX18_A.md).
 

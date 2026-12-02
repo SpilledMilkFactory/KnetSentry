@@ -541,9 +541,13 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
                     const auto parsed = std::from_chars(v.data(), v.data() + v.size(), slot);
                     return parsed.ec == std::errc{} && parsed.ptr == v.data() + v.size() && slot < 128;
                 };
-                std::size_t raw{}, index{};
-                if (separator == args.npos || !parse_slot(args.substr(0, separator), raw) ||
-                    !parse_slot(args.substr(separator + 1), index)) {
+                if (separator == args.npos) { report(HealthError::Rejected, AuditEvent::RequestRejected); return; }
+                const auto raw_arg = args.substr(0, separator), index_arg = args.substr(separator + 1);
+                const auto current = volume_store_->active();
+                auto raw = current.raw_slot, index = current.index_slot;
+                if ((raw_arg == "-" && index_arg == "-") ||
+                    (raw_arg != "-" && !parse_slot(raw_arg, raw)) ||
+                    (index_arg != "-" && !parse_slot(index_arg, index))) {
                     report(HealthError::Rejected, AuditEvent::RequestRejected); return;
                 }
                 if (!audit.record(AuditEvent::StorageRotationAuthorized, actor)) return;

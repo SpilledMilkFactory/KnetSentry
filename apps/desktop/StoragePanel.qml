@@ -25,7 +25,7 @@ ColumnLayout {
         wrapMode: Text.WordWrap
     }
     Controls.Label {
-        text: qsTr("Choose separate writable directories on ext4, XFS, Btrfs or F2FS (including mounted external drives). Locations are saved automatically. Location 0 is used by the current writer; additional numbered locations and the preferred primary are saved for future overflow support. The preferred primary does not switch the active writer yet. Selecting an icon only changes the displayed fields. A running manager restarts to use changed primary locations. Clear a field to remove its location. NTFS/NTFS3, NTFS-3G (FUSE block volumes), FAT32, exFAT, NFS/NFS4 and SMB/CIFS (Samba) are recognized by filesystem inspection but do not yet support evidence writing. Automounted locations must already be mounted and use a supported writer filesystem.")
+        text: qsTr("Choose separate writable directories on ext4, XFS, Btrfs or F2FS (including mounted external drives). Locations are saved automatically. Selecting an icon only changes the displayed fields. In desktop-owned volume mode, Primary reflects the manager’s committed location. Changes to the configured pool restart the owned manager; historical locations must remain configured. If no writer is connected, primary switching is unavailable. Clear an unused field to remove its location. NTFS/NTFS3, NTFS-3G (FUSE block volumes), FAT32, exFAT, NFS/NFS4 and SMB/CIFS (Samba) are recognized by filesystem inspection but do not yet support evidence writing. Automounted locations must already be mounted and use a supported writer filesystem.")
         Layout.fillWidth: true
         wrapMode: Text.WordWrap
     }
@@ -273,11 +273,11 @@ ColumnLayout {
                 Controls.CheckBox {
                     id: rawPrimary
                     objectName: "storageRawPreferredPrimary"
-                    text: qsTr("Preferred primary")
+                    text: panel.storageModel.volumeMode ? qsTr("Primary") : qsTr("Preferred primary")
                     checked: panel.storageModel.selectedRawSlot === panel.storageModel.preferredRawSlot
-                    enabled: !panel.storageModel.busy && panel.storageModel.rawState === 2 && !checked
+                    enabled: !panel.storageModel.busy && panel.storageModel.rawState === 2 && !checked && (!panel.storageModel.volumeMode || panel.storageModel.volumeReady)
                     nextCheckState: function() { return rawPrimary.checkState }
-                    Accessible.description: qsTr("Save the preferred primary for future rollover; does not change the active writer.")
+                    Accessible.description: panel.storageModel.volumeMode ? qsTr("Request a manager-confirmed storage switch.") : qsTr("Save the preferred primary; does not switch the active writer yet.")
                     onClicked: panel.storageModel.preferSelectedSlot(true)
                 }
             }
@@ -486,16 +486,23 @@ ColumnLayout {
                 Controls.CheckBox {
                     id: indexPrimary
                     objectName: "storageIndexPreferredPrimary"
-                    text: qsTr("Preferred primary")
+                    text: panel.storageModel.volumeMode ? qsTr("Primary") : qsTr("Preferred primary")
                     checked: panel.storageModel.selectedIndexSlot === panel.storageModel.preferredIndexSlot
-                    enabled: !panel.storageModel.busy && panel.storageModel.indexState === 2 && !checked
+                    enabled: !panel.storageModel.busy && panel.storageModel.indexState === 2 && !checked && (!panel.storageModel.volumeMode || panel.storageModel.volumeReady)
                     nextCheckState: function() { return indexPrimary.checkState }
-                    Accessible.description: qsTr("Save the preferred primary for future rollover; does not change the active writer.")
+                    Accessible.description: panel.storageModel.volumeMode ? qsTr("Request a manager-confirmed storage switch.") : qsTr("Save the preferred primary; does not switch the active writer yet.")
                     onClicked: panel.storageModel.preferSelectedSlot(false)
                 }
             }
 
         }
+    }
+    Controls.Label {
+        text: panel.storageModel.volumeStatus
+        visible: text.length > 0
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
     }
     Controls.Label {
         text: panel.storageModel.saveStatus.length > 0 ? panel.storageModel.saveStatus : panel.storageModel.status

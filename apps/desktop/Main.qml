@@ -888,8 +888,8 @@ Kirigami.ApplicationWindow {
                     objectName: "footerStorageCapacityWarning"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    visible: window.storageModel.capacityWarning.length > 0
-                    text: window.storageModel.capacityWarning
+                    visible: window.storageModel.capacityWarning.length > 0 || window.storageModel.volumeNotice.length > 0
+                    text: window.storageModel.capacityWarning + (window.storageModel.capacityWarning.length > 0 && window.storageModel.volumeNotice.length > 0 ? " • " : "") + window.storageModel.volumeNotice
                     color: window.storageModel.capacityCritical ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
                     wrapMode: Text.WordWrap
                     textFormat: Text.PlainText

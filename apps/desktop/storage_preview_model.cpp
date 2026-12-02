@@ -36,6 +36,9 @@ StoragePreviewModel::StoragePreviewModel(bool persistent, bool nativePicker, QOb
             preferred_ = {saved->raw_primary, saved->index_primary};
         }
     }
+    volume_notice_timer_.setSingleShot(true);
+    volume_notice_timer_.setInterval(12000);
+    connect(&volume_notice_timer_, &QTimer::timeout, this, [this] { volume_notice_.clear(); Q_EMIT capacityChanged(); });
     picker_.setStandardErrorFile(QProcess::nullDevice());
     picker_.setStandardInputFile(QProcess::nullDevice());
     pickerDeadline_.setSingleShot(true);
@@ -168,10 +171,35 @@ void StoragePreviewModel::selectSlot(bool rawRole, int number) {
     Q_EMIT changed();
     if (capacityVisible_ && !capacityRunning_ && hasCapacityPaths()) { capacityTimer_.start(0); }
 }
+void StoragePreviewModel::recordPrimaryNotice(bool raw, int slot) {
+    if (slot < 0 || slot >= static_cast<int>(storage_slot_limit)) return;
+    volume_notice_ = raw ? tr("Raw evidence %1 is now primary.").arg(slot) : tr("Indexed evidence %1 is now primary.").arg(slot);
+    volume_notice_timer_.start();
+    Q_EMIT capacityChanged();
+}
+QStringList StoragePreviewModel::savedPool(bool raw) const {
+    QStringList result;
+    for (const auto& entry : slots_[raw ? 0U : 1U]) result.append(entry.saved);
+    return result;
+}
+void StoragePreviewModel::setVolumeState(bool mode, bool ready, int raw, int index, const QString& status) {
+    if (mode == volume_mode_ && ready == volume_ready_ && raw == active_raw_ && index == active_index_ && status == volume_status_) return;
+    volume_mode_ = mode; volume_ready_ = ready; active_raw_ = raw; active_index_ = index; volume_status_ = status;
+    if ((raw < 0 || index < 0) && !volume_notice_.isEmpty()) {
+        volume_notice_timer_.stop(); volume_notice_.clear(); Q_EMIT capacityChanged();
+    }
+    Q_EMIT changed();
+}
 void StoragePreviewModel::preferSelectedSlot(bool rawRole) {
     const std::size_t role = rawRole ? 0U : 1U;
     const auto number = selected_[role];
-    if (busy() || selectedSlot(role).state != 2 || selectedSlot(role).saved.isEmpty() || preferred_[role] == number) { return; }
+    if (busy() || selectedSlot(role).state != 2 || selectedSlot(role).saved.isEmpty()) return;
+    if (volume_mode_) {
+        if (volume_ready_ && static_cast<int>(number) != (rawRole ? active_raw_ : active_index_))
+            Q_EMIT primaryRequested(rawRole, static_cast<int>(number));
+        return;
+    }
+    if (preferred_[role] == number) return;
     const auto previous = preferred_[role];
     preferred_[role] = number;
     if (!persist({role, number}, selectedSlot(role).saved)) { preferred_[role] = previous; }

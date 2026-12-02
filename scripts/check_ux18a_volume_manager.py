@@ -63,8 +63,8 @@ def main():
                     page = exchange(request)
                     require(len(page) == 2 and page[0].split()[3] == 'OK' and page[1].split()[0] == '1', 'adopted historical query')
                     if stage == 0:
-                        for raw, index in ((1, 0), (1, 1)):
-                            reply = exchange(f'KSIPC/1 ROTATE 0123456789abcdef {raw} {index}\n')
+                        for raw, index, request_slots in ((1, 0, '1 -'), (1, 1, '- 1')):
+                            reply = exchange(f'KSIPC/1 ROTATE 0123456789abcdef {request_slots}\n')
                             require(reply[0].split()[3:] == ['OK', str(raw), str(index)], 'committed rotation')
                         require(exchange('KSIPC/1 ROTATE 0123456789abcdef 2 1\n')[0].split()[3:] == ['REFUSED', '1', '1'], 'unconfigured target')
                         require(exchange(request)[1:] == page[1:], 'history after rotation')

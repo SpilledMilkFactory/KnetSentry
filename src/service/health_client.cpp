@@ -88,11 +88,29 @@ std::optional<OperationalSnapshot> decode_operational(std::string_view payload, 
     return result;
 }
 
+std::optional<VolumeStatus> decode_volume_status(std::string_view payload, std::string_view id, bool rotation) noexcept {
+    const std::string_view prefix = rotation ? "KSIPC/1 ROTATE " : "KSIPC/1 VOLUMES ";
+    if (!valid_id(id) || payload.size() > 128 || !payload.starts_with(prefix) || !payload.ends_with('\n')) return {};
+    payload.remove_prefix(prefix.size()); payload.remove_suffix(1);
+    if (!payload.starts_with(id) || payload.size() <= id.size() || payload[id.size()] != ' ') return {};
+    payload.remove_prefix(id.size() + 1);
+    const auto first = payload.find(' ');
+    if (first == payload.npos) return {};
+    const auto result = payload.substr(0, first);
+    if (result != "OK" && (!rotation || (result != "REFUSED" && result != "PENDING"))) return {};
+    payload.remove_prefix(first + 1);
+    const auto second = payload.find(' ');
+    std::uint64_t raw{}, index{};
+    if (second == payload.npos || !number(payload.substr(0, second), raw) ||
+        !number(payload.substr(second + 1), index) || raw >= 128 || index >= 128) return {};
+    return VolumeStatus{static_cast<int>(raw), static_cast<int>(index), result == "OK", result == "PENDING"};
+}
+
 HealthClient::~HealthClient() noexcept { cancel(); }
 void HealthClient::finish(HealthQueryState state) noexcept {
     if (fd_ >= 0) { static_cast<void>(::close(fd_)); fd_ = -1; }
     state_ = state;
-    if (state != HealthQueryState::Available) { snapshot_.reset(); roster_.reset(); events_.reset(); alerts_.reset(); operational_.reset(); }
+    if (state != HealthQueryState::Available) { snapshot_.reset(); roster_.reset(); events_.reset(); alerts_.reset(); operational_.reset(); volumes_.reset(); }
 }
 void HealthClient::cancel() noexcept {
     finish(HealthQueryState::Idle);
@@ -116,8 +134,17 @@ void HealthClient::begin_events(std::string_view directory, std::string_view req
 void HealthClient::begin_alerts(std::string_view directory, std::string_view request_id, const AlertQuery& query) noexcept {
     begin_query(directory, request_id, false, nullptr, &query);
 }
-void HealthClient::begin_query(std::string_view directory, std::string_view request_id, bool agents, const EventQuery* query, const AlertQuery* alert, bool operational) noexcept {
+void HealthClient::begin_volumes(std::string_view directory, std::string_view id, const VolumeRequest& request) noexcept {
+    begin_query(directory, id, false, nullptr, nullptr, false, &request);
+}
+void HealthClient::begin_query(std::string_view directory, std::string_view request_id, bool agents, const EventQuery* query, const AlertQuery* alert, bool operational, const VolumeRequest* volume) noexcept {
     cancel();
+    volume_request_ = volume != nullptr;
+    volume_target_ = volume ? *volume : VolumeRequest{};
+    volume_rotation_ = volume && (volume->raw != -1 || volume->index != -1);
+    if (volume && (volume->raw < -1 || volume->raw >= 128 || volume->index < -1 || volume->index >= 128)) {
+        finish(HealthQueryState::Invalid); return;
+    }
     agents_ = agents;
     operational_request_ = operational;
     event_request_ = query != nullptr; alert_request_ = alert != nullptr;
@@ -150,11 +177,17 @@ void HealthClient::begin_query(std::string_view directory, std::string_view requ
     const auto connected = ::connect(fd_, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
     if (connected != 0 && errno != EINPROGRESS) { finish(HealthQueryState::Unavailable); return; }
     std::ranges::copy(request_id, request_id_.begin());
-    if (query || alert) {
+    if (query || alert || volume) {
         try {
             if (query) { event_query_ = *query; }
             if (alert) { alert_query_ = *alert; }
-            const auto payload = alert ? encode_alert_request(alert_query_,request_id) : encode_event_request(event_query_,request_id);
+            std::string payload;
+            if (volume) {
+                const auto slot = [](int n) { return n == -1 ? std::string("-") : std::to_string(n); };
+                payload = std::string(volume_rotation_ ? "KSIPC/1 ROTATE " : "KSIPC/1 VOLUMES ") + std::string(request_id);
+                if (volume_rotation_) payload += " " + slot(volume->raw) + " " + slot(volume->index);
+                payload += '\n';
+            } else payload = alert ? encode_alert_request(alert_query_,request_id) : encode_event_request(event_query_,request_id);
             if (payload.empty() || payload.size() > max_event_request) { finish(HealthQueryState::Invalid); return; }
             const auto size = payload.size();
             request_[0] = request_[1] = 0;
@@ -215,13 +248,19 @@ void HealthClient::advance() noexcept {
     received_ += static_cast<std::size_t>(count);
     if (received_ >= 4) {
         const auto size = frame_size(response_.data());
-        if (size == 0 || size > (operational_request_ ? 512U : alert_request_ ? max_alert_response : event_request_ ? max_event_response : (agents_ ? max_roster_response_size : max_health_response_size)) || received_ > size + 4) {
+        if (size == 0 || size > (volume_request_ ? 128U : operational_request_ ? 512U : alert_request_ ? max_alert_response : event_request_ ? max_event_response : (agents_ ? max_roster_response_size : max_health_response_size)) || received_ > size + 4) {
             finish(HealthQueryState::Invalid); return;
         }
         if (count == 0 && received_ == size + 4) {
             const std::string_view payload(response_.data() + 4, size);
             const std::string_view id(request_id_.data(), request_id_.size());
-            if (operational_request_) { operational_ = decode_operational(payload, id); }
+            if (volume_request_) {
+                volumes_ = decode_volume_status(payload, id, volume_rotation_);
+                if (volumes_ && volumes_->accepted &&
+                    ((volume_target_.raw >= 0 && volume_target_.raw != volumes_->raw) ||
+                     (volume_target_.index >= 0 && volume_target_.index != volumes_->index))) volumes_.reset();
+            }
+            else if (operational_request_) { operational_ = decode_operational(payload, id); }
             else if (alert_request_) {
                 try { alerts_ = decode_alert_page(payload,id,alert_query_); }
                 catch (...) { finish(HealthQueryState::Invalid); return; }
@@ -230,7 +269,7 @@ void HealthClient::advance() noexcept {
                 catch (...) { finish(HealthQueryState::Invalid); return; }
             } else if (agents_) { roster_ = decode_roster(payload, id); }
             else { snapshot_ = decode_health(payload, id); }
-            finish((snapshot_ || roster_ || events_ || alerts_ || operational_) ? HealthQueryState::Available : HealthQueryState::Invalid);
+            finish((snapshot_ || roster_ || events_ || alerts_ || operational_ || volumes_) ? HealthQueryState::Available : HealthQueryState::Invalid);
             return;
         }
     }
