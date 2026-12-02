@@ -7,9 +7,11 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current work in progress: UX19 initial corrective — isolated systemd parser and single-execution development acceptance; native filesystem matrix pending. UX20 retention remains separate; M10 deferred.**
+**Current work in progress: UX19.1 NTFS-family compatibility — NTFS3 named-publication candidate, target driver qualification pending; NTFS-3G and legacy kernel NTFS support outstanding. UX20 retention remains separate; M10 deferred.**
 
-UX19 initial target qualification (2026-12-02 UTC): 260 PASS, 1 FAIL, 6 SKIPPED, 0 BLOCKED (38m07s). All seven builds and CTest configurations passed; unrelated installed XFS scrub unit parser diagnostics blocked remaining privileged fixtures. Corrective parser isolation and the maintainer-directed one-execution-per-test/preset cap are implemented; actual native matrix and final target qualification remain pending. See [UX19](development/UI_REFINEMENT_UX19.md).
+UX19 initial and corrective accepted (2026-12-02 UTC, hosted checks on `595751e`): 279 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED (27m10s), exactly 682 named CTest/preset executions; actual ext4/XFS/Btrfs/F2FS matrix, isolated systemd parser, installed systemd, GUI review and merge reported. UX19.1 adds the kernel NTFS3 named-publication candidate; no actual NTFS interoperability is asserted yet.
+
+UX19 initial target qualification (2026-12-02 UTC): 260 PASS, 1 FAIL, 6 SKIPPED, 0 BLOCKED (38m07s). All seven builds and CTest configurations passed; unrelated installed XFS scrub unit parser diagnostics blocked remaining privileged fixtures. Corrective parser isolation and the maintainer-directed one-execution-per-test/preset cap are implemented; actual native matrix and final target qualification subsequently passed as recorded above. See [UX19](development/UI_REFINEMENT_UX19.md).
 
 UX18-H and overall UX18 operational software closure accepted (2026-12-02 UTC; hosted checks on `fc32a16`): 276 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 42m19s; nine hosted checks, GUI review and merge reported. Two independently authenticated senders drained 160 distinct receipts, with conflicting receipt retained, exact raw/index/IPC reconciliation, lost-ACK restart, manual and automatic handoffs and degraded recovery (182.899s; sampled FD 4/20 and RSS 1256/14196 KiB). Strict history-dependent verification and deferred physical deployment/media/endurance remain documented limitations, not claims of arbitrary-history throughput or universal hardware qualification. See [UX18-H](development/UI_REFINEMENT_UX18_H.md) and [UX19](development/UI_REFINEMENT_UX19.md).
 

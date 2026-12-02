@@ -11,12 +11,12 @@ checks = {
     'include/knetsentry/storage/location_policy.hpp': ('inode_capacity_possible', 'BTRFS_SUPER_MAGIC',
         'total == 0 && free == 0 && available == 0'),
     'src/agent/split_event_store.cpp': ('inode_capacity_possible(approval_.filesystem_type',
-        'inode_capacity_possible(static_cast<std::uint64_t>(fs.f_type)', 'O_TMPFILE', 'fsync(loc.fd())'),
+        'inode_capacity_possible(static_cast<std::uint64_t>(fs.f_type)', 'O_TMPFILE', 'fsync(loc.fd())', 'publish_named', 'RENAME_NOREPLACE', 'verify_stage', 'discard_stage'),
     'tests/storage_preview_m810.cpp': ('UX19 mounted native automount topology and unresolved/ambiguous refusal: PASS',),
     'tests/split_storage_m610.cpp': ('UX19 dynamic Btrfs inode accounting and fixed inventory refusal: PASS',
-        '--ux19-native-seed', '--ux19-native-detached', '--ux19-native-reopen', 'UX19 detached historical media refusal'),
+        'UX19.1 named staging, interruption, cleanup and alias refusal: PASS', '--ux19-native-seed', '--ux19-native-detached', '--ux19-native-reopen', 'UX19 detached historical media refusal'),
     'scripts/check_ux19_native_filesystems.py': ('CLONE_NEWNS', '--make-rprivate', "image.open('xb')", 'mkfs.ext4',
-        'mkfs.xfs', 'mkfs.btrfs', 'mkfs.f2fs', 'user=uid', 'UX19 detached mountpoint was modified',
+        'mkfs.xfs', 'mkfs.btrfs', 'mkfs.f2fs', 'mkfs.ntfs', 'UX19.1 actual NTFS3 publication, handoffs and remount: PASS', 'user=uid', 'UX19 detached mountpoint was modified',
         'UX19 actual ext4/XFS/Btrfs/F2FS native publication, handoffs and remount matrix: PASS'),
     'docs/README.md': ('UI_REFINEMENT_UX19.md',),
 }
@@ -25,3 +25,4 @@ for name, markers in checks.items():
     if not all(marker in source for marker in markers):
         raise ValueError(f'UX19 missing contract: {name}')
 print('UX19 native filesystem and mounted automount source contract: PASS (runtime separate)')
+print('UX19.1 NTFS3 named publication source contract: PASS (runtime separate)')

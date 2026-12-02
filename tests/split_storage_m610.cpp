@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/statfs.h>
 #include <sys/mount.h>
 #include <sched.h>
 #include <sys/resource.h>
@@ -32,6 +33,7 @@ unsigned writes_until_enospc{};
 bool fail_next_rename{};
 bool restrict_available_blocks{};
 bool fail_directory_open{};
+bool emulate_ntfs3{};
 bool fail_directory_stream{};
 unsigned directory_stream_calls{};
 int failed_stream_fd{-1};
@@ -57,6 +59,12 @@ extern "C" int __real_fstatvfs(int fd, struct statvfs* value);
 extern "C" int __wrap_fstatvfs(int fd, struct statvfs* value) {
     const auto result = __real_fstatvfs(fd, value);
     if (result == 0 && restrict_available_blocks && value->f_bavail > 1) value->f_bavail = 1;
+    return result;
+}
+extern "C" int __real_fstatfs(int fd, struct statfs* value);
+extern "C" int __wrap_fstatfs(int fd, struct statfs* value) {
+    const int result = __real_fstatfs(fd, value);
+    if (result == 0 && emulate_ntfs3) value->f_type = knetsentry::storage::ntfs3_magic;
     return result;
 }
 extern "C" int __real_openat(int dirfd, const char* path, int flags, ...);
@@ -402,6 +410,45 @@ void write_failure() {
     require(store.pending(0, {}, 32).ids == std::vector<EventId>{1} && store.raw(2).status == StoreStatus::NotFound, "write rollback");
     require(store.index(1).status == StoreStatus::Ok && append(store, wire("retry")).id == 2, "retry after failure");
     std::cout << "M6.10 isolated actual file-write failures, no false durability and replay: PASS\n";
+}
+// Test-only filesystem-magic injection exercises the exact production named
+// publication path on the local fixture; it does not qualify an NTFS driver.
+void named_publication_contract() {
+    Fixture f;
+    struct Reset { ~Reset() { emulate_ntfs3 = false; } } reset;
+    emulate_ntfs3 = true;
+    auto c = f.config(); c.head_reserve = true;
+    const auto stage = f.raw() + "/.knetsentry-stage";
+    const auto row = wire("ntfs3-first"), second = wire("ntfs3-second");
+    {
+        SplitEventStore store(c, SplitOpenMode::CreateNew);
+        require(append(store, row).durability == Durability::Durable &&
+            store.index(1).durability == Durability::Durable, "UX19.1 named publication");
+        { std::ofstream orphan(stage); orphan << "uncommitted partial"; }
+        require(chmod(stage.c_str(), 0600) == 0, "UX19.1 private stage");
+        require(store.search({}).events.size() == 1 && fs::exists(stage), "UX19.1 query does not publish stage");
+        writes_until_enospc = 1;
+        require(append(store, second).durability == Durability::None && !fs::exists(stage), "UX19.1 prepublication ENOSPC cleanup");
+        fail_next_rename = true;
+        require(append(store, second).durability == Durability::None && !fail_next_rename &&
+            fs::exists(f.raw() + "/head.pending"), "UX19.1 pending head interruption");
+    }
+    {
+        SplitEventStore store(c, SplitOpenMode::Existing);
+        require(append(store, second).status == StoreStatus::ExactRetry &&
+            store.index(2).durability == Durability::Durable && store.search({}).events.size() == 2,
+            "UX19.1 pending recovery and exact retry");
+        require(symlink("head", stage.c_str()) == 0, "UX19.1 symlink fixture");
+        require(store.search({}).status != StoreStatus::Ok && append(store, row).durability == Durability::None &&
+            fs::is_symlink(stage), "UX19.1 stage symlink refusal");
+        fs::remove(stage);
+        require(link((f.raw() + "/head").c_str(), stage.c_str()) == 0, "UX19.1 hard link fixture");
+        require(store.search({}).status != StoreStatus::Ok && append(store, row).durability == Durability::None &&
+            fs::exists(stage), "UX19.1 stage hardlink refusal");
+        fs::remove(stage);
+        require(append(store, row).status == StoreStatus::ExactRetry, "UX19.1 original receipt recovery");
+    }
+    std::cout << "UX19.1 named staging, interruption, cleanup and alias refusal: PASS\n";
 }
 void volume_generations() {
     Fixture first; Fixture spare; Fixture third;
@@ -815,7 +862,7 @@ void distinct_rollover(const std::string& root) {
 // Actual disposable mounts only; no development overlay exception in this mode.
 void native_filesystem_matrix(const std::string& root, std::string_view filesystem, std::string_view mode) {
     const auto expected = filesystem == "ext4" ? EXT4_SUPER_MAGIC : filesystem == "xfs" ? XFS_SUPER_MAGIC :
-        filesystem == "btrfs" ? BTRFS_SUPER_MAGIC : filesystem == "f2fs" ? F2FS_SUPER_MAGIC : 0L;
+        filesystem == "btrfs" ? BTRFS_SUPER_MAGIC : filesystem == "f2fs" ? F2FS_SUPER_MAGIC : filesystem == "ntfs3" ? ntfs3_magic : 0L;
     require(expected != 0, "UX19 unknown native fixture type");
     const std::vector<std::string> raw{root + "/candidate/raw", root + "/control/raw"};
     const std::vector<std::string> indexed{root + "/candidate/index", root + "/control/index"};
@@ -1776,7 +1823,7 @@ int main(int argc, char** argv) {
             !inode_capacity_possible(F2FS_SUPER_MAGIC, 100, 0, 0) &&
             inode_capacity_possible(EXT4_SUPER_MAGIC, 100, 1, 1), "UX19 inode accounting");
         std::cout << "UX19 dynamic Btrfs inode accounting and fixed inventory refusal: PASS\n";
-        approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); generation_catalog_contract(); legacy_seal_migration_contract(); bounded_generation_ownership_contract(); generation_child_stream_contract(); persistent_receipt_index_contract(); return 0;
+        named_publication_contract(); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); generation_catalog_contract(); legacy_seal_migration_contract(); bounded_generation_ownership_contract(); generation_child_stream_contract(); persistent_receipt_index_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

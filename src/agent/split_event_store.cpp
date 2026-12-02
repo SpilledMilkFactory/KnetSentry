@@ -5,6 +5,7 @@
 #include <sqlite3.h>
 #include <openssl/evp.h>
 #include <linux/openat2.h>
+#include <linux/fs.h>
 #include <linux/magic.h>
 #include <sys/syscall.h>
 #include <sys/stat.h>
@@ -83,6 +84,9 @@ public:
         locked_ = true; verify();
     }
     [[nodiscard]] int fd() const { return fd_.get(); }
+    [[nodiscard]] bool named_publication() const {
+        return approval_.filesystem_type == static_cast<std::uint64_t>(ntfs3_magic);
+    }
     void verify_file_mount(int file) const {
         struct statx sx{};
         require(statx(file, "", AT_EMPTY_PATH, STATX_MNT_ID_UNIQUE, &sx) == 0 &&
@@ -131,6 +135,9 @@ bool generation_name(std::string_view name) {
     return name.starts_with(prefix) && name.size() == prefix.size() + 32 &&
         name.substr(prefix.size()).find_first_not_of("0123456789abcdef") == name.npos;
 }
+constexpr char staging_name[] = ".knetsentry-stage";
+int open_regular(const Location& loc, const char* name);
+void verify_stage(const Location& loc, int fd);
 std::vector<std::string> names(const Location& loc, bool generation_children = false) {
     loc.verify();
     const int fd = openat(loc.fd(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -145,6 +152,12 @@ std::vector<std::string> names(const Location& loc, bool generation_children = f
         if (!entry) { require(errno == 0, StoreStatus::IoError); break; }
         const std::string_view name(entry->d_name);
         if (name == "." || name == "..") { continue; }
+        // A staging inode is never an authoritative record or pending head.
+        if (loc.named_publication() && name == staging_name) {
+            const Fd stage(open_regular(loc, staging_name));
+            verify_stage(loc, stage.get());
+            continue;
+        }
         if (generation_children && generation_name(name)) {
             struct open_how how{};
             how.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
@@ -191,21 +204,88 @@ std::string read_file(const Location& loc, const char* name, std::size_t cap) {
 StoreStatus publication_error(int error) {
     return error == ENOSPC || error == EDQUOT ? StoreStatus::Capacity : StoreStatus::IoError;
 }
+// Named staging is confined to verified private directories and NTFS3.
+// It is not a fallback after uncertain publication. A reserved stage is never
+// a committed filename; only the exact private single-link inode may be removed.
+void verify_stage(const Location& loc, int fd) {
+    loc.verify(); loc.verify_file_mount(fd);
+    struct stat opened{}, current{};
+    require(fstat(fd, &opened) == 0 && fstatat(loc.fd(), staging_name, &current, AT_SYMLINK_NOFOLLOW) == 0 &&
+        S_ISREG(opened.st_mode) && opened.st_uid == geteuid() && (opened.st_mode & 07777) == 0600 &&
+        opened.st_nlink == 1 && opened.st_dev == current.st_dev && opened.st_ino == current.st_ino &&
+        opened.st_mode == current.st_mode && current.st_nlink == 1);
+}
+void discard_stage(const Location& loc) {
+    loc.verify(); struct stat st{};
+    if (fstatat(loc.fd(), staging_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        require(errno == ENOENT, StoreStatus::Unavailable); return;
+    }
+    const Fd stage(open_regular(loc, staging_name));
+    verify_stage(loc, stage.get());
+    require(unlinkat(loc.fd(), staging_name, 0) == 0 && fsync(loc.fd()) == 0, StoreStatus::IoError);
+    loc.verify();
+}
+template<class Prepare>
+void publish_named(const Location& loc, const char* target, std::uint64_t reserve,
+    std::size_t bytes, Prepare prepare) {
+    discard_stage(loc);
+    loc.space(reserve, bytes);
+    const int temporary = openat(loc.fd(), staging_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (temporary < 0) throw Failure{publication_error(errno)};
+    const Fd fd(temporary);
+    try {
+        require(fchmod(fd.get(), 0600) == 0, StoreStatus::IoError);
+        verify_stage(loc, fd.get());
+        prepare(fd.get());
+        if (fsync(fd.get()) != 0) throw Failure{publication_error(errno)};
+        verify_stage(loc, fd.get());
+    } catch (const Failure&) {
+        // No authoritative name has been published. Cleanup must itself succeed
+        // before an allocation failure may be treated as a safe retry signal.
+        verify_stage(loc, fd.get());
+        discard_stage(loc);
+        throw;
+    }
+    // Never overwrite an existing committed or pending object. A failed rename
+    // or synchronization after this point is uncertain and not a capacity retry.
+    require(syscall(SYS_renameat2, loc.fd(), staging_name, loc.fd(), target, RENAME_NOREPLACE) == 0,
+        StoreStatus::IoError);
+    const Fd published(open_regular(loc, target));
+    loc.verify_file_mount(published.get());
+    struct stat before{}, after{};
+    require(fstat(fd.get(), &before) == 0 && fstat(published.get(), &after) == 0 &&
+        before.st_dev == after.st_dev && before.st_ino == after.st_ino &&
+        S_ISREG(after.st_mode) && after.st_uid == geteuid() && (after.st_mode & 07777) == 0600 && after.st_nlink == 1);
+    require(fsync(loc.fd()) == 0, StoreStatus::IoError); loc.verify();
+}
+void write_publication(int fd, std::string_view bytes) {
+    std::size_t offset{};
+    while (offset < bytes.size()) {
+        const auto n = write(fd, bytes.data() + offset, bytes.size() - offset);
+        if (n < 0 && errno == EINTR) { continue; }
+        if (n <= 0) throw Failure{n < 0 ? publication_error(errno) : StoreStatus::IoError};
+        offset += static_cast<std::size_t>(n);
+    }
+}
 void publish(const Location& loc, const char* name, std::string_view bytes,
     std::uint64_t reserve, bool replace = false) {
+    if (loc.named_publication()) {
+        const auto pending = std::string(name) + ".pending";
+        const char* target = replace ? pending.c_str() : name;
+        publish_named(loc, target, reserve, bytes.size(), [&](int fd) { write_publication(fd, bytes); });
+        if (replace) {
+            require(renameat(loc.fd(), target, loc.fd(), name) == 0 && fsync(loc.fd()) == 0, StoreStatus::IoError);
+            loc.verify();
+        }
+        return;
+    }
     loc.space(reserve, bytes.size());
     const auto temporary = openat(loc.fd(), ".", O_WRONLY | O_TMPFILE | O_CLOEXEC, 0600);
     if (temporary < 0) throw Failure{publication_error(errno)};
     const Fd fd(temporary);
     loc.verify_file_mount(fd.get());
     require(fchmod(fd.get(), 0600) == 0, StoreStatus::IoError);
-    std::size_t offset{};
-    while (offset < bytes.size()) {
-        const auto n = write(fd.get(), bytes.data() + offset, bytes.size() - offset);
-        if (n < 0 && errno == EINTR) { continue; }
-        if (n <= 0) throw Failure{n < 0 ? publication_error(errno) : StoreStatus::IoError};
-        offset += static_cast<std::size_t>(n);
-    }
+    write_publication(fd.get(), bytes);
     if (fsync(fd.get()) != 0) throw Failure{publication_error(errno)};
     loc.verify();
     const auto source = "/proc/self/fd/" + std::to_string(fd.get());
@@ -238,6 +318,17 @@ bool has_head_reserve(const Location& loc) {
 }
 void ensure_head_reserve(const Location& loc, std::uint64_t reserve) {
     if (has_head_reserve(loc)) return;
+    if (loc.named_publication()) {
+        publish_named(loc, head_reserve_name, reserve, head_reserve_size, [](int fd) {
+            const int allocated = posix_fallocate(fd, 0, static_cast<off_t>(head_reserve_size));
+            require(allocated == 0, publication_error(allocated));
+            struct stat st{};
+            require(fstat(fd, &st) == 0 && st.st_size == static_cast<off_t>(head_reserve_size) &&
+                st.st_blocks >= static_cast<blkcnt_t>(head_reserve_size / 512), StoreStatus::Capacity);
+        });
+        require(has_head_reserve(loc), StoreStatus::IoError);
+        return;
+    }
     loc.space(reserve, head_reserve_size);
     const int temporary = openat(loc.fd(), ".", O_WRONLY | O_TMPFILE | O_CLOEXEC, 0600);
     if (temporary < 0) throw Failure{publication_error(errno)};

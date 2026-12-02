@@ -24,13 +24,20 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def prerequisites():
+NTFS3 = (128, ('/usr/sbin/mkfs.ntfs', '-F', '-Q'))
+
+
+def prerequisites(ntfs3=False):
     tools = [command[0] for _, command in FILESYSTEMS.values()]
+    if ntfs3:
+        tools.append(NTFS3[1][0])
     tools.extend(('/usr/bin/mount', '/usr/bin/umount', '/usr/sbin/losetup'))
     missing = [tool for tool in tools if not os.access(tool, os.X_OK)]
     require(not missing, 'UX19 missing fixture tools: ' + ', '.join(missing) +
-            '; install e2fsprogs xfsprogs btrfs-progs f2fs-tools explicitly')
+            '; install e2fsprogs xfsprogs btrfs-progs f2fs-tools and (for NTFS3) ntfs-3g explicitly')
     print('UX19 native filesystem fixture tools: PASS')
+    if ntfs3:
+        print('UX19.1 NTFS3 fixture tools: PASS')
 
 
 def run(*command, **kwargs):
@@ -45,7 +52,10 @@ def qualify(binary, uid, gid, filesystem):
     root.chmod(0o750)
 
     def mount(name, fs):
-        run('/usr/bin/mount', '-t', fs, '-o', 'rw,nodev,nosuid,noexec', devices[name], str(mounts[name]))
+        options = 'rw,nodev,nosuid,noexec'
+        if fs == 'ntfs3':
+            options += f',uid={uid},gid={gid},fmask=0177,dmask=0077'
+        run('/usr/bin/mount', '-t', fs, '-o', options, devices[name], str(mounts[name]))
         require(mounts[name].is_mount(), 'UX19 fixture mount missing')
 
     def native(mode):
@@ -54,7 +64,7 @@ def qualify(binary, uid, gid, filesystem):
 
     try:
         for name, fs in (('control', 'ext4'), ('candidate', filesystem)):
-            size, command = FILESYSTEMS[fs]
+            size, command = NTFS3 if fs == 'ntfs3' else FILESYSTEMS[fs]
             image = root/(name + '.img')
             with image.open('xb') as stream:
                 stream.truncate(size * 1024 * 1024)
@@ -70,11 +80,15 @@ def qualify(binary, uid, gid, filesystem):
             mounts[name].mkdir(mode=0o700)
             mounts[name].chmod(0o711)
             mount(name, fs)
-            mounts[name].chmod(0o711)
+            if fs != 'ntfs3':
+                mounts[name].chmod(0o711)
             for child in ('raw', 'index', 'state') if name == 'control' else ('raw', 'index'):
                 path = mounts[name]/child
-                path.mkdir(mode=0o700)
-                os.chown(path, uid, gid)
+                if fs == 'ntfs3':
+                    run('/usr/bin/mkdir', '-m', '700', str(path), user=uid, group=gid, extra_groups=[])
+                else:
+                    path.mkdir(mode=0o700)
+                    os.chown(path, uid, gid)
         require(mounts['control'].stat().st_dev != mounts['candidate'].stat().st_dev,
                 'UX19 distinct devices required')
         native('--ux19-native-seed')
@@ -108,8 +122,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path)
     parser.add_argument('--prerequisites', action='store_true')
+    parser.add_argument('--ntfs3', action='store_true', help='qualify only the actual kernel NTFS3 driver')
     args = parser.parse_args()
-    prerequisites()
+    prerequisites(args.ntfs3)
     if args.prerequisites:
         require(args.binary is None, 'prerequisite mode does not run binary')
         return
@@ -123,9 +138,13 @@ def main():
     require((original.st_dev, original.st_ino) != (current.st_dev, current.st_ino), 'private mount namespace required')
     run('/usr/bin/mount', '--make-rprivate', '/')
     os.umask(0o077)
-    for fs in FILESYSTEMS:
-        qualify(binary, uid, gid, fs)
-    print('UX19 actual ext4/XFS/Btrfs/F2FS native publication, handoffs and remount matrix: PASS')
+    if args.ntfs3:
+        qualify(binary, uid, gid, 'ntfs3')
+        print('UX19.1 actual NTFS3 publication, handoffs and remount: PASS')
+    else:
+        for fs in FILESYSTEMS:
+            qualify(binary, uid, gid, fs)
+        print('UX19 actual ext4/XFS/Btrfs/F2FS native publication, handoffs and remount matrix: PASS')
 
 
 if __name__ == '__main__':
