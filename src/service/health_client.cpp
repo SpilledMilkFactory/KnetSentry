@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <charconv>
 #include <cstring>
+#include <limits>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -108,9 +109,9 @@ std::optional<VolumeStatus> decode_volume_status(std::string_view payload, std::
     return status;
 }
 
-std::optional<VolumeStatus> decode_volume_log(std::string_view payload, std::string_view id, int after) noexcept {
+std::optional<VolumeStatus> decode_volume_log(std::string_view payload, std::string_view id, std::int64_t after) noexcept {
     constexpr std::string_view prefix = "KSIPC/1 VOLUMELOG ";
-    if (!valid_id(id) || after < -1 || after > 4096 || payload.size() > 128 ||
+    if (!valid_id(id) || after < -1 || payload.size() > 128 ||
         !payload.starts_with(prefix) || !payload.ends_with('\n')) return {};
     payload.remove_prefix(prefix.size()); payload.remove_suffix(1);
     std::array<std::string_view, 8> fields{};
@@ -123,9 +124,9 @@ std::optional<VolumeStatus> decode_volume_log(std::string_view payload, std::str
     if (fields[0] != id || (fields[1] != "OK" && fields[1] != "PENDING" && fields[1] != "REFUSED" && fields[1] != "DEGRADED")) return {};
     std::uint64_t raw{}, index{}, total{}, cursor{}, event_raw{}, event_index{};
     if (!number(fields[2], raw) || !number(fields[3], index) || !number(fields[4], total) ||
-        !number(fields[5], cursor) || raw >= 128 || index >= 128 || total > 4096 || cursor > total) return {};
+        !number(fields[5], cursor) || raw >= 128 || index >= 128 || total > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) || cursor > total) return {};
     VolumeStatus status{static_cast<int>(raw), static_cast<int>(index), fields[1] == "OK", fields[1] == "PENDING",
-        static_cast<int>(total), static_cast<int>(cursor)};
+        static_cast<std::int64_t>(total), static_cast<std::int64_t>(cursor)};
     status.degraded = fields[1] == "DEGRADED";
     if (after < 0 || static_cast<std::uint64_t>(after) == total) {
         if (cursor != total || fields[6] != "-" || fields[7] != "-") return {};
@@ -174,7 +175,7 @@ void HealthClient::begin_query(std::string_view directory, std::string_view requ
     volume_request_ = volume != nullptr;
     volume_target_ = volume ? *volume : VolumeRequest{};
     volume_rotation_ = volume && (volume->raw != -1 || volume->index != -1);
-    if (volume && (volume->raw < -1 || volume->raw >= 128 || volume->index < -1 || volume->index >= 128 || volume->after < -2 || volume->after > 4096 ||
+    if (volume && (volume->raw < -1 || volume->raw >= 128 || volume->index < -1 || volume->index >= 128 || volume->after < -2 ||
         (volume_rotation_ && volume->after != -2))) {
         finish(HealthQueryState::Invalid); return;
     }
@@ -216,7 +217,7 @@ void HealthClient::begin_query(std::string_view directory, std::string_view requ
             if (alert) { alert_query_ = *alert; }
             std::string payload;
             if (volume) {
-                const auto slot = [](int n) { return n == -1 ? std::string("-") : std::to_string(n); };
+                const auto slot = [](std::int64_t n) { return n == -1 ? std::string("-") : std::to_string(n); };
                 payload = std::string(volume_rotation_ ? "KSIPC/1 ROTATE " : volume->after >= -1 ? "KSIPC/1 VOLUMELOG " : "KSIPC/1 VOLUMES ") + std::string(request_id);
                 if (volume_rotation_) payload += " " + slot(volume->raw) + " " + slot(volume->index);
                 if (volume->after >= -1) payload += " " + slot(volume->after);

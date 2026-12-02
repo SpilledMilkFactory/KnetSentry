@@ -1124,6 +1124,101 @@ void volume_v2_migration_contract() {
     }
     std::cout << "UX18-F verified V2 migration and interrupted binding publication: PASS\n";
 }
+// Exercise the real legacy format at its historical journal ceiling. The
+// synthetic prefix is a metadata migration fixture, not 4096 physical rotations.
+void paged_transition_contract() {
+    Fixture first, second;
+    const auto state = first.root + "/manifest";
+    require(mkdir(state.c_str(), 0700) == 0, "paged journal state");
+    const std::vector<std::string> raw{first.raw(), second.raw()}, index{first.index(), second.index()};
+    const auto row = wire("ux18g-original-receipt");
+    const RawInput input{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 100};
+    std::string identity;
+    {
+        VolumeEventStore owner(state, raw, index, true, {}, 0, true);
+        identity = owner.manifest_id();
+        require(owner.append(input).id == 1 && owner.index(1).durability == Durability::Durable, "paged history seed");
+    }
+    const auto manifest = state + "/volumes.v1";
+    const auto read = [](const auto& path) { std::ifstream file(path, std::ios::binary); require(file.good(), "journal fixture read"); std::ostringstream contents; contents << file.rdbuf(); return contents.str(); };
+    const auto write = [](const auto& path, const std::string& bytes) { std::ofstream file(path, std::ios::binary | std::ios::trunc); file << bytes; require(file.good(), "journal fixture write"); file.close(); require(chmod(fs::path(path).c_str(), 0600) == 0, "journal fixture mode"); };
+    std::vector<std::string> lines;
+    { std::ifstream file(manifest); for (std::string line; std::getline(file, line);) lines.push_back(line); }
+    require(lines.size() >= 16 && lines[1] == "KNETSENTRY-VOLUMES-V3" && lines[4] == "1" && lines[14] == "0", "legacy transition shape");
+    lines[14] = "4096";
+    std::string body;
+    std::vector<VolumeTransition> expected;
+    for (std::size_t n = 1; n < lines.size(); ++n) {
+        body += lines[n] + '\n';
+        if (n == 14) for (std::size_t k = 0; k < 4096; ++k) {
+            const auto slot = (k + 1) % 2;
+            expected.push_back({slot, 0}); body += std::to_string(slot) + "\n0\n";
+        }
+    }
+    std::array<unsigned char, 32> sha{}; std::size_t length{};
+    require(EVP_Q_digest(nullptr, "SHA256", nullptr, body.data(), body.size(), sha.data(), &length) == 1 && length == sha.size(), "legacy transition checksum");
+    std::string hex;
+    constexpr std::string_view digits = "0123456789abcdef";
+    for (const auto byte : sha) { hex += digits[byte >> 4U]; hex += digits[byte & 15U]; }
+    write(manifest, hex + '\n' + body);
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(owner.transition_count() == 4096 && owner.transitions(4095, 1) == std::vector<VolumeTransition>{{0, 0}}, "legacy ceiling readable");
+        fail_next_rename = true;
+        require(owner.rotate_slots(1, 0) == StoreStatus::IoError && !fail_next_rename && fs::exists(manifest + ".pending"), "paged transition interrupted commit");
+    }
+    expected.push_back({1, 0});
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(owner.transition_count() == 4097 && owner.manifest_id() == identity && owner.active().raw_slot == 1 &&
+            !fs::exists(manifest + ".pending"), "paged legacy prefix plus new transition recovered");
+        require(owner.append(input).id == 1 && owner.search({}).events.size() == 1, "paged migration preserves receipt and global identity");
+        require(owner.rotate_slots(0, 1) == StoreStatus::Ok && owner.transition_count() == 4098, "append above legacy transition ceiling");
+        expected.push_back({0, 1});
+        for (std::size_t after = 0; after < expected.size();) {
+            const auto page = owner.transitions(after, 32);
+            require(!page.empty() && page.size() <= 32 && std::equal(page.begin(), page.end(), expected.begin() + static_cast<std::ptrdiff_t>(after)), "exact paged history");
+            after += page.size();
+        }
+        require(owner.transitions(expected.size(), 32).empty() && read(manifest).size() < body.size(), "bounded transition head and terminal cursor");
+        // A historical page is authenticated against its parent path; its
+        // corruption must not be interpreted as an empty successful page.
+        fs::path leaf;
+        for (const auto& file : fs::directory_iterator(state + "/transition-history")) {
+            if (read(file.path()).starts_with("KNETSENTRY-TRANSITIONS-1\n0\n0\n")) { leaf = file.path(); break; }
+        }
+        require(!leaf.empty(), "old history leaf");
+        const auto original = read(leaf);
+        write(leaf, original + "x");
+        bool refused = false;
+        try { static_cast<void>(owner.transitions(0, 1)); } catch (...) { refused = true; }
+        require(refused, "corrupt history page refused");
+        write(leaf, original);
+        require(owner.transitions(0, 1) == std::vector<VolumeTransition>{{1, 0}}, "restored history page");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(owner.transition_count() == expected.size() && owner.transitions(4096, 32) == std::vector<VolumeTransition>{{1, 0}, {0, 1}} &&
+            owner.append(input).id == 1, "paged journal restart and exact retry");
+    }
+    fs::path leaf;
+    for (const auto& file : fs::directory_iterator(state + "/transition-history")) {
+        if (read(file.path()).starts_with("KNETSENTRY-TRANSITIONS-1\n0\n0\n")) { leaf = file.path(); break; }
+    }
+    require(!leaf.empty(), "restart historical leaf");
+    const auto original = read(leaf);
+    fs::remove(leaf);
+    bool refused = false;
+    try { VolumeEventStore owner(state, raw, index, false, {}, 0, true); } catch (const std::runtime_error&) { refused = true; }
+    require(refused, "missing referenced history page refuses restart");
+    write(leaf, original);
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(owner.transition_count() == expected.size(), "original journal restoration");
+    }
+    std::cout << "UX18-G paged transition migration, ceiling crossing, interruption and corruption refusal: PASS\n";
+}
 void seed_pending_volume(const std::string& raw, const std::string& index) {
     auto config = personal_storage_locations(raw, index);
     SplitEventStore store(config, SplitOpenMode::OpenOrCreate);
@@ -1146,7 +1241,7 @@ int main(int argc, char** argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--ux18a-seed") { seed_manager_volume(argv[2], argv[3]); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); return 0;
+        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

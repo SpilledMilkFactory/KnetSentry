@@ -9,6 +9,7 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <memory>
+#include <cstdint>
 
 namespace knetsentry::desktop {
 
@@ -72,7 +73,7 @@ private:
     bool storage_requested_{false}, storage_child_{false}, storage_restart_{false};
     bool volume_mode_{false}, volume_busy_{false}, volume_rotation_{false}, volume_degraded_{false};
     int active_raw_{-1}, active_index_{-1}, last_raw_{-1}, last_index_{-1};
-    int volume_cursor_{-1};
+    std::int64_t volume_cursor_{-1};
     QStringList raw_pool_, index_pool_;
     QString volume_status_;
     service::HealthClient volume_client_;

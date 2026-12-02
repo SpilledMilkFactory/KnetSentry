@@ -19,6 +19,7 @@
 #include <charconv>
 #include <cerrno>
 #include <memory>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <utility>
@@ -736,13 +737,149 @@ std::string policy_line(const StoragePolicy& p, std::uint64_t reserve) {
         std::to_string(p.retention_ms) + ':' + std::to_string(p.cleanup_batch) + ':' + std::to_string(reserve);
 }
 using PoolPins = std::map<std::string, std::string>;
+// Immutable, content-addressed radix pages. The committed manifest authenticates
+// the root; an interrupted publication can leave unreferenced pages but cannot
+// change the committed prefix. No history page is overwritten or reclaimed here.
+struct JournalRef {
+    std::size_t count{};
+    std::string root;
+    bool operator==(const JournalRef&) const = default;
+};
+constexpr char history_directory[] = "transition-history";
+constexpr std::size_t history_fanout = 32;
+constexpr std::size_t history_page_cap = 2200;
+constexpr auto history_max = static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max());
+unsigned history_level(std::size_t count) {
+    require(count > 0 && count <= history_max);
+    unsigned level{};
+    for (auto index = count - 1; index >= history_fanout; index /= history_fanout) ++level;
+    return level;
+}
+std::size_t history_span(unsigned level) {
+    require(level <= history_level(history_max));
+    return std::size_t{1} << (level * 5U);
+}
+std::string transition_line(VolumeTransition event) {
+    require(event.raw < 128 && event.index < 128);
+    return std::to_string(event.raw) + ':' + std::to_string(event.index);
+}
+VolumeTransition parse_transition(std::string_view value) {
+    const auto colon = value.find(':'); require(colon != value.npos);
+    const auto raw = number(value.substr(0, colon)), index = number(value.substr(colon + 1));
+    require(raw < 128 && index < 128);
+    return {static_cast<std::size_t>(raw), static_cast<std::size_t>(index)};
+}
+std::string history_bytes(unsigned level, std::size_t offset, const std::vector<std::string>& lines) {
+    require(!lines.empty() && lines.size() <= history_fanout);
+    auto bytes = "KNETSENTRY-TRANSITIONS-1\n" + std::to_string(level) + '\n' + std::to_string(offset) + '\n';
+    for (const auto& line : lines) bytes += line + '\n';
+    require(bytes.size() <= history_page_cap);
+    return bytes;
+}
+std::vector<std::string> history_read(const Location& loc, const std::string& hash, unsigned level, std::size_t offset, std::size_t count) {
+    require(is_hex(hash, 64) && count > 0);
+    const auto bytes = read_file(loc, hash.c_str(), history_page_cap);
+    require(digest(bytes) == hash);
+    std::string_view input(bytes);
+    require(take(input) == "KNETSENTRY-TRANSITIONS-1" && number(take(input)) == level && number(take(input)) == offset);
+    const auto expected = (count - 1) / history_span(level) + 1;
+    require(expected <= history_fanout);
+    std::vector<std::string> lines;
+    for (std::size_t n = 0; n < expected; ++n) {
+        auto line = take(input);
+        if (level == 0) static_cast<void>(parse_transition(line));
+        else require(is_hex(line, 64));
+        lines.push_back(std::move(line));
+    }
+    require(input.empty());
+    return lines;
+}
+std::string history_write(const Location& loc, unsigned level, std::size_t offset, const std::vector<std::string>& lines, bool persist) {
+    const auto bytes = history_bytes(level, offset, lines);
+    const auto hash = digest(bytes);
+    if (!persist) return hash;
+    struct stat st{};
+    loc.verify();
+    if (fstatat(loc.fd(), hash.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        require(read_file(loc, hash.c_str(), history_page_cap) == bytes);
+        const Fd fd(open_regular(loc, hash.c_str())); loc.verify_file_mount(fd.get());
+        require(fsync(fd.get()) == 0 && fsync(loc.fd()) == 0, StoreStatus::IoError);
+    } else {
+        require(errno == ENOENT, StoreStatus::Unavailable);
+        publish(loc, hash.c_str(), bytes, 0);
+    }
+    return hash;
+}
+std::string history_extend(const Location& loc, const std::string& root, unsigned level, std::size_t offset, std::size_t count,
+    VolumeTransition event, bool persist) {
+    auto lines = count == 0 ? std::vector<std::string>{} : history_read(loc, root, level, offset, count);
+    if (level == 0) lines.push_back(transition_line(event));
+    else {
+        const auto span = history_span(level);
+        const auto remainder = count % span;
+        if (remainder == 0) lines.push_back(history_extend(loc, {}, level - 1, offset + count, 0, event, persist));
+        else lines.back() = history_extend(loc, lines.back(), level - 1, offset + count - remainder, remainder, event, persist);
+    }
+    return history_write(loc, level, offset, lines, persist);
+}
+JournalRef history_append(const Location& loc, const JournalRef& prior, VolumeTransition event, bool persist = true) {
+    require(prior.count < history_max, StoreStatus::Exhausted);
+    const auto count = prior.count + 1;
+    const auto level = history_level(count);
+    if (prior.count != 0 && level != history_level(prior.count)) {
+        return {count, history_write(loc, level, 0, {prior.root,
+            history_extend(loc, {}, level - 1, prior.count, 0, event, persist)}, persist)};
+    }
+    return {count, history_extend(loc, prior.root, level, 0, prior.count, event, persist)};
+}
+std::string history_import(const Location& loc, const std::vector<VolumeTransition>& events,
+    unsigned level, std::size_t offset, std::size_t count) {
+    std::vector<std::string> lines;
+    const auto span = history_span(level);
+    for (std::size_t n = 0; n < count;) {
+        const auto batch = std::min(span, count - n);
+        lines.push_back(level == 0 ? transition_line(events.at(offset + n)) :
+            history_import(loc, events, level - 1, offset + n, batch));
+        n += batch;
+    }
+    return history_write(loc, level, offset, lines, true);
+}
+VolumeTransition history_at(const Location& loc, const JournalRef& ref, std::size_t index) {
+    require(index < ref.count);
+    auto level = history_level(ref.count);
+    auto count = ref.count;
+    auto hash = ref.root;
+    std::size_t offset{};
+    while (true) {
+        const auto lines = history_read(loc, hash, level, offset, count);
+        if (level == 0) return parse_transition(lines.at(index));
+        const auto span = history_span(level);
+        const auto child = index / span;
+        hash = lines.at(child);
+        offset += child * span;
+        count = std::min(span, count - child * span);
+        index %= span;
+        --level;
+    }
+}
+void history_audit(const Location& loc, const std::string& root, unsigned level, std::size_t offset, std::size_t count) {
+    const auto lines = history_read(loc, root, level, offset, count);
+    if (level == 0) return;
+    const auto span = history_span(level);
+    for (std::size_t n = 0; n < lines.size(); ++n)
+        history_audit(loc, lines[n], level - 1, offset + n * span, std::min(span, count - n * span));
+}
+
 std::string manifest_bytes(const std::string& id, const StoragePolicy& policy, std::uint64_t reserve,
     const std::vector<VolumeGeneration>& entries, const std::optional<VolumeHandoff>& handoff = {},
-    const std::vector<VolumeTransition>& transitions = {}, bool legacy = false, const PoolPins& pins = {}) {
+    const std::vector<VolumeTransition>& transitions = {}, bool legacy = false, const PoolPins& pins = {},
+    const JournalRef& journal = {}) {
     const bool bound = !entries.empty() && !entries.front().raw_binding.empty();
     require((!legacy || !bound) && (bound || pins.empty()));
-    auto body = std::string(legacy ? "KNETSENTRY-VOLUMES-V1\n" : bound ? "KNETSENTRY-VOLUMES-V3\n" : "KNETSENTRY-VOLUMES-V2\n") + id + '\n' + policy_line(policy, reserve) + '\n' +
-        std::to_string(entries.size()) + '\n';
+    require(journal.count == 0 ? journal.root.empty() : !legacy && transitions.empty() && is_hex(journal.root, 64));
+    auto body = std::string(journal.count != 0 ? "KNETSENTRY-VOLUMES-V4\n" : legacy ? "KNETSENTRY-VOLUMES-V1\n" : bound ? "KNETSENTRY-VOLUMES-V3\n" : "KNETSENTRY-VOLUMES-V2\n") + id + '\n' + policy_line(policy, reserve) + '\n';
+    if (journal.count != 0) body += bound ? "B\n" : "U\n";
+    body += std::to_string(entries.size()) + '\n';
     for (const auto& e : entries) {
         body += std::to_string(e.raw_slot) + '\n' + std::to_string(e.index_slot) + '\n' +
             e.raw_path + '\n' + e.index_path + '\n' + e.pair + '\n';
@@ -753,8 +890,11 @@ std::string manifest_bytes(const std::string& id, const StoragePolicy& policy, s
     if (!legacy) {
         const auto slot = [](std::optional<std::size_t> value) { return value ? std::to_string(*value) : std::string("-"); };
         body += slot(handoff ? handoff->raw : std::nullopt) + '\n' + slot(handoff ? handoff->index : std::nullopt) + '\n';
-        body += std::to_string(transitions.size()) + '\n';
-        for (const auto& event : transitions) body += std::to_string(event.raw) + '\n' + std::to_string(event.index) + '\n';
+        if (journal.count != 0) body += std::to_string(journal.count) + '\n' + journal.root + '\n';
+        else {
+            body += std::to_string(transitions.size()) + '\n';
+            for (const auto& event : transitions) body += std::to_string(event.raw) + '\n' + std::to_string(event.index) + '\n';
+        }
     }
     if (bound) {
         require(pins.size() <= 256);
@@ -838,14 +978,64 @@ struct VolumeEventStore::Impl {
     bool poisoned{};
     std::optional<VolumeHandoff> handoff;
     std::vector<VolumeTransition> transitions;
-    static constexpr std::size_t transition_limit = 4096;
+    // Only legacy V2/V3 decoding is bounded by its original format ceiling.
+    static constexpr std::size_t legacy_transition_limit = 4096;
+    JournalRef journal;
+    std::unique_ptr<Location> history;
+    void open_history(bool create) {
+        if (history) {
+            history->verify();
+            if (create) require(fsync(state.fd()) == 0, StoreStatus::IoError);
+            return;
+        }
+        state.verify();
+        struct stat st{};
+        if (fstatat(state.fd(), history_directory, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            require(errno == ENOENT, StoreStatus::Unavailable);
+            if (!create) return;
+            require(mkdirat(state.fd(), history_directory, 0700) == 0 && fsync(state.fd()) == 0, StoreStatus::IoError);
+        }
+        auto candidate = std::make_unique<Location>(inspect_storage_location(state_path + '/' + history_directory, overlay));
+        state.verify_file_mount(candidate->fd());
+        history = std::move(candidate);
+        if (create) require(fsync(state.fd()) == 0, StoreStatus::IoError);
+    }
+    void import_history() {
+        if (transitions.empty()) return;
+        require(journal.count == 0);
+        open_history(true);
+        journal = {transitions.size(), history_import(*history, transitions, history_level(transitions.size()), 0, transitions.size())};
+        transitions.clear();
+    }
+    void append_transition(VolumeTransition event) {
+        poisoned = true;
+        import_history();
+        open_history(true);
+        journal = history_append(*history, journal, event);
+    }
+    [[nodiscard]] std::size_t history_count() const { return journal.count != 0 ? journal.count : transitions.size(); }
+    [[nodiscard]] bool history_extends(const JournalRef& next, const std::vector<VolumeTransition>& legacy,
+        bool metadata_only) const {
+        const auto old_count = history_count();
+        const auto next_count = next.count != 0 ? next.count : legacy.size();
+        if (old_count > history_max - (metadata_only ? 0U : 1U) || next_count != old_count + (metadata_only ? 0U : 1U)) return false;
+        if (journal.count != 0) {
+            if (next.count == 0 || !history) return false;
+            return metadata_only ? next == journal : next == history_append(*history, journal, history_at(*history, next, next.count - 1), false);
+        }
+        if (next.count == 0) return std::equal(transitions.begin(), transitions.end(), legacy.begin());
+        if (!history) return false;
+        for (std::size_t n = 0; n < old_count; ++n)
+            if (transitions[n] != history_at(*history, next, n)) return false;
+        return true;
+    }
     std::vector<std::string> raw_pool, index_pool;
     PoolPins pool_pins;
     Impl(const std::string& path, StoragePolicy p, std::uint64_t r, bool o)
         : state_path(path), policy(p), reserve(r), overlay(o), state(inspect_storage_location(path, o)) {
         require(geteuid() != 0 && valid_storage_policy(policy) && policy.retention_ms == 0 &&
             reserve <= (std::uint64_t{1} << 50U), StoreStatus::Invalid);
-        entries.reserve(generation_limit); stores.reserve(generation_limit); transitions.reserve(transition_limit);
+        entries.reserve(generation_limit); stores.reserve(generation_limit); transitions.reserve(legacy_transition_limit);
     }
     void configure(std::vector<std::string> raw, std::vector<std::string> index) {
         require(!raw.empty() && !index.empty() && raw.size() <= 128 && index.size() <= 128 &&
@@ -920,8 +1110,14 @@ struct VolumeEventStore::Impl {
     void verify() const {
         require(!poisoned, StoreStatus::Unavailable);
         auto contents = names(state); std::ranges::sort(contents);
-        const auto expected = pending_manifest ? std::vector<std::string>{volume_manifest, "volumes.v1.pending"} :
+        auto expected = pending_manifest ? std::vector<std::string>{volume_manifest, "volumes.v1.pending"} :
             std::vector<std::string>{volume_manifest};
+        if (history) { history->verify(); expected.emplace_back(history_directory); }
+        if (journal.count != 0) {
+            require(static_cast<bool>(history));
+            require(history_at(*history, journal, journal.count - 1) == VolumeTransition{entries.back().raw_slot, entries.back().index_slot});
+        }
+        std::ranges::sort(expected);
         require(contents == expected && read_file(state, volume_manifest, manifest_cap) == committed &&
             (!pending_manifest || read_file(state, "volumes.v1.pending", manifest_cap) == *pending_manifest), StoreStatus::Unavailable);
     }
@@ -929,20 +1125,23 @@ struct VolumeEventStore::Impl {
         // No operation may continue in this instance after an uncertain manifest publication.
         require(!pending_manifest, StoreStatus::Unavailable);
         poisoned = true;
-        const auto bytes = manifest_bytes(id, policy, reserve, entries, handoff, transitions, false, pool_pins);
+        import_history();
+        const auto bytes = manifest_bytes(id, policy, reserve, entries, handoff, transitions, false, pool_pins, journal);
         // The manifest is control state, not new evidence; allow a committed
         // handoff to use remaining metadata space when the normal reserve is low.
         publish(state, volume_manifest, bytes, replace ? 0 : reserve, replace);
         committed = bytes; poisoned = false;
     }
-    std::vector<VolumeGeneration> decode(const std::string& bytes, std::string& namespace_id, std::optional<VolumeHandoff>& requested, std::vector<VolumeTransition>& journal, PoolPins& pins) const {
+    std::vector<VolumeGeneration> decode(const std::string& bytes, std::string& namespace_id, std::optional<VolumeHandoff>& requested, std::vector<VolumeTransition>& legacy_journal, PoolPins& pins, JournalRef& ref, bool audit_history = true) const {
         std::string_view v(bytes); const auto sha = take(v);
         require(is_hex(sha, 64) && digest(v) == sha);
         const auto version = take(v);
         const bool legacy = version == "KNETSENTRY-VOLUMES-V1";
-        const bool bound = version == "KNETSENTRY-VOLUMES-V3";
-        require(legacy || bound || version == "KNETSENTRY-VOLUMES-V2");
+        const bool paged = version == "KNETSENTRY-VOLUMES-V4";
+        bool bound = version == "KNETSENTRY-VOLUMES-V3";
+        require(legacy || bound || paged || version == "KNETSENTRY-VOLUMES-V2");
         namespace_id = take(v); require(is_hex(namespace_id, 32) && take(v) == policy_line(policy, reserve));
+        if (paged) { const auto flag = take(v); require(flag == "B" || flag == "U"); bound = flag == "B"; }
         const auto count = number(take(v)); require(count > 0 && count <= generation_limit);
         std::vector<VolumeGeneration> decoded;
         for (std::size_t n = 0; n < count; ++n) {
@@ -959,12 +1158,21 @@ struct VolumeEventStore::Impl {
             };
             const auto raw = slot(take(v)), index = slot(take(v));
             if (raw || index) requested = VolumeHandoff{raw, index};
-            const auto length = number(take(v)); require(length <= transition_limit);
-            for (std::size_t n = 0; n < length; ++n) {
-                const auto r = number(take(v)), i = number(take(v)); require(r < 128 && i < 128);
-                journal.push_back({static_cast<std::size_t>(r), static_cast<std::size_t>(i)});
+            const auto length = number(take(v));
+            const VolumeTransition active{decoded.back().raw_slot, decoded.back().index_slot};
+            if (paged) {
+                require(history && length > 0 && length <= history_max);
+                ref = {static_cast<std::size_t>(length), take(v)};
+                if (audit_history) history_audit(*history, ref.root, history_level(ref.count), 0, ref.count);
+                require(history_at(*history, ref, ref.count - 1) == active);
+            } else {
+                require(length <= legacy_transition_limit);
+                for (std::size_t n = 0; n < length; ++n) {
+                    const auto r = number(take(v)), i = number(take(v)); require(r < 128 && i < 128);
+                    legacy_journal.push_back({static_cast<std::size_t>(r), static_cast<std::size_t>(i)});
+                }
+                require(legacy_journal.empty() || legacy_journal.back() == active);
             }
-            require(journal.empty() || journal.back() == VolumeTransition{decoded.back().raw_slot, decoded.back().index_slot});
         }
         if (bound) {
             const auto length = number(take(v)); require(length <= 256);
@@ -974,7 +1182,7 @@ struct VolumeEventStore::Impl {
                     pins.emplace(std::move(path), std::move(pin)).second);
             }
         }
-        require(v.empty() && manifest_bytes(namespace_id, policy, reserve, decoded, requested, journal, legacy, pins) == bytes);
+        require(v.empty() && manifest_bytes(namespace_id, policy, reserve, decoded, requested, legacy_journal, legacy, pins, ref) == bytes);
         return decoded;
     }
     [[nodiscard]] bool bound_path(const std::string& path, const std::string& binding) const {
@@ -1058,10 +1266,11 @@ struct VolumeEventStore::Impl {
     void reopen() {
         auto contents = names(state);
         std::ranges::sort(contents);
+        if (std::erase(contents, history_directory) == 1) open_history(false);
         const bool interrupted = !raw_pool.empty() && contents == std::vector<std::string>{volume_manifest, "volumes.v1.pending"};
         require(interrupted || contents == std::vector<std::string>{volume_manifest});
         committed = read_file(state, volume_manifest, manifest_cap);
-        for (auto& e : decode(committed, id, handoff, transitions, pool_pins)) open_entry(std::move(e));
+        for (auto& e : decode(committed, id, handoff, transitions, pool_pins, journal)) open_entry(std::move(e));
         if (!interrupted) { bind_entries(); return; }
         pending_manifest = read_file(state, "volumes.v1.pending", manifest_cap);
         // A verified V3 control file can stay pending across evidence-media
@@ -1079,8 +1288,8 @@ struct VolumeEventStore::Impl {
         std::string candidate_id;
         std::optional<VolumeHandoff> next_handoff;
         std::vector<VolumeTransition> next_transitions;
-        PoolPins next_pins;
-        auto next = decode(candidate, candidate_id, next_handoff, next_transitions, next_pins);
+        PoolPins next_pins; JournalRef next_journal;
+        auto next = decode(candidate, candidate_id, next_handoff, next_transitions, next_pins, next_journal, false);
         require(candidate_id == id);
         // A V2-to-V3 migration changes only verified identity bindings.
         const bool migration = entries.front().raw_binding.empty() && !next.front().raw_binding.empty() &&
@@ -1092,14 +1301,13 @@ struct VolumeEventStore::Impl {
                 verified[n].raw_binding = storage_binding(stores[n]->impl_->config.raw);
                 verified[n].index_binding = storage_binding(stores[n]->impl_->config.index);
             }
-            require(verified == next && next_handoff == handoff && next_transitions == transitions &&
+            require(verified == next && next_handoff == handoff && history_extends(next_journal, next_transitions, true) &&
                 next_pins == configured_pins(pool_pins));
         }
         const bool metadata_only = next == entries || migration;
-        const bool legacy_extension = !metadata_only && transitions.empty() && next_transitions.empty() &&
+        const bool legacy_extension = !metadata_only && history_count() == 0 && next_journal.count == 0 && next_transitions.empty() &&
             committed.substr(65).starts_with("KNETSENTRY-VOLUMES-V1\n") && candidate.substr(65).starts_with("KNETSENTRY-VOLUMES-V1\n");
-        require(legacy_extension || (next_transitions.size() == transitions.size() + (metadata_only ? 0U : 1U) &&
-            std::equal(transitions.begin(), transitions.end(), next_transitions.begin())));
+        require(legacy_extension || history_extends(next_journal, next_transitions, metadata_only));
         const bool pin_update = next_pins != pool_pins;
         if (pin_update && !migration) require(metadata_only && next_handoff == handoff &&
             next_pins == configured_pins(pool_pins));
@@ -1169,7 +1377,7 @@ struct VolumeEventStore::Impl {
         state.verify();
         require(renameat(state.fd(), "volumes.v1.pending", state.fd(), volume_manifest) == 0 &&
             fsync(state.fd()) == 0, StoreStatus::IoError);
-        handoff = next_handoff; transitions = std::move(next_transitions); transitions.reserve(transition_limit);
+        handoff = next_handoff; transitions = std::move(next_transitions); journal = std::move(next_journal);
         committed = candidate; pending_manifest.reset(); poisoned = false;
         verify(); bind_entries();
         return StoreStatus::Ok;
@@ -1238,10 +1446,10 @@ VolumeEventStore::VolumeEventStore(const std::string& state_directory, std::vect
     }
     std::optional<VolumeHandoff> initial_request;
     std::vector<VolumeTransition> initial_journal;
-    PoolPins initial_pins;
-    auto decoded = impl_->decode(initial_manifest, impl_->id, initial_request, initial_journal, initial_pins);
+    PoolPins initial_pins; JournalRef initial_ref;
+    auto decoded = impl_->decode(initial_manifest, impl_->id, initial_request, initial_journal, initial_pins, initial_ref);
     impl_->pool_pins = std::move(initial_pins);
-    require(decoded.size() == 1 && !initial_request && initial_journal.empty() && decoded.front().raw_slot == 0 && decoded.front().index_slot == 0);
+    require(decoded.size() == 1 && !initial_request && initial_journal.empty() && initial_ref.count == 0 && decoded.front().raw_slot == 0 && decoded.front().index_slot == 0);
     auto e = std::move(decoded.front()); impl_->check_entry(e);
     if (established) require(read_file(impl_->state, volume_manifest, manifest_cap) == initial_manifest);
     SplitStorageConfig initial{inspect_storage_location(e.raw_path, development_overlay), inspect_storage_location(e.index_path, development_overlay), policy, reserve_bytes, e.pair};
@@ -1357,17 +1565,21 @@ StoreStatus VolumeEventStore::set_handoff(std::optional<VolumeHandoff> request) 
     if (request == impl_->handoff) return StoreStatus::ExactRetry;
     impl_->handoff = request; impl_->commit(true); return StoreStatus::Ok;
 } catch (const Failure& e) { return e.status; }
-std::size_t VolumeEventStore::transition_count() const { impl_->verify(); return impl_->transitions.size(); }
+std::size_t VolumeEventStore::transition_count() const { impl_->verify(); return impl_->history_count(); }
 std::vector<VolumeTransition> VolumeEventStore::transitions(std::size_t after, std::size_t limit) const {
     impl_->verify();
-    if (after > impl_->transitions.size() || limit > 32) throw std::runtime_error("invalid transition page");
-    const auto count = std::min(limit, impl_->transitions.size() - after);
-    return {impl_->transitions.begin() + static_cast<std::ptrdiff_t>(after),
-        impl_->transitions.begin() + static_cast<std::ptrdiff_t>(after + count)};
+    if (after > impl_->history_count() || limit > 32) throw std::runtime_error("invalid transition page");
+    const auto count = std::min(limit, impl_->history_count() - after);
+    std::vector<VolumeTransition> result;
+    for (std::size_t n = 0; n < count; ++n) {
+        const auto index = after + n;
+        result.push_back(impl_->journal.count != 0 ? history_at(*impl_->history, impl_->journal, index) : impl_->transitions.at(index));
+    }
+    return result;
 }
 StoreStatus VolumeEventStore::relocate_index(std::size_t slot, const std::string& parent, bool missing_index) try {
     if (missing_index) impl_->verify(); else impl_->require_ready();
-    require(impl_->transitions.size() < Impl::transition_limit, StoreStatus::Capacity);
+    require(impl_->history_count() < history_max, StoreStatus::Exhausted);
     auto entry = impl_->entries.back();
     require(slot != entry.index_slot, StoreStatus::Invalid);
     if (!impl_->index_pool.empty()) require(slot < impl_->index_pool.size() && parent == impl_->index_pool[slot] &&
@@ -1425,7 +1637,7 @@ StoreStatus VolumeEventStore::relocate_index(std::size_t slot, const std::string
     }
     impl_->poisoned = true;
     impl_->entries.back() = std::move(entry);
-    impl_->transitions.push_back({impl_->entries.back().raw_slot, impl_->entries.back().index_slot});
+    impl_->append_transition({impl_->entries.back().raw_slot, impl_->entries.back().index_slot});
     impl_->commit(true);
     return StoreStatus::Ok;
 } catch (const Failure& e) { return e.status; }
@@ -1449,7 +1661,8 @@ StoreStatus VolumeEventStore::rotate(const VolumeTarget& target) try {
             return StoreStatus::IndexPending;
         }
     }
-    if (impl_->entries.size() == generation_limit || impl_->transitions.size() == Impl::transition_limit) return StoreStatus::Capacity;
+    if (impl_->entries.size() == generation_limit) return StoreStatus::Capacity;
+    if (impl_->history_count() == history_max) return StoreStatus::Exhausted;
     const auto suffix = ".knetsentry-generation-" + token();
     VolumeGeneration e{target.raw_slot, target.index_slot, target.raw_parent + '/' + suffix,
         target.index_parent + '/' + suffix, std::string(32, '0')};
@@ -1472,7 +1685,7 @@ StoreStatus VolumeEventStore::rotate(const VolumeTarget& target) try {
     impl_->entries.push_back(std::move(e)); impl_->stores.push_back(std::move(store));
     // A failed publication may have reached rename; never resume on a guessed
     // generation. Existing evidence is untouched; unpublished children hold no ACKs.
-    impl_->transitions.push_back({target.raw_slot, target.index_slot});
+    impl_->append_transition({target.raw_slot, target.index_slot});
     impl_->commit(true);
     return StoreStatus::Ok;
 } catch (const Failure& e) { return e.status; }

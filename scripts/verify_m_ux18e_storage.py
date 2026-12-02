@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def main():
     checks = {
         'src/agent/split_event_store.cpp': ('KNETSENTRY-VOLUMES-V2', 'VolumeEventStore::set_handoff',
-            'if (match) return append_direct(input);', 'if (impl_->handoff) return', 'transition_limit = 4096',
+            'if (match) return append_direct(input);', 'if (impl_->handoff) return', 'legacy_transition_limit = 4096',
             'posix_fallocate', 'release_head_reserve', 'SplitOpenMode::ResumeInitial', '"initial.v1"',
             'metadata_only', 'generation_name(child.substr(slash + 1))'),
         'src/service/local_ipc.cpp': ('store.handoff()', 'volume_store_->set_handoff(intent)', 'KSIPC/1 VOLUMELOG ',

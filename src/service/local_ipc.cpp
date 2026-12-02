@@ -595,7 +595,7 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
             std::size_t after = count;
             if (cursor != "-") {
                 const auto parsed = std::from_chars(cursor.data(), cursor.data() + cursor.size(), after);
-                if (cursor.empty() || cursor.size() > 4 || (cursor.size() > 1 && cursor.front() == '0') ||
+                if (cursor.empty() || cursor.size() > 19 || (cursor.size() > 1 && cursor.front() == '0') ||
                     parsed.ec != std::errc{} || parsed.ptr != cursor.data() + cursor.size() || after > count) {
                     report(HealthError::Rejected, AuditEvent::RequestRejected); return;
                 }

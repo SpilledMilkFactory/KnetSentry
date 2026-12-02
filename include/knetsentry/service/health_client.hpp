@@ -9,6 +9,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
@@ -25,15 +26,16 @@ struct OperationalSnapshot final {
 [[nodiscard]] std::optional<OperationalSnapshot> decode_operational(std::string_view payload, std::string_view id) noexcept;
 
 // A negative role means preserve the manager's current slot at execution time.
-struct VolumeRequest { int raw{-1}, index{-1}, after{-2}; }; // -2 legacy, -1 journal baseline
+struct VolumeRequest { int raw{-1}, index{-1}; std::int64_t after{-2}; }; // -2 legacy, -1 journal baseline
 struct VolumeStatus {
     int raw{}, index{}; bool accepted{}, pending{};
-    int total{-1}, cursor{-1}, event_raw{-1}, event_index{-1};
+    std::int64_t total{-1}, cursor{-1};
+    int event_raw{-1}, event_index{-1};
     bool degraded{};
 };
 [[nodiscard]] std::optional<VolumeStatus> decode_volume_status(std::string_view payload,
     std::string_view id, bool rotation) noexcept;
-[[nodiscard]] std::optional<VolumeStatus> decode_volume_log(std::string_view payload, std::string_view id, int after) noexcept;
+[[nodiscard]] std::optional<VolumeStatus> decode_volume_log(std::string_view payload, std::string_view id, std::int64_t after) noexcept;
 
 enum class HealthQueryState { Idle, Pending, Available, Unavailable, Invalid };
 

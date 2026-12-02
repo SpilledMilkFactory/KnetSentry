@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Non-root disposable actual manager volume startup, rotation and query fixture."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -140,6 +141,44 @@ def main():
         result = subprocess.run(common + ['--audit-dir', str(root/'audit2'), '--storage-volume-init', 'yes'],
                                 capture_output=True, timeout=10)
         require(result.returncode != 0, 'existing manifest reinitialization accepted')
+        # A synthetic legacy metadata prefix exercises the real migration/IPC
+        # boundary without pretending to have performed 4096 physical handoffs.
+        manifest = root/'manifest/volumes.v1'
+        lines = manifest.read_text().splitlines()
+        require(lines[1] == 'KNETSENTRY-VOLUMES-V4' and lines[4] == 'B', 'paged manifest shape')
+        end = 6 + 7 * int(lines[5])
+        require(lines[end:end+3] == ['-', '-', '2'], 'fixture journal shape')
+        legacy = ['KNETSENTRY-VOLUMES-V3', *lines[2:4], *lines[5:end+2], '4096']
+        for n in range(4096):
+            legacy.extend(('1', str(n % 2)))
+        legacy.extend(lines[end+4:])
+        body = '\n'.join(legacy) + '\n'
+        manifest.write_text(hashlib.sha256(body.encode('ascii')).hexdigest() + '\n' + body)
+        for stage in (3, 4):
+            (root/f'audit{stage}').mkdir(mode=0o700)
+            with tempfile.TemporaryFile() as output:
+                proc = subprocess.Popen(common + ['--audit-dir', str(root/f'audit{stage}')],
+                                        stdout=output, stderr=output, umask=0o077)
+                try:
+                    deadline = time.monotonic() + 15
+                    while b'"event":"manager_ready"' not in os.pread(output.fileno(), 65536, 0):
+                        require(proc.poll() is None and time.monotonic() < deadline, 'wide journal manager readiness')
+                        time.sleep(0.05)
+                    if stage == 3:
+                        require(exchange('KSIPC/1 VOLUMELOG 0123456789abcdef 4095\n')[0].split()[3:] ==
+                                ['OK', '1', '1', '4096', '4096', '1', '1'], 'legacy ceiling IPC')
+                        require(exchange('KSIPC/1 ROTATE 0123456789abcdef 0 -\n')[0].split()[3:] ==
+                                ['OK', '0', '1'], 'real handoff above legacy journal ceiling')
+                    require(exchange('KSIPC/1 VOLUMELOG 0123456789abcdef 4096\n')[0].split()[3:] ==
+                            ['OK', '0', '1', '4097', '4097', '0', '1'], 'wide cursor IPC and restart')
+                    require(exchange(request)[1:] == page[1:], 'wide journal retains historical evidence')
+                    proc.send_signal(signal.SIGTERM)
+                    require(proc.wait(timeout=10) == 0, 'wide journal graceful stop')
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+        print('UX18-G actual manager legacy journal migration and wide cursor IPC: PASS')
     print('UX18-A actual manager manifest, slot rotation, historical IPC and restart: PASS')
 
 
