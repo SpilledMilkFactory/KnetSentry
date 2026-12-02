@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # UX18-H — Concurrent authenticated ingress and operational storage closure
 
-Status: development candidate; target qualification and final operational closure pending. G.4.1 merged on maintainer confirmation of 274 local gates, nine hosted checks and GUI review. Strict admission readiness remains history-dependent, not a constant-time promise.
+Status: accepted and merged; UX18 operational software scope signed off. G.4.1 merged on maintainer confirmation of 274 local gates, nine hosted checks and GUI review. Strict admission readiness remains history-dependent, not a constant-time promise.
 
 ## Explicit multi-peer ingress
 
@@ -28,3 +28,7 @@ The senders exercise production TLS, TCP ciphertext, durable queue and delivery 
 ## Acceptance
 
 Require the existing local IPC authorization CTest with the new parser marker, the new source verifier, and the combined private network/mount fixture in full acceptance. Keep 682 configured CTests, 128 structural verifiers, 276 full gates and the five-execution cap. Target GCC/clang-tidy, Clazy, strict QML, sanitizer, official REUSE, manager fixture, systemd and hosted qualification remain required. Do not mark H accepted until the actual workload succeeds and the remaining admission latency is evaluated. Filesystem expansion and reclamation are UX19/UX20 respectively. No unfinished software qualification is a physical testing deferral.
+
+## Final target acceptance
+
+Maintainer reported all nine hosted checks on `fc32a16`, manual GUI verification and merge. Consolidated Ubuntu 26.04 acceptance: 276 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED, 42m19s. The actual combined private network/mount workload passed with 160 unique records, both outboxes drained, conflicting receipt retained, exact evidence reconciliation, lost-ACK restart and degraded recovery. Elapsed 182.899s includes deliberate fault scenarios, not pure throughput; sampled descriptors 4/20 and RSS 1256/14196 KiB. Installed systemd qualification passed. UX18 operational software scope is accepted; physical deployment, device removal, controlled power interruption and endurance remain outstanding, and strict history-dependent verification is retained. Proceed to [UX19](UI_REFINEMENT_UX19.md).

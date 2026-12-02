@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -155,15 +156,33 @@ def source_contract() -> None:
 
 
 def parser_check() -> None:
-    # Parser-only check, without installing or starting anything. Substitute an
-    # existing executable solely to avoid an uninstalled ExecStart warning.
+    # Parser-only check. An exact private unit search path (no trailing colon)
+    # excludes unrelated installed units and drop-ins, including xfsprogs units.
+    # Minimal synthetic implicit dependencies suffice for syntax qualification;
+    # the actual installed dependency graph and confinement are separate gates.
     with tempfile.TemporaryDirectory(prefix='ks27-unit-') as tmp:
-        unit = Path(tmp) / UNIT.name
-        unit.write_text(UNIT.read_text().replace(EXPECTED['ExecStart'], '/bin/true'))
-        result = subprocess.run(['systemd-analyze', 'verify', str(unit)],
-                                capture_output=True, text=True, timeout=30)
-        require(result.returncode == 0 and not result.stderr.strip(),
-                'systemd parser diagnostics: ' + result.stderr.strip()[:1000])
+        directory = Path(tmp)
+        unit = directory / UNIT.name
+        text = UNIT.read_text().replace(EXPECTED['ExecStart'], '/bin/true')
+        unit.write_text(text)
+        for name in ('local-fs.target', 'sysinit.target', 'basic.target',
+                     'shutdown.target', 'system.slice', '-.slice'):
+            (directory / name).write_text(
+                '[Unit]\nDescription=Parser-only dependency fixture\nDefaultDependencies=no\n')
+        env = dict(os.environ, SYSTEMD_UNIT_PATH=str(directory), LC_ALL='C',
+                   SYSTEMD_LOG_LEVEL='info', SYSTEMD_LOG_TARGET='console',
+                   SYSTEMD_LOG_COLOR='0')
+        command = ['systemd-analyze', 'verify', str(unit)]
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+        require(result.returncode == 0 and not result.stderr.strip() and not result.stdout.strip(),
+                'systemd parser diagnostics: ' + (result.stderr + result.stdout).strip()[:1000])
+        # Ensure the isolated real parser still emits first-party diagnostics;
+        # do not accept a quiet parser that failed to inspect the supplied unit.
+        unit.write_text(text.replace('[Service]\n', '[Service]\nKnetSentryInvalidDirective=yes\n', 1))
+        negative = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+        require('KnetSentryInvalidDirective' in negative.stderr and str(unit) in negative.stderr,
+                'systemd parser negative control did not identify the invalid unit directive')
+    print('UX19 initial corrective isolated systemd parser and first-party negative control: PASS')
     print('M2.7 systemd parser (substituted ExecStart, no activation): PASS')
 
 

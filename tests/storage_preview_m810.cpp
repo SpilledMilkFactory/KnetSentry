@@ -3,6 +3,7 @@
 #include "storage_preview.hpp"
 #include "storage_locations.hpp"
 #include <filesystem>
+#include <algorithm>
 #include <cstdlib>
 #include <knetsentry/storage/location_policy.hpp>
 #include <iostream>
@@ -84,6 +85,36 @@ int main() try {
         catch (const std::runtime_error&) { refused = true; }
         check(refused);
     }
+    const auto native_auto = preview::parse_mounts(
+        "31 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
+        "32 31 0:9 / /auto rw - autofs systemd rw\n"
+        "33 32 8:2 / /auto/disk rw - xfs /dev/sdb1 rw\n"
+        "34 31 0:10 / /stack rw - autofs systemd rw\n"
+        "35 34 8:3 / /stack rw - btrfs /dev/sdc1 rw\n");
+    check(preview::select_mount(native_auto, "/auto/disk/raw") == native_auto.at(2));
+    check(preview::select_mount(native_auto, "/stack/index") == native_auto.at(4));
+    auto reversed = native_auto;
+    std::reverse(reversed.begin(), reversed.end());
+    check(preview::select_mount(reversed, "/stack/index") == native_auto.at(4));
+    const auto refuses = [](const std::vector<preview::Mount>& table, const char* path) {
+        try { static_cast<void>(preview::select_mount(table, path)); }
+        catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    check(refuses(native_auto, "/auto/unmounted"));
+    auto wrong_parent = native_auto;
+    wrong_parent.at(2).parent_id = 31;
+    check(refuses(wrong_parent, "/auto/disk/raw"));
+    wrong_parent = native_auto;
+    wrong_parent.at(4).parent_id = 31;
+    check(refuses(wrong_parent, "/stack/index"));
+    auto ambiguous = native_auto;
+    ambiguous.push_back({36, 34, "/stack", "f2fs"});
+    check(refuses(ambiguous, "/stack/index"));
+    auto expired = native_auto;
+    expired.pop_back();
+    check(refuses(expired, "/stack/index"));
+    std::cout << "UX19 mounted native automount topology and unresolved/ambiguous refusal: PASS\n";
     check(!preview::supported("overlay") && !preview::supported("autofs"));
     check(knetsentry::storage::allowed_storage_filesystem(BTRFS_SUPER_MAGIC) &&
         knetsentry::storage::allowed_storage_filesystem(F2FS_SUPER_MAGIC) &&

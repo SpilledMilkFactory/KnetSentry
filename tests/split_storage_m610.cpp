@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include <knetsentry/storage/split_event_store.hpp>
+#include <knetsentry/storage/location_policy.hpp>
 #include <knetsentry/storage/split_receipt_sink.hpp>
 #include "../apps/manager/storage_approval.hpp"
 #include <sqlite3.h>
@@ -810,6 +811,74 @@ void distinct_rollover(const std::string& root) {
     }
     std::cout << "UX18-E actual filesystem capacity pressure, raw and indexed rollover: PASS\n";
     std::cout << "UX18-D actual distinct filesystems, injected ENOSPC, raw/index rollover and restart: PASS\n";
+}
+// Actual disposable mounts only; no development overlay exception in this mode.
+void native_filesystem_matrix(const std::string& root, std::string_view filesystem, std::string_view mode) {
+    const auto expected = filesystem == "ext4" ? EXT4_SUPER_MAGIC : filesystem == "xfs" ? XFS_SUPER_MAGIC :
+        filesystem == "btrfs" ? BTRFS_SUPER_MAGIC : filesystem == "f2fs" ? F2FS_SUPER_MAGIC : 0L;
+    require(expected != 0, "UX19 unknown native fixture type");
+    const std::vector<std::string> raw{root + "/candidate/raw", root + "/control/raw"};
+    const std::vector<std::string> indexed{root + "/candidate/index", root + "/control/index"};
+    const auto input = [](std::string_view row) {
+        return RawInput{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 100};
+    };
+    const auto state = root + "/control/state";
+    if (mode == "--ux19-native-detached") {
+        VolumeEventStore owner(state, raw, indexed, false);
+        const auto old = wire("ux19-first"), fresh = wire("ux19-detached");
+        require(owner.recover_locations() == StoreStatus::Unavailable &&
+            owner.search({}).status == StoreStatus::Unavailable &&
+            owner.append(input(old)).durability == Durability::None &&
+            owner.append(input(fresh)).durability == Durability::None, "UX19 detached historical media refusal");
+        std::cout << "UX19 native " << filesystem << " detached historical media refusal: PASS\n";
+        return;
+    }
+    const bool reopen = mode == "--ux19-native-reopen";
+    const auto candidate = inspect_storage_location(raw.front());
+    const auto control = inspect_storage_location(raw.back());
+    require(candidate.filesystem_type == static_cast<std::uint64_t>(expected) &&
+        control.filesystem_type == static_cast<std::uint64_t>(EXT4_SUPER_MAGIC) &&
+        candidate.device != control.device && candidate.mount_id != control.mount_id &&
+        inspect_storage_location(indexed.front()).mount_id == candidate.mount_id &&
+        inspect_storage_location(indexed.back()).mount_id == control.mount_id, "UX19 real distinct fixture mount identity");
+    VolumeEventStore owner(state, raw, indexed, !reopen);
+    const auto commit = [&](std::string_view cursor, EventId id) {
+        const auto row = wire(cursor);
+        const auto result = owner.append(input(row));
+        require(result.id == id && result.durability == Durability::Durable, "UX19 durable raw commit");
+        require(owner.index(id).durability == Durability::Durable, "UX19 durable indexed image");
+        const auto retry = owner.append(input(row));
+        require(retry.status == StoreStatus::ExactRetry && retry.id == id && retry.durability == Durability::Durable,
+            "UX19 exact receipt identity");
+    };
+    const auto stride = static_cast<EventId>(StoragePolicy::record_ceiling);
+    if (!reopen) {
+        commit("ux19-first", 1);
+        require(owner.rotate_slots(1, 0) == StoreStatus::Ok && owner.active().raw_slot == 1 &&
+            owner.active().index_slot == 0, "UX19 independent raw handoff");
+        commit("ux19-second", stride + 1);
+        require(owner.rotate_slots(1, 1) == StoreStatus::Ok && owner.active().raw_slot == 1 &&
+            owner.active().index_slot == 1, "UX19 independent index handoff");
+        commit("ux19-third", 2 * stride + 1);
+    } else {
+        require(owner.recover_locations() == StoreStatus::Ok && owner.active().raw_slot == 1 &&
+            owner.active().index_slot == 1, "UX19 verified reopen after unmount/remount");
+        const auto page = owner.search({});
+        require(page.status == StoreStatus::Ok && page.events.size() == 3 && page.events[0].id == 1 &&
+            page.events[1].id == stride + 1 && page.events[2].id == 2 * stride + 1, "UX19 historical reconciliation");
+        const auto row = wire("ux19-first");
+        const auto retry = owner.append(input(row));
+        require(retry.status == StoreStatus::ExactRetry && retry.id == 1 && retry.durability == Durability::Durable,
+            "UX19 historical receipt after remount");
+        require(owner.rotate_slots(0, 0) == StoreStatus::Ok, "UX19 return to original volume");
+        commit("ux19-fourth", 3 * stride + 1);
+        const auto all = owner.search({});
+        require(all.status == StoreStatus::Ok && all.events.size() == 4 && all.events.back().id == 3 * stride + 1 &&
+            owner.raw(1).value.has_value(), "UX19 retained evidence and new admission");
+    }
+    std::cout << "UX19 native " << filesystem << (reopen ? " remount, historical retry and return handoff" :
+        " durable raw/index publication and independent cross-filesystem handoffs") << ": PASS\n";
 }
 void durable_handoff_contract() {
     Fixture first, second;
@@ -1689,12 +1758,25 @@ void seed_manager_volume(const std::string& raw, const std::string& index) {
 } // namespace
 int main(int argc, char** argv) {
     try {
+        if (argc == 4 && (std::string_view(argv[1]) == "--ux19-native-seed" ||
+            std::string_view(argv[1]) == "--ux19-native-detached" || std::string_view(argv[1]) == "--ux19-native-reopen")) {
+            native_filesystem_matrix(argv[2], argv[3], argv[1]); return 0;
+        }
         if (argc == 3 && std::string_view(argv[1]) == "--ux18d-distinct") { distinct_rollover(argv[2]); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--ux18d-seed-pending") { seed_pending_volume(argv[2], argv[3]); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--ux18a-seed") { seed_manager_volume(argv[2], argv[3]); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); generation_catalog_contract(); legacy_seal_migration_contract(); bounded_generation_ownership_contract(); generation_child_stream_contract(); persistent_receipt_index_contract(); return 0;
+        require(argc == 1, "unknown test mode");
+        require(inode_capacity_possible(BTRFS_SUPER_MAGIC, 0, 0, 0) &&
+            !inode_capacity_possible(BTRFS_SUPER_MAGIC, 100, 0, 0) &&
+            !inode_capacity_possible(BTRFS_SUPER_MAGIC, 0, 1, 0) &&
+            !inode_capacity_possible(EXT4_SUPER_MAGIC, 0, 0, 0) &&
+            !inode_capacity_possible(XFS_SUPER_MAGIC, 100, 0, 0) &&
+            !inode_capacity_possible(F2FS_SUPER_MAGIC, 100, 0, 0) &&
+            inode_capacity_possible(EXT4_SUPER_MAGIC, 100, 1, 1), "UX19 inode accounting");
+        std::cout << "UX19 dynamic Btrfs inode accounting and fixed inventory refusal: PASS\n";
+        approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); generation_catalog_contract(); legacy_seal_migration_contract(); bounded_generation_ownership_contract(); generation_child_stream_contract(); persistent_receipt_index_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

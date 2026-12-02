@@ -13,6 +13,7 @@
 #include <linux/magic.h>
 #include <linux/openat2.h>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <sys/stat.h>
@@ -69,20 +70,50 @@ std::vector<Mount> read_mounts() {
 Mount select_mount(const std::vector<Mount>& mounts, const std::string& path) {
     require(valid_path(path, true));
     const Mount* found = nullptr;
-    bool ambiguous = false;
+    std::vector<const Mount*> deepest;
     for (const auto& mount : mounts) {
-        if (!below(mount.path, path)) { continue; }
-        if (!found || mount.path.size() > found->path.size()) { found = &mount; ambiguous = false; }
-        else if (mount.path.size() == found->path.size()) { ambiguous = true; }
+        if (!below(mount.path, path)) continue;
+        if (deepest.empty() || mount.path.size() > deepest.front()->path.size()) {
+            deepest.clear(); deepest.push_back(&mount);
+        } else if (mount.path.size() == deepest.front()->path.size()) {
+            deepest.push_back(&mount);
+        }
     }
-    require(found && !ambiguous && supported(found->filesystem));
-    // Refuse known automount and remote ancestors. A local removable mount
-    // under /run/media may have a tmpfs ancestor; this does not make tmpfs
-    // a candidate. Root overlay is allowed only as a traversal ancestor.
+    if (deepest.empty()) throw std::runtime_error("storage preview unavailable");
+    if (deepest.size() == 1) {
+        found = deepest.front();
+    } else {
+        // Only resolve a single, explicitly stacked native mount over autofs.
+        // Arbitrary overmounts, competing leaves and remote stacks stay refused.
+        if (deepest.size() != 2) throw std::runtime_error("storage preview unavailable");
+        const auto* first = deepest.front();
+        const auto* second = deepest.back();
+        if (first->filesystem == "autofs" && second->parent_id == first->id &&
+            knetsentry::storage::allowed_storage_filesystem(second->filesystem)) found = second;
+        else if (second->filesystem == "autofs" && first->parent_id == second->id &&
+            knetsentry::storage::allowed_storage_filesystem(first->filesystem)) found = first;
+    }
+    if (!found || !supported(found->filesystem)) throw std::runtime_error("storage preview unavailable");
+    // A mounted native descendant can be inspected, but an unresolved autofs
+    // trigger is never a destination. Verify the mount-ID ancestry, not just
+    // string prefixes, before permitting an autofs ancestor.
+    const auto ancestor = [&](std::uint64_t id) {
+        auto parent = found->parent_id;
+        for (std::size_t depth = 0; depth < mounts.size(); ++depth) {
+            if (parent == id) return true;
+            const auto it = std::ranges::find_if(mounts, [parent](const Mount& m) { return m.id == parent; });
+            if (it == mounts.end() || it->parent_id == parent) return false;
+            parent = it->parent_id;
+        }
+        return false;
+    };
     for (const auto& mount : mounts) {
-        if (mount.path != found->path && below(mount.path, found->path)) {
-            require(knetsentry::storage::allowed_storage_filesystem(mount.filesystem) ||
-                mount.filesystem == "tmpfs" || (mount.path == "/" && mount.filesystem == "overlay"));
+        if (mount.id == found->id || !below(mount.path, found->path)) continue;
+        if (mount.filesystem == "autofs") {
+            require(knetsentry::storage::allowed_storage_filesystem(found->filesystem) && ancestor(mount.id));
+        } else {
+            require(mount.path != found->path && (knetsentry::storage::allowed_storage_filesystem(mount.filesystem) ||
+                mount.filesystem == "tmpfs" || (mount.path == "/" && mount.filesystem == "overlay")));
         }
     }
     return *found;
@@ -182,6 +213,7 @@ std::vector<Mount> parse_mounts(std::string_view data) {
     require(!data.empty() && data.size() <= max_mount_bytes && data.back() == '\n');
     std::istringstream input{std::string(data)};
     std::vector<Mount> result;
+    std::set<std::uint64_t> seen_ids;
     for (std::string line; std::getline(input, line);) {
         require(result.size() < max_mounts);
         std::istringstream row(line);
@@ -192,10 +224,14 @@ std::vector<Mount> parse_mounts(std::string_view data) {
         std::uint64_t number{};
         const auto [end, error] = std::from_chars(id.data(), id.data() + id.size(), number);
         require(error == std::errc{} && end == id.data() + id.size() && number != 0);
+        std::uint64_t parent_number{};
+        const auto [parent_end, parent_error] = std::from_chars(parent.data(), parent.data() + parent.size(), parent_number);
+        require(parent_error == std::errc{} && parent_end == parent.data() + parent.size() && parent_number != 0 &&
+            seen_ids.insert(number).second);
         // Keep unsupported mounts in the table to detect nested mount boundaries.
         const auto decoded = decode(path);
         require(!decoded.empty() && decoded.front() == '/');
-        result.push_back({number, decoded, filesystem});
+        result.push_back({number, parent_number, decoded, filesystem});
     }
     return result;
 }
@@ -252,10 +288,12 @@ Preview inspect(const std::string& path) {
     require(valid_path(path));
     const Selected selected(path);
     struct stat st{};
+    struct statfs fs{};
     struct statvfs space{};
-    require(fstat(selected.fd(), &st) == 0 && fstatvfs(selected.fd(), &space) == 0 && space.f_bavail <= space.f_blocks);
+    require(fstat(selected.fd(), &st) == 0 && fstatfs(selected.fd(), &fs) == 0 && fstatvfs(selected.fd(), &space) == 0 && space.f_bavail <= space.f_blocks);
     const Preview result{bytes(space.f_blocks, space.f_frsize), bytes(space.f_bavail, space.f_frsize),
-        (space.f_flag & ST_RDONLY) == 0, st.st_uid == geteuid() && (st.st_mode & 07777U) == 0700U, space.f_favail > 0, selected.filesystem()};
+        (space.f_flag & ST_RDONLY) == 0, st.st_uid == geteuid() && (st.st_mode & 07777U) == 0700U, knetsentry::storage::inode_capacity_possible(static_cast<std::uint64_t>(fs.f_type),
+            space.f_files, space.f_ffree, space.f_favail), selected.filesystem()};
     selected.verify(path);
     return result;
 }

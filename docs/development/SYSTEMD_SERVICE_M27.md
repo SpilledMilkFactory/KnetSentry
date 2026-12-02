@@ -138,7 +138,11 @@ state as a test cleanup. Aggregate disk quotas and retention remain future work.
 
 `python3 scripts/verify_m27_systemd.py --systemd-parser` verifies exact source
 policy, negative mutations and systemd parser syntax using a substitute executable
-without installing anything. `knetsentry_systemd_policy_contract` is mandatory
+without installing anything. Since UX19 initial corrective, the real parser uses
+an exact temporary `SYSTEMD_UNIT_PATH` with minimal synthetic default-dependency
+units. This excludes unrelated host units without filtering diagnostics; an
+unknown first-party directive negative control must be detected. The parser
+check does not validate the installed dependency graph. `knetsentry_systemd_policy_contract` is mandatory
 in all seven presets; it does not start a unit or require privileges. Expected
 counts: desktop 28/24 (normal/sanitized), core-only 18/19 (normal/sanitized).
 The live test requires actual systemd PID 1, cgroup v2 and the target host;
