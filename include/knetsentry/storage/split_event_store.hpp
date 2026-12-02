@@ -82,6 +82,8 @@ struct VolumeGeneration {
     std::string raw_path, index_path, pair;
     std::string raw_binding{}, index_binding{}; // Stable filesystem/inode binding, not a boot-scoped mount ID.
     std::string seal{}; // Complete raw head and fully verified projection, bound to both directories.
+    std::string receipt_root{}; // Cumulative sealed receipt trie; "-" denotes a verified empty prefix.
+    std::uint64_t receipt_count{}; // Cumulative number of sealed raw records represented by receipt_root.
     bool operator==(const VolumeGeneration&) const = default;
 };
 struct VolumeHandoff {

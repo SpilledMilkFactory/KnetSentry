@@ -162,7 +162,12 @@ def main():
             require(record[1] == str(ordinal) and
                     ((record[0] == 'KNETSENTRY-GENERATION-1' and len(record) == 9) or
                      (record[0] == 'KNETSENTRY-GENERATION-2' and len(record) == 10 and
-                      len(record[9]) == 64 and all(c in '0123456789abcdef' for c in record[9]))),
+                      len(record[9]) == 64 and all(c in '0123456789abcdef' for c in record[9])) or
+                     (record[0] == 'KNETSENTRY-GENERATION-3' and len(record) == 12 and
+                      len(record[9]) == 64 and all(c in '0123456789abcdef' for c in record[9]) and
+                      (record[10] == '-' or (len(record[10]) == 64 and
+                       all(c in '0123456789abcdef' for c in record[10]))) and
+                      record[11].isdigit())),
                     'fixture generation record')
             # Deliberate legacy migration fixture: V3 cannot encode seals.
             entries.extend(record[2:9])

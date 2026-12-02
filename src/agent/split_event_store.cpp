@@ -906,18 +906,138 @@ void history_audit(const Location& loc, const std::string& root, unsigned level,
 // Generation records have their own digest domain, ordinal and canonical encoding.
 // The current owner still holds its bounded legacy vector; G.2 replaces that
 // ownership model. Ordinary catalog updates touch only the last radix path.
-constexpr std::size_t generation_record_cap = 8500;
+// Immutable compressed hexadecimal radix tree over the endpoint/cursor receipt key.
+// Branches carry their common prefix, leaves carry the complete key and global ID.
+// The committed historical catalog record is the authority for its cumulative root.
+constexpr std::size_t receipt_node_cap = 1200;
+constexpr std::string_view receipt_digits = "0123456789abcdef";
+std::string receipt_key(const RawInput& input) {
+    require(agent::valid_delivery_binding(input.binding), StoreStatus::Invalid);
+    const auto parsed = agent::parse_delivery_row(input.canonical_row, input.unit, input.mode);
+    require(parsed.has_value(), StoreStatus::Invalid);
+    return digest("KNETSENTRY-RECEIPT-KEY-1\n" + std::string(input.binding.substr(0, 32)) + '\n' + parsed->cursor);
+}
+struct ReceiptNode {
+    std::string prefix;
+    EventId id{};
+    std::array<std::string, 16> children{};
+};
+std::string receipt_node_bytes(const ReceiptNode& node) {
+    auto bytes = std::string("KNETSENTRY-RECEIPT-NODE-1\n");
+    require(node.prefix.size() <= 64 && std::ranges::all_of(node.prefix, [](char c) { return receipt_digits.find(c) != receipt_digits.npos; }));
+    if (node.id != 0) {
+        require(node.prefix.size() == 64 && node.id <= static_cast<EventId>(generation_max) * volume_stride);
+        return bytes + "L\n" + node.prefix + '\n' + std::to_string(node.id) + '\n';
+    }
+    require(node.prefix.size() < 64);
+    bytes += "B\n" + node.prefix + '\n';
+    unsigned occupied{};
+    for (const auto& child : node.children) {
+        require(child.empty() || is_hex(child, 64));
+        if (!child.empty()) ++occupied;
+        bytes += (child.empty() ? "-" : child) + '\n';
+    }
+    require(occupied >= 2 && bytes.size() <= receipt_node_cap);
+    return bytes;
+}
+ReceiptNode receipt_node_read(const Location& loc, const std::string& hash, std::string_view parent_prefix = {}) {
+    require(is_hex(hash, 64));
+    const auto bytes = read_file(loc, hash.c_str(), receipt_node_cap);
+    require(digest(bytes) == hash);
+    std::string_view input(bytes);
+    require(take(input) == "KNETSENTRY-RECEIPT-NODE-1");
+    const auto kind = take(input);
+    ReceiptNode node; node.prefix = take(input);
+    require(node.prefix.starts_with(parent_prefix));
+    if (kind == "L") { node.id = number(take(input)); require(node.id != 0); }
+    else {
+        require(kind == "B");
+        for (auto& child : node.children) { child = take(input); if (child == "-") child.clear(); else require(is_hex(child, 64)); }
+    }
+    require(input.empty() && receipt_node_bytes(node) == bytes);
+    return node;
+}
+std::string receipt_node_write(const Location& loc, const ReceiptNode& node, bool persist) {
+    const auto bytes = receipt_node_bytes(node), hash = digest(bytes);
+    loc.verify();
+    struct stat st{};
+    if (fstatat(loc.fd(), hash.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        require(read_file(loc, hash.c_str(), receipt_node_cap) == bytes);
+        const Fd fd(open_regular(loc, hash.c_str())); loc.verify_file_mount(fd.get());
+        require(fsync(fd.get()) == 0 && fsync(loc.fd()) == 0, StoreStatus::IoError);
+    } else {
+        require(persist && errno == ENOENT, StoreStatus::Unavailable);
+        publish(loc, hash.c_str(), bytes, 0);
+    }
+    return hash;
+}
+std::size_t receipt_digit(char c) {
+    const auto n = receipt_digits.find(c); require(n < receipt_digits.size()); return n;
+}
+std::string receipt_insert(const Location& loc, const std::string& root, const std::string& key, EventId id,
+    bool persist, std::string_view parent_prefix = {}) {
+    require(is_hex(key, 64) && id != 0);
+    if (root == "-") return receipt_node_write(loc, ReceiptNode{key, id}, persist);
+    auto node = receipt_node_read(loc, root, parent_prefix);
+    const auto common = static_cast<std::size_t>(std::mismatch(node.prefix.begin(), node.prefix.end(), key.begin()).first - node.prefix.begin());
+    if (common < node.prefix.size()) {
+        ReceiptNode branch; branch.prefix = key.substr(0, common);
+        branch.children.at(receipt_digit(node.prefix.at(common))) = root;
+        branch.children.at(receipt_digit(key.at(common))) = receipt_node_write(loc, ReceiptNode{key, id}, persist);
+        return receipt_node_write(loc, branch, persist);
+    }
+    // A duplicate key (including a hash collision) cannot be silently replaced.
+    require(node.id == 0 && common < key.size(), StoreStatus::IntegrityFailure);
+    auto& child = node.children.at(receipt_digit(key.at(common)));
+    child = receipt_insert(loc, child.empty() ? "-" : child, key, id, persist, key.substr(0, common + 1));
+    return receipt_node_write(loc, node, persist);
+}
+EventId receipt_lookup(const Location& loc, std::string root, const std::string& key) {
+    require(is_hex(key, 64));
+    std::string prefix;
+    while (root != "-") {
+        const auto node = receipt_node_read(loc, root, prefix);
+        if (!key.starts_with(node.prefix)) return 0;
+        if (node.id != 0) return node.id;
+        const auto n = node.prefix.size();
+        prefix = key.substr(0, n + 1);
+        const auto& child = node.children.at(receipt_digit(key.at(n)));
+        if (child.empty()) return 0;
+        root = child;
+    }
+    return 0;
+}
+// Streaming validation is used after a known lookup fault and on reopen.
+// Each child must extend its parent's prefix, bounding recursive depth.
+void receipt_audit(const Location& loc, const std::string& root, std::uint64_t& remaining,
+    EventId max_id, std::string_view prefix = {}) {
+    if (root == "-") return;
+    const auto node = receipt_node_read(loc, root, prefix);
+    if (node.id != 0) {
+        require(remaining > 0 && node.id <= max_id);
+        --remaining;
+        return;
+    }
+    for (std::size_t n = 0; n < node.children.size(); ++n) {
+        if (!node.children[n].empty()) receipt_audit(loc, node.children[n], remaining, max_id, node.prefix + receipt_digits[n]);
+    }
+}
+constexpr std::size_t generation_record_cap = 8600;
 std::string generation_bytes(const VolumeGeneration& e, std::size_t ordinal) {
     const bool bound = !e.raw_binding.empty();
     require(e.raw_slot < 128 && e.index_slot < 128 && is_hex(e.pair, 32) &&
         agent::valid_journal_directory(e.raw_path) && agent::valid_journal_directory(e.index_path) &&
         (bound ? is_hex(e.raw_binding, 64) && is_hex(e.index_binding, 64) : e.index_binding.empty()));
     require(e.seal.empty() || is_hex(e.seal, 64));
-    auto bytes = std::string(e.seal.empty() ? "KNETSENTRY-GENERATION-1\n" : "KNETSENTRY-GENERATION-2\n") + std::to_string(ordinal) + '\n' +
+    require(e.receipt_root.empty() ? e.receipt_count == 0 : bound && !e.seal.empty() &&
+        e.receipt_count <= static_cast<std::uint64_t>(ordinal + 1) * volume_stride &&
+        (e.receipt_count == 0 ? e.receipt_root == "-" : is_hex(e.receipt_root, 64)));
+    auto bytes = std::string(!e.receipt_root.empty() ? "KNETSENTRY-GENERATION-3\n" : e.seal.empty() ? "KNETSENTRY-GENERATION-1\n" : "KNETSENTRY-GENERATION-2\n") + std::to_string(ordinal) + '\n' +
         std::to_string(e.raw_slot) + '\n' + std::to_string(e.index_slot) + '\n' +
         e.raw_path + '\n' + e.index_path + '\n' + e.pair + '\n' +
         (bound ? e.raw_binding : "-") + '\n' + (bound ? e.index_binding : "-") + '\n';
     if (!e.seal.empty()) bytes += e.seal + '\n';
+    if (!e.receipt_root.empty()) bytes += e.receipt_root + '\n' + std::to_string(e.receipt_count) + '\n';
     require(bytes.size() <= generation_record_cap);
     return bytes;
 }
@@ -942,13 +1062,14 @@ VolumeGeneration generation_read(const Location& loc, const std::string& hash, s
     require(digest(bytes) == hash);
     std::string_view v(bytes);
     const auto version = take(v);
-    require((version == "KNETSENTRY-GENERATION-1" || version == "KNETSENTRY-GENERATION-2") && number(take(v)) == ordinal);
+    require((version == "KNETSENTRY-GENERATION-1" || version == "KNETSENTRY-GENERATION-2" || version == "KNETSENTRY-GENERATION-3") && number(take(v)) == ordinal);
     const auto raw = number(take(v)), index = number(take(v));
     require(raw < 128 && index < 128);
     VolumeGeneration e{static_cast<std::size_t>(raw), static_cast<std::size_t>(index), take(v), take(v), take(v)};
     e.raw_binding = take(v); e.index_binding = take(v);
     if (e.raw_binding == "-" && e.index_binding == "-") { e.raw_binding.clear(); e.index_binding.clear(); }
-    if (version == "KNETSENTRY-GENERATION-2") { e.seal = take(v); require(is_hex(e.seal, 64)); }
+    if (version != "KNETSENTRY-GENERATION-1") { e.seal = take(v); require(is_hex(e.seal, 64)); }
+    if (version == "KNETSENTRY-GENERATION-3") { e.receipt_root = take(v); e.receipt_count = number(take(v)); require(!e.receipt_root.empty()); }
     require(v.empty() && generation_bytes(e, ordinal) == bytes);
     return e;
 }
@@ -1105,7 +1226,8 @@ struct VolumeEventStore::Impl {
     // generations are opened with a scoped exclusive lease, never cached.
     std::vector<std::unique_ptr<SplitEventStore>> stores;
     std::vector<std::size_t> dirty_seals;
-    bool poisoned{};
+    bool poisoned{}, sealed_audit_fault{};
+    mutable bool receipt_fault{};
     std::optional<VolumeHandoff> handoff;
     std::vector<VolumeTransition> transitions;
     // Only legacy V2/V3 decoding is bounded by its original format ceiling.
@@ -1303,6 +1425,12 @@ struct VolumeEventStore::Impl {
             catalog_ref = {static_cast<std::size_t>(count), take(v)};
             for (std::size_t n = 0; n < count; ++n) {
                 auto e = catalog_at(*history, catalog_ref, n);
+                if (!e.receipt_root.empty()) {
+                    const auto previous_count = n == 0 ? std::uint64_t{} : decoded.back().receipt_count;
+                    require((n == 0 || !decoded.back().receipt_root.empty()) && e.receipt_count >= previous_count &&
+                        e.receipt_count - previous_count <= policy.record_limit);
+                    if (n != 0 && e.receipt_count == previous_count) require(e.receipt_root == decoded.back().receipt_root);
+                }
                 require(bound == !e.raw_binding.empty() && (n + 1 != count || e.seal.empty()));
                 // Unsealed records are allowed only in the bounded legacy prefix.
                 require(n + 1 == count || count <= legacy_generation_limit || !e.seal.empty());
@@ -1403,6 +1531,57 @@ struct VolumeEventStore::Impl {
         require(static_cast<bool>(owner), StoreStatus::Unavailable);
         return {std::move(owner), nullptr};
     } catch (const std::runtime_error&) { throw Failure{StoreStatus::Unavailable}; }
+    struct ReceiptPrefix { std::string root{"-"}; std::uint64_t count{}; };
+    [[nodiscard]] ReceiptPrefix extend_receipts(const Lease& owner, std::size_t n, const std::string& seal,
+        ReceiptPrefix prefix, bool persist) const {
+        require(history && !seal.empty() && !prefix.root.empty());
+        auto raw = owner->impl_->load();
+        const auto ids = owner->impl_->read_index(*raw);
+        require(ids.size() == raw->committed && owner->impl_->seal_value(*raw) == seal);
+        for (const auto& record : raw->records) {
+            const auto key = receipt_key({record.binding, record.unit, record.canonical_row, record.mode, record.received_ms});
+            prefix.root = receipt_insert(*history, prefix.root, key, global_id(n, record.id), persist);
+        }
+        prefix.count += raw->committed;
+        require(prefix.count <= static_cast<std::uint64_t>(n + 1) * volume_stride);
+        return prefix;
+    }
+    // All legacy pairs without a committed index keep the original scan path.
+    // A modern cumulative root covers every historical generation before the active one.
+    [[nodiscard]] AppendResult lookup_receipt(const RawInput& input) const {
+        const auto active = stores.size() - 1;
+        auto result = lease(active)->probe_receipt(input);
+        if (result.status != StoreStatus::NotFound && result.status != StoreStatus::ExactRetry) return result;
+        if (result.id != 0) result.id = global_id(active, result.id);
+        if (active != 0 && !entries[active - 1].receipt_root.empty()) {
+            require(static_cast<bool>(history));
+            EventId found_id{};
+            const auto key = receipt_key(input);
+            try { found_id = receipt_lookup(*history, entries[active - 1].receipt_root, key); }
+            catch (const Failure&) { receipt_fault = true; throw; }
+            if (found_id == 0) return result;
+            require(result.status == StoreStatus::NotFound && (found_id - 1) / volume_stride < active);
+            const auto n = static_cast<std::size_t>((found_id - 1) / volume_stride);
+            const auto probe = lease(n)->probe_receipt(input);
+            if (probe.status == StoreStatus::Conflict) return probe;
+            if (probe.status != StoreStatus::ExactRetry && probe.status != StoreStatus::NotFound) return probe;
+            require(probe.status == StoreStatus::ExactRetry && global_id(n, probe.id) == found_id);
+            return {StoreStatus::ExactRetry, found_id, Durability::None};
+        }
+        for (std::size_t n = 0; n < active; ++n) {
+            const auto probe = lease(n)->probe_receipt(input);
+            if (probe.status == StoreStatus::ExactRetry) {
+                require(result.status == StoreStatus::NotFound);
+                result = {StoreStatus::ExactRetry, global_id(n, probe.id), Durability::None};
+            } else if (probe.status != StoreStatus::NotFound) return probe;
+        }
+        return result;
+    }
+    [[nodiscard]] AppendResult append_at(const RawInput& input, std::size_t n) {
+        auto result = lease(n)->append(input);
+        if (result.id != 0) result.id = global_id(n, result.id);
+        return result;
+    }
     void release_sealed() {
         for (std::size_t n = 0; n + 1 < stores.size(); ++n)
             if (!entries[n].seal.empty()) stores[n].reset();
@@ -1410,7 +1589,10 @@ struct VolumeEventStore::Impl {
     void open_entry(VolumeGeneration e) {
         check_entry(e);
         auto owner = open_bound(e);
-        if (!e.seal.empty()) owner.reset();
+        if (!e.seal.empty()) {
+            if (!owner) sealed_audit_fault = true;
+            owner.reset();
+        }
         stores.push_back(std::move(owner));
         entries.push_back(std::move(e));
     }
@@ -1435,14 +1617,32 @@ struct VolumeEventStore::Impl {
         }
         if (raw_pool.empty()) return StoreStatus::Ok;
         bool available = true;
-        for (std::size_t n = 0; n < entries.size(); ++n) {
+        bool sealed_available = true;
+        if (entries.size() > 1 && !entries[entries.size() - 2].receipt_root.empty()) {
+            const auto& prefix = entries[entries.size() - 2];
             try {
-                const auto& e = entries[n];
+                if (prefix.receipt_root != "-") {
+                    require(static_cast<bool>(history));
+                    static_cast<void>(receipt_node_read(*history, prefix.receipt_root));
+                    if (audit_sealed && receipt_fault) {
+                        auto remaining = prefix.receipt_count;
+                        receipt_audit(*history, prefix.receipt_root, remaining, (entries.size() - 1) * volume_stride);
+                        require(remaining == 0);
+                        receipt_fault = false;
+                    }
+                }
+            } catch (const Failure&) { receipt_fault = true; available = false; }
+        }
+        for (std::size_t n = 0; n < entries.size(); ++n) {
+            const auto& e = entries[n];
+            try {
                 if (!parent_ready(raw_pool[e.raw_slot]) || !parent_ready(index_pool[e.index_slot])) {
-                    available = false; continue;
+                    available = false;
+                    if (!e.seal.empty()) sealed_available = false;
+                    continue;
                 }
                 if (!e.seal.empty()) {
-                    if (!bound_path(e.raw_path, e.raw_binding) || !bound_path(e.index_path, e.index_binding)) available = false;
+                    if (!bound_path(e.raw_path, e.raw_binding) || !bound_path(e.index_path, e.index_binding)) { available = false; sealed_available = false; }
                     else if (audit_sealed) { static_cast<void>(lease(n)); }
                     continue;
                 }
@@ -1452,27 +1652,34 @@ struct VolumeEventStore::Impl {
                 // Dropping the owner would lose in-process rollback detection.
                 stores[n]->impl_->raw_location.rebind();
                 stores[n]->impl_->index_location->rebind();
-            } catch (const Failure&) { available = false; }
-              catch (const std::runtime_error&) { available = false; }
+            } catch (const Failure&) { available = false; if (!e.seal.empty()) sealed_available = false; }
+              catch (const std::runtime_error&) { available = false; if (!e.seal.empty()) sealed_available = false; }
         }
-        return available ? StoreStatus::Ok : StoreStatus::Unavailable;
+        if (audit_sealed) sealed_audit_fault = !sealed_available;
+        return available && !sealed_audit_fault && !receipt_fault ? StoreStatus::Ok : StoreStatus::Unavailable;
     }
     void require_ready() { require(!pending_manifest && refresh() == StoreStatus::Ok, StoreStatus::Unavailable); }
     void seal_legacy_history() {
         // A legacy journal with no transitions cannot express a catalog until
         // the first actual rollover. Never fabricate transition records.
-        if (history_count() == 0) return;
-        std::vector<std::pair<std::size_t, std::string>> seals;
+        if (history_count() == 0 || entries.size() <= 1 || !entries[entries.size() - 2].receipt_root.empty()) return;
+        std::vector<std::pair<std::size_t, VolumeGeneration>> updates;
+        ReceiptPrefix prefix;
+        open_history(true);
         for (std::size_t n = 0; n + 1 < entries.size(); ++n) {
-            if (!entries[n].seal.empty()) continue;
+            auto entry = entries[n];
+            if (!entry.receipt_root.empty()) { prefix = {entry.receipt_root, entry.receipt_count}; continue; }
             const auto owner = lease(n);
-            seals.emplace_back(n, owner->impl_->seal());
+            if (entry.seal.empty()) entry.seal = owner->impl_->seal();
+            prefix = extend_receipts(owner, n, entry.seal, prefix, true);
+            entry.receipt_root = prefix.root; entry.receipt_count = prefix.count;
+            updates.emplace_back(n, std::move(entry));
         }
-        if (seals.empty()) return;
+        if (updates.empty()) return;
         verify();
         poisoned = true;
-        for (auto& [n, seal] : seals) {
-            entries[n].seal = std::move(seal);
+        for (auto& [n, entry] : updates) {
+            entries[n] = std::move(entry);
             dirty_seals.push_back(n);
         }
         commit(true);
@@ -1486,6 +1693,15 @@ struct VolumeEventStore::Impl {
         require(interrupted || contents == std::vector<std::string>{volume_manifest});
         committed = read_file(state, volume_manifest, manifest_cap);
         for (auto& e : decode(committed, id, handoff, transitions, pool_pins, journal, catalog)) open_entry(std::move(e));
+        if (entries.size() > 1 && !entries[entries.size() - 2].receipt_root.empty()) {
+            const auto& prefix = entries[entries.size() - 2];
+            try {
+                require(static_cast<bool>(history));
+                auto remaining = prefix.receipt_count;
+                receipt_audit(*history, prefix.receipt_root, remaining, (entries.size() - 1) * volume_stride);
+                require(remaining == 0);
+            } catch (const Failure&) { receipt_fault = true; }
+        }
         if (!interrupted) { bind_entries(); return; }
         pending_manifest = read_file(state, "volumes.v1.pending", manifest_cap);
         // A verified V3 control file can stay pending across evidence-media
@@ -1531,17 +1747,27 @@ struct VolumeEventStore::Impl {
                     new_seal = true;
                     expected.seal = next[n].seal;
                 }
+                if (n + 1 < entries.size() && expected.receipt_root.empty() && !next[n].receipt_root.empty()) {
+                    new_seal = true;
+                    expected.receipt_root = next[n].receipt_root; expected.receipt_count = next[n].receipt_count;
+                }
                 if (expected != next[n]) { sealing = false; break; }
             }
         }
         sealing = sealing && new_seal;
         if (sealing) {
             require(next_handoff == handoff && next_pins == pool_pins && history_extends(next_journal, next_transitions, true));
+            ReceiptPrefix prefix;
             for (std::size_t n = 0; n + 1 < entries.size(); ++n) {
-                if (entries[n].seal.empty() && !next[n].seal.empty()) {
+                if (entries[n].seal != next[n].seal || entries[n].receipt_root != next[n].receipt_root) {
                     const auto owner = lease(n);
                     require(owner->impl_->seal() == next[n].seal);
+                    if (!next[n].receipt_root.empty()) {
+                        const auto verified = extend_receipts(owner, n, next[n].seal, prefix, false);
+                        require(verified.root == next[n].receipt_root && verified.count == next[n].receipt_count);
+                    }
                 }
+                if (!next[n].receipt_root.empty()) prefix = {next[n].receipt_root, next[n].receipt_count};
             }
         }
         const bool metadata_only = next == entries || migration || sealing;
@@ -1593,6 +1819,7 @@ struct VolumeEventStore::Impl {
             entries.back() = std::move(next.back());
         } else {
             require(next.size() == entries.size() + 1, StoreStatus::IntegrityFailure);
+            ReceiptPrefix prefix;
             for (std::size_t n = 0; n < entries.size(); ++n) {
                 auto expected = entries[n];
                 const auto store = lease(n);
@@ -1600,7 +1827,12 @@ struct VolumeEventStore::Impl {
                 require(pending.status == StoreStatus::Ok, pending.status);
                 require(pending.ids.empty(), StoreStatus::IndexPending);
                 if (expected.seal.empty() && !next[n].seal.empty()) expected.seal = store->impl_->seal();
+                if (expected.receipt_root.empty() && !next[n].receipt_root.empty()) {
+                    const auto verified = extend_receipts(store, n, expected.seal, prefix, false);
+                    expected.receipt_root = verified.root; expected.receipt_count = verified.count;
+                }
                 require(expected == next[n]);
+                if (!expected.receipt_root.empty()) prefix = {expected.receipt_root, expected.receipt_count};
             }
             check_entry(next.back());
             auto replacement = open_bound(next.back());
@@ -1892,7 +2124,8 @@ StoreStatus VolumeEventStore::rotate(const VolumeTarget& target) try {
         !overlaps(target.raw_parent, impl_->state_path) && !overlaps(target.index_parent, impl_->state_path), StoreStatus::Invalid);
     // A pending active projection can be rebuilt without changing raw identity.
     // A combined role change with pending work is still refused atomically.
-    std::vector<std::pair<std::size_t, std::string>> seals;
+    std::vector<std::pair<std::size_t, VolumeGeneration>> seals;
+    Impl::ReceiptPrefix receipt_prefix;
     for (std::size_t n = 0; n < impl_->stores.size(); ++n) {
         const auto store = impl_->lease(n);
         const auto pending = store->pending(0, {}, 1);
@@ -1906,7 +2139,15 @@ StoreStatus VolumeEventStore::rotate(const VolumeTarget& target) try {
                 return relocate_index(target.index_slot, target.index_parent);
             return StoreStatus::IndexPending;
         }
-        if (impl_->entries[n].seal.empty()) seals.emplace_back(n, store->impl_->seal());
+        auto entry = impl_->entries[n];
+        if (!entry.receipt_root.empty()) receipt_prefix = {entry.receipt_root, entry.receipt_count};
+        if (entry.seal.empty()) entry.seal = store->impl_->seal();
+        if (!impl_->raw_pool.empty() && entry.receipt_root.empty()) {
+            impl_->open_history(true);
+            receipt_prefix = impl_->extend_receipts(store, n, entry.seal, receipt_prefix, true);
+            entry.receipt_root = receipt_prefix.root; entry.receipt_count = receipt_prefix.count;
+        }
+        if (entry != impl_->entries[n]) seals.emplace_back(n, std::move(entry));
     }
     if (impl_->entries.size() >= generation_max) return StoreStatus::Exhausted;
     if (impl_->history_count() == history_max) return StoreStatus::Exhausted;
@@ -1930,8 +2171,8 @@ StoreStatus VolumeEventStore::rotate(const VolumeTarget& target) try {
     impl_->check_entry(e);
     impl_->verify();
     impl_->poisoned = true;
-    for (auto& [n, seal] : seals) {
-        impl_->entries[n].seal = std::move(seal);
+    for (auto& [n, entry] : seals) {
+        impl_->entries[n] = std::move(entry);
         impl_->dirty_seals.push_back(n);
     }
     impl_->entries.push_back(std::move(e)); impl_->stores.push_back(std::move(store));
@@ -1944,33 +2185,19 @@ StoreStatus VolumeEventStore::rotate(const VolumeTarget& target) try {
   catch (const std::runtime_error&) { return StoreStatus::Unavailable; }
 AppendResult VolumeEventStore::append_direct(const RawInput& input) try {
     impl_->require_ready();
-    std::optional<std::size_t> match;
-    for (std::size_t n = 0; n < impl_->stores.size(); ++n) {
-        const auto probe = impl_->lease(n)->probe_receipt(input);
-        if (probe.status == StoreStatus::ExactRetry) {
-            if (match) return {StoreStatus::IntegrityFailure, 0, Durability::None};
-            match = n;
-        } else if (probe.status != StoreStatus::NotFound) return {probe.status, 0, Durability::None};
-    }
-    const auto n = match.value_or(impl_->stores.size() - 1);
-    auto result = impl_->lease(n)->append(input);
-    if (result.id != 0) result.id = global_id(n, result.id);
-    return result;
+    const auto probe = impl_->lookup_receipt(input);
+    if (probe.status != StoreStatus::ExactRetry && probe.status != StoreStatus::NotFound) return probe;
+    const auto n = probe.status == StoreStatus::ExactRetry ? static_cast<std::size_t>((probe.id - 1) / volume_stride) : impl_->stores.size() - 1;
+    return impl_->append_at(input, n);
 } catch (const Failure& e) { return {e.status, 0, Durability::None}; }
 AppendResult VolumeEventStore::append_with_overflow(const RawInput& input,
     const std::vector<std::string>& raw_pool, const std::vector<std::string>& index_pool) try {
     impl_->require_ready();
     // Retries must be resolved before considering any rotation, including a
     // retry of an admission that reached raw publication but not its head.
-    std::optional<std::size_t> match;
-    for (std::size_t n = 0; n < impl_->stores.size(); ++n) {
-        const auto probe = impl_->lease(n)->probe_receipt(input);
-        if (probe.status == StoreStatus::ExactRetry) {
-            if (match) return {StoreStatus::IntegrityFailure, 0, Durability::None};
-            match = n;
-        } else if (probe.status != StoreStatus::NotFound) return {probe.status, 0, Durability::None};
-    }
-    if (match) return append_direct(input);
+    const auto receipt = impl_->lookup_receipt(input);
+    if (receipt.status == StoreStatus::ExactRetry) return impl_->append_at(input, static_cast<std::size_t>((receipt.id - 1) / volume_stride));
+    if (receipt.status != StoreStatus::NotFound) return receipt;
     // A durable handoff is a bounded admission barrier: exact retries remain allowed.
     if (impl_->handoff) return {StoreStatus::IndexPending, 0, Durability::None};
     const auto& e = impl_->entries.back();
@@ -2005,12 +2232,12 @@ AppendResult VolumeEventStore::append_with_overflow(const RawInput& input,
         input.canonical_row.size() > impl_->policy.wire_byte_limit - c.usage.wire_bytes;
     const bool index_rotate = !index_space;
     if (!raw_rotate && !index_rotate) {
-        const auto attempted = append_direct(input);
+        const auto attempted = impl_->append_at(input, impl_->stores.size() - 1);
         if (attempted.status != StoreStatus::Capacity) return attempted;
         // Capacity may have arisen during head publication after the raw
         // filename was linked. Only proven absence permits a new generation.
         const auto probe = impl_->stores.back()->probe_receipt(input);
-        if (probe.status == StoreStatus::ExactRetry) return append_direct(input);
+        if (probe.status == StoreStatus::ExactRetry) return impl_->append_at(input, impl_->stores.size() - 1);
         if (probe.status != StoreStatus::NotFound) return {probe.status, 0, Durability::None};
         raw_space = false;
         raw_rotate = true;
@@ -2067,25 +2294,37 @@ SearchPage VolumeEventStore::search(const SearchQuery& query) const try {
     impl_->require_ready();
     if (!valid_search_query(query)) return {};
     SearchPage result; result.revision = impl_->stores.size(); result.status = StoreStatus::Ok;
-    auto local = query; local.after = 0; local.revision.reset(); local.limit = EventStore::max_page;
+    std::uint64_t historical_count{};
     for (std::size_t k = 0; k < impl_->stores.size(); ++k) {
         const auto n = query.descending ? impl_->stores.size() - 1 - k : k;
-        local.after = 0; local.revision.reset();
         const auto store = impl_->lease(n);
-        for (;;) {
-            const auto page = store->search(local);
-            require(page.status == StoreStatus::Ok, page.status);
-            if (!local.revision) result.revision += page.revision;
-            for (auto event : page.events) {
-                event.id = global_id(n, event.id);
-                if (query.descending ? (query.after != 0 && event.id >= query.after) : event.id <= query.after) continue;
-                if (result.events.size() < query.limit) result.events.push_back(std::move(event));
-                else result.more = true;
-            }
-            if (!page.more) break;
-            require(!page.events.empty()); local.after = page.events.back().id; local.revision = page.revision;
+        auto raw = store->impl_->load();
+        const auto ids = store->impl_->read_index(*raw);
+        store->impl_->raw_location.verify();
+        const auto local_revision = std::uint64_t{1} + raw->records.size() + ids.size();
+        result.revision += local_revision;
+        if (n + 1 < impl_->stores.size()) historical_count += raw->committed;
+        // Still verify every pair for truthful complete history and revision,
+        // but do not enumerate irrelevant rows or repeatedly load the pair.
+        if (result.more) continue;
+        auto local = query; local.after = 0; local.revision = local_revision;
+        if (query.after != 0) {
+            const auto cursor_generation = (query.after - 1) / volume_stride;
+            if (query.descending ? n > cursor_generation : n < cursor_generation) continue;
+            if (n == cursor_generation) local.after = (query.after - 1) % volume_stride + 1;
         }
+        local.limit = std::max(std::size_t{1}, query.limit - result.events.size());
+        const auto page = raw->reference.search(local);
+        require(page.status == StoreStatus::Ok, page.status);
+        for (auto event : page.events) {
+            event.id = global_id(n, event.id);
+            if (result.events.size() < query.limit) result.events.push_back(std::move(event));
+            else result.more = true;
+        }
+        result.more = result.more || page.more;
     }
+    if (impl_->stores.size() > 1 && !impl_->entries[impl_->stores.size() - 2].receipt_root.empty())
+        require(historical_count == impl_->entries[impl_->stores.size() - 2].receipt_count);
     if (query.revision && *query.revision != result.revision) { result.status = StoreStatus::Stale; result.events.clear(); result.more = false; }
     return result;
 } catch (const Failure& e) { SearchPage result; result.status = e.status; return result; }
@@ -2093,22 +2332,27 @@ PendingPage VolumeEventStore::pending(EventId after, std::optional<std::uint64_t
     impl_->require_ready();
     if (limit == 0 || limit > EventStore::max_page || (after != 0 && !revision)) return {};
     PendingPage result; result.status = StoreStatus::Ok; result.revision = impl_->stores.size();
+    std::uint64_t historical_count{};
     for (std::size_t n = 0; n < impl_->stores.size(); ++n) {
-        EventId cursor{}; std::optional<std::uint64_t> local_revision;
         const auto store = impl_->lease(n);
-        for (;;) {
-            const auto page = store->pending(cursor, local_revision, EventStore::max_page);
-            require(page.status == StoreStatus::Ok, page.status);
-            if (!local_revision) result.revision += page.revision;
-            for (const auto local : page.ids) {
-                const auto id = global_id(n, local);
-                if (id <= after) continue;
-                if (result.ids.size() < limit) result.ids.push_back(id); else result.more = true;
-            }
-            if (!page.more) break;
-            require(!page.ids.empty()); cursor = page.ids.back(); local_revision = page.revision;
+        auto raw = store->impl_->load();
+        const auto ids = store->impl_->read_index(*raw);
+        store->impl_->raw_location.verify();
+        const auto local_revision = std::uint64_t{1} + raw->records.size() + ids.size();
+        result.revision += local_revision;
+        if (n + 1 < impl_->stores.size()) historical_count += raw->committed;
+        if (result.more || ids.size() == raw->records.size()) continue;
+        if (after != 0 && n < (after - 1) / volume_stride) continue;
+        const auto cursor = after != 0 && n == (after - 1) / volume_stride ? (after - 1) % volume_stride + 1 : EventId{};
+        const auto page = raw->reference.pending(cursor, local_revision, std::max(std::size_t{1}, limit - result.ids.size()));
+        require(page.status == StoreStatus::Ok, page.status);
+        for (const auto local : page.ids) {
+            if (result.ids.size() < limit) result.ids.push_back(global_id(n, local)); else result.more = true;
         }
+        result.more = result.more || page.more;
     }
+    if (impl_->stores.size() > 1 && !impl_->entries[impl_->stores.size() - 2].receipt_root.empty())
+        require(historical_count == impl_->entries[impl_->stores.size() - 2].receipt_count);
     if (revision && *revision != result.revision) { result.status = StoreStatus::Stale; result.ids.clear(); result.more = false; }
     return result;
 } catch (const Failure& e) { PendingPage result; result.status = e.status; return result; }

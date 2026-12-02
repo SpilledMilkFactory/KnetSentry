@@ -1441,6 +1441,123 @@ void bounded_generation_ownership_contract() {
     std::cout << "UX18-G.2 131 real generations, sealed rollback refusal and bounded descriptors: PASS (idle baseline "
         << before << ", peak after handoff " << peak << ", RLIMIT_NOFILE 32)\n";
 }
+void persistent_receipt_index_contract() {
+    Fixture first, spare;
+    const auto state = first.root + "/manifest", manifest = state + "/volumes.v1", objects = state + "/transition-history/";
+    require(mkdir(state.c_str(), 0700) == 0, "receipt index state");
+    const std::vector<std::string> raw{first.raw(), spare.raw()}, index{first.index(), spare.index()};
+    const std::string binding(96, 'a'), other_binding = std::string(32, 'b') + std::string(64, 'a');
+    const auto a = wire("receipt-tree-a"), b = wire("receipt-tree-b"), c = wire("receipt-tree-c"), d = wire("receipt-tree-d");
+    const auto input = [&](std::string_view row) { return RawInput{binding, "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 100}; };
+    const auto lines = [](const std::string& bytes) {
+        std::vector<std::string> out; std::istringstream f(bytes);
+        for (std::string line; std::getline(f, line);) out.push_back(line);
+        return out;
+    };
+    const auto read = [](const std::string& path) { std::ifstream f(path, std::ios::binary); require(f.good(), "receipt object read"); std::ostringstream out; out << f.rdbuf(); return out.str(); };
+    const auto write = [](const std::string& path, const std::string& bytes) { std::ofstream f(path, std::ios::binary | std::ios::trunc); f << bytes; require(f.good(), "receipt object write"); f.close(); require(chmod(path.c_str(), 0600) == 0, "receipt object mode"); };
+    const auto checksum = [](const std::string& body) {
+        std::array<unsigned char, 32> sha{}; std::size_t length{};
+        require(EVP_Q_digest(nullptr, "SHA256", nullptr, body.data(), body.size(), sha.data(), &length) == 1 && length == sha.size(), "receipt checksum");
+        std::string hex; constexpr std::string_view digits = "0123456789abcdef";
+        for (const auto byte : sha) { hex += digits[byte >> 4U]; hex += digits[byte & 15U]; }
+        return hex;
+    };
+    const auto join = [](const std::vector<std::string>& rows) { std::string out; for (const auto& row : rows) out += row + '\n'; return out; };
+    const auto root_record = [&] {
+        const auto m = lines(read(manifest));
+        const auto page = lines(read(objects + m.at(6)));
+        require(page.at(0) == "KNETSENTRY-GENERATION-CATALOG-1" && page.at(1) == "0" && page.size() == 6, "three-generation receipt catalog");
+        return lines(read(objects + page.at(4)));
+    };
+    VolumeGeneration old;
+    EventId bid{}, cid{};
+    std::uint64_t revision{};
+    {
+        VolumeEventStore owner(state, raw, index, true, {}, 0, true);
+        old = owner.active();
+        require(owner.append(input(a)).id == 1 && owner.index(1).durability == Durability::Durable, "first receipt tree seed");
+        require(owner.rotate_slots(1, 1) == StoreStatus::Ok, "first receipt tree publication");
+        bid = owner.append(input(b)).id;
+        require(bid == StoragePolicy::record_ceiling + 1 && owner.index(bid).durability == Durability::Durable, "second receipt tree seed");
+        require(owner.rotate_slots(0, 0) == StoreStatus::Ok, "branch receipt tree publication");
+        cid = owner.append(input(c)).id;
+        require(cid == 2 * StoragePolicy::record_ceiling + 1 && owner.index(cid).durability == Durability::Durable, "active receipt tree seed");
+        const auto record = root_record();
+        require(record.size() == 12 && record.at(0) == "KNETSENTRY-GENERATION-3" && record.at(11) == "2", "committed cumulative root/count");
+        const auto root = objects + record.at(10), original = read(root);
+        require(lines(original).at(1) == "B", "two keys create radix branch");
+        require(original.find("receipt-tree-a") == original.npos && original.find(binding) == original.npos, "receipt tree stores no plaintext source cursor/binding");
+        SplitStorageConfig historical{inspect_storage_location(old.raw_path, true), inspect_storage_location(old.index_path, true), {}, 0, old.pair};
+        historical.head_reserve = true;
+        {
+            SplitEventStore competing(historical, SplitOpenMode::Existing);
+            require(owner.append(input(b)).id == bid && owner.append(input(a)).durability == Durability::None && owner.search({}).status != StoreStatus::Ok,
+                "targeted receipt lookup does not open unrelated locked pair");
+        }
+        require(owner.append(input(a)).id == 1 && owner.append(input(b)).id == bid, "both historical receipts routed");
+        auto conflict = input(a); const auto changed = std::string(32, 'a') + std::string(64, 'b'); conflict.binding = changed;
+        require(owner.append(conflict).status == StoreStatus::Conflict, "same endpoint/cursor changed binding conflicts");
+        write(root, original + "x");
+        require(owner.append(input(a)).durability == Durability::None && owner.append(input(d)).durability == Durability::None, "corrupt receipt root never permits false absence");
+        write(root, original);
+        require(owner.recover_locations() == StoreStatus::Ok, "verified receipt root recovery");
+        // Remove the leaf on the exact requested path; retain the valid root.
+        const auto branch = lines(original);
+        const auto key = checksum("KNETSENTRY-RECEIPT-KEY-1\n" + binding.substr(0, 32) + "\nreceipt-tree-a");
+        constexpr std::string_view digits = "0123456789abcdef";
+        const auto child = branch.at(3 + digits.find(key.at(branch.at(2).size())));
+        require(child != "-", "receipt leaf path");
+        const auto leaf_path = objects + child, leaf = read(leaf_path);
+        fs::remove(leaf_path);
+        require(owner.append(input(a)).durability == Durability::None, "missing referenced receipt leaf refuses retry");
+        require(owner.append(input(d)).durability == Durability::None, "known receipt fault blocks unrelated admission");
+        write(leaf_path, leaf);
+        require(owner.recover_locations() == StoreStatus::Ok && owner.append(input(a)).id == 1, "receipt tree restoration");
+        const auto distinct = owner.append({other_binding, "ssh.service", a, knetsentry::agent::JournalMode::Authentication, 100});
+        require(distinct.id == cid + 1 && distinct.durability == Durability::Durable, "different endpoint may reuse native cursor");
+        const auto pending = owner.pending(0, {}, 1);
+        require(pending.status == StoreStatus::Ok && pending.ids == std::vector<EventId>{distinct.id} && !pending.more, "pending cursor with sealed history");
+        require(owner.index(distinct.id).durability == Durability::Durable && owner.pending(0, pending.revision, 1).status == StoreStatus::Stale, "pending revision invalidates on index");
+        SearchQuery q; q.limit = 1;
+        auto page = owner.search(q); revision = page.revision;
+        for (const auto expected : {EventId{1}, bid, cid, distinct.id}) {
+            require(page.status == StoreStatus::Ok && page.events.size() == 1 && page.events.front().id == expected && page.more == (expected != distinct.id), "ascending cross-generation cursor");
+            q.after = expected; q.revision = page.revision; page = owner.search(q);
+        }
+        q.after = 0; q.descending = true;
+        page = owner.search(q);
+        for (const auto expected : {distinct.id, cid, bid, EventId{1}}) {
+            require(page.status == StoreStatus::Ok && page.events.size() == 1 && page.events.front().id == expected && page.more == (expected != 1), "descending cross-generation cursor");
+            q.after = expected; q.revision = page.revision; page = owner.search(q);
+        }
+    }
+    // Downgrade only the synthetic test metadata to the exact G.2 record shape.
+    // Reopen must migrate from verified raw evidence, not trust orphan trie pages.
+    auto m = lines(read(manifest)); auto page = lines(read(objects + m.at(6)));
+    for (std::size_t n = 3; n < 5; ++n) {
+        auto record = lines(read(objects + page.at(n)));
+        require(record.at(0) == "KNETSENTRY-GENERATION-3", "migration predecessor record");
+        record[0] = "KNETSENTRY-GENERATION-2"; record.resize(10);
+        const auto body = join(record); page[n] = checksum(body); write(objects + page[n], body);
+    }
+    const auto page_body = join(page); m[6] = checksum(page_body); write(objects + m[6], page_body);
+    m.erase(m.begin()); const auto manifest_body = join(m); write(manifest, checksum(manifest_body) + '\n' + manifest_body);
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(owner.append(input(a)).id == 1, "legacy sealed receipt fallback");
+        fail_next_rename = true;
+        require(owner.recover_locations() == StoreStatus::IoError && !fail_next_rename && fs::exists(manifest + ".pending") &&
+            owner.append(input(d)).durability == Durability::None, "interrupted receipt-only migration blocks ACK");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(!fs::exists(manifest + ".pending") && owner.transition_count() == 2 && root_record().at(0) == "KNETSENTRY-GENERATION-3" &&
+            owner.append(input(a)).id == 1 && owner.append(input(b)).id == bid && owner.search({}).revision == revision,
+            "receipt-only linked migration preserves revision, history and IDs");
+    }
+    std::cout << "UX18-G.3 persistent receipt trie, targeted retry, migration and cursor revision: PASS\n";
+}
 void generation_child_stream_contract() {
     Fixture first;
     auto c = first.config();
@@ -1482,7 +1599,7 @@ int main(int argc, char** argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--ux18a-seed") { seed_manager_volume(argv[2], argv[3]); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); generation_catalog_contract(); legacy_seal_migration_contract(); bounded_generation_ownership_contract(); generation_child_stream_contract(); return 0;
+        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); generation_catalog_contract(); legacy_seal_migration_contract(); bounded_generation_ownership_contract(); generation_child_stream_contract(); persistent_receipt_index_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

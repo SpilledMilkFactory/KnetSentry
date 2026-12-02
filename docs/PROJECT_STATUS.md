@@ -7,7 +7,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current work in progress: UX18-G.2 — catalog-bound historical seals, scoped historical ownership and removal of development-era generation/child lifetime ceilings. Persistent receipt lookup, scalable queries and operational closure remain incomplete; do not accept UX18-G or advance to UX18-H. M10 remains deferred.**
+**Current work in progress: UX18-G.3 — catalog-bound cumulative receipt trie and cursor-aware historical queries. Full bounded metadata memory, history-wide manager audit/readiness latency and operational closure remain incomplete; do not accept UX18-G or advance to UX18-H. M10 remains deferred.**
+
+UX18-G.2 maintainer qualification (2026-12-02 UTC): 274 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 39m35s; manual GUI review and intermediate commit reported, no PR. G.3 extends the catalog with cumulative receipt roots and counts; see the [UX18-G roadmap](development/UI_REFINEMENT_UX18_G.md).
 
 UX18-G.1 maintainer qualification (2026-12-02 UTC): 274 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 29m20s; manual GUI review and intermediate commit reported, no PR. G.2 introduces sealed catalog records and scoped historical access; see the [UX18-G roadmap](development/UI_REFINEMENT_UX18_G.md).
 
