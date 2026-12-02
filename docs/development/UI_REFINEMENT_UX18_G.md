@@ -85,6 +85,14 @@ The inherited 131-real-generation native fixture now tests a locked distant gene
 
 **Remaining constraint:** this does not establish a history-independent admission, rotation or complete-history query latency. Fresh global availability validation requires traversing history under the current security contract. Steady-state routine scrub work is bounded, but a full scrub sweep, catalog publication/restart validation, and explicit strict readiness and complete-history operations remain history-dependent. The original strict bounded-per-operation processing objective cannot be reported fully closed by these changes. The maintainer can decide whether the strict global availability semantics are the intended exception to that objective; until then and until target integration succeeds, this is a development candidate, not accepted UX18-G. UX18-H remains separate; UX18 through UX18-F were already merged. No software work is deferred to the private physical ledger.
 
+## UX18-G.4.1 — Explicit catalog and history pointer guards
+
+The target continuation run (2026-12-02 UTC) reported 3 PASS, 1 FAIL, 2 SKIPPED, 0 BLOCKED. The `linux-analysis` build stopped with two `clang-analyzer-core.NonNullParamChecker` diagnostics in `GenerationInventory::at` and `visit`; no subsequent build or runtime gates executed. The existing generic `require(bool)` throws on a false predicate, but the analyzer continued past the guard with a hypothetical null catalog location. This diagnostic does not demonstrate an actual runtime dereference.
+
+Use an explicit terminating `if (!loc_) throw Failure{StoreStatus::IntegrityFailure};` before all four catalog reference operations (read, streamed visit, replace and append). Convert analogous existing history-pointer predicates at journal and receipt boundaries to explicit terminating guards, preserving their previous failure classification and the order of remaining checks. No checker suppression, compiler configuration change, persistent format change or relaxed validation is introduced. The existing UX18-G structural verifier now requires the four explicit guards immediately before the respective calls. The inherited runtime regressions remain mandatory; the structural guard check is not a runtime null injection test. No new production fault injection interface is introduced.
+
+Qualify the exact target analysis configuration first, then the unchanged full consolidated matrix, executable-manager scalability workload and privileged filesystem fixture. This is a corrective commit on the existing G branch, not final UX18-G acceptance or a change in the remaining strict history-dependent processing constraint.
+
 ## Remaining planned work packets
 
 - UX18-G.1: persistent generation catalog and V1–V4 migration/publication (locally qualified).

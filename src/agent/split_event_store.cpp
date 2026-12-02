@@ -1148,7 +1148,7 @@ public:
     [[nodiscard]] VolumeGeneration at(std::size_t n) const {
         require(n < size());
         if (!ref_.count) return legacy_.at(n);
-        require(loc_ != nullptr);
+        if (!loc_) throw Failure{StoreStatus::IntegrityFailure};
         return catalog_at(*loc_, ref_, n);
     }
     template <typename Visitor>
@@ -1158,7 +1158,7 @@ public:
             for (std::size_t n = 0; n < limit; ++n) visitor(n, legacy_.at(n));
             return;
         }
-        require(loc_ != nullptr);
+        if (!loc_) throw Failure{StoreStatus::IntegrityFailure};
         catalog_visit(*loc_, ref_.root, history_level(ref_.count), 0, ref_.count, limit, visitor);
     }
     [[nodiscard]] VolumeGeneration front() const { return at(0); }
@@ -1177,7 +1177,7 @@ public:
     void set(std::size_t n, VolumeGeneration e) {
         require(n < size());
         if (!ref_.count) { legacy_.at(n) = std::move(e); return; }
-        require(loc_ != nullptr);
+        if (!loc_) throw Failure{StoreStatus::IntegrityFailure};
         ref_ = catalog_put(*loc_, ref_, n, e);
     }
     void push_back(VolumeGeneration e) {
@@ -1185,7 +1185,7 @@ public:
             require(legacy_.size() <= legacy_generation_limit, StoreStatus::Exhausted);
             legacy_.push_back(std::move(e)); return;
         }
-        require(loc_ != nullptr);
+        if (!loc_) throw Failure{StoreStatus::IntegrityFailure};
         ref_ = catalog_put(*loc_, ref_, ref_.count, e);
     }
     [[nodiscard]] bool prefix_equal(const GenerationInventory& other, std::size_t count) const {
@@ -1516,7 +1516,7 @@ struct VolumeEventStore::Impl {
             std::vector<std::string>{volume_manifest};
         if (history) { history->verify(); expected.emplace_back(history_directory); }
         if (journal.count != 0) {
-            require(static_cast<bool>(history));
+            if (!history) throw Failure{StoreStatus::IntegrityFailure};
             require(history_at(*history, journal, journal.count - 1) == VolumeTransition{entries.back().raw_slot, entries.back().index_slot});
         }
         if (catalog.count != 0) {
@@ -1530,7 +1530,7 @@ struct VolumeEventStore::Impl {
     }
     void sync_catalog() {
         if (journal.count == 0) return; // Preserve the initial V1–V3 bootstrap contract.
-        require(static_cast<bool>(history));
+        if (!history) throw Failure{StoreStatus::IntegrityFailure};
         entries.page(*history);
         catalog = entries.root();
     }
@@ -1562,7 +1562,7 @@ struct VolumeEventStore::Impl {
         require(count > 0 && count <= (catalogued ? generation_max : legacy_generation_limit));
         GenerationInventory decoded;
         if (catalogued) {
-            require(static_cast<bool>(history));
+            if (!history) throw Failure{StoreStatus::IntegrityFailure};
             catalog_ref = {static_cast<std::size_t>(count), take(v)};
             decoded.adopt(*history, catalog_ref);
             VolumeGeneration previous;
@@ -1596,7 +1596,8 @@ struct VolumeEventStore::Impl {
             const auto length = number(take(v));
             const VolumeTransition active{decoded.back().raw_slot, decoded.back().index_slot};
             if (paged) {
-                require(history && length > 0 && length <= history_max);
+                if (!history) throw Failure{StoreStatus::IntegrityFailure};
+                require(length > 0 && length <= history_max);
                 ref = {static_cast<std::size_t>(length), take(v)};
                 if (audit_history) history_audit(*history, ref.root, history_level(ref.count), 0, ref.count);
                 require(history_at(*history, ref, ref.count - 1) == active);
@@ -1679,7 +1680,8 @@ struct VolumeEventStore::Impl {
     struct ReceiptPrefix { std::string root{"-"}; std::uint64_t count{}; };
     [[nodiscard]] ReceiptPrefix extend_receipts(const Lease& owner, std::size_t n, const std::string& seal,
         ReceiptPrefix prefix, bool persist) const {
-        require(history && !seal.empty() && !prefix.root.empty());
+        if (!history) throw Failure{StoreStatus::IntegrityFailure};
+        require(!seal.empty() && !prefix.root.empty());
         auto raw = owner->impl_->load();
         const auto ids = owner->impl_->read_index(*raw);
         require(ids.size() == raw->committed && owner->impl_->seal_value(*raw) == seal);
@@ -1700,7 +1702,7 @@ struct VolumeEventStore::Impl {
         if (result.id != 0) result.id = global_id(active, result.id);
         const auto prefix = active != 0 ? entries.at(active - 1) : VolumeGeneration{};
         if (!prefix.receipt_root.empty()) {
-            require(static_cast<bool>(history));
+            if (!history) throw Failure{StoreStatus::IntegrityFailure};
             EventId found_id{};
             const auto key = receipt_key(input);
             try { found_id = receipt_lookup(*history, prefix.receipt_root, key); }
@@ -1769,7 +1771,7 @@ struct VolumeEventStore::Impl {
         if (!prefix.receipt_root.empty()) {
             try {
                 if (prefix.receipt_root != "-") {
-                    require(static_cast<bool>(history));
+                    if (!history) throw Failure{StoreStatus::IntegrityFailure};
                     static_cast<void>(receipt_node_read(*history, prefix.receipt_root));
                     if (audit_sealed && receipt_fault) {
                         auto remaining = prefix.receipt_count;
@@ -1889,7 +1891,7 @@ struct VolumeEventStore::Impl {
         const auto prefix = entries.size() > 1 ? entries.at(entries.size() - 2) : VolumeGeneration{};
         if (!prefix.receipt_root.empty()) {
             try {
-                require(static_cast<bool>(history));
+                if (!history) throw Failure{StoreStatus::IntegrityFailure};
                 auto remaining = prefix.receipt_count;
                 receipt_audit(*history, prefix.receipt_root, remaining, (entries.size() - 1) * volume_stride);
                 require(remaining == 0);
@@ -2231,7 +2233,7 @@ ReadResult<SplitCapacity> VolumeEventStore::maintain_capacity(StoreStatus& recov
       catch (const std::runtime_error&) { return recover_capacity(recovery); }
     try {
         if (prefix.receipt_root != "-") {
-            require(static_cast<bool>(impl_->history));
+            if (!impl_->history) throw Failure{StoreStatus::IntegrityFailure};
             static_cast<void>(receipt_node_read(*impl_->history, prefix.receipt_root));
         }
     } catch (const Failure&) {

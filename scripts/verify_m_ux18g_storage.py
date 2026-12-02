@@ -61,6 +61,19 @@ def main():
         source = (ROOT / name).read_text(encoding='utf-8')
         if not all(marker in source for marker in markers):
             raise ValueError(f'UX18-G missing transition contract: {name}')
+    # Explicit terminating guards at all catalog dereference boundaries.
+    # Generic require(bool) is not reliably modeled by the target analyzer.
+    source = (ROOT / 'src/agent/split_event_store.cpp').read_text(encoding='utf-8')
+    guard = 'if (!loc_) throw Failure{StoreStatus::IntegrityFailure};'
+    for call in ('return catalog_at(*loc_, ref_, n);',
+                 'catalog_visit(*loc_, ref_.root, history_level(ref_.count), 0, ref_.count, limit, visitor);',
+                 'ref_ = catalog_put(*loc_, ref_, n, e);',
+                 'ref_ = catalog_put(*loc_, ref_, ref_.count, e);'):
+        if f'{guard}\n        {call}' not in source:
+            raise ValueError(f'UX18-G.4.1 missing explicit catalog guard: {call}')
+    if 'require(loc_ != nullptr)' in source:
+        raise ValueError('UX18-G.4.1 generic catalog null guard regression')
+    print('UX18-G.4.1 explicit catalog null guards: PASS (source only)')
     print('UX18-G paged transition source contract: PASS (G.4 streamed startup and bounded routine scrub; explicit full-history validation retained)')
 
 

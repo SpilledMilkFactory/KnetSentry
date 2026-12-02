@@ -7,7 +7,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current work in progress: UX18-G.4 continuation — streamed catalog validation, bounded routine sealed-history scrub and extended executable-manager scalability fixture. Native qualification passed; target integration is pending. Explicit full-history readiness, receipt admission availability checks, rotation and complete-history queries still traverse retained history under the existing integrity contract. Do not accept UX18-G or advance to UX18-H without resolving the remaining processing-bound interpretation and target qualification. M10 remains deferred.**
+**Current work in progress: UX18-G.4.1 corrective candidate — streamed catalog validation, bounded routine sealed-history scrub and extended executable-manager scalability fixture. Prior native qualification passed; the target linux-analysis build failed on two catalog null-reference diagnostics. Explicit pointer guards are corrected; target requalification is pending. Explicit full-history readiness, receipt admission availability checks, rotation and complete-history queries still traverse retained history under the existing integrity contract. Do not accept UX18-G or advance to UX18-H without resolving the remaining processing-bound interpretation and target qualification. M10 remains deferred.**
 
 UX18-G.3 maintainer qualification (2026-12-02 UTC): 274 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 38m18s; manual GUI review and intermediate commit reported, no PR. No G.3 corrective patch is required. Remaining G.3 engineering is included in G.4.
 
