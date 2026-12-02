@@ -76,6 +76,7 @@ private:
     storage::EventStore* index_store_{};
     storage::SplitStoreOwner* split_index_{};
     bool split_pressure_{};
+    std::optional<std::chrono::steady_clock::time_point> split_retry_;
     storage::VolumeEventStore* volume_store_{};
     ManagerIngress* ingress_{};
     ManagerDevice* device_{};

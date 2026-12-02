@@ -34,7 +34,7 @@ def main():
         'apps/desktop/daemon_control.cpp': ('--storage-raw', '--storage-index', 'applyStorageSelection', 'storage_restart_', 'if (restart) startManager()'),
         'apps/manager/main.cpp': ('personal_storage_locations(', 'SplitOpenMode::OpenOrCreate', 'geteuid() == 0', 'personal_storage &&'),
         'src/agent/split_event_store.cpp': ('personal_storage_locations', 'mkdirat(parent.get(), name, 0700)',
-            'RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV', 'names(raw_location).empty() && names(index_location).empty()',
+            'RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV', 'names(raw_location).empty() && names(*index_location).empty()',
             'flock(fd(), LOCK_EX | LOCK_NB)', 'present(raw_fd, "store.id")'),
         'tests/split_storage_m610.cpp': ('UX14 personal storage initialization, reopening and partial pair refusal: PASS',),
         'scripts/live_manager_ingress_fixture.py': ('approval.unlink()', 'UX14 isolated personal store initialization without approval: PASS',

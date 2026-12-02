@@ -139,24 +139,32 @@ std::string read_file(const Location& loc, const char* name, std::size_t cap) {
 }
 // Anonymous temporary inode: no abandoned partially written raw filename.
 // Only the approved directory descriptor is used for publication.
+StoreStatus publication_error(int error) {
+    return error == ENOSPC || error == EDQUOT ? StoreStatus::Capacity : StoreStatus::IoError;
+}
 void publish(const Location& loc, const char* name, std::string_view bytes,
     std::uint64_t reserve, bool replace = false) {
     loc.space(reserve, bytes.size());
-    const Fd fd(openat(loc.fd(), ".", O_WRONLY | O_TMPFILE | O_CLOEXEC, 0600));
+    const auto temporary = openat(loc.fd(), ".", O_WRONLY | O_TMPFILE | O_CLOEXEC, 0600);
+    if (temporary < 0) throw Failure{publication_error(errno)};
+    const Fd fd(temporary);
     loc.verify_file_mount(fd.get());
     require(fchmod(fd.get(), 0600) == 0, StoreStatus::IoError);
     std::size_t offset{};
     while (offset < bytes.size()) {
         const auto n = write(fd.get(), bytes.data() + offset, bytes.size() - offset);
         if (n < 0 && errno == EINTR) { continue; }
-        require(n > 0, errno == ENOSPC || errno == EDQUOT ? StoreStatus::Capacity : StoreStatus::IoError);
+        if (n <= 0) throw Failure{n < 0 ? publication_error(errno) : StoreStatus::IoError};
         offset += static_cast<std::size_t>(n);
     }
-    require(fsync(fd.get()) == 0, StoreStatus::IoError); loc.verify();
+    if (fsync(fd.get()) != 0) throw Failure{publication_error(errno)};
+    loc.verify();
     const auto source = "/proc/self/fd/" + std::to_string(fd.get());
     const auto pending = std::string(name) + ".pending";
     const char* target = replace ? pending.c_str() : name;
-    require(linkat(AT_FDCWD, source.c_str(), loc.fd(), target, AT_SYMLINK_FOLLOW) == 0, StoreStatus::IoError);
+    if (linkat(AT_FDCWD, source.c_str(), loc.fd(), target, AT_SYMLINK_FOLLOW) != 0)
+        throw Failure{publication_error(errno)};
+    // Once a name exists, failure is uncertain, never an overflow retry signal.
     if (replace && renameat(loc.fd(), target, loc.fd(), name) != 0) {
         // Leave the unexpected pending file for explicit recovery, not deletion.
         throw Failure{StoreStatus::IoError};
@@ -386,25 +394,26 @@ SplitStorageConfig personal_storage_locations(const std::string& raw, const std:
 } catch (const Failure&) { throw std::runtime_error("personal storage location unavailable"); }
 struct SplitEventStore::Impl {
     SplitStorageConfig config;
-    Location raw_location, index_location;
+    Location raw_location;
+    std::unique_ptr<Location> index_location;
     std::string pair;
     mutable std::vector<std::string> observed;
     mutable std::vector<EventId> observed_index;
-    explicit Impl(const SplitStorageConfig& c, SplitOpenMode mode) : config(c), raw_location(c.raw), index_location(c.index) {
+    explicit Impl(const SplitStorageConfig& c, SplitOpenMode mode) : config(c), raw_location(c.raw), index_location(std::make_unique<Location>(c.index)) {
         require(valid_storage_policy(c.policy) && c.policy.retention_ms == 0 && c.reserve_bytes <= (std::uint64_t{1} << 50U) &&
             !(c.raw.device == c.index.device && c.raw.inode == c.index.inode) &&
             !c.raw.path.starts_with(c.index.path + '/') && !c.index.path.starts_with(c.raw.path + '/'), StoreStatus::Invalid);
         if (mode == SplitOpenMode::OpenOrCreate) {
             require(c.expected_pair.empty(), StoreStatus::Invalid);
-            mode = names(raw_location).empty() && names(index_location).empty()
+            mode = names(raw_location).empty() && names(*index_location).empty()
                 ? SplitOpenMode::CreateNew : SplitOpenMode::Existing;
         }
         if (mode == SplitOpenMode::CreateNew) {
-            require(c.expected_pair.empty() && names(raw_location).empty() && names(index_location).empty(), StoreStatus::Invalid);
-            raw_location.space(c.reserve_bytes, 32); index_location.space(c.reserve_bytes, index_cap(c.policy));
+            require(c.expected_pair.empty() && names(raw_location).empty() && names(*index_location).empty(), StoreStatus::Invalid);
+            raw_location.space(c.reserve_bytes, 32); index_location->space(c.reserve_bytes, index_cap(c.policy));
             pair = token(); publish(raw_location, "store.id", pair, c.reserve_bytes);
             const RawSet raw(c.policy); publish(raw_location, "head", head_value(pair, raw.records, 0), c.reserve_bytes);
-            save_index(index_location, c.policy, c.reserve_bytes, pair, raw, {}, false);
+            save_index(*index_location, c.policy, c.reserve_bytes, pair, raw, {}, false);
         } else {
             require(mode == SplitOpenMode::Existing, StoreStatus::Invalid);
             pair = read_file(raw_location, "store.id", 32); require(is_hex(pair, 32));
@@ -415,7 +424,7 @@ struct SplitEventStore::Impl {
         static_cast<void>(load(true));
     }
     [[nodiscard]] std::vector<EventId> read_index(RawSet& raw) const {
-        auto ids = load_index(index_location, config.policy, pair, raw);
+        auto ids = load_index(*index_location, config.policy, pair, raw);
         require(std::includes(ids.begin(), ids.end(), observed_index.begin(), observed_index.end()));
         observed_index = ids; return ids;
     }
@@ -440,6 +449,31 @@ struct SplitEventStore::Impl {
 SplitEventStore::SplitEventStore(const SplitStorageConfig& config, SplitOpenMode mode) try
     : impl_(std::make_unique<Impl>(config, mode)) {} catch (const Failure&) { throw std::runtime_error("split storage activation rejected"); }
 SplitEventStore::~SplitEventStore() = default;
+void SplitEventStore::relocate_projection(const LocationApproval& destination, bool create) {
+    auto raw = impl_->load();
+    const auto previous = impl_->read_index(*raw);
+    require(previous.size() < raw->committed, StoreStatus::Invalid);
+    auto updated = destination;
+    auto replacement = std::make_unique<Location>(destination);
+    std::vector<EventId> ids;
+    for (EventId id = 1; id <= raw->committed; ++id) ids.push_back(id);
+    if (create) {
+        require(names(*replacement).empty(), StoreStatus::Invalid);
+        replacement->space(impl_->config.reserve_bytes, index_cap(impl_->config.policy));
+        save_index(*replacement, impl_->config.policy, impl_->config.reserve_bytes, impl_->pair, *raw, ids, false);
+    }
+    // Read through the normal projection verifier, with a fresh raw reference.
+    auto verified = impl_->load();
+    require(load_index(*replacement, impl_->config.policy, impl_->pair, *verified) == ids);
+    const Fd fd(open_regular(*replacement, index_name));
+    replacement->verify_file_mount(fd.get());
+    require(fsync(fd.get()) == 0 && fsync(replacement->fd()) == 0, StoreStatus::IoError);
+    replacement->verify(); impl_->raw_location.verify();
+    impl_->config.index = std::move(updated);
+    impl_->observed_index = std::move(ids);
+    impl_->index_location = std::move(replacement);
+}
+
 std::string SplitEventStore::pair_id() const { return impl_->pair; }
 ReadResult<SplitCapacity> SplitEventStore::capacity() const try {
     auto raw = impl_->load();
@@ -453,7 +487,7 @@ ReadResult<SplitCapacity> SplitEventStore::capacity() const try {
     };
     // Conservative publication-space check; index replacement must fit alongside the old file.
     const bool raw_space = available(impl_->raw_location, 0);
-    const bool index_space = available(impl_->index_location, index_cap(policy));
+    const bool index_space = available(*impl_->index_location, index_cap(policy));
     return {StoreStatus::Ok, SplitCapacity{*usage.value, raw_space, index_space,
         usage.value->records >= policy.record_limit || usage.value->wire_bytes >= policy.wire_byte_limit}};
 } catch (const Failure& e) { return {e.status, std::nullopt}; }
@@ -492,13 +526,13 @@ IndexResult SplitEventStore::index(EventId id) try {
     require(fsync(raw_fd.get()) == 0 && fsync(impl_->raw_location.fd()) == 0, StoreStatus::IoError);
     impl_->raw_location.verify();
     if (std::ranges::find(ids, id) != ids.end()) {
-        const Fd fd(open_regular(impl_->index_location, index_name));
-        impl_->index_location.verify_file_mount(fd.get());
-        require(fsync(fd.get()) == 0 && fsync(impl_->index_location.fd()) == 0, StoreStatus::IoError);
-        impl_->index_location.verify(); return {StoreStatus::ExactRetry, Durability::Durable};
+        const Fd fd(open_regular(*impl_->index_location, index_name));
+        impl_->index_location->verify_file_mount(fd.get());
+        require(fsync(fd.get()) == 0 && fsync(impl_->index_location->fd()) == 0, StoreStatus::IoError);
+        impl_->index_location->verify(); return {StoreStatus::ExactRetry, Durability::Durable};
     }
     ids.push_back(id); std::ranges::sort(ids);
-    save_index(impl_->index_location, impl_->config.policy, impl_->config.reserve_bytes, impl_->pair, *raw, ids, true);
+    save_index(*impl_->index_location, impl_->config.policy, impl_->config.reserve_bytes, impl_->pair, *raw, ids, true);
     impl_->raw_location.verify();
     impl_->observed_index = std::move(ids);
     return {StoreStatus::Ok, Durability::Durable};
@@ -558,6 +592,20 @@ std::string new_volume_child(const std::string& parent, const std::string& name,
         fsync(fd.get()) == 0, StoreStatus::Unavailable);
     return path;
 }
+bool eligible_volume(const std::string& path, std::size_t bytes, std::optional<std::uint64_t> exclude,
+    std::uint64_t reserve, bool overlay) {
+    if (path.empty() || !agent::valid_journal_directory(path)) return false;
+    const auto fd = directory_fd(path);
+    if (fd < 0) return false;
+    const Fd guard(fd);
+    struct stat st{}; struct statfs fs{}; struct statvfs space{};
+    if (fstat(fd, &st) != 0 || (exclude && static_cast<std::uint64_t>(st.st_dev) == *exclude) ||
+        fstatfs(fd, &fs) != 0 || !(allowed_storage_filesystem(fs.f_type) || (overlay && fs.f_type == OVERLAYFS_SUPER_MAGIC)) ||
+        fstatvfs(fd, &space) != 0 || space.f_frsize == 0 || (space.f_flag & ST_RDONLY) != 0 ||
+        space.f_favail == 0 || faccessat(fd, ".", W_OK | X_OK, AT_EACCESS) != 0) return false;
+    const auto required = reserve + bytes;
+    return space.f_bavail >= required / space.f_frsize + (required % space.f_frsize != 0 ? 1U : 0U);
+}
 EventId global_id(std::size_t generation, EventId local) {
     require(generation < VolumeEventStore::generation_limit && local > 0 && local <= volume_stride);
     return static_cast<EventId>(generation) * volume_stride + local;
@@ -594,7 +642,7 @@ struct VolumeEventStore::Impl {
         }
         raw_pool = std::move(raw); index_pool = std::move(index);
     }
-    void check_entry(const VolumeGeneration& e) const {
+    void check_entry(const VolumeGeneration& e, bool replacing_index = false) const {
         if (!raw_pool.empty()) {
             const auto matches = [](const std::string& path, const std::string& parent) {
                 return !parent.empty() && (path == parent || path.substr(0, path.rfind('/')) == parent);
@@ -608,6 +656,11 @@ struct VolumeEventStore::Impl {
             !overlaps(e.raw_path, e.index_path) && !overlaps(e.raw_path, state_path) &&
             !overlaps(e.index_path, state_path), StoreStatus::Invalid);
         for (const auto& old : entries) {
+            if (replacing_index && &old == &entries.back()) {
+                require(e.pair == old.pair && e.raw_slot == old.raw_slot && e.raw_path == old.raw_path &&
+                    e.index_slot != old.index_slot && !overlaps(e.index_path, old.index_path));
+                continue;
+            }
             require(e.pair != old.pair && !overlaps(e.raw_path, old.raw_path) && !overlaps(e.raw_path, old.index_path) &&
                 !overlaps(e.index_path, old.raw_path) && !overlaps(e.index_path, old.index_path));
         }
@@ -651,21 +704,29 @@ struct VolumeEventStore::Impl {
         committed = read_file(state, volume_manifest, manifest_cap);
         for (auto& e : decode(committed, id)) open_entry(std::move(e));
         if (!interrupted) return;
-        // Only a complete, canonical one-generation extension of the committed
-        // manifest can be recovered. No acknowledged evidence can have entered
-        // this new pair before the manifest rename and directory sync completed.
+        // Recover only a verified extension or an active index replacement.
+        // An unpublished new generation cannot have received acknowledged rows.
         const auto candidate = read_file(state, "volumes.v1.pending", manifest_cap);
         std::string candidate_id;
         auto next = decode(candidate, candidate_id);
-        require(candidate_id == id && next.size() == entries.size() + 1 &&
-            std::equal(entries.begin(), entries.end(), next.begin()), StoreStatus::IntegrityFailure);
-        for (const auto& store : stores) {
-            const auto pending = store->pending(0, {}, 1);
-            require(pending.status == StoreStatus::Ok && pending.ids.empty(), StoreStatus::IndexPending);
+        require(candidate_id == id);
+        const bool relocation = next.size() == entries.size() &&
+            std::equal(entries.begin(), entries.end() - 1, next.begin());
+        if (relocation) {
+            check_entry(next.back(), true);
+            stores.back()->relocate_projection(inspect_storage_location(next.back().index_path, overlay), false);
+            entries.back() = std::move(next.back());
+        } else {
+            require(next.size() == entries.size() + 1 &&
+                std::equal(entries.begin(), entries.end(), next.begin()), StoreStatus::IntegrityFailure);
+            for (const auto& store : stores) {
+                const auto pending = store->pending(0, {}, 1);
+                require(pending.status == StoreStatus::Ok && pending.ids.empty(), StoreStatus::IndexPending);
+            }
+            open_entry(std::move(next.back()));
+            const auto capacity = stores.back()->capacity();
+            require(capacity.status == StoreStatus::Ok && capacity.value && capacity.value->usage.records == 0);
         }
-        open_entry(std::move(next.back()));
-        const auto capacity = stores.back()->capacity();
-        require(capacity.status == StoreStatus::Ok && capacity.value && capacity.value->usage.records == 0);
         const Fd fd(open_regular(state, "volumes.v1.pending"));
         state.verify_file_mount(fd.get());
         require(read_file(state, "volumes.v1.pending", manifest_cap) == candidate &&
@@ -734,18 +795,46 @@ std::string VolumeEventStore::manifest_id() const { return impl_->id; }
 VolumeGeneration VolumeEventStore::active() const try {
     impl_->verify(); return impl_->entries.back();
 } catch (const Failure&) { throw std::runtime_error("active volume state unavailable"); }
+StoreStatus VolumeEventStore::relocate_index(std::size_t slot, const std::string& parent) try {
+    impl_->verify();
+    auto entry = impl_->entries.back();
+    require(slot != entry.index_slot, StoreStatus::Invalid);
+    entry.index_slot = slot;
+    const auto suffix = ".knetsentry-generation-" + token();
+    entry.index_path = parent + '/' + suffix;
+    impl_->check_entry(entry, true);
+    const auto path = new_volume_child(parent, suffix, impl_->overlay);
+    const auto destination = inspect_storage_location(path, impl_->overlay);
+    impl_->verify();
+    // The old image remains on disk. Do not serve from the new image until
+    // the authoritative manifest has been durably replaced.
+    impl_->stores.back()->relocate_projection(destination, true);
+    impl_->poisoned = true;
+    impl_->entries.back() = std::move(entry);
+    impl_->commit(true);
+    return StoreStatus::Ok;
+} catch (const Failure& e) { return e.status; }
+  catch (const std::runtime_error&) { return StoreStatus::Unavailable; }
 StoreStatus VolumeEventStore::rotate(const VolumeTarget& target) try {
     impl_->verify();
-    if (impl_->entries.size() == generation_limit) return StoreStatus::Capacity;
     require(target.raw_slot < 128 && target.index_slot < 128 && !overlaps(target.raw_parent, target.index_parent) &&
         !overlaps(target.raw_parent, impl_->state_path) && !overlaps(target.index_parent, impl_->state_path), StoreStatus::Invalid);
-    // Do not abandon pending projections or uncertain raw commits. This candidate
-    // cannot yet relocate pending index work from a physically exhausted index.
+    // A pending active projection can be rebuilt without changing raw identity.
+    // A combined role change with pending work is still refused atomically.
     for (const auto& store : impl_->stores) {
         const auto pending = store->pending(0, {}, 1);
         if (pending.status != StoreStatus::Ok) return pending.status;
-        if (!pending.ids.empty()) return StoreStatus::IndexPending;
+        if (!pending.ids.empty()) {
+            const auto& current = impl_->entries.back();
+            if (store == impl_->stores.back() && target.raw_slot == current.raw_slot &&
+                target.index_slot != current.index_slot && !impl_->index_pool.empty() &&
+                target.index_slot < impl_->index_pool.size() && target.index_parent == impl_->index_pool[target.index_slot] &&
+                target.raw_parent == impl_->raw_pool[current.raw_slot])
+                return relocate_index(target.index_slot, target.index_parent);
+            return StoreStatus::IndexPending;
+        }
     }
+    if (impl_->entries.size() == generation_limit) return StoreStatus::Capacity;
     const auto suffix = ".knetsentry-generation-" + token();
     VolumeGeneration e{target.raw_slot, target.index_slot, target.raw_parent + '/' + suffix,
         target.index_parent + '/' + suffix, std::string(32, '0')};
@@ -815,26 +904,26 @@ AppendResult VolumeEventStore::append_with_overflow(const RawInput& input,
     const auto& c = *capacity.value;
     // Check the actual current raw publication budget, not the GUI estimate.
     const auto eligible = [&](const std::string& path, std::size_t bytes, std::optional<std::uint64_t> exclude) {
-        if (path.empty() || !agent::valid_journal_directory(path)) return false;
-        const auto fd = directory_fd(path);
-        if (fd < 0) return false;
-        const Fd guard(fd);
-        struct stat st{}; struct statfs fs{}; struct statvfs space{};
-        if (fstat(fd, &st) != 0 || (exclude && static_cast<std::uint64_t>(st.st_dev) == *exclude) ||
-            fstatfs(fd, &fs) != 0 || !(allowed_storage_filesystem(fs.f_type) || (impl_->overlay && fs.f_type == OVERLAYFS_SUPER_MAGIC)) ||
-            fstatvfs(fd, &space) != 0 || space.f_frsize == 0 || (space.f_flag & ST_RDONLY) != 0 ||
-            space.f_favail == 0 || faccessat(fd, ".", W_OK | X_OK, AT_EACCESS) != 0) return false;
-        const auto required = impl_->reserve + bytes;
-        return space.f_bavail >= required / space.f_frsize + (required % space.f_frsize != 0 ? 1U : 0U);
+        return eligible_volume(path, bytes, exclude, impl_->reserve, impl_->overlay);
     };
-    const bool raw_space = c.raw_reserve_available && eligible(e.raw_path, 8192, {});
+    bool raw_space = c.raw_reserve_available && eligible(e.raw_path, 8192, {});
     const bool index_space = c.index_reserve_available;
     // Quota pressure is separate from actual physical-space pressure. For
     // physical pressure, never pick another directory on the exhausted device.
-    const bool raw_rotate = !raw_space || c.admission_full ||
+    bool raw_rotate = !raw_space || c.admission_full ||
         input.canonical_row.size() > impl_->policy.wire_byte_limit - c.usage.wire_bytes;
     const bool index_rotate = !index_space;
-    if (!raw_rotate && !index_rotate) return append_direct(input);
+    if (!raw_rotate && !index_rotate) {
+        const auto attempted = append_direct(input);
+        if (attempted.status != StoreStatus::Capacity) return attempted;
+        // Capacity may have arisen during head publication after the raw
+        // filename was linked. Only proven absence permits a new generation.
+        const auto probe = impl_->stores.back()->probe_receipt(input);
+        if (probe.status == StoreStatus::ExactRetry) return append_direct(input);
+        if (probe.status != StoreStatus::NotFound) return {probe.status, 0, Durability::None};
+        raw_space = false;
+        raw_rotate = true;
+    }
     const auto select = [&](const std::vector<std::string>& pool, std::size_t active_slot, bool rotate_role,
         bool physical_pressure, const std::string& active_path, std::size_t bytes) -> std::optional<std::size_t> {
         if (!rotate_role) return eligible(pool[active_slot], bytes, {}) ? std::optional<std::size_t>{active_slot} : std::nullopt;
@@ -855,8 +944,23 @@ AppendResult VolumeEventStore::append_with_overflow(const RawInput& input,
 IndexResult VolumeEventStore::index(EventId id) try {
     impl_->verify();
     if (id == 0 || (id - 1) / volume_stride >= impl_->stores.size()) return {StoreStatus::NotFound, Durability::None};
-    return impl_->stores[static_cast<std::size_t>((id - 1) / volume_stride)]->index((id - 1) % volume_stride + 1);
+    const auto generation = static_cast<std::size_t>((id - 1) / volume_stride);
+    const auto local = (id - 1) % volume_stride + 1;
+    const auto result = impl_->stores[generation]->index(local);
+    if (result.status != StoreStatus::Capacity || generation + 1 != impl_->stores.size() || impl_->index_pool.empty()) return result;
+    const auto current = impl_->entries.back();
+    const auto device = inspect_storage_location(current.index_path, impl_->overlay).device;
+    for (const auto slot : circular_order(current.index_slot, impl_->index_pool.size())) {
+        const auto& path = impl_->index_pool[slot];
+        if (!eligible_volume(path, index_cap(impl_->policy), device, impl_->reserve, impl_->overlay)) continue;
+        const auto status = relocate_index(slot, path);
+        if (status == StoreStatus::Ok) return {StoreStatus::Ok, Durability::Durable};
+        // Never attempt another candidate after an uncertain publication.
+        return {status, Durability::None};
+    }
+    return result;
 } catch (const Failure& e) { return {e.status, Durability::None}; }
+  catch (const std::runtime_error&) { return {StoreStatus::Unavailable, Durability::None}; }
 ReadResult<RawEvidence> VolumeEventStore::raw(EventId id) const try {
     impl_->verify();
     if (id == 0 || (id - 1) / volume_stride >= impl_->stores.size()) return {};
