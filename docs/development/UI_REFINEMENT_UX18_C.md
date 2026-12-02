@@ -3,7 +3,9 @@ SPDX-FileCopyrightText: 2026 Chris Sutton
 SPDX-License-Identifier: CC-BY-SA-4.0
 -->
 
-# UX18-C — Pending projection relocation and write exhaustion (scoped candidate)
+# UX18-C — Pending projection relocation and write exhaustion (accepted within scope)
+
+Maintainer acceptance (2026-12-02 UTC): 266 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 30m53s; nine hosted checks on `a81dbe9`; manual review and merge reported. The remaining objectives continue in [UX18-D](UI_REFINEMENT_UX18_D.md).
 
 UX18-B was accepted on 2026-12-02 UTC: 265 local gates, zero failures, skips or blocked checks; 26m49s, nine hosted checks on `a8eb166`, and maintainer-reported GUI review and merge.
 

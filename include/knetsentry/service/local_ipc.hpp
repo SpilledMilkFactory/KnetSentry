@@ -78,6 +78,12 @@ private:
     bool split_pressure_{};
     std::optional<std::chrono::steady_clock::time_point> split_retry_;
     storage::VolumeEventStore* volume_store_{};
+    struct PendingRotation {
+        std::optional<std::size_t> raw, index;
+        std::optional<AuditActor> actor;
+    };
+    std::optional<PendingRotation> pending_rotation_;
+    bool rotation_refused_{};
     ManagerIngress* ingress_{};
     ManagerDevice* device_{};
     std::array<char, 32> event_session_{};

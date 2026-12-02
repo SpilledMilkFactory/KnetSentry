@@ -5,6 +5,7 @@
 #include "../apps/manager/storage_approval.hpp"
 #include <sqlite3.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/mount.h>
 #include <sched.h>
 #include <sys/resource.h>
@@ -20,6 +21,8 @@
 
 namespace {
 unsigned writes_until_enospc{};
+bool fail_next_rename{};
+bool restrict_available_blocks{};
 }
 extern "C" ssize_t __real_write(int fd, const void* buffer, size_t count);
 extern "C" ssize_t __wrap_write(int fd, const void* buffer, size_t count) {
@@ -28,6 +31,21 @@ extern "C" ssize_t __wrap_write(int fd, const void* buffer, size_t count) {
         return -1;
     }
     return __real_write(fd, buffer, count);
+}
+extern "C" int __real_renameat(int olddir, const char* oldname, int newdir, const char* newname);
+extern "C" int __wrap_renameat(int olddir, const char* oldname, int newdir, const char* newname) {
+    if (fail_next_rename) {
+        fail_next_rename = false;
+        errno = ENOSPC;
+        return -1;
+    }
+    return __real_renameat(olddir, oldname, newdir, newname);
+}
+extern "C" int __real_fstatvfs(int fd, struct statvfs* value);
+extern "C" int __wrap_fstatvfs(int fd, struct statvfs* value) {
+    const auto result = __real_fstatvfs(fd, value);
+    if (result == 0 && restrict_available_blocks && value->f_bavail > 1) value->f_bavail = 1;
+    return result;
 }
 namespace {
 using namespace knetsentry::storage;
@@ -591,6 +609,128 @@ void pending_relocation_contract() {
     }
     std::cout << "UX18-C pending projection relocation, interrupted publication and ENOSPC receipt safety: PASS\n";
 }
+void linked_publication_recovery() {
+    Fixture f; const auto c = f.config();
+    const auto head = f.raw() + "/head", projection_file = f.index() + "/projection.sqlite3";
+    const auto row = wire("linked-recovery-1"), second = wire("linked-recovery-2");
+    {
+        SplitEventStore store(c, SplitOpenMode::CreateNew);
+        fail_next_rename = true;
+        const auto result = append(store, row);
+        require(!fail_next_rename && result.status == StoreStatus::IoError && result.durability == Durability::None &&
+            fs::exists(head + ".pending"), "linked head failure no ACK");
+        require(store.raw(1).status != StoreStatus::Ok, "query cannot expose uncommitted head");
+        require(store.capacity().status == StoreStatus::Ok && !fs::exists(head + ".pending"), "live linked head recovered");
+        const auto retry = append(store, row);
+        require(retry.status == StoreStatus::ExactRetry && retry.id == 1 && retry.durability == Durability::Durable, "linked head retry");
+        fail_next_rename = true;
+        const auto indexed = store.index(1);
+        require(!fail_next_rename && indexed.status == StoreStatus::IoError && indexed.durability == Durability::None &&
+            fs::exists(projection_file + ".pending"), "linked index failure no durable result");
+        require(store.search({}).status != StoreStatus::Ok, "query cannot publish pending projection");
+    }
+    {
+        SplitEventStore store(c, SplitOpenMode::Existing);
+        require(!fs::exists(projection_file + ".pending") && store.search({}).events.size() == 1 &&
+            store.index(1).status == StoreStatus::ExactRetry, "linked projection restart recovery");
+        require(append(store, second).id == 2, "second receipt");
+        fail_next_rename = true;
+        require(store.index(2).durability == Durability::None && !fail_next_rename, "second interrupted projection");
+    }
+    // A valid but non-extending candidate must not replace the committed image.
+    fs::rename(projection_file + ".pending", f.root + "/good-index");
+    fs::copy_file(projection_file, projection_file + ".pending");
+    require(rejected(c, SplitOpenMode::Existing) && fs::exists(projection_file + ".pending"), "non-extending projection refused");
+    fs::remove(projection_file + ".pending");
+    fs::rename(f.root + "/good-index", projection_file + ".pending");
+    {
+        SplitEventStore store(c, SplitOpenMode::Existing);
+        require(store.search({}).events.size() == 2, "restored valid projection recovery");
+        fail_next_rename = true;
+        require(append(store, wire("linked-recovery-3")).durability == Durability::None && !fail_next_rename,
+            "third linked head failure");
+    }
+    fs::rename(head + ".pending", f.root + "/good-head");
+    fs::copy_file(head, head + ".pending");
+    require(rejected(c, SplitOpenMode::Existing) && fs::exists(head + ".pending"), "non-extending head refused");
+    fs::remove(head + ".pending");
+    fs::rename(f.root + "/good-head", head + ".pending");
+    {
+        SplitEventStore store(c, SplitOpenMode::Existing);
+        const auto retry = append(store, wire("linked-recovery-3"));
+        require(retry.status == StoreStatus::ExactRetry && retry.id == 3 && retry.durability == Durability::Durable &&
+            store.pending(0, {}, 8).ids == std::vector<EventId>{3}, "linked head restart recovery");
+        require(store.index(3).durability == Durability::Durable && store.search({}).events.size() == 3, "continued indexing");
+    }
+    {
+        Fixture reserved; const auto config = reserved.config();
+        SplitEventStore store(config, SplitOpenMode::CreateNew);
+        const auto receipt = wire("reserved-head-recovery");
+        writes_until_enospc = 2;
+        require(append(store, receipt).durability == Durability::None && writes_until_enospc == 0,
+            "unlinked head failure before reserve recovery");
+        restrict_available_blocks = true;
+        const auto recovered = store.capacity();
+        const auto retry = append(store, receipt);
+        const auto refused = append(store, wire("new-record-cannot-use-reserve"));
+        restrict_available_blocks = false;
+        require(recovered.status == StoreStatus::Ok && recovered.value && !recovered.value->raw_reserve_available &&
+            retry.status == StoreStatus::ExactRetry && retry.id == 1 && retry.durability == Durability::Durable &&
+            refused.status == StoreStatus::Capacity && refused.durability == Durability::None &&
+            store.raw(2).status == StoreStatus::NotFound, "reserve restricted to existing head recovery");
+    }
+    std::cout << "UX18-D linked head and index publication recovery, exact retry and refusal: PASS\n";
+}
+void distinct_rollover(const std::string& root) {
+    const std::vector<std::string> raw{root + "/a/raw0", root + "/a/raw-same", root + "/b/raw1"};
+    const std::vector<std::string> index{root + "/b/index0", root + "/b/index-same", root + "/a/index1"};
+    const auto a = inspect_storage_location(raw.front());
+    const auto b = inspect_storage_location(raw.back());
+    require(a.device != b.device && a.mount_id != b.mount_id, "distinct real filesystem devices");
+    require(inspect_storage_location(raw[1]).device == a.device && inspect_storage_location(index[1]).device == b.device &&
+        inspect_storage_location(index.back()).device == a.device && inspect_storage_location(index.front()).device == b.device,
+        "same-device skip fixture layout");
+    const auto state = root + "/state";
+    const auto row1 = wire("distinct-1"), row2 = wire("distinct-2");
+    const auto input = [](std::string_view row) {
+        return RawInput{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 100};
+    };
+    EventId second{};
+    {
+        VolumeEventStore owner(state, raw, index, true);
+        require(owner.append(input(row1)).id == 1 && owner.index(1).durability == Durability::Durable, "distinct first receipt");
+        writes_until_enospc = 1;
+        const auto rolled = owner.append(input(row2));
+        require(writes_until_enospc == 0 && rolled.durability == Durability::Durable && rolled.id == StoragePolicy::record_ceiling + 1,
+            "automatic distinct raw rollover");
+        second = rolled.id;
+        require(owner.active().raw_slot == 2 && owner.active().index_slot == 0, "raw same-device spare skipped");
+        writes_until_enospc = 1;
+        require(owner.index(second).durability == Durability::Durable && writes_until_enospc == 0 &&
+            owner.active().raw_slot == 2 && owner.active().index_slot == 2, "automatic distinct indexed rollover");
+        const auto retry = owner.append(input(row1));
+        require(retry.status == StoreStatus::ExactRetry && retry.id == 1 && retry.durability == Durability::Durable,
+            "distinct historical retry");
+        const auto page = owner.search({});
+        require(page.status == StoreStatus::Ok && page.events.size() == 2 && page.events[0].id == 1 && page.events[1].id == second,
+            "distinct cross-generation search");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false);
+        require(owner.active().raw_slot == 2 && owner.active().index_slot == 2 && owner.search({}).events.size() == 2 &&
+            owner.raw(second).value.has_value(), "distinct restart");
+    }
+    std::cout << "UX18-D actual distinct filesystems, injected ENOSPC, raw/index rollover and restart: PASS\n";
+}
+void seed_pending_volume(const std::string& raw, const std::string& index) {
+    auto config = personal_storage_locations(raw, index);
+    SplitEventStore store(config, SplitOpenMode::OpenOrCreate);
+    for (unsigned n = 0; n < 6; ++n) {
+        const auto receipt = append(store, wire("ux18d-pending-" + std::to_string(n)));
+        require(receipt.id == n + 1 && receipt.durability == Durability::Durable, "pending handoff seed");
+    }
+}
 void seed_manager_volume(const std::string& raw, const std::string& index) {
     auto config = personal_storage_locations(raw, index);
     SplitEventStore store(config, SplitOpenMode::OpenOrCreate);
@@ -600,10 +740,12 @@ void seed_manager_volume(const std::string& raw, const std::string& index) {
 } // namespace
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--ux18d-distinct") { distinct_rollover(argv[2]); return 0; }
+        if (argc == 4 && std::string_view(argv[1]) == "--ux18d-seed-pending") { seed_pending_volume(argv[2], argv[3]); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--ux18a-seed") { seed_manager_volume(argv[2], argv[3]); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); return 0;
+        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }
