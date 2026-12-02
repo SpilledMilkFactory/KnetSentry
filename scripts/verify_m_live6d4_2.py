@@ -16,8 +16,8 @@ def main():
     manager = read('apps/manager/main.cpp')
     ipc = read('src/service/local_ipc.cpp')
     for token in ('O_NOFOLLOW', 'O_NONBLOCK', 'st_nlink != 1', 'current_directory',
-                  'read_file(profile.value, "ingress.conf", 512) != policy',
-                  'lookup.pin != pin', 'core::live_lan::valid(binding)', 'peer == network',
+                  'read_file(profile.value, "ingress.conf", profile_cap) != policy',
+                  'lookup.pin != p.pin', 'core::live_lan::valid(binding)', 'peer == network',
                   'SO_BINDTODEVICE', 'bound_device(accepted.value', '::accept4(',
                   'std::chrono::seconds(1)', 'tls::Protocol::Telemetry',
                   'agent::JournalMode::Metadata', 'agent::DeliveryReceiver', 'tls::TcpCiphertext',

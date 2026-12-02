@@ -118,3 +118,7 @@ Maintainer acceptance: 236 local gates, 103 verifiers, 682 configured CTests,
 positive isolated manager ingress, nine hosted checks on `f025eed` and reported
 manual review/merge. See [LIVE6D.4.3](LIVE_AGENT_DELIVERY_LIVE6D4_3.md) for the
 explicit foreground agent candidate.
+
+## UX18-H extension (candidate)
+
+KSI1/KSI2 remain single-peer compatible. KSI3 explicitly lists two to four independent peer addresses, endpoint IDs, modes and units; each has a distinct enrolled pin and bounded TLS/receipt state. See [UX18-H](UI_REFINEMENT_UX18_H.md). The original authorization and ordinary-user constraints remain applicable; no automatic discovery or additional monitoring scope is granted.

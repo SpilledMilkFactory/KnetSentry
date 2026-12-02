@@ -5,9 +5,26 @@
 #include <knetsentry/storage/sqlite_event_store.hpp>
 #include <knetsentry/storage/split_event_store.hpp>
 #include <memory>
+#include <knetsentry/core/live_lan.hpp>
+#include <knetsentry/agent/journal.hpp>
+#include <knetsentry/core/enrollment.hpp>
 
 namespace knetsentry::service {
-// Single explicitly configured peer, serialized with manager queries/indexing.
+// Pure profile parsing; actual interface, key and registry authority is checked at startup.
+inline constexpr std::size_t ingress_peer_limit = 4;
+struct IngressPeerPolicy final {
+    std::uint32_t address{};
+    enrollment::EndpointId endpoint{};
+    agent::JournalMode mode{};
+    std::string unit;
+};
+struct IngressPolicy final {
+    core::live_lan::Binding binding;
+    std::uint16_t port{};
+    std::vector<IngressPeerPolicy> peers;
+};
+[[nodiscard]] std::optional<IngressPolicy> parse_ingress_policy(std::string_view text);
+// Bounded explicitly configured peers, serialized with manager queries/indexing.
 // A stopped owner cannot be reactivated. No implicit network permission.
 class ManagerIngress final {
 public:

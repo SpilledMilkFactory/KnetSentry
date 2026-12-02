@@ -11,7 +11,7 @@ def main():
         'apps/manager/main.cpp': ('--operational', 'ipc.enable_operational()', 'std::filesystem::equivalent', 'audit.enable_rotation()'),
         'src/service/local_ipc.cpp': ('(!operational_ && index_store_)', 'if (detection_backlog_) return operational_', 'OperationalAuthorized', 'DeviceQueryAuthorized', 'UNAUTHENTICATED_UDP', 'receipt_age_ms()', 'pending(0, std::nullopt, 1)'),
         'apps/agent/delivery_profile.cpp': ('KSA2', 'JournalMode::Authentication', 'valid_auth_unit(unit)', 'approved_privacy != privacy', 'gate.check_changes()'),
-        'src/service/manager_ingress.cpp': ('KSI2', 'JournalMode::Authentication', 'valid_auth_unit(unit)', 'IngestionPipeline>(endpoint, manager, mode'),
+        'src/service/manager_ingress.cpp': ('KSI2', 'JournalMode::Authentication', 'valid_auth_unit(p.unit)', 'IngestionPipeline>(configured.endpoint, manager, configured.mode'),
         'src/service/audit.cpp': ('segment_ >= 31', 'O_EXCL', '::fsync(directory_fd_)', 'if (!current())'),
         'src/service/manager_device.cpp': ('observation(std::uint64_t seq)', 'valid_record(record', 'seal(expected, prior)', 'Trust::UnauthenticatedUdp'),
         'src/service/health_client.cpp': ('decode_operational', 'operational_request_', 'std::chrono::seconds(2)'),

@@ -1058,6 +1058,7 @@ struct DeliverySource final : telemetry::JournalSource {
     std::size_t position{}, total{129}, reads{};
     bool available{true};
     bool classified{};
+    std::uint64_t realtime{100};
     bool open(std::string_view unit) override { return available && unit == (classified ? "ssh.service" : "fixture.service"); }
     bool resume(std::string_view cursor) override {
         if (!available) { return false; }
@@ -1071,7 +1072,7 @@ struct DeliverySource final : telemetry::JournalSource {
         ++reads;
         if (position == total) { return telemetry::JournalResult::End; }
         record = {"cursor-" + std::to_string(++position), classified ? "ssh.service" : "fixture.service", std::string(32, 'a'),
-            std::string(32, 'b'), 100, 50, classified ? telemetry::AuthEvent::SshFailed : telemetry::AuthEvent::None};
+            std::string(32, 'b'), realtime, 50, classified ? telemetry::AuthEvent::SshFailed : telemetry::AuthEvent::None};
         return telemetry::JournalResult::Record;
     }
     void close() noexcept override {}
@@ -1828,7 +1829,7 @@ void live6_tcp(Fixture& f) {
     std::cout << "LIVE6B.1 real TCP TLS receipt, lost ACK retry, tuple denial, withdrawal, EOF and revocation: PASS\n";
 }
 // LIVE6D.4.2: disposable PKI and actual isolated TCP client; not an agent executable.
-void ingress_fixture_seed(Fixture& f, const std::filesystem::path& base, long validity_seconds = 3600) {
+void ingress_fixture_seed(Fixture& f, const std::filesystem::path& base, long validity_seconds = 3600, bool multi = false) {
     require(std::filesystem::is_empty(base / "agent") && std::filesystem::is_empty(base / "registry") &&
         std::filesystem::is_empty(base / "store"), "ingress fixture requires disposable empty directories");
     const FixtureFd profile(::open((base / "profile").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
@@ -1852,6 +1853,20 @@ void ingress_fixture_seed(Fixture& f, const std::filesystem::path& base, long va
     enroll::EndpointId id{}; id[0] = 17;
     require(enroll::initialize(registry.fd) == E::Ok && enroll::approve(registry.fd, id, fingerprint(agent_key.key.get()).value()) == E::Ok,
         "ingress fixture registry");
+    if (multi) {
+        require(std::filesystem::is_empty(base / "agent2"), "second fixture directory not empty");
+        const FixtureFd second_dir(::open((base / "agent2").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+        auto second = knetsentry::identity::create_key(second_dir.fd, Role::Agent);
+        require(second.key != nullptr, "second fixture key");
+        auto second_cert = certificate(second.key.get(), f.root.get(), f.ca.get(), "agent2", "clientAuth", -60, validity_seconds);
+        require(ASN1_INTEGER_set(X509_get_serialNumber(second_cert.get()), 4) == 1 &&
+            X509_sign(second_cert.get(), f.ca.get(), nullptr) > 0, "second fixture certificate");
+        write(base / "agent2/agent.der", der(second_cert.get()));
+        write(base / "agent2/root.der", f.anchor);
+        write(base / "agent2/manager.pin", manager_pin);
+        enroll::EndpointId other{}; other[0] = 18;
+        require(enroll::approve(registry.fd, other, fingerprint(second.key.get()).value()) == E::Ok, "second fixture enrollment");
+    }
     knetsentry::storage::SqliteEventStore store((base / "store").string());
     require(store.pending(0, {}, 1).ids.empty(), "ingress fixture empty store");
 }
@@ -1916,6 +1931,122 @@ void ingress_fixture_client(const std::filesystem::path& base, bool classified =
     }
     std::cout << "LIVE6D.4.2 fixture sender authenticated ACK: PASS\n";
 }
+// UX18-H: two independent bounded durable senders, each using the real TLS
+// delivery contract. Fixed fixture-only addresses; no outbound policy bypass
+// in the production agent. The first application ACK is deliberately not read.
+void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool conflict = false) {
+    const auto credentials_dir = base / (second ? "agent2" : "agent");
+    const FixtureFd agent_dir(::open(credentials_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    auto key = knetsentry::identity::load_key(agent_dir.fd, Role::Agent);
+    const auto load = [](const std::filesystem::path& path) {
+        std::ifstream file(path, std::ios::binary);
+        require(static_cast<bool>(file), "multi fixture credential read");
+        std::vector<unsigned char> bytes;
+        for (char c{}; file.get(c);) {
+            require(bytes.size() < max_certificate_bytes, "multi fixture credential bound");
+            bytes.push_back(static_cast<unsigned char>(c));
+        }
+        require(!bytes.empty(), "multi fixture credential empty");
+        return bytes;
+    };
+    const auto cert = load(credentials_dir / "agent.der"), root = load(credentials_dir / "root.der"), pin_bytes = load(credentials_dir / "manager.pin");
+    Fingerprint pin{}; require(pin_bytes.size() == pin.size() && key.key, "multi fixture credentials");
+    std::ranges::copy(pin_bytes, pin.begin());
+    enroll::EndpointId id{}; id[0] = second ? 18 : 17;
+    DeliverySource source; source.total = conflict ? 1U : 80U; source.classified = true;
+    if (conflict) source.realtime = 101;
+    telemetry::JournalCollector queue(source, "ssh.service", (base / (conflict ? "conflict-spool" : second ? "spool2" : "spool")).string(),
+        telemetry::JournalMode::Authentication, telemetry::delivery_binding(id, pin));
+    require(queue.start(), "multi fixture queue start");
+    for (std::size_t n = 0; n < 5 && queue.count() < source.total; ++n) require(queue.pump(), "multi fixture queue pump");
+    require(queue.count() == source.total, "multi fixture bounded queue population");
+    const auto marker = [&](std::string_view name) {
+        std::ofstream file(base / (std::string(name) + (second ? "2" : "1")), std::ios::out | std::ios::trunc);
+        require(file.good(), "multi fixture marker"); file << "ready\n"; file.close(); require(file.good(), "multi fixture marker write");
+    };
+    const auto wait_marker = [&](const char* name, std::chrono::seconds seconds) {
+        const auto end = std::chrono::steady_clock::now() + seconds;
+        while (!std::filesystem::exists(base / name)) {
+            require(std::chrono::steady_clock::now() < end, "multi fixture marker deadline");
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    };
+    const auto overall = std::chrono::steady_clock::now() + std::chrono::seconds(420);
+    bool discard_first = !conflict;
+    std::size_t retries{};
+    while (queue.count() != 0) {
+        require(std::chrono::steady_clock::now() < overall && retries <= 400, "multi fixture retry budget");
+        const auto prior = queue.count();
+        bool discarded = false, attempted = false, rejected = false;
+        {
+            auto session = Session::create({Role::Agent, key.key.get(), cert, root, pin, Protocol::Telemetry});
+            require(session != nullptr, "multi fixture TLS session");
+            const auto local_address = second ? 0xc0a8fd16U : 0xc0a8fd14U;
+            FixtureFd fd(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP));
+            sockaddr_in local{}, remote{};
+            local.sin_family = AF_INET; local.sin_addr.s_addr = htonl(local_address);
+            remote.sin_family = AF_INET; remote.sin_addr.s_addr = htonl(0xc0a8fd0aU); remote.sin_port = htons(35484);
+            require(fd.fd >= 0 && ::bind(fd.fd, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == 0, "multi fixture bind");
+            if (discard_first) {
+                const struct linger reset{1, 0};
+                require(::setsockopt(fd.fd, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)) == 0, "multi lost ACK reset");
+            }
+            if (::connect(fd.fd, reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)) == 0) {
+                const auto actual = TcpFixture::local(fd.fd);
+                TcpCiphertext transport(fd.release(), *session, actual, {0xc0a8fd0aU, 35484}, true);
+                const auto start = std::chrono::steady_clock::now();
+                const auto now_ms = [&] { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()); };
+                while (session->state() != State::Trusted && std::chrono::steady_clock::now() - start < std::chrono::seconds(8)) {
+                    if (!transport.step(true)) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                if (session->state() == State::Trusted) {
+                    telemetry::DeliverySender sender(queue, *session, id, pin);
+                    if (discard_first) {
+                        marker("trusted"); wait_marker("send-first", std::chrono::seconds(4));
+                        require(sender.step(pin, true, now_ms()) == D::Pending, "multi first send");
+                        // Drive ciphertext, but never consume the application ACK or dequeue.
+                        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+                        while (!std::filesystem::exists(base / "discard-first")) {
+                            require(std::chrono::steady_clock::now() < end, "multi lost ACK deadline");
+                            require(transport.step(true), "multi first ciphertext delivery");
+                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                        }
+                        require(queue.count() == prior, "lost ACK dequeued a record");
+                        discarded = true;
+                    } else {
+                        while (std::chrono::steady_clock::now() - start < std::chrono::seconds(14)) {
+                            const auto status = sender.step(pin, true, now_ms());
+                            attempted = true;
+                            if (status == D::Complete) break;
+                            if (status == D::Failed) { rejected = true; break; }
+                            if (!transport.step(true)) { rejected = true; break; }
+                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                        }
+                    }
+                }
+            }
+        }
+        if (discarded) {
+            marker("closed"); wait_marker("resume-senders", std::chrono::seconds(45)); discard_first = false;
+        } else if (conflict) {
+            require(attempted && rejected && queue.count() == prior, "conflicting receipt not refused");
+            std::cout << "UX18-H conflicting authenticated receipt retained in outbox: PASS\n";
+            return;
+        } else if (queue.count() + 1 == prior) {
+            retries = 0;
+            if (queue.count() == 0) marker("complete");
+            if (queue.count() == source.total - 10) {
+                marker("first-ten"); wait_marker("continue-load", std::chrono::seconds(90));
+            }
+        } else {
+            require(queue.count() == prior && !discard_first, "multi fixture first session or queue accounting");
+            ++retries;
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        }
+    }
+    std::cout << "UX18-H independent authenticated durable outbox drained: PASS\n";
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
@@ -1923,6 +2054,14 @@ int main(int argc, char** argv) {
         if (argc == 3 && std::string_view(argv[1]) == "--physical-fixture-seed") {
             Fixture physical(172800);
             ingress_fixture_seed(physical, argv[2], 172800);
+        } else if (argc == 3 && std::string_view(argv[1]) == "--ux18h-seed") {
+            ingress_fixture_seed(fixture, argv[2], 3600, true);
+        } else if (argc == 3 && std::string_view(argv[1]) == "--ux18h-sender1") {
+            ingress_fixture_multi(argv[2], false);
+        } else if (argc == 3 && std::string_view(argv[1]) == "--ux18h-sender2") {
+            ingress_fixture_multi(argv[2], true);
+        } else if (argc == 3 && std::string_view(argv[1]) == "--ux18h-conflict") {
+            ingress_fixture_multi(argv[2], false, true);
         } else if (argc == 3 && std::string_view(argv[1]) == "--ingress-fixture-seed") {
             ingress_fixture_seed(fixture, argv[2]);
         } else if (argc == 3 && (std::string_view(argv[1]) == "--ingress-fixture-client" || std::string_view(argv[1]) == "--ingress-fixture-classified" || std::string_view(argv[1]) == "--ingress-fixture-volume")) {
