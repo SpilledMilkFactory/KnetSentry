@@ -297,17 +297,19 @@ bool LocalIpcServer::process_split(AuditLog& audit) noexcept {
             return true;
         };
         StoreStatus recovery = StoreStatus::Ok;
+        ReadResult<SplitCapacity> capacity;
         if (volume_store_) {
             const auto before = volume_store_->active();
-            recovery = volume_store_->recover_locations();
+            capacity = volume_store_->recover_capacity(recovery);
             // The manifest owner must remain authoritative. Poisoned control
             // state is fatal, unlike temporarily absent evidence media.
             if (volume_store_->active() != before && !audit.record(AuditEvent::StorageRotated)) return false;
             if (recovery != StoreStatus::Ok && recovery != StoreStatus::Unavailable &&
                 recovery != StoreStatus::Capacity && recovery != StoreStatus::IndexPending &&
                 recovery != StoreStatus::IoError) return false;
+        } else {
+            capacity = split_index_->capacity();
         }
-        const auto capacity = split_index_->capacity();
         if (capacity.status != StoreStatus::Ok || !capacity.value) {
             if (volume_store_ && (capacity.status == StoreStatus::Unavailable ||
                 (capacity.status == StoreStatus::IoError && recovery != StoreStatus::Ok))) return degraded(true);

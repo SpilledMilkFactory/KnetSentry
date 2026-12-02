@@ -112,6 +112,8 @@ public:
     [[nodiscard]] std::string manifest_id() const;
     // Serialized manager recovery. Missing evidence never becomes an empty store.
     [[nodiscard]] StoreStatus recover_locations();
+    // Same serialized recovery cycle: reuse verified sealed history for capacity.
+    [[nodiscard]] ReadResult<SplitCapacity> recover_capacity(StoreStatus& recovery);
     [[nodiscard]] VolumeGeneration active() const;
     [[nodiscard]] std::optional<VolumeHandoff> handoff() const;
     [[nodiscard]] StoreStatus set_handoff(std::optional<VolumeHandoff> request);

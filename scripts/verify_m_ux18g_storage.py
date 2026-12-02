@@ -14,19 +14,22 @@ def main():
             'history_extends', 'digest(bytes) == hash', 'number(take(input)) == offset',
             'KNETSENTRY-VOLUMES-V5', 'KNETSENTRY-GENERATION-CATALOG-1', 'KNETSENTRY-GENERATION-1',
             'catalog_put', 'catalog_at', 'generation_record_cap = 8600', 'sync_catalog()',
-            'catalog.count == entries.size()', 'catalog_at(*history, catalog, n) == entries[n]',
+            'catalog.count == entries.size()', 'return catalog_at(*loc_, ref_, n)', 'entries.inline_count() == 0',
             'legacy_transition_limit = 4096', 'impl_->append_transition', 'history_count() == history_max',
             'KNETSENTRY-GENERATION-2', 'KNETSENTRY-SEALED-PAIR-1', 'release_sealed()', 'Lease lease(',
-            'generation_max', 'dirty_seals', 'config.expected_seal', 'seal_legacy_history()',
+            'generation_max', 'updated.set(n, std::move(entry))', 'config.expected_seal', 'seal_legacy_history()',
             'sealing = sealing && new_seal', 'KNETSENTRY-GENERATION-3',
             'KNETSENTRY-RECEIPT-KEY-1', 'KNETSENTRY-RECEIPT-NODE-1', 'receipt_node_cap = 1200',
             'receipt_insert', 'receipt_lookup', 'receipt_audit', 'receipt_fault = true',
-            'extend_receipts', 'verified.root == next[n].receipt_root',
-            'verified.count == next[n].receipt_count', 'lookup_receipt(input)',
-            'historical_count == impl_->entries[impl_->stores.size() - 2].receipt_count',
-            'local.revision = local_revision'),
+            'extend_receipts', 'verified.root == next.at(n).receipt_root',
+            'verified.count == next.at(n).receipt_count', 'lookup_receipt(input)',
+            'historical_count == impl_->entries.at(impl_->entries.size() - 2).receipt_count',
+            'local.revision = local_revision', 'class GenerationInventory',
+            'std::map<std::size_t, std::unique_ptr<SplitEventStore>> stores',
+            'std::vector<VolumeGeneration>{}.swap(legacy_)', 'if (catalog.count > legacy_generation_limit) require(stores.size() <= 1)',
+            'VolumeEventStore::recover_capacity', 'recovery = recover_locations()', 'return owner->capacity()'),
         'include/knetsentry/service/health_client.hpp': ('std::int64_t after', 'std::int64_t total'),
-        'src/service/local_ipc.cpp': ('cursor.size() > 19', 'volume_store_->transitions(after, 1)'),
+        'src/service/local_ipc.cpp': ('cursor.size() > 19', 'volume_store_->transitions(after, 1)', 'volume_store_->recover_capacity(recovery)'),
         'src/service/health_client.cpp': ('std::numeric_limits<std::int64_t>::max()', 'cursor > total'),
         'apps/desktop/daemon_control.hpp': ('std::int64_t volume_cursor_',),
         'tests/split_storage_m610.cpp': ('paged_transition_contract();', 'owner.transition_count() == 4098',
@@ -39,7 +42,9 @@ def main():
             'persistent_receipt_index_contract();', 'targeted receipt lookup does not open unrelated locked pair',
             'corrupt receipt root never permits false absence', 'known receipt fault blocks unrelated admission',
             'receipt-only linked migration preserves revision, history and IDs',
-            'ascending cross-generation cursor', 'descending cross-generation cursor'),
+            'ascending cross-generation cursor', 'descending cross-generation cursor',
+            'combined cycle refuses corrupt historical evidence', 'combined cycle recovers original history',
+            'UX18-G.4 catalog-backed ownership and combined recovery capacity: PASS'),
         'tests/service_health_client_m26.cpp': ('UX18-G wide transition cursor and overflow refusal: PASS',),
         'scripts/check_ux18a_volume_manager.py': ('UX18-G actual manager legacy journal migration and wide cursor IPC: PASS',),
         'docs/README.md': ('UI_REFINEMENT_UX18_G.md',),
@@ -48,7 +53,7 @@ def main():
         source = (ROOT / name).read_text(encoding='utf-8')
         if not all(marker in source for marker in markers):
             raise ValueError(f'UX18-G missing transition contract: {name}')
-    print('UX18-G paged transition source contract: PASS (partial scope; bounded catalog memory and manager audit scalability outstanding)')
+    print('UX18-G paged transition source contract: PASS (G.4 catalog-backed ownership and combined cycle; history-wide audit latency outstanding)')
 
 
 if __name__ == '__main__':

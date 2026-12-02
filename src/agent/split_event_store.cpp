@@ -1116,8 +1116,65 @@ VolumeGeneration catalog_at(const Location& loc, const JournalRef& ref, std::siz
         count = std::min(span, count - child * span); index %= span; --level;
     }
 }
+// A committed V5 inventory is a root, not a resident array. A copied view may
+// stage immutable objects without modifying the committed root. Inline legacy
+// manifests remain bounded by their original decoder limit.
+class GenerationInventory {
+public:
+    [[nodiscard]] std::size_t size() const { return ref_.count ? ref_.count : legacy_.size(); }
+    [[nodiscard]] bool empty() const { return size() == 0; }
+    [[nodiscard]] const JournalRef& root() const { return ref_; }
+    [[nodiscard]] std::size_t inline_count() const { return legacy_.size(); }
+    [[nodiscard]] VolumeGeneration at(std::size_t n) const {
+        require(n < size());
+        if (!ref_.count) return legacy_.at(n);
+        require(loc_ != nullptr);
+        return catalog_at(*loc_, ref_, n);
+    }
+    [[nodiscard]] VolumeGeneration front() const { return at(0); }
+    [[nodiscard]] VolumeGeneration back() const { require(!empty()); return at(size() - 1); }
+    void adopt(const Location& loc, const JournalRef& ref) {
+        require(ref.count != 0);
+        loc_ = &loc; ref_ = ref;
+        std::vector<VolumeGeneration>{}.swap(legacy_);
+    }
+    void page(const Location& loc) {
+        if (ref_.count) return;
+        JournalRef next;
+        for (std::size_t n = 0; n < legacy_.size(); ++n) next = catalog_put(loc, next, n, legacy_[n]);
+        adopt(loc, next);
+    }
+    void set(std::size_t n, VolumeGeneration e) {
+        require(n < size());
+        if (!ref_.count) { legacy_.at(n) = std::move(e); return; }
+        require(loc_ != nullptr);
+        ref_ = catalog_put(*loc_, ref_, n, e);
+    }
+    void push_back(VolumeGeneration e) {
+        if (!ref_.count) {
+            require(legacy_.size() <= legacy_generation_limit, StoreStatus::Exhausted);
+            legacy_.push_back(std::move(e)); return;
+        }
+        require(loc_ != nullptr);
+        ref_ = catalog_put(*loc_, ref_, ref_.count, e);
+    }
+    [[nodiscard]] bool prefix_equal(const GenerationInventory& other, std::size_t count) const {
+        require(count <= size() && count <= other.size());
+        if (ref_.count && ref_ == other.ref_) return true;
+        for (std::size_t n = 0; n < count; ++n) if (at(n) != other.at(n)) return false;
+        return true;
+    }
+    bool operator==(const GenerationInventory& other) const {
+        return size() == other.size() && prefix_equal(other, size());
+    }
+private:
+    const Location* loc_{}; // Owned by the volume owner; outlives every view use.
+    JournalRef ref_;
+    std::vector<VolumeGeneration> legacy_;
+};
+template <typename Inventory>
 std::string manifest_bytes(const std::string& id, const StoragePolicy& policy, std::uint64_t reserve,
-    const std::vector<VolumeGeneration>& entries, const std::optional<VolumeHandoff>& handoff = {},
+    const Inventory& entries, const std::optional<VolumeHandoff>& handoff = {},
     const std::vector<VolumeTransition>& transitions = {}, bool legacy = false, const PoolPins& pins = {},
     const JournalRef& journal = {}, const JournalRef& catalog = {}) {
     const bool bound = !entries.empty() && !entries.front().raw_binding.empty();
@@ -1128,7 +1185,8 @@ std::string manifest_bytes(const std::string& id, const StoragePolicy& policy, s
     if (journal.count != 0) body += bound ? "B\n" : "U\n";
     body += std::to_string(entries.size()) + '\n';
     if (catalog.count != 0) body += catalog.root + '\n';
-    else for (const auto& e : entries) {
+    else for (std::size_t n = 0; n < entries.size(); ++n) {
+        const auto e = entries.at(n);
         body += std::to_string(e.raw_slot) + '\n' + std::to_string(e.index_slot) + '\n' +
             e.raw_path + '\n' + e.index_path + '\n' + e.pair + '\n';
         require(bound ? is_hex(e.raw_binding, 64) && is_hex(e.index_binding, 64) :
@@ -1221,11 +1279,27 @@ struct VolumeEventStore::Impl {
     Location state;
     std::string id, committed;
     std::optional<std::string> pending_manifest;
-    std::vector<VolumeGeneration> entries;
-    // Only the active pair and unsealed legacy history remain resident. Sealed
-    // generations are opened with a scoped exclusive lease, never cached.
-    std::vector<std::unique_ptr<SplitEventStore>> stores;
-    std::vector<std::size_t> dirty_seals;
+    GenerationInventory entries;
+    // Sparse resident owners: only the active pair and bounded unsealed legacy
+    // pairs. No placeholder allocation proportional to a sealed catalog.
+    std::map<std::size_t, std::unique_ptr<SplitEventStore>> stores;
+    [[nodiscard]] SplitEventStore* resident(std::size_t n) const {
+        const auto found = stores.find(n);
+        return found == stores.end() ? nullptr : found->second.get();
+    }
+    void set_owner(std::size_t n, std::unique_ptr<SplitEventStore> owner) {
+        if (owner) stores.insert_or_assign(n, std::move(owner));
+        else stores.erase(n);
+    }
+    [[nodiscard]] SplitEventStore* active_owner() const {
+        require(!entries.empty());
+        return resident(entries.size() - 1);
+    }
+    [[nodiscard]] SplitEventStore& required_active_owner() const {
+        auto* owner = active_owner();
+        if (!owner) throw Failure{StoreStatus::Unavailable};
+        return *owner;
+    }
     bool poisoned{}, sealed_audit_fault{};
     mutable bool receipt_fault{};
     std::optional<VolumeHandoff> handoff;
@@ -1329,7 +1403,8 @@ struct VolumeEventStore::Impl {
         try { return raw_pool.empty() || parent_binding(path, overlay) == expected_parent(path); }
         catch (const Failure&) { return false; }
     }
-    void check_entry(const VolumeGeneration& e, bool replacing_index = false) const {
+    void check_entry(const VolumeGeneration& e, bool replacing_index = false,
+        std::optional<std::size_t> prior_count = {}) const {
         if (!raw_pool.empty()) {
             const auto matches = [](const std::string& path, const std::string& parent) {
                 return !parent.empty() && (path == parent || path.substr(0, path.rfind('/')) == parent);
@@ -1349,8 +1424,9 @@ struct VolumeEventStore::Impl {
             return !(slot == old_slot && slot < pool.size() && parent == pool[slot] &&
                 child.substr(0, slash) == parent && generation_name(child.substr(slash + 1)));
         };
-        for (const auto& old : entries) {
-            if (replacing_index && &old == &entries.back()) {
+        for (std::size_t n = 0; n < prior_count.value_or(entries.size()); ++n) {
+            const auto old = entries.at(n);
+            if (replacing_index && n + 1 == entries.size()) {
                 require(e.pair == old.pair && e.raw_slot == old.raw_slot && e.raw_path == old.raw_path &&
                     e.raw_binding == old.raw_binding && e.index_slot != old.index_slot && !overlaps(e.index_path, old.index_path));
                 continue;
@@ -1370,7 +1446,9 @@ struct VolumeEventStore::Impl {
             require(history_at(*history, journal, journal.count - 1) == VolumeTransition{entries.back().raw_slot, entries.back().index_slot});
         }
         if (catalog.count != 0) {
-            require(history && catalog.count == entries.size() && catalog_at(*history, catalog, catalog.count - 1) == entries.back());
+            require(history && catalog.count == entries.size() && catalog == entries.root() &&
+                entries.inline_count() == 0);
+            if (catalog.count > legacy_generation_limit) require(stores.size() <= 1);
         }
         std::ranges::sort(expected);
         require(contents == expected && read_file(state, volume_manifest, manifest_cap) == committed &&
@@ -1379,19 +1457,8 @@ struct VolumeEventStore::Impl {
     void sync_catalog() {
         if (journal.count == 0) return; // Preserve the initial V1–V3 bootstrap contract.
         require(static_cast<bool>(history));
-        if (catalog.count == 0 || catalog_at(*history, catalog, 0).raw_binding.empty() != entries.front().raw_binding.empty()) {
-            JournalRef imported;
-            for (std::size_t n = 0; n < entries.size(); ++n) imported = catalog_put(*history, imported, n, entries[n]);
-            catalog = std::move(imported);
-        } else {
-            require(entries.size() == catalog.count || entries.size() == catalog.count + 1);
-            for (const auto n : dirty_seals) {
-                require(n < catalog.count);
-                catalog = catalog_put(*history, catalog, n, entries[n]);
-            }
-            if (entries.size() != catalog.count || catalog_at(*history, catalog, catalog.count - 1) != entries.back())
-                catalog = catalog_put(*history, catalog, entries.size() - 1, entries.back());
-        }
+        entries.page(*history);
+        catalog = entries.root();
     }
     void commit(bool replace) {
         // No operation may continue in this instance after an uncertain manifest publication.
@@ -1404,9 +1471,9 @@ struct VolumeEventStore::Impl {
         // handoff to use remaining metadata space when the normal reserve is low.
         publish(state, volume_manifest, bytes, replace ? 0 : reserve, replace);
         committed = bytes; poisoned = false;
-        dirty_seals.clear(); release_sealed();
+        release_sealed();
     }
-    std::vector<VolumeGeneration> decode(const std::string& bytes, std::string& namespace_id, std::optional<VolumeHandoff>& requested, std::vector<VolumeTransition>& legacy_journal, PoolPins& pins, JournalRef& ref, JournalRef& catalog_ref, bool audit_history = true) const {
+    GenerationInventory decode(const std::string& bytes, std::string& namespace_id, std::optional<VolumeHandoff>& requested, std::vector<VolumeTransition>& legacy_journal, PoolPins& pins, JournalRef& ref, JournalRef& catalog_ref, bool audit_history = true) const {
         std::string_view v(bytes); const auto sha = take(v);
         require(is_hex(sha, 64) && digest(v) == sha);
         const auto version = take(v);
@@ -1419,28 +1486,31 @@ struct VolumeEventStore::Impl {
         if (paged) { const auto flag = take(v); require(flag == "B" || flag == "U"); bound = flag == "B"; }
         const auto count = number(take(v));
         require(count > 0 && count <= (catalogued ? generation_max : legacy_generation_limit));
-        std::vector<VolumeGeneration> decoded;
+        GenerationInventory decoded;
         if (catalogued) {
             require(static_cast<bool>(history));
             catalog_ref = {static_cast<std::size_t>(count), take(v)};
+            decoded.adopt(*history, catalog_ref);
+            VolumeGeneration previous;
             for (std::size_t n = 0; n < count; ++n) {
-                auto e = catalog_at(*history, catalog_ref, n);
+                auto e = decoded.at(n);
                 if (!e.receipt_root.empty()) {
-                    const auto previous_count = n == 0 ? std::uint64_t{} : decoded.back().receipt_count;
-                    require((n == 0 || !decoded.back().receipt_root.empty()) && e.receipt_count >= previous_count &&
+                    const auto previous_count = n == 0 ? std::uint64_t{} : previous.receipt_count;
+                    require((n == 0 || !previous.receipt_root.empty()) && e.receipt_count >= previous_count &&
                         e.receipt_count - previous_count <= policy.record_limit);
-                    if (n != 0 && e.receipt_count == previous_count) require(e.receipt_root == decoded.back().receipt_root);
+                    if (n != 0 && e.receipt_count == previous_count) require(e.receipt_root == previous.receipt_root);
                 }
                 require(bound == !e.raw_binding.empty() && (n + 1 != count || e.seal.empty()));
                 // Unsealed records are allowed only in the bounded legacy prefix.
                 require(n + 1 == count || count <= legacy_generation_limit || !e.seal.empty());
-                decoded.push_back(std::move(e));
+                previous = std::move(e);
             }
         } else for (std::size_t n = 0; n < count; ++n) {
             const auto raw_slot = number(take(v)); const auto index_slot = number(take(v));
             require(raw_slot < 128 && index_slot < 128);
-            decoded.push_back({static_cast<std::size_t>(raw_slot), static_cast<std::size_t>(index_slot), take(v), take(v), take(v)});
-            if (bound) { decoded.back().raw_binding = take(v); decoded.back().index_binding = take(v); }
+            VolumeGeneration entry{static_cast<std::size_t>(raw_slot), static_cast<std::size_t>(index_slot), take(v), take(v), take(v)};
+            if (bound) { entry.raw_binding = take(v); entry.index_binding = take(v); }
+            decoded.push_back(std::move(entry));
         }
         if (!legacy) {
             const auto slot = [](std::string_view text) -> std::optional<std::size_t> {
@@ -1489,7 +1559,8 @@ struct VolumeEventStore::Impl {
         // its remaining manifest-bound directories is unavailable.
         const auto& pool = raw ? raw_pool : index_pool;
         if (slot >= pool.size() || !parent_ready(pool[slot])) return false;
-        for (const auto& e : entries) {
+        for (std::size_t n = 0; n < entries.size(); ++n) {
+            const auto e = entries.at(n);
             if (raw ? e.raw_slot != slot : e.index_slot != slot) continue;
             if (!bound_path(raw ? e.raw_path : e.index_path, raw ? e.raw_binding : e.index_binding)) return false;
         }
@@ -1525,9 +1596,10 @@ struct VolumeEventStore::Impl {
         }
     };
     [[nodiscard]] Lease lease(std::size_t n) const try {
-        if (stores.at(n)) return {nullptr, stores.at(n).get()};
-        require(!entries.at(n).seal.empty(), StoreStatus::Unavailable);
-        auto owner = open_bound(entries.at(n));
+        if (auto* owner = resident(n)) return {nullptr, owner};
+        const auto entry = entries.at(n);
+        require(!entry.seal.empty(), StoreStatus::Unavailable);
+        auto owner = open_bound(entry);
         require(static_cast<bool>(owner), StoreStatus::Unavailable);
         return {std::move(owner), nullptr};
     } catch (const std::runtime_error&) { throw Failure{StoreStatus::Unavailable}; }
@@ -1549,15 +1621,16 @@ struct VolumeEventStore::Impl {
     // All legacy pairs without a committed index keep the original scan path.
     // A modern cumulative root covers every historical generation before the active one.
     [[nodiscard]] AppendResult lookup_receipt(const RawInput& input) const {
-        const auto active = stores.size() - 1;
+        const auto active = entries.size() - 1;
         auto result = lease(active)->probe_receipt(input);
         if (result.status != StoreStatus::NotFound && result.status != StoreStatus::ExactRetry) return result;
         if (result.id != 0) result.id = global_id(active, result.id);
-        if (active != 0 && !entries[active - 1].receipt_root.empty()) {
+        const auto prefix = active != 0 ? entries.at(active - 1) : VolumeGeneration{};
+        if (!prefix.receipt_root.empty()) {
             require(static_cast<bool>(history));
             EventId found_id{};
             const auto key = receipt_key(input);
-            try { found_id = receipt_lookup(*history, entries[active - 1].receipt_root, key); }
+            try { found_id = receipt_lookup(*history, prefix.receipt_root, key); }
             catch (const Failure&) { receipt_fault = true; throw; }
             if (found_id == 0) return result;
             require(result.status == StoreStatus::NotFound && (found_id - 1) / volume_stride < active);
@@ -1583,18 +1656,20 @@ struct VolumeEventStore::Impl {
         return result;
     }
     void release_sealed() {
-        for (std::size_t n = 0; n + 1 < stores.size(); ++n)
-            if (!entries[n].seal.empty()) stores[n].reset();
+        for (auto it = stores.begin(); it != stores.end();) {
+            if (it->first + 1 < entries.size() && !entries.at(it->first).seal.empty()) it = stores.erase(it);
+            else ++it;
+        }
     }
-    void open_entry(VolumeGeneration e) {
-        check_entry(e);
+    void open_entry(std::size_t n) {
+        const auto e = entries.at(n);
+        check_entry(e, false, n);
         auto owner = open_bound(e);
         if (!e.seal.empty()) {
             if (!owner) sealed_audit_fault = true;
             owner.reset();
         }
-        stores.push_back(std::move(owner));
-        entries.push_back(std::move(e));
+        set_owner(n, std::move(owner));
     }
     void bind_entries() {
         if (raw_pool.empty()) return;
@@ -1603,23 +1678,24 @@ struct VolumeEventStore::Impl {
         if (migration) {
             for (std::size_t n = 0; n < entries.size(); ++n) {
                 const auto owner = lease(n);
-                entries[n].raw_binding = storage_binding(owner->impl_->config.raw);
-                entries[n].index_binding = storage_binding(owner->impl_->config.index);
+                auto e = entries.at(n);
+                e.raw_binding = storage_binding(owner->impl_->config.raw);
+                e.index_binding = storage_binding(owner->impl_->config.index);
+                entries.set(n, std::move(e));
             }
         }
         if (migration || next_pins != pool_pins) { pool_pins = next_pins; commit(true); }
     }
     [[nodiscard]] StoreStatus refresh(bool audit_sealed = false) {
         verify();
-        if (catalog.count != 0) {
-            for (std::size_t n = 0; n < entries.size(); ++n)
-                require(catalog_at(*history, catalog, n) == entries[n], StoreStatus::Unavailable);
+        if (raw_pool.empty()) {
+            for (std::size_t n = 0; n < entries.size(); ++n) static_cast<void>(entries.at(n));
+            return StoreStatus::Ok;
         }
-        if (raw_pool.empty()) return StoreStatus::Ok;
         bool available = true;
         bool sealed_available = true;
-        if (entries.size() > 1 && !entries[entries.size() - 2].receipt_root.empty()) {
-            const auto& prefix = entries[entries.size() - 2];
+        const auto prefix = entries.size() > 1 ? entries.at(entries.size() - 2) : VolumeGeneration{};
+        if (!prefix.receipt_root.empty()) {
             try {
                 if (prefix.receipt_root != "-") {
                     require(static_cast<bool>(history));
@@ -1634,7 +1710,7 @@ struct VolumeEventStore::Impl {
             } catch (const Failure&) { receipt_fault = true; available = false; }
         }
         for (std::size_t n = 0; n < entries.size(); ++n) {
-            const auto& e = entries[n];
+            const auto e = entries.at(n);
             try {
                 if (!parent_ready(raw_pool[e.raw_slot]) || !parent_ready(index_pool[e.index_slot])) {
                     available = false;
@@ -1646,12 +1722,13 @@ struct VolumeEventStore::Impl {
                     else if (audit_sealed) { static_cast<void>(lease(n)); }
                     continue;
                 }
-                if (!stores[n]) stores[n] = open_bound(e);
-                if (!stores[n]) { available = false; continue; }
+                if (!resident(n)) set_owner(n, open_bound(e));
+                auto* owner = resident(n);
+                if (!owner) { available = false; continue; }
                 // Keep the observed raw and indexed prefixes across remounts.
                 // Dropping the owner would lose in-process rollback detection.
-                stores[n]->impl_->raw_location.rebind();
-                stores[n]->impl_->index_location->rebind();
+                owner->impl_->raw_location.rebind();
+                owner->impl_->index_location->rebind();
             } catch (const Failure&) { available = false; if (!e.seal.empty()) sealed_available = false; }
               catch (const std::runtime_error&) { available = false; if (!e.seal.empty()) sealed_available = false; }
         }
@@ -1662,26 +1739,25 @@ struct VolumeEventStore::Impl {
     void seal_legacy_history() {
         // A legacy journal with no transitions cannot express a catalog until
         // the first actual rollover. Never fabricate transition records.
-        if (history_count() == 0 || entries.size() <= 1 || !entries[entries.size() - 2].receipt_root.empty()) return;
-        std::vector<std::pair<std::size_t, VolumeGeneration>> updates;
+        if (history_count() == 0 || entries.size() <= 1 || !entries.at(entries.size() - 2).receipt_root.empty()) return;
+        auto updated = entries;
+        bool changed = false;
         ReceiptPrefix prefix;
         open_history(true);
         for (std::size_t n = 0; n + 1 < entries.size(); ++n) {
-            auto entry = entries[n];
+            auto entry = entries.at(n);
             if (!entry.receipt_root.empty()) { prefix = {entry.receipt_root, entry.receipt_count}; continue; }
             const auto owner = lease(n);
             if (entry.seal.empty()) entry.seal = owner->impl_->seal();
             prefix = extend_receipts(owner, n, entry.seal, prefix, true);
             entry.receipt_root = prefix.root; entry.receipt_count = prefix.count;
-            updates.emplace_back(n, std::move(entry));
+            updated.set(n, std::move(entry));
+            changed = true;
         }
-        if (updates.empty()) return;
+        if (!changed) return;
         verify();
         poisoned = true;
-        for (auto& [n, entry] : updates) {
-            entries[n] = std::move(entry);
-            dirty_seals.push_back(n);
-        }
+        entries = std::move(updated);
         commit(true);
     }
 
@@ -1692,9 +1768,10 @@ struct VolumeEventStore::Impl {
         const bool interrupted = !raw_pool.empty() && contents == std::vector<std::string>{volume_manifest, "volumes.v1.pending"};
         require(interrupted || contents == std::vector<std::string>{volume_manifest});
         committed = read_file(state, volume_manifest, manifest_cap);
-        for (auto& e : decode(committed, id, handoff, transitions, pool_pins, journal, catalog)) open_entry(std::move(e));
-        if (entries.size() > 1 && !entries[entries.size() - 2].receipt_root.empty()) {
-            const auto& prefix = entries[entries.size() - 2];
+        entries = decode(committed, id, handoff, transitions, pool_pins, journal, catalog);
+        for (std::size_t n = 0; n < entries.size(); ++n) open_entry(n);
+        const auto prefix = entries.size() > 1 ? entries.at(entries.size() - 2) : VolumeGeneration{};
+        if (!prefix.receipt_root.empty()) {
             try {
                 require(static_cast<bool>(history));
                 auto remaining = prefix.receipt_count;
@@ -1726,13 +1803,14 @@ struct VolumeEventStore::Impl {
         const bool migration = entries.front().raw_binding.empty() && !next.front().raw_binding.empty() &&
             next.size() == entries.size();
         if (migration) {
-            auto verified = entries;
             for (std::size_t n = 0; n < entries.size(); ++n) {
                 const auto owner = lease(n);
-                verified[n].raw_binding = storage_binding(owner->impl_->config.raw);
-                verified[n].index_binding = storage_binding(owner->impl_->config.index);
+                auto verified = entries.at(n);
+                verified.raw_binding = storage_binding(owner->impl_->config.raw);
+                verified.index_binding = storage_binding(owner->impl_->config.index);
+                require(verified == next.at(n));
             }
-            require(verified == next && next_handoff == handoff && history_extends(next_journal, next_transitions, true) &&
+            require(next_handoff == handoff && history_extends(next_journal, next_transitions, true) &&
                 next_pins == configured_pins(pool_pins));
         }
         // A seal-only migration may change no identity, path, role, history,
@@ -1742,16 +1820,16 @@ struct VolumeEventStore::Impl {
         bool new_seal = false;
         if (sealing) {
             for (std::size_t n = 0; n < entries.size(); ++n) {
-                auto expected = entries[n];
-                if (n + 1 < entries.size() && expected.seal.empty() && !next[n].seal.empty()) {
+                auto expected = entries.at(n);
+                if (n + 1 < entries.size() && expected.seal.empty() && !next.at(n).seal.empty()) {
                     new_seal = true;
-                    expected.seal = next[n].seal;
+                    expected.seal = next.at(n).seal;
                 }
-                if (n + 1 < entries.size() && expected.receipt_root.empty() && !next[n].receipt_root.empty()) {
+                if (n + 1 < entries.size() && expected.receipt_root.empty() && !next.at(n).receipt_root.empty()) {
                     new_seal = true;
-                    expected.receipt_root = next[n].receipt_root; expected.receipt_count = next[n].receipt_count;
+                    expected.receipt_root = next.at(n).receipt_root; expected.receipt_count = next.at(n).receipt_count;
                 }
-                if (expected != next[n]) { sealing = false; break; }
+                if (expected != next.at(n)) { sealing = false; break; }
             }
         }
         sealing = sealing && new_seal;
@@ -1759,15 +1837,15 @@ struct VolumeEventStore::Impl {
             require(next_handoff == handoff && next_pins == pool_pins && history_extends(next_journal, next_transitions, true));
             ReceiptPrefix prefix;
             for (std::size_t n = 0; n + 1 < entries.size(); ++n) {
-                if (entries[n].seal != next[n].seal || entries[n].receipt_root != next[n].receipt_root) {
+                if (entries.at(n).seal != next.at(n).seal || entries.at(n).receipt_root != next.at(n).receipt_root) {
                     const auto owner = lease(n);
-                    require(owner->impl_->seal() == next[n].seal);
-                    if (!next[n].receipt_root.empty()) {
-                        const auto verified = extend_receipts(owner, n, next[n].seal, prefix, false);
-                        require(verified.root == next[n].receipt_root && verified.count == next[n].receipt_count);
+                    require(owner->impl_->seal() == next.at(n).seal);
+                    if (!next.at(n).receipt_root.empty()) {
+                        const auto verified = extend_receipts(owner, n, next.at(n).seal, prefix, false);
+                        require(verified.root == next.at(n).receipt_root && verified.count == next.at(n).receipt_count);
                     }
                 }
-                if (!next[n].receipt_root.empty()) prefix = {next[n].receipt_root, next[n].receipt_count};
+                if (!next.at(n).receipt_root.empty()) prefix = {next.at(n).receipt_root, next.at(n).receipt_count};
             }
         }
         const bool metadata_only = next == entries || migration || sealing;
@@ -1780,7 +1858,7 @@ struct VolumeEventStore::Impl {
         require(!metadata_only || migration || sealing || pin_update || next_handoff != handoff);
         require(metadata_only || (next_handoff == handoff && !pin_update));
         const bool relocation = !metadata_only && next.size() == entries.size() &&
-            std::equal(entries.begin(), entries.end() - 1, next.begin());
+            entries.prefix_equal(next, entries.size() - 1);
         if (metadata_only) {
             poisoned = true;
             if (migration || sealing) entries = next;
@@ -1794,15 +1872,15 @@ struct VolumeEventStore::Impl {
                 bound_path(next.back().index_path, next.back().index_binding)), StoreStatus::Unavailable);
             const auto destination = inspect_storage_location(next.back().index_path, overlay);
             require(next.back().index_binding.empty() || storage_binding(destination) == next.back().index_binding, StoreStatus::Unavailable);
-            if (stores.back()) {
+            if (auto* owner = active_owner()) {
                 const bool missing = !old.index_binding.empty() && !bound_path(old.index_path, old.index_binding);
                 if (missing) {
-                    stores.back()->impl_->raw_location.rebind();
-                    stores.back()->relocate_projection(destination, false, true);
+                    owner->impl_->raw_location.rebind();
+                    owner->relocate_projection(destination, false, true);
                 } else {
-                    const auto old_pending = stores.back()->pending(0, {}, 1);
+                    const auto old_pending = owner->pending(0, {}, 1);
                     require(old_pending.status == StoreStatus::Ok, old_pending.status);
-                    stores.back()->relocate_projection(destination, false, old_pending.ids.empty());
+                    owner->relocate_projection(destination, false, old_pending.ids.empty());
                 }
             } else {
                 // A missing original projection can be reconstructed only from
@@ -1813,25 +1891,25 @@ struct VolumeEventStore::Impl {
                 require(static_cast<bool>(replacement), StoreStatus::Unavailable);
                 const auto complete = replacement->pending(0, {}, 1);
                 require(complete.status == StoreStatus::Ok && complete.ids.empty());
-                stores.back() = std::move(replacement);
+                set_owner(entries.size() - 1, std::move(replacement));
             }
             poisoned = true;
-            entries.back() = std::move(next.back());
+            entries = std::move(next);
         } else {
             require(next.size() == entries.size() + 1, StoreStatus::IntegrityFailure);
             ReceiptPrefix prefix;
             for (std::size_t n = 0; n < entries.size(); ++n) {
-                auto expected = entries[n];
+                auto expected = entries.at(n);
                 const auto store = lease(n);
                 const auto pending = store->pending(0, {}, 1);
                 require(pending.status == StoreStatus::Ok, pending.status);
                 require(pending.ids.empty(), StoreStatus::IndexPending);
-                if (expected.seal.empty() && !next[n].seal.empty()) expected.seal = store->impl_->seal();
-                if (expected.receipt_root.empty() && !next[n].receipt_root.empty()) {
+                if (expected.seal.empty() && !next.at(n).seal.empty()) expected.seal = store->impl_->seal();
+                if (expected.receipt_root.empty() && !next.at(n).receipt_root.empty()) {
                     const auto verified = extend_receipts(store, n, expected.seal, prefix, false);
                     expected.receipt_root = verified.root; expected.receipt_count = verified.count;
                 }
-                require(expected == next[n]);
+                require(expected == next.at(n));
                 if (!expected.receipt_root.empty()) prefix = {expected.receipt_root, expected.receipt_count};
             }
             check_entry(next.back());
@@ -1841,7 +1919,7 @@ struct VolumeEventStore::Impl {
             require(capacity.status == StoreStatus::Ok, capacity.status);
             require(capacity.value && capacity.value->usage.records == 0);
             poisoned = true;
-            stores.push_back(std::move(replacement));
+            set_owner(entries.size(), std::move(replacement));
             entries = std::move(next);
         }
         const Fd fd(open_regular(state, "volumes.v1.pending"));
@@ -1866,7 +1944,7 @@ VolumeEventStore::VolumeEventStore(const std::string& state_directory, SplitStor
     auto store = std::make_unique<SplitEventStore>(initial, SplitOpenMode::Existing);
     VolumeGeneration e{raw_slot, index_slot, initial.raw.path, initial.index.path, store->pair_id()};
     impl_->check_entry(e);
-    impl_->id = token(); impl_->entries.push_back(std::move(e)); impl_->stores.push_back(std::move(store));
+    impl_->id = token(); impl_->set_owner(impl_->entries.size(), std::move(store)); impl_->entries.push_back(std::move(e));
     impl_->commit(false);
 } catch (const Failure&) { throw std::runtime_error("volume manifest initialization refused"); }
 VolumeEventStore::VolumeEventStore(const std::string& state_directory, StoragePolicy policy,
@@ -1916,7 +1994,7 @@ VolumeEventStore::VolumeEventStore(const std::string& state_directory, std::vect
             storage_binding(initial.raw), storage_binding(initial.index)};
         impl_->check_entry(e);
         impl_->pool_pins = impl_->configured_pins({});
-        initial_manifest = manifest_bytes(token(), policy, reserve_bytes, {e}, {}, {}, false, impl_->pool_pins);
+        initial_manifest = manifest_bytes(token(), policy, reserve_bytes, std::vector{e}, {}, {}, false, impl_->pool_pins);
         publish(impl_->state, "initial.v1", std::string(create ? "C\n" : "A\n") + initial_manifest, reserve_bytes);
     }
     std::optional<VolumeHandoff> initial_request;
@@ -1925,7 +2003,7 @@ VolumeEventStore::VolumeEventStore(const std::string& state_directory, std::vect
     auto decoded = impl_->decode(initial_manifest, impl_->id, initial_request, initial_journal, initial_pins, initial_ref, initial_catalog);
     impl_->pool_pins = std::move(initial_pins);
     require(decoded.size() == 1 && !initial_request && initial_journal.empty() && initial_ref.count == 0 && initial_catalog.count == 0 && decoded.front().raw_slot == 0 && decoded.front().index_slot == 0);
-    auto e = std::move(decoded.front()); impl_->check_entry(e);
+    auto e = decoded.front(); impl_->check_entry(e);
     if (established) require(read_file(impl_->state, volume_manifest, manifest_cap) == initial_manifest);
     SplitStorageConfig initial{inspect_storage_location(e.raw_path, development_overlay), inspect_storage_location(e.index_path, development_overlay), policy, reserve_bytes, e.pair};
     require(e.raw_binding.empty() || (storage_binding(initial.raw) == e.raw_binding &&
@@ -1935,7 +2013,7 @@ VolumeEventStore::VolumeEventStore(const std::string& state_directory, std::vect
     initial.raw_generation_children = initial.raw.path == impl_->raw_pool.front();
     initial.index_generation_children = initial.index.path == impl_->index_pool.front();
     auto store = std::make_unique<SplitEventStore>(initial, create ? SplitOpenMode::ResumeInitial : SplitOpenMode::Existing);
-    impl_->entries.push_back(std::move(e)); impl_->stores.push_back(std::move(store));
+    impl_->set_owner(impl_->entries.size(), std::move(store)); impl_->entries.push_back(std::move(e));
     if (!established) impl_->commit(false);
     else impl_->committed = initial_manifest;
     // Markers are not evidence. Remove only after verifying the committed pair
@@ -1980,7 +2058,7 @@ StoreStatus VolumeEventStore::recover_locations() try {
     }
     // A read-only remount still permits verified historical reads. With no
     // unresolved raw commitment, ordinary rotation may preserve that history.
-    const auto& store = *impl_->stores.back();
+    const auto& store = impl_->required_active_owner();
     const bool raw_read_only = !store.impl_->raw_location.writable();
     const bool index_read_only = !store.impl_->index_location->writable();
     if (!raw_read_only && !index_read_only) return StoreStatus::Ok;
@@ -1999,15 +2077,31 @@ StoreStatus VolumeEventStore::recover_locations() try {
 }
 catch (const Failure& e) { return e.status; }
 catch (const std::runtime_error&) { return StoreStatus::Unavailable; }
+ReadResult<SplitCapacity> VolumeEventStore::recover_capacity(StoreStatus& recovery) try {
+    recovery = recover_locations();
+    // Recovery already verified every sealed pair, including its complete
+    // projection. Reuse that result only within this serialized invocation.
+    // Legacy unsealed history and unsuccessful recovery use the original path.
+    if (recovery != StoreStatus::Ok || impl_->raw_pool.empty() ||
+        (impl_->entries.size() > 1 && impl_->entries.at(impl_->entries.size() - 2).receipt_root.empty()))
+        return capacity();
+    impl_->verify();
+    require(!impl_->pending_manifest && !impl_->receipt_fault && !impl_->sealed_audit_fault,
+        StoreStatus::Unavailable);
+    const auto* owner = impl_->active_owner();
+    if (!owner) return {StoreStatus::Unavailable, std::nullopt};
+    return owner->capacity();
+} catch (const Failure& e) { return {e.status, std::nullopt}; }
+  catch (const std::runtime_error&) { return {StoreStatus::Unavailable, std::nullopt}; }
 ReadResult<SplitCapacity> VolumeEventStore::capacity() const try {
     impl_->require_ready();
     // Rotation requires every historical generation to have no pending rows.
     // Check the complete history before reporting the active pair's capacity.
-    for (std::size_t n = 0; n + 1 < impl_->stores.size(); ++n) {
+    for (std::size_t n = 0; n + 1 < impl_->entries.size(); ++n) {
         const auto pending = impl_->lease(n)->pending(0, {}, 1);
         require(pending.status == StoreStatus::Ok && pending.ids.empty(), StoreStatus::Unavailable);
     }
-    return impl_->stores.back()->capacity();
+    return impl_->required_active_owner().capacity();
 } catch (const Failure& e) { return {e.status, std::nullopt}; }
 StoreStatus VolumeEventStore::rotate_slots(std::size_t raw_slot, std::size_t index_slot) try {
     impl_->require_ready();
@@ -2068,9 +2162,9 @@ StoreStatus VolumeEventStore::relocate_index(std::size_t slot, const std::string
     impl_->check_entry(entry, true);
     // Verify the original raw history before allocating a replacement image.
     if (missing_index) {
-        if (impl_->stores.back()) {
-            impl_->stores.back()->impl_->raw_location.rebind();
-            static_cast<void>(impl_->stores.back()->impl_->load(true));
+        if (auto* owner = impl_->active_owner()) {
+            owner->impl_->raw_location.rebind();
+            static_cast<void>(owner->impl_->load(true));
         } else {
             const auto approval = inspect_storage_location(entry.raw_path, impl_->overlay);
             require(storage_binding(approval) == entry.raw_binding, StoreStatus::Unavailable);
@@ -2085,9 +2179,9 @@ StoreStatus VolumeEventStore::relocate_index(std::size_t slot, const std::string
     impl_->verify();
     // The old image remains on disk. Do not serve from the new image until
     // the authoritative manifest has been durably replaced.
-    if (impl_->stores.back()) {
-        if (missing_index) impl_->stores.back()->impl_->raw_location.rebind();
-        impl_->stores.back()->relocate_projection(destination, true, missing_index);
+    if (auto* owner = impl_->active_owner()) {
+        if (missing_index) owner->impl_->raw_location.rebind();
+        owner->relocate_projection(destination, true, missing_index);
     } else {
         require(missing_index, StoreStatus::Unavailable);
         // Restart with the old index absent: use only the bound raw directory,
@@ -2109,10 +2203,10 @@ StoreStatus VolumeEventStore::relocate_index(std::size_t slot, const std::string
         require(static_cast<bool>(replacement), StoreStatus::Unavailable);
         const auto complete = replacement->pending(0, {}, 1);
         require(complete.status == StoreStatus::Ok && complete.ids.empty());
-        impl_->stores.back() = std::move(replacement);
+        impl_->set_owner(impl_->entries.size() - 1, std::move(replacement));
     }
     impl_->poisoned = true;
-    impl_->entries.back() = std::move(entry);
+    impl_->entries.set(impl_->entries.size() - 1, std::move(entry));
     impl_->append_transition({impl_->entries.back().raw_slot, impl_->entries.back().index_slot});
     impl_->commit(true);
     return StoreStatus::Ok;
@@ -2124,22 +2218,22 @@ StoreStatus VolumeEventStore::rotate(const VolumeTarget& target) try {
         !overlaps(target.raw_parent, impl_->state_path) && !overlaps(target.index_parent, impl_->state_path), StoreStatus::Invalid);
     // A pending active projection can be rebuilt without changing raw identity.
     // A combined role change with pending work is still refused atomically.
-    std::vector<std::pair<std::size_t, VolumeGeneration>> seals;
+    auto updated = impl_->entries;
     Impl::ReceiptPrefix receipt_prefix;
-    for (std::size_t n = 0; n < impl_->stores.size(); ++n) {
+    for (std::size_t n = 0; n < impl_->entries.size(); ++n) {
         const auto store = impl_->lease(n);
         const auto pending = store->pending(0, {}, 1);
         if (pending.status != StoreStatus::Ok) return pending.status;
         if (!pending.ids.empty()) {
             const auto& current = impl_->entries.back();
-            if (n + 1 == impl_->stores.size() && target.raw_slot == current.raw_slot &&
+            if (n + 1 == impl_->entries.size() && target.raw_slot == current.raw_slot &&
                 target.index_slot != current.index_slot && !impl_->index_pool.empty() &&
                 target.index_slot < impl_->index_pool.size() && target.index_parent == impl_->index_pool[target.index_slot] &&
                 target.raw_parent == impl_->raw_pool[current.raw_slot])
                 return relocate_index(target.index_slot, target.index_parent);
             return StoreStatus::IndexPending;
         }
-        auto entry = impl_->entries[n];
+        auto entry = impl_->entries.at(n);
         if (!entry.receipt_root.empty()) receipt_prefix = {entry.receipt_root, entry.receipt_count};
         if (entry.seal.empty()) entry.seal = store->impl_->seal();
         if (!impl_->raw_pool.empty() && entry.receipt_root.empty()) {
@@ -2147,7 +2241,7 @@ StoreStatus VolumeEventStore::rotate(const VolumeTarget& target) try {
             receipt_prefix = impl_->extend_receipts(store, n, entry.seal, receipt_prefix, true);
             entry.receipt_root = receipt_prefix.root; entry.receipt_count = receipt_prefix.count;
         }
-        if (entry != impl_->entries[n]) seals.emplace_back(n, std::move(entry));
+        if (entry != impl_->entries.at(n)) updated.set(n, std::move(entry));
     }
     if (impl_->entries.size() >= generation_max) return StoreStatus::Exhausted;
     if (impl_->history_count() == history_max) return StoreStatus::Exhausted;
@@ -2171,11 +2265,9 @@ StoreStatus VolumeEventStore::rotate(const VolumeTarget& target) try {
     impl_->check_entry(e);
     impl_->verify();
     impl_->poisoned = true;
-    for (auto& [n, entry] : seals) {
-        impl_->entries[n] = std::move(entry);
-        impl_->dirty_seals.push_back(n);
-    }
-    impl_->entries.push_back(std::move(e)); impl_->stores.push_back(std::move(store));
+    impl_->set_owner(impl_->entries.size(), std::move(store));
+    updated.push_back(std::move(e));
+    impl_->entries = std::move(updated);
     // A failed publication may have reached rename; never resume on a guessed
     // generation. Existing evidence is untouched; unpublished children hold no ACKs.
     impl_->append_transition({target.raw_slot, target.index_slot});
@@ -2187,7 +2279,7 @@ AppendResult VolumeEventStore::append_direct(const RawInput& input) try {
     impl_->require_ready();
     const auto probe = impl_->lookup_receipt(input);
     if (probe.status != StoreStatus::ExactRetry && probe.status != StoreStatus::NotFound) return probe;
-    const auto n = probe.status == StoreStatus::ExactRetry ? static_cast<std::size_t>((probe.id - 1) / volume_stride) : impl_->stores.size() - 1;
+    const auto n = probe.status == StoreStatus::ExactRetry ? static_cast<std::size_t>((probe.id - 1) / volume_stride) : impl_->entries.size() - 1;
     return impl_->append_at(input, n);
 } catch (const Failure& e) { return {e.status, 0, Durability::None}; }
 AppendResult VolumeEventStore::append_with_overflow(const RawInput& input,
@@ -2217,7 +2309,7 @@ AppendResult VolumeEventStore::append_with_overflow(const RawInput& input,
         }
     }
     if (input.canonical_row.size() > impl_->policy.wire_byte_limit) return {StoreStatus::Capacity, 0, Durability::None};
-    const auto capacity = impl_->stores.back()->capacity();
+    const auto capacity = impl_->required_active_owner().capacity();
     if (capacity.status != StoreStatus::Ok || !capacity.value) return {capacity.status, 0, Durability::None};
     const auto& c = *capacity.value;
     // Check the actual current raw publication budget, not the GUI estimate.
@@ -2232,12 +2324,12 @@ AppendResult VolumeEventStore::append_with_overflow(const RawInput& input,
         input.canonical_row.size() > impl_->policy.wire_byte_limit - c.usage.wire_bytes;
     const bool index_rotate = !index_space;
     if (!raw_rotate && !index_rotate) {
-        const auto attempted = impl_->append_at(input, impl_->stores.size() - 1);
+        const auto attempted = impl_->append_at(input, impl_->entries.size() - 1);
         if (attempted.status != StoreStatus::Capacity) return attempted;
         // Capacity may have arisen during head publication after the raw
         // filename was linked. Only proven absence permits a new generation.
-        const auto probe = impl_->stores.back()->probe_receipt(input);
-        if (probe.status == StoreStatus::ExactRetry) return impl_->append_at(input, impl_->stores.size() - 1);
+        const auto probe = impl_->required_active_owner().probe_receipt(input);
+        if (probe.status == StoreStatus::ExactRetry) return impl_->append_at(input, impl_->entries.size() - 1);
         if (probe.status != StoreStatus::NotFound) return {probe.status, 0, Durability::None};
         raw_space = false;
         raw_rotate = true;
@@ -2262,14 +2354,14 @@ AppendResult VolumeEventStore::append_with_overflow(const RawInput& input,
   catch (const std::runtime_error&) { return {StoreStatus::Unavailable, 0, Durability::None}; }
 IndexResult VolumeEventStore::index(EventId id) try {
     impl_->require_ready();
-    if (id == 0 || (id - 1) / volume_stride >= impl_->stores.size()) return {StoreStatus::NotFound, Durability::None};
+    if (id == 0 || (id - 1) / volume_stride >= impl_->entries.size()) return {StoreStatus::NotFound, Durability::None};
     const auto generation = static_cast<std::size_t>((id - 1) / volume_stride);
     const auto local = (id - 1) % volume_stride + 1;
     const auto store = impl_->lease(generation);
     const auto result = store->index(local);
     const bool read_only = result.status == StoreStatus::Unavailable &&
         !store->impl_->index_location->writable();
-    if ((result.status != StoreStatus::Capacity && !read_only) || generation + 1 != impl_->stores.size() || impl_->index_pool.empty()) return result;
+    if ((result.status != StoreStatus::Capacity && !read_only) || generation + 1 != impl_->entries.size() || impl_->index_pool.empty()) return result;
     const auto current = impl_->entries.back();
     const auto device = inspect_storage_location(current.index_path, impl_->overlay).device;
     for (const auto slot : circular_order(current.index_slot, impl_->index_pool.size())) {
@@ -2285,7 +2377,7 @@ IndexResult VolumeEventStore::index(EventId id) try {
   catch (const std::runtime_error&) { return {StoreStatus::Unavailable, Durability::None}; }
 ReadResult<RawEvidence> VolumeEventStore::raw(EventId id) const try {
     impl_->require_ready();
-    if (id == 0 || (id - 1) / volume_stride >= impl_->stores.size()) return {};
+    if (id == 0 || (id - 1) / volume_stride >= impl_->entries.size()) return {};
     auto result = impl_->lease(static_cast<std::size_t>((id - 1) / volume_stride))->raw((id - 1) % volume_stride + 1);
     if (result.value) result.value->id = id;
     return result;
@@ -2293,17 +2385,17 @@ ReadResult<RawEvidence> VolumeEventStore::raw(EventId id) const try {
 SearchPage VolumeEventStore::search(const SearchQuery& query) const try {
     impl_->require_ready();
     if (!valid_search_query(query)) return {};
-    SearchPage result; result.revision = impl_->stores.size(); result.status = StoreStatus::Ok;
+    SearchPage result; result.revision = impl_->entries.size(); result.status = StoreStatus::Ok;
     std::uint64_t historical_count{};
-    for (std::size_t k = 0; k < impl_->stores.size(); ++k) {
-        const auto n = query.descending ? impl_->stores.size() - 1 - k : k;
+    for (std::size_t k = 0; k < impl_->entries.size(); ++k) {
+        const auto n = query.descending ? impl_->entries.size() - 1 - k : k;
         const auto store = impl_->lease(n);
         auto raw = store->impl_->load();
         const auto ids = store->impl_->read_index(*raw);
         store->impl_->raw_location.verify();
         const auto local_revision = std::uint64_t{1} + raw->records.size() + ids.size();
         result.revision += local_revision;
-        if (n + 1 < impl_->stores.size()) historical_count += raw->committed;
+        if (n + 1 < impl_->entries.size()) historical_count += raw->committed;
         // Still verify every pair for truthful complete history and revision,
         // but do not enumerate irrelevant rows or repeatedly load the pair.
         if (result.more) continue;
@@ -2323,24 +2415,24 @@ SearchPage VolumeEventStore::search(const SearchQuery& query) const try {
         }
         result.more = result.more || page.more;
     }
-    if (impl_->stores.size() > 1 && !impl_->entries[impl_->stores.size() - 2].receipt_root.empty())
-        require(historical_count == impl_->entries[impl_->stores.size() - 2].receipt_count);
+    if (impl_->entries.size() > 1 && !impl_->entries.at(impl_->entries.size() - 2).receipt_root.empty())
+        require(historical_count == impl_->entries.at(impl_->entries.size() - 2).receipt_count);
     if (query.revision && *query.revision != result.revision) { result.status = StoreStatus::Stale; result.events.clear(); result.more = false; }
     return result;
 } catch (const Failure& e) { SearchPage result; result.status = e.status; return result; }
 PendingPage VolumeEventStore::pending(EventId after, std::optional<std::uint64_t> revision, std::size_t limit) const try {
     impl_->require_ready();
     if (limit == 0 || limit > EventStore::max_page || (after != 0 && !revision)) return {};
-    PendingPage result; result.status = StoreStatus::Ok; result.revision = impl_->stores.size();
+    PendingPage result; result.status = StoreStatus::Ok; result.revision = impl_->entries.size();
     std::uint64_t historical_count{};
-    for (std::size_t n = 0; n < impl_->stores.size(); ++n) {
+    for (std::size_t n = 0; n < impl_->entries.size(); ++n) {
         const auto store = impl_->lease(n);
         auto raw = store->impl_->load();
         const auto ids = store->impl_->read_index(*raw);
         store->impl_->raw_location.verify();
         const auto local_revision = std::uint64_t{1} + raw->records.size() + ids.size();
         result.revision += local_revision;
-        if (n + 1 < impl_->stores.size()) historical_count += raw->committed;
+        if (n + 1 < impl_->entries.size()) historical_count += raw->committed;
         if (result.more || ids.size() == raw->records.size()) continue;
         if (after != 0 && n < (after - 1) / volume_stride) continue;
         const auto cursor = after != 0 && n == (after - 1) / volume_stride ? (after - 1) % volume_stride + 1 : EventId{};
@@ -2351,8 +2443,8 @@ PendingPage VolumeEventStore::pending(EventId after, std::optional<std::uint64_t
         }
         result.more = result.more || page.more;
     }
-    if (impl_->stores.size() > 1 && !impl_->entries[impl_->stores.size() - 2].receipt_root.empty())
-        require(historical_count == impl_->entries[impl_->stores.size() - 2].receipt_count);
+    if (impl_->entries.size() > 1 && !impl_->entries.at(impl_->entries.size() - 2).receipt_root.empty())
+        require(historical_count == impl_->entries.at(impl_->entries.size() - 2).receipt_count);
     if (revision && *revision != result.revision) { result.status = StoreStatus::Stale; result.ids.clear(); result.more = false; }
     return result;
 } catch (const Failure& e) { PendingPage result; result.status = e.status; return result; }

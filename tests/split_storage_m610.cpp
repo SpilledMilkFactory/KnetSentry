@@ -1403,6 +1403,10 @@ void bounded_generation_ownership_contract() {
         require(owner.transition_count() == 130 && owner.search({}).events.size() == 2 &&
             owner.append(input(row)).id == 1 && owner.append(input(late)).id == last, "sealed history exact receipt replay");
         require(peak <= before + 6, "resident descriptors independent of generation count");
+        StoreStatus recovery{};
+        const auto cycle = owner.recover_capacity(recovery);
+        require(recovery == StoreStatus::Ok && cycle.status == StoreStatus::Ok && cycle.value &&
+            cycle.value->usage.pending == 0, "catalog-backed manager recovery capacity");
         // A conflicting independent pair owner must not be read through without a lock.
         SplitStorageConfig historical{inspect_storage_location(old.raw_path, true), inspect_storage_location(old.index_path, true), {}, 0, old.pair};
         historical.head_reserve = true;
@@ -1421,6 +1425,9 @@ void bounded_generation_ownership_contract() {
         fs::copy_file(first.root + "/empty-index", old.index_path + "/projection.sqlite3");
         require(owner.append(input(row)).durability == Durability::None && owner.search({}).status != StoreStatus::Ok &&
             owner.raw(1).status != StoreStatus::Ok && owner.recover_locations() != StoreStatus::Ok, "coherent historical rollback refused after eviction");
+        const auto refused = owner.recover_capacity(recovery);
+        require(recovery != StoreStatus::Ok && refused.status != StoreStatus::Ok && !refused.value,
+            "combined cycle refuses corrupt historical evidence");
     }
     require(count_fds() == before, "all volume descriptors closed");
     {
@@ -1435,11 +1442,16 @@ void bounded_generation_ownership_contract() {
         require(owner.recover_locations() == StoreStatus::Ok && owner.append(input(row)).id == 1 &&
             owner.append(input(late)).id == last && owner.index(last).status == StoreStatus::ExactRetry &&
             owner.search({}).events.size() == 2 && owner.pending(0, {}, 1).ids.empty(), "restored sealed history and stable IDs");
+        StoreStatus recovery{};
+        const auto cycle = owner.recover_capacity(recovery);
+        require(recovery == StoreStatus::Ok && cycle.status == StoreStatus::Ok && cycle.value &&
+            cycle.value->usage.pending == 0, "combined cycle recovers original history");
         require(count_fds() <= before + 6, "bounded descriptors after restart");
     }
     require(count_fds() == before, "descriptor cleanup after restart");
     std::cout << "UX18-G.2 131 real generations, sealed rollback refusal and bounded descriptors: PASS (idle baseline "
         << before << ", peak after handoff " << peak << ", RLIMIT_NOFILE 32)\n";
+    std::cout << "UX18-G.4 catalog-backed ownership and combined recovery capacity: PASS\n";
 }
 void persistent_receipt_index_contract() {
     Fixture first, spare;
