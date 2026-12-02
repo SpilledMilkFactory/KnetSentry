@@ -159,9 +159,13 @@ def main():
         entries = []
         for ordinal, digest in enumerate(catalog[3:]):
             record = object_lines(digest)
-            require(record[:2] == ['KNETSENTRY-GENERATION-1', str(ordinal)] and len(record) == 9,
+            require(record[1] == str(ordinal) and
+                    ((record[0] == 'KNETSENTRY-GENERATION-1' and len(record) == 9) or
+                     (record[0] == 'KNETSENTRY-GENERATION-2' and len(record) == 10 and
+                      len(record[9]) == 64 and all(c in '0123456789abcdef' for c in record[9]))),
                     'fixture generation record')
-            entries.extend(record[2:])
+            # Deliberate legacy migration fixture: V3 cannot encode seals.
+            entries.extend(record[2:9])
         end = 7
         require(lines[end:end+3] == ['-', '-', '2'], 'fixture journal shape')
         legacy = ['KNETSENTRY-VOLUMES-V3', *lines[2:4], str(count), *entries, *lines[end:end+2], '4096']

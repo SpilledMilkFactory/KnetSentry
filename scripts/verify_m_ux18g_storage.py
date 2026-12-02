@@ -15,7 +15,10 @@ def main():
             'KNETSENTRY-VOLUMES-V5', 'KNETSENTRY-GENERATION-CATALOG-1', 'KNETSENTRY-GENERATION-1',
             'catalog_put', 'catalog_at', 'generation_record_cap = 8500', 'sync_catalog()',
             'catalog.count == entries.size()', 'catalog_at(*history, catalog, n) == entries[n]',
-            'legacy_transition_limit = 4096', 'impl_->append_transition', 'history_count() == history_max'),
+            'legacy_transition_limit = 4096', 'impl_->append_transition', 'history_count() == history_max',
+            'KNETSENTRY-GENERATION-2', 'KNETSENTRY-SEALED-PAIR-1', 'release_sealed()', 'Lease lease(',
+            'generation_max', 'dirty_seals', 'config.expected_seal', 'seal_legacy_history()',
+            'sealing = sealing && new_seal'),
         'include/knetsentry/service/health_client.hpp': ('std::int64_t after', 'std::int64_t total'),
         'src/service/local_ipc.cpp': ('cursor.size() > 19', 'volume_store_->transitions(after, 1)'),
         'src/service/health_client.cpp': ('std::numeric_limits<std::int64_t>::max()', 'cursor > total'),
@@ -23,7 +26,10 @@ def main():
         'tests/split_storage_m610.cpp': ('paged_transition_contract();', 'owner.transition_count() == 4098',
             'missing referenced history page refuses restart', 'paged transition interrupted commit',
             'generation_catalog_contract();', 'compact manifest at 34 real generations',
-            'V5 linked catalog migration recovered', 'missing referenced catalog record refuses restart'),
+            'V5 linked catalog migration recovered', 'missing referenced catalog record refuses restart',
+            'legacy_seal_migration_contract();', 'seal-only linked recovery preserves history without rotation',
+            'bounded_generation_ownership_contract();', 'coherent historical rollback refused after restart',
+            'generation_child_stream_contract();', 'resident descriptors independent of generation count'),
         'tests/service_health_client_m26.cpp': ('UX18-G wide transition cursor and overflow refusal: PASS',),
         'scripts/check_ux18a_volume_manager.py': ('UX18-G actual manager legacy journal migration and wide cursor IPC: PASS',),
         'docs/README.md': ('UI_REFINEMENT_UX18_G.md',),
@@ -32,7 +38,7 @@ def main():
         source = (ROOT / name).read_text(encoding='utf-8')
         if not all(marker in source for marker in markers):
             raise ValueError(f'UX18-G missing transition contract: {name}')
-    print('UX18-G paged transition source contract: PASS (partial scope; generation scalability outstanding)')
+    print('UX18-G paged transition source contract: PASS (partial scope; receipt/query scalability outstanding)')
 
 
 if __name__ == '__main__':

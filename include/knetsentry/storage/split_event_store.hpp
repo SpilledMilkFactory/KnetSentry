@@ -23,6 +23,7 @@ struct SplitStorageConfig {
     std::uint64_t reserve_bytes{1024 * 1024};
     std::string expected_pair{}; // Administrator-pinned existing store identity; empty for KSA1.
     bool raw_generation_children{}, index_generation_children{}, head_reserve{}; // Only the volume owner may enable legacy direct-layout children.
+    std::string expected_seal{}; // Catalog-bound immutable historical pair; never recover or admit new rows.
 };
 // Same-user storage uses private child directories for new pairs and reopens
 // existing direct-layout pairs without migration. No external approval record.
@@ -80,6 +81,7 @@ struct VolumeGeneration {
     std::size_t raw_slot{}, index_slot{};
     std::string raw_path, index_path, pair;
     std::string raw_binding{}, index_binding{}; // Stable filesystem/inode binding, not a boot-scoped mount ID.
+    std::string seal{}; // Complete raw head and fully verified projection, bound to both directories.
     bool operator==(const VolumeGeneration&) const = default;
 };
 struct VolumeHandoff {
@@ -92,7 +94,6 @@ struct VolumeTransition {
 };
 class VolumeEventStore final : public SplitStoreOwner {
 public:
-    static constexpr std::size_t generation_limit = 128;
     // New manifest explicitly adopts a verified existing pair. Existing opens
     // never initialize a replacement for missing historical evidence.
     VolumeEventStore(const std::string& state_directory, SplitStorageConfig initial,
