@@ -65,7 +65,7 @@ public:
         std::size_t limit) const override;
 private:
     friend class VolumeEventStore;
-    void relocate_projection(const LocationApproval& destination, bool create);
+    void relocate_projection(const LocationApproval& destination, bool create, bool missing_index = false);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
@@ -79,6 +79,7 @@ struct VolumeTarget {
 struct VolumeGeneration {
     std::size_t raw_slot{}, index_slot{};
     std::string raw_path, index_path, pair;
+    std::string raw_binding{}, index_binding{}; // Stable filesystem/inode binding, not a boot-scoped mount ID.
     bool operator==(const VolumeGeneration&) const = default;
 };
 struct VolumeHandoff {
@@ -106,6 +107,8 @@ public:
     VolumeEventStore(const VolumeEventStore&) = delete;
     VolumeEventStore& operator=(const VolumeEventStore&) = delete;
     [[nodiscard]] std::string manifest_id() const;
+    // Serialized manager recovery. Missing evidence never becomes an empty store.
+    [[nodiscard]] StoreStatus recover_locations();
     [[nodiscard]] VolumeGeneration active() const;
     [[nodiscard]] std::optional<VolumeHandoff> handoff() const;
     [[nodiscard]] StoreStatus set_handoff(std::optional<VolumeHandoff> request);
@@ -128,7 +131,7 @@ public:
     [[nodiscard]] static std::vector<std::size_t> circular_order(std::size_t active,
         std::size_t count);
 private:
-    [[nodiscard]] StoreStatus relocate_index(std::size_t slot, const std::string& parent);
+    [[nodiscard]] StoreStatus relocate_index(std::size_t slot, const std::string& parent, bool missing_index = false);
     [[nodiscard]] AppendResult append_direct(const RawInput& input);
     struct Impl;
     std::unique_ptr<Impl> impl_;

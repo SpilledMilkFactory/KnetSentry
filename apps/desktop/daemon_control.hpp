@@ -39,7 +39,7 @@ public:
     [[nodiscard]] bool volumeMode() const noexcept { return volume_mode_; }
     [[nodiscard]] int activeRawSlot() const noexcept { return active_raw_; }
     [[nodiscard]] int activeIndexSlot() const noexcept { return active_index_; }
-    [[nodiscard]] bool volumeReady() const noexcept { return active_raw_ >= 0 && active_index_ >= 0 && !volume_busy_; }
+    [[nodiscard]] bool volumeReady() const noexcept { return active_raw_ >= 0 && active_index_ >= 0 && !volume_busy_ && !volume_degraded_; }
     [[nodiscard]] QString volumeStatus() const { return volume_status_; }
     void setStorageSelection(const QString& raw, const QString& index);
     void applyStorageSelection(const QString& raw, const QString& index);
@@ -52,6 +52,7 @@ Q_SIGNALS:
     void changed();
     void volumeChanged();
     void primaryChanged(bool raw, int slot);
+    void storageAvailabilityChanged(bool degraded);
 private:
     friend class DaemonControlTest;
     enum class Phase { Idle, Stopped, Starting, Running, Stopping, Failed };
@@ -69,7 +70,7 @@ private:
     QProcess child_;
     QString audit_root_, selected_raw_, selected_index_, ingress_profile_, ingress_registry_;
     bool storage_requested_{false}, storage_child_{false}, storage_restart_{false};
-    bool volume_mode_{false}, volume_busy_{false}, volume_rotation_{false};
+    bool volume_mode_{false}, volume_busy_{false}, volume_rotation_{false}, volume_degraded_{false};
     int active_raw_{-1}, active_index_{-1}, last_raw_{-1}, last_index_{-1};
     int volume_cursor_{-1};
     QStringList raw_pool_, index_pool_;

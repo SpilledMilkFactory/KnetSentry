@@ -29,6 +29,7 @@ struct VolumeRequest { int raw{-1}, index{-1}, after{-2}; }; // -2 legacy, -1 jo
 struct VolumeStatus {
     int raw{}, index{}; bool accepted{}, pending{};
     int total{-1}, cursor{-1}, event_raw{-1}, event_index{-1};
+    bool degraded{};
 };
 [[nodiscard]] std::optional<VolumeStatus> decode_volume_status(std::string_view payload,
     std::string_view id, bool rotation) noexcept;

@@ -280,6 +280,7 @@ bool LocalIpcServer::enable_volume_control(storage::VolumeEventStore& store) noe
     try {
         if (const auto intent = store.handoff()) pending_rotation_ = PendingRotation{intent->raw, intent->index, std::nullopt};
         volume_store_ = &store;
+        split_degraded_ = store.capacity().status != storage::StoreStatus::Ok;
         return true;
     } catch (...) { return false; }
 }
@@ -288,8 +289,31 @@ bool LocalIpcServer::process_split(AuditLog& audit) noexcept {
     using namespace storage;
     if (!split_index_ || !audit.persistent()) return false;
     try {
+        const auto degraded = [&](bool value) {
+            split_degraded_ = value;
+            if (value == split_degraded_audited_) return true;
+            if (!audit.record(value ? AuditEvent::StorageUnavailable : AuditEvent::StorageRecovered)) return false;
+            split_degraded_audited_ = value;
+            return true;
+        };
+        StoreStatus recovery = StoreStatus::Ok;
+        if (volume_store_) {
+            const auto before = volume_store_->active();
+            recovery = volume_store_->recover_locations();
+            // The manifest owner must remain authoritative. Poisoned control
+            // state is fatal, unlike temporarily absent evidence media.
+            if (volume_store_->active() != before && !audit.record(AuditEvent::StorageRotated)) return false;
+            if (recovery != StoreStatus::Ok && recovery != StoreStatus::Unavailable &&
+                recovery != StoreStatus::Capacity && recovery != StoreStatus::IndexPending &&
+                recovery != StoreStatus::IoError) return false;
+        }
         const auto capacity = split_index_->capacity();
-        if (capacity.status != StoreStatus::Ok || !capacity.value) return false;
+        if (capacity.status != StoreStatus::Ok || !capacity.value) {
+            if (volume_store_ && (capacity.status == StoreStatus::Unavailable ||
+                (capacity.status == StoreStatus::IoError && recovery != StoreStatus::Ok))) return degraded(true);
+            return false;
+        }
+        if (volume_store_ && !degraded(recovery != StoreStatus::Ok)) return false;
         const auto& state = *capacity.value;
         const bool pressure = state.admission_full || state.usage.record_warning || state.usage.wire_warning ||
             !state.raw_reserve_available || !state.index_reserve_available;
@@ -305,9 +329,10 @@ bool LocalIpcServer::process_split(AuditLog& audit) noexcept {
             const auto current = volume_store_->active();
             const auto status = volume_store_->rotate_slots(request.raw.value_or(current.raw_slot),
                 request.index.value_or(current.index_slot));
-            rotation_refused_ = status != StoreStatus::Ok && status != StoreStatus::ExactRetry;
             // A poisoned manifest throws; never report committed status on uncertainty.
             static_cast<void>(volume_store_->active());
+            if (status == StoreStatus::Unavailable || status == StoreStatus::IndexPending) return degraded(true);
+            rotation_refused_ = status != StoreStatus::Ok && status != StoreStatus::ExactRetry;
             if (status == StoreStatus::Ok && !audit.record(AuditEvent::StorageRotated, request.actor)) return false;
             const auto cleared = volume_store_->set_handoff(std::nullopt);
             if (cleared != StoreStatus::Ok && cleared != StoreStatus::ExactRetry) return false;
@@ -319,6 +344,7 @@ bool LocalIpcServer::process_split(AuditLog& audit) noexcept {
         if (state.usage.pending == 0 || (!state.index_reserve_available && !volume_store_)) return true;
         if (split_retry_ && std::chrono::steady_clock::now() < *split_retry_) return true;
         const auto page = split_index_->pending(0, std::nullopt, 1);
+        if (volume_store_ && page.status == StoreStatus::Unavailable) return degraded(true);
         if (page.status != StoreStatus::Ok || page.ids.size() != 1 || page.ids.front() == 0 ||
             !audit.record(AuditEvent::PendingIndexAuthorized)) return false;
         const auto before = volume_store_ ? std::optional{volume_store_->active()} : std::nullopt;
@@ -327,13 +353,15 @@ bool LocalIpcServer::process_split(AuditLog& audit) noexcept {
             // Revalidate both stores and complete any canonical linked replacement.
             // Only the original global event ID may be retried after uncertainty.
             const auto recovered = split_index_->capacity();
+            if (volume_store_ && recovered.status == StoreStatus::Unavailable) return degraded(true);
             if (recovered.status != StoreStatus::Ok) return false;
             result = split_index_->index(page.ids.front());
         }
         if (before && volume_store_->active() != *before && !audit.record(AuditEvent::StorageRotated)) return false;
-        if (volume_store_ && result.status == StoreStatus::Capacity && result.durability == Durability::None) {
+        if (volume_store_ && (result.status == StoreStatus::Capacity || result.status == StoreStatus::Unavailable) &&
+            result.durability == Durability::None) {
             split_retry_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-            return true;
+            return result.status == StoreStatus::Unavailable ? degraded(true) : true;
         }
         split_retry_.reset();
         if ((result.status != StoreStatus::Ok && result.status != StoreStatus::ExactRetry) ||
@@ -575,7 +603,7 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
             if (!audit.record(AuditEvent::StorageStatusAuthorized, actor)) return;
             const auto active = volume_store_->active();
             const auto page = volume_store_->transitions(after, 1);
-            const auto code = pending_rotation_ ? "PENDING" : rotation_refused_ ? "REFUSED" : "OK";
+            const auto code = split_degraded_ ? "DEGRADED" : pending_rotation_ ? "PENDING" : rotation_refused_ ? "REFUSED" : "OK";
             auto response = std::string(journal_prefix) + std::string(id) + " " + code + " " +
                 std::to_string(active.raw_slot) + " " + std::to_string(active.index_slot) + " " +
                 std::to_string(count) + " " + std::to_string(after + page.size());
@@ -626,15 +654,16 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
                 if (status == storage::StoreStatus::Ok || status == storage::StoreStatus::ExactRetry) {
                     pending_rotation_ = PendingRotation{intent.raw, intent.index, actor};
                     status = volume_store_->rotate_slots(raw, index);
-                    if (status != storage::StoreStatus::IndexPending) {
+                    if (status != storage::StoreStatus::IndexPending && status != storage::StoreStatus::Unavailable) {
                         if (status == storage::StoreStatus::Ok && !audit.record(AuditEvent::StorageRotated, actor)) return;
                         const auto cleared = volume_store_->set_handoff(std::nullopt);
                         if (cleared != storage::StoreStatus::Ok && cleared != storage::StoreStatus::ExactRetry) return;
                         pending_rotation_.reset();
                     }
                 }
+                if (status == storage::StoreStatus::Unavailable) split_degraded_ = true;
                 rotation_refused_ = status != storage::StoreStatus::Ok && status != storage::StoreStatus::ExactRetry &&
-                    status != storage::StoreStatus::IndexPending;
+                    status != storage::StoreStatus::IndexPending && status != storage::StoreStatus::Unavailable;
             } else {
                 if (!args.empty()) { report(HealthError::Rejected, AuditEvent::RequestRejected); return; }
                 if (!audit.record(AuditEvent::StorageStatusAuthorized, actor)) return;
@@ -642,7 +671,8 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
                 else if (rotation_refused_) status = storage::StoreStatus::Invalid;
             }
             const auto active = volume_store_->active();
-            const auto code = status == storage::StoreStatus::Ok || status == storage::StoreStatus::ExactRetry ? "OK" :
+            const auto code = split_degraded_ ? "DEGRADED" :
+                status == storage::StoreStatus::Ok || status == storage::StoreStatus::ExactRetry ? "OK" :
                 status == storage::StoreStatus::IndexPending ? "PENDING" : "REFUSED";
             const auto response = std::string(start) + std::string(id) + " " + code + " " +
                 std::to_string(active.raw_slot) + " " + std::to_string(active.index_slot) + "\n";

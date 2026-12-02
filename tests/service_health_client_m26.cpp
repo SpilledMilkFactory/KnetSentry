@@ -74,6 +74,12 @@ int main(int argc, char* argv[]) {
         !baseline || baseline->cursor != 2 || baseline->event_raw != -1 ||
         decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 2 2 1 1\n", id, 0) ||
         decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 2 2 1 0\n", id, 1)) return 1;
+    const auto degraded = decode_volume_status("KSIPC/1 VOLUMES 0123456789abcdef DEGRADED 0 1\n", id, false);
+    const auto degraded_log = decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef DEGRADED 1 1 2 2 - -\n", id, -1);
+    if (!degraded || !degraded->degraded || degraded->accepted || degraded->pending ||
+        !degraded_log || !degraded_log->degraded || degraded_log->accepted || slots->degraded ||
+        decode_volume_status("KSIPC/1 VOLUMES 0123456789abcdef DEGRADED 128 0\n", id, false)) return 1;
+    std::cout << "UX18-F degraded volume status and journal decoder: PASS\n";
     std::cout << "UX18-E ordered volume journal decoder: PASS\n";
     std::cout << "UX18-B bounded volume reply decoder: PASS\n";
     HealthClient client;

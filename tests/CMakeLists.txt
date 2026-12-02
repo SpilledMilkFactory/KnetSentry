@@ -533,6 +533,7 @@ set_tests_properties(knetsentry_event_storage_contract PROPERTIES LABELS "unit;s
 
 # M6.4: real SQLite restart, migration, transaction and validation regression.
 find_package(SQLite3 3.37 REQUIRED)
+find_package(OpenSSL 3.5 REQUIRED COMPONENTS Crypto)
 add_executable(knetsentry_sqlite_storage_test sqlite_storage_m64.cpp)
 target_link_libraries(knetsentry_sqlite_storage_test PRIVATE KnetSentry::SqliteStorage SQLite::SQLite3)
 knetsentry_apply_project_options(knetsentry_sqlite_storage_test)
@@ -615,9 +616,9 @@ set_tests_properties(knetsentry_ingestion_recovery_contract PROPERTIES LABELS "i
 
 # M6.10: same-filesystem synthetic placement and real write failure regression.
 add_executable(knetsentry_split_storage_test split_storage_m610.cpp)
-target_link_libraries(knetsentry_split_storage_test PRIVATE KnetSentry::SplitStorage SQLite::SQLite3)
+target_link_libraries(knetsentry_split_storage_test PRIVATE KnetSentry::SplitStorage SQLite::SQLite3 OpenSSL::Crypto)
 # Test-only deterministic capacity and linked publication faults; no production fault switch.
-target_link_options(knetsentry_split_storage_test PRIVATE "LINKER:--wrap=write" "LINKER:--wrap=renameat" "LINKER:--wrap=fstatvfs")
+target_link_options(knetsentry_split_storage_test PRIVATE "LINKER:--wrap=write" "LINKER:--wrap=renameat" "LINKER:--wrap=fstatvfs" "LINKER:--wrap=openat" "LINKER:--wrap=fdopendir")
 knetsentry_apply_project_options(knetsentry_split_storage_test)
 add_test(NAME knetsentry_split_storage_contract COMMAND $<TARGET_FILE:knetsentry_split_storage_test>)
 set_tests_properties(knetsentry_split_storage_contract PROPERTIES LABELS "integration;security;regression;privacy" TIMEOUT 75)

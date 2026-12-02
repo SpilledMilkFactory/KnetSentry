@@ -53,6 +53,8 @@ struct Code { const char* event; const char* outcome; };
     case AuditEvent::StorageStatusAuthorized: return {"storage_status_authorized", "authorized"};
     case AuditEvent::StorageRotationAuthorized: return {"storage_rotation_authorized", "authorized"};
     case AuditEvent::StorageRotated: return {"storage_rotated", "success"};
+    case AuditEvent::StorageUnavailable: return {"storage_unavailable", "failure"};
+    case AuditEvent::StorageRecovered: return {"storage_recovered", "success"};
     case AuditEvent::DeviceQueryAuthorized: return {"device_query_authorized", "authorized"};
     case AuditEvent::DetectionAuthorized: return {"detection_authorized", "authorized"};
     case AuditEvent::DetectionCompleted: return {"detection_completed", "success"};

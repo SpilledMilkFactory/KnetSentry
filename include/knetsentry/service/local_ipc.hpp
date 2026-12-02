@@ -76,6 +76,7 @@ private:
     storage::EventStore* index_store_{};
     storage::SplitStoreOwner* split_index_{};
     bool split_pressure_{};
+    bool split_degraded_{}, split_degraded_audited_{};
     std::optional<std::chrono::steady_clock::time_point> split_retry_;
     storage::VolumeEventStore* volume_store_{};
     struct PendingRotation {

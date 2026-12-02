@@ -172,7 +172,7 @@ void DaemonControl::setStoragePools(QStringList raw, QStringList index) {
 }
 void DaemonControl::resetVolumes() {
     volume_poll_.stop(); volume_exchange_.stop(); volume_client_.cancel();
-    volume_busy_ = false; volume_rotation_ = false; active_raw_ = active_index_ = -1;
+    volume_busy_ = false; volume_rotation_ = false; volume_degraded_ = false; active_raw_ = active_index_ = -1;
     volume_status_.clear();
     Q_EMIT volumeChanged();
 }
@@ -218,7 +218,13 @@ void DaemonControl::advanceVolumes() {
             }
             volume_cursor_ = result->cursor;
         }
-        if (result->pending) {
+        if (volume_degraded_ != result->degraded) {
+            volume_degraded_ = result->degraded;
+            Q_EMIT storageAvailabilityChanged(volume_degraded_);
+        }
+        if (result->degraded) {
+            volume_status_ = tr("Storage degraded — evidence availability or writable capacity is incomplete; awaiting verified recovery.");
+        } else if (result->pending) {
             volume_status_ = tr("Storage switch queued — waiting for pending indexing to complete.");
         } else if (!result->accepted) {
             volume_status_ = tr("Storage switch refused by manager.");
