@@ -1219,6 +1219,85 @@ void paged_transition_contract() {
     }
     std::cout << "UX18-G paged transition migration, ceiling crossing, interruption and corruption refusal: PASS\n";
 }
+void generation_catalog_contract() {
+    Fixture first, second;
+    const auto state = first.root + "/manifest";
+    require(mkdir(state.c_str(), 0700) == 0, "generation catalog state");
+    const std::vector<std::string> raw{first.raw(), second.raw()}, index{first.index(), second.index()};
+    const auto manifest = state + "/volumes.v1";
+    const auto objects = state + "/transition-history";
+    const auto read = [](const auto& path) { std::ifstream file(path, std::ios::binary); require(file.good(), "catalog read"); std::ostringstream contents; contents << file.rdbuf(); return contents.str(); };
+    const auto write = [](const auto& path, const std::string& bytes) { std::ofstream file(path, std::ios::binary | std::ios::trunc); file << bytes; require(file.good(), "catalog write"); file.close(); require(chmod(fs::path(path).c_str(), 0600) == 0, "catalog file mode"); };
+    const auto checked = [](const std::string& body) {
+        std::array<unsigned char, 32> sha{}; std::size_t length{};
+        require(EVP_Q_digest(nullptr, "SHA256", nullptr, body.data(), body.size(), sha.data(), &length) == 1 && length == sha.size(), "catalog manifest checksum");
+        std::string hex;
+        constexpr std::string_view digits = "0123456789abcdef";
+        for (const auto byte : sha) { hex += digits[byte >> 4U]; hex += digits[byte & 15U]; }
+        return hex + '\n' + body;
+    };
+    const auto row = wire("ux18g1-catalog-receipt");
+    const RawInput input{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 100};
+    std::vector<VolumeGeneration> generations;
+    std::string identity;
+    {
+        VolumeEventStore owner(state, raw, index, true, {}, 0, true);
+        identity = owner.manifest_id(); generations.push_back(owner.active());
+        require(owner.append(input).id == 1 && owner.index(1).durability == Durability::Durable, "catalog original seed");
+        require(owner.rotate_slots(1, 1) == StoreStatus::Ok, "first catalog rotation");
+        generations.push_back(owner.active());
+    }
+    std::vector<std::string> lines;
+    { std::ifstream f(manifest); for (std::string line; std::getline(f, line);) lines.push_back(line); }
+    require(lines.size() > 12 && lines[1] == "KNETSENTRY-VOLUMES-V5" && lines[4] == "B" && lines[5] == "2", "V5 compact shape");
+    const auto compact_size = read(manifest).size();
+    std::string body = "KNETSENTRY-VOLUMES-V4\n" + lines[2] + '\n' + lines[3] + "\nB\n2\n";
+    for (const auto& e : generations) body += std::to_string(e.raw_slot) + '\n' + std::to_string(e.index_slot) + '\n' +
+        e.raw_path + '\n' + e.index_path + '\n' + e.pair + '\n' + e.raw_binding + '\n' + e.index_binding + '\n';
+    for (std::size_t n = 7; n < lines.size(); ++n) body += lines[n] + '\n';
+    write(manifest, checked(body));
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(owner.active() == generations.back() && owner.append(input).id == 1, "legacy V4 generation read");
+        fail_next_rename = true;
+        require(owner.rotate_slots(0, 0) == StoreStatus::IoError && !fail_next_rename && fs::exists(manifest + ".pending"), "V4 catalog migration interrupted");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(owner.transition_count() == 2 && owner.active().raw_slot == 0 && !fs::exists(manifest + ".pending"), "V5 linked catalog migration recovered");
+        for (std::size_t n = 3; n < 34; ++n)
+            require(owner.rotate_slots(n % 2, n % 2) == StoreStatus::Ok, "catalog radix boundary actual rotation");
+        require(owner.transition_count() == 33 && owner.manifest_id() == identity && owner.append(input).id == 1 &&
+            owner.search({}).events.size() == 1 && read(manifest).size() <= compact_size + 8, "compact manifest at 34 real generations");
+        fs::path record;
+        for (const auto& file : fs::directory_iterator(objects)) {
+            if (read(file.path()).starts_with("KNETSENTRY-GENERATION-1\n0\n")) { record = file.path(); break; }
+        }
+        require(!record.empty(), "first catalog record");
+        const auto original = read(record);
+        write(record, original + "x");
+        require(owner.search({}).status != StoreStatus::Ok && owner.append(input).durability == Durability::None, "catalog corruption refuses query and receipt");
+        write(record, original);
+        require(owner.search({}).events.size() == 1, "catalog restoration");
+    }
+    fs::path record;
+    for (const auto& file : fs::directory_iterator(objects)) {
+        if (read(file.path()).starts_with("KNETSENTRY-GENERATION-1\n0\n")) { record = file.path(); break; }
+    }
+    require(!record.empty(), "restart catalog record");
+    const auto original = read(record);
+    fs::remove(record);
+    bool refused = false;
+    try { VolumeEventStore owner(state, raw, index, false, {}, 0, true); } catch (const std::runtime_error&) { refused = true; }
+    require(refused, "missing referenced catalog record refuses restart");
+    write(record, original);
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(owner.transition_count() == 33 && owner.append(input).id == 1 && owner.search({}).events.size() == 1, "catalog restart and exact retry");
+    }
+    std::cout << "UX18-G.1 persistent generation catalog, V4 migration, radix boundary and corruption refusal: PASS\n";
+}
 void seed_pending_volume(const std::string& raw, const std::string& index) {
     auto config = personal_storage_locations(raw, index);
     SplitEventStore store(config, SplitOpenMode::OpenOrCreate);
@@ -1241,7 +1320,7 @@ int main(int argc, char** argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--ux18a-seed") { seed_manager_volume(argv[2], argv[3]); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
-        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); return 0;
+        require(argc == 1, "unknown test mode"); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); generation_catalog_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

@@ -145,10 +145,26 @@ def main():
         # boundary without pretending to have performed 4096 physical handoffs.
         manifest = root/'manifest/volumes.v1'
         lines = manifest.read_text().splitlines()
-        require(lines[1] == 'KNETSENTRY-VOLUMES-V4' and lines[4] == 'B', 'paged manifest shape')
-        end = 6 + 7 * int(lines[5])
+        require(lines[1] == 'KNETSENTRY-VOLUMES-V5' and lines[4] == 'B', 'catalogued manifest shape')
+        count = int(lines[5])
+        require(0 < count <= 32, 'small fixture catalog count')
+        def object_lines(digest):
+            require(len(digest) == 64 and all(c in '0123456789abcdef' for c in digest), 'metadata digest')
+            data = (root/'manifest/transition-history'/digest).read_bytes()
+            require(hashlib.sha256(data).hexdigest() == digest, 'metadata checksum')
+            return data.decode('ascii').splitlines()
+        catalog = object_lines(lines[6])
+        require(catalog[:3] == ['KNETSENTRY-GENERATION-CATALOG-1', '0', '0'] and
+                len(catalog) == 3 + count, 'fixture catalog root')
+        entries = []
+        for ordinal, digest in enumerate(catalog[3:]):
+            record = object_lines(digest)
+            require(record[:2] == ['KNETSENTRY-GENERATION-1', str(ordinal)] and len(record) == 9,
+                    'fixture generation record')
+            entries.extend(record[2:])
+        end = 7
         require(lines[end:end+3] == ['-', '-', '2'], 'fixture journal shape')
-        legacy = ['KNETSENTRY-VOLUMES-V3', *lines[2:4], *lines[5:end+2], '4096']
+        legacy = ['KNETSENTRY-VOLUMES-V3', *lines[2:4], str(count), *entries, *lines[end:end+2], '4096']
         for n in range(4096):
             legacy.extend(('1', str(n % 2)))
         legacy.extend(lines[end+4:])

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Chris Sutton
 # SPDX-License-Identifier: MIT
-"""Partial UX18-G transition-history contract; runtime qualification separate."""
+"""Partial UX18-G transition-history and generation catalog contract; runtime qualification separate."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -12,13 +12,18 @@ def main():
         'src/agent/split_event_store.cpp': ('KNETSENTRY-VOLUMES-V4', 'history_fanout = 32',
             'history_page_cap = 2200', 'history_append', 'history_import', 'history_audit',
             'history_extends', 'digest(bytes) == hash', 'number(take(input)) == offset',
+            'KNETSENTRY-VOLUMES-V5', 'KNETSENTRY-GENERATION-CATALOG-1', 'KNETSENTRY-GENERATION-1',
+            'catalog_put', 'catalog_at', 'generation_record_cap = 8500', 'sync_catalog()',
+            'catalog.count == entries.size()', 'catalog_at(*history, catalog, n) == entries[n]',
             'legacy_transition_limit = 4096', 'impl_->append_transition', 'history_count() == history_max'),
         'include/knetsentry/service/health_client.hpp': ('std::int64_t after', 'std::int64_t total'),
         'src/service/local_ipc.cpp': ('cursor.size() > 19', 'volume_store_->transitions(after, 1)'),
         'src/service/health_client.cpp': ('std::numeric_limits<std::int64_t>::max()', 'cursor > total'),
         'apps/desktop/daemon_control.hpp': ('std::int64_t volume_cursor_',),
         'tests/split_storage_m610.cpp': ('paged_transition_contract();', 'owner.transition_count() == 4098',
-            'missing referenced history page refuses restart', 'paged transition interrupted commit'),
+            'missing referenced history page refuses restart', 'paged transition interrupted commit',
+            'generation_catalog_contract();', 'compact manifest at 34 real generations',
+            'V5 linked catalog migration recovered', 'missing referenced catalog record refuses restart'),
         'tests/service_health_client_m26.cpp': ('UX18-G wide transition cursor and overflow refusal: PASS',),
         'scripts/check_ux18a_volume_manager.py': ('UX18-G actual manager legacy journal migration and wide cursor IPC: PASS',),
         'docs/README.md': ('UI_REFINEMENT_UX18_G.md',),

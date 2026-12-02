@@ -1027,3 +1027,7 @@ UX18-F target acceptance: 273 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; actual private
 ### UX18-G partial transition-history qualification
 
 See [UX18-G](UI_REFINEMENT_UX18_G.md). Extend existing split-storage and health-client CTests and the existing UX18-A actual-manager fixture. Add one structural verifier (127 total, 682 configured CTests unchanged, 274 expected full gates; 275 with optional synthetic GUI; cumulative cap remains five). Require transition migration/ceiling/corruption, wide-cursor parser and actual manager wide-cursor markers. These checks qualify the transition candidate only; generation scaling and the other outstanding UX18-G contracts must be implemented and qualified before milestone acceptance.
+
+UX18-G intermediate target qualification: 274 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 29m26s; manual GUI review reported. No milestone acceptance.
+
+UX18-G.1 extends the existing split-storage regression and structural verifier. Require `UX18-G.1 persistent generation catalog, V4 migration, radix boundary and corruption refusal: PASS` in the existing suite. The actual-manager wide cursor fixture verifies V5 catalog records before constructing its synthetic V3 history. No new CTest registration or acceptance gate: 127 structural verifiers, 682 CTests, 274 full gates (275 optional synthetic GUI), cumulative five-execution cap unchanged. The 34-generation native regression does not qualify removal of the 128-generation guard; bounded ownership, receipt/query scalability and final integration remain UX18-G.2–G.4.
