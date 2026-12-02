@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Chris Sutton
 # SPDX-License-Identifier: MIT
-"""Partial UX18-G transition, generation and receipt-index contract; runtime qualification separate."""
+"""UX18-G transition, generation, receipt-index and routine scrub contract; runtime qualification separate."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,9 +27,12 @@ def main():
             'local.revision = local_revision', 'class GenerationInventory',
             'std::map<std::size_t, std::unique_ptr<SplitEventStore>> stores',
             'std::vector<VolumeGeneration>{}.swap(legacy_)', 'if (catalog.count > legacy_generation_limit) require(stores.size() <= 1)',
-            'VolumeEventStore::recover_capacity', 'recovery = recover_locations()', 'return owner->capacity()'),
+            'VolumeEventStore::recover_capacity', 'recovery = recover_locations()', 'return owner->capacity()',
+            'catalog_visit', 'check_configured_inventory()', 'Db scratch(true)', 'PRAGMA cache_size=-256',
+            'VolumeEventStore::maintain_capacity', 'scrub_batch = 16', 'if (!scrub_failed) sealed_audit_fault = false',
+            'scrub_catalog != catalog', 'impl_->require_ready()'),
         'include/knetsentry/service/health_client.hpp': ('std::int64_t after', 'std::int64_t total'),
-        'src/service/local_ipc.cpp': ('cursor.size() > 19', 'volume_store_->transitions(after, 1)', 'volume_store_->recover_capacity(recovery)'),
+        'src/service/local_ipc.cpp': ('cursor.size() > 19', 'volume_store_->transitions(after, 1)', 'volume_store_->maintain_capacity(recovery, next_pending)'),
         'src/service/health_client.cpp': ('std::numeric_limits<std::int64_t>::max()', 'cursor > total'),
         'apps/desktop/daemon_control.hpp': ('std::int64_t volume_cursor_',),
         'tests/split_storage_m610.cpp': ('paged_transition_contract();', 'owner.transition_count() == 4098',
@@ -44,16 +47,21 @@ def main():
             'receipt-only linked migration preserves revision, history and IDs',
             'ascending cross-generation cursor', 'descending cross-generation cursor',
             'combined cycle refuses corrupt historical evidence', 'combined cycle recovers original history',
-            'UX18-G.4 catalog-backed ownership and combined recovery capacity: PASS'),
+            'UX18-G.4 catalog-backed ownership and combined recovery capacity: PASS',
+            'UX18-G.4 streamed startup duplicate pair and path refusal: PASS',
+            'UX18-G.4 bounded routine scrub, sticky fault and active pending resolution: PASS',
+            'known scrub fault remains sticky after original lock release'),
         'tests/service_health_client_m26.cpp': ('UX18-G wide transition cursor and overflow refusal: PASS',),
-        'scripts/check_ux18a_volume_manager.py': ('UX18-G actual manager legacy journal migration and wide cursor IPC: PASS',),
+        'scripts/check_ux18a_volume_manager.py': ('UX18-G actual manager legacy journal migration and wide cursor IPC: PASS',
+            'UX18-G.4 actual manager 131 generations, bounded descriptors, restart and distant recovery: PASS',
+            'range(1, 128)', 'resource.RLIMIT_NOFILE', 'bounded scrub detects distant loss'),
         'docs/README.md': ('UI_REFINEMENT_UX18_G.md',),
     }
     for name, markers in checks.items():
         source = (ROOT / name).read_text(encoding='utf-8')
         if not all(marker in source for marker in markers):
             raise ValueError(f'UX18-G missing transition contract: {name}')
-    print('UX18-G paged transition source contract: PASS (G.4 catalog-backed ownership and combined cycle; history-wide audit latency outstanding)')
+    print('UX18-G paged transition source contract: PASS (G.4 streamed startup and bounded routine scrub; explicit full-history validation retained)')
 
 
 if __name__ == '__main__':

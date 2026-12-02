@@ -114,6 +114,10 @@ public:
     [[nodiscard]] StoreStatus recover_locations();
     // Same serialized recovery cycle: reuse verified sealed history for capacity.
     [[nodiscard]] ReadResult<SplitCapacity> recover_capacity(StoreStatus& recovery);
+    // Serialized routine manager maintenance. Audit a bounded historical slice;
+    // explicit recovery and complete-history operations retain full validation.
+    // A nonzero next_pending identifies a verified active-generation row only.
+    [[nodiscard]] ReadResult<SplitCapacity> maintain_capacity(StoreStatus& recovery, EventId& next_pending);
     [[nodiscard]] VolumeGeneration active() const;
     [[nodiscard]] std::optional<VolumeHandoff> handoff() const;
     [[nodiscard]] StoreStatus set_handoff(std::optional<VolumeHandoff> request);

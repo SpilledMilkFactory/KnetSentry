@@ -13,7 +13,7 @@ def main():
             'VolumeEventStore::recover_locations', 'VolumeEventStore::recover_capacity', 'recovery = recover_locations()', 'impl_->require_ready()', 'recover_pending()',
             'relocate_index(*slot, impl_->index_pool[*slot], true)', 'raw_read_only', 'index_read_only',
             'if (fd < 0) { throw Failure{StoreStatus::Unavailable}; }\n    auto* stream = fdopendir(fd);'),
-        'src/service/local_ipc.cpp': ('volume_store_->recover_capacity(recovery)', 'AuditEvent::StorageUnavailable',
+        'src/service/local_ipc.cpp': ('volume_store_->maintain_capacity(recovery, next_pending)', 'AuditEvent::StorageUnavailable',
             'AuditEvent::StorageRecovered', '"DEGRADED"'),
         'src/service/health_client.cpp': ('status.degraded', '"DEGRADED"'),
         'apps/desktop/daemon_control.cpp': ('storageAvailabilityChanged',),

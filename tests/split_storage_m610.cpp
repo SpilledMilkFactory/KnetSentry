@@ -1267,6 +1267,49 @@ void generation_catalog_contract() {
     std::vector<std::string> lines;
     { std::ifstream f(manifest); for (std::string line; std::getline(f, line);) lines.push_back(line); }
     require(lines.size() > 12 && lines[1] == "KNETSENTRY-VOLUMES-V5" && lines[4] == "B" && lines[5] == "2", "V5 compact shape");
+    // A checksummed catalog can still be semantically invalid. Recompute all
+    // digests after introducing duplicate pair/path identities and require
+    // the configured startup uniqueness pass to reject before opening pairs.
+    const auto saved_manifest = read(manifest);
+    const auto split_lines = [](const std::string& value) {
+        std::vector<std::string> out; std::istringstream stream(value);
+        for (std::string line; std::getline(stream, line);) out.push_back(line);
+        return out;
+    };
+    const auto join_lines = [](const std::vector<std::string>& value, std::size_t start = 0) {
+        std::string out;
+        for (std::size_t n = start; n < value.size(); ++n) out += value[n] + '\n';
+        return out;
+    };
+    const auto write_object = [&](const std::vector<std::string>& value) {
+        const auto bytes = join_lines(value);
+        const auto hash = checked(bytes).substr(0, 64);
+        write(objects + '/' + hash, bytes);
+        return hash;
+    };
+    const auto base_page = split_lines(read(objects + '/' + lines.at(6)));
+    const auto first_entry = split_lines(read(objects + '/' + base_page.at(3)));
+    const auto second_entry = split_lines(read(objects + '/' + base_page.at(4)));
+    for (const bool duplicate_pair : {true, false}) {
+        auto page = base_page;
+        if (duplicate_pair) {
+            auto altered = second_entry; altered.at(6) = first_entry.at(6);
+            page.at(4) = write_object(altered);
+        } else {
+            // Alter the first record, preserving the active role in the journal.
+            auto altered = first_entry;
+            altered.at(2) = second_entry.at(2); altered.at(4) = second_entry.at(4);
+            altered.at(7) = second_entry.at(7);
+            page.at(3) = write_object(altered);
+        }
+        auto control = lines; control.at(6) = write_object(page);
+        write(manifest, checked(join_lines(control, 1)));
+        bool rejected = false;
+        try { VolumeEventStore owner(state, raw, index, false, {}, 0, true); }
+        catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, duplicate_pair ? "checksummed duplicate pair refuses startup" : "checksummed duplicate raw path refuses startup");
+        write(manifest, saved_manifest);
+    }
     const auto compact_size = read(manifest).size();
     std::string body = "KNETSENTRY-VOLUMES-V4\n" + lines[2] + '\n' + lines[3] + "\nB\n2\n";
     for (const auto& e : generations) body += std::to_string(e.raw_slot) + '\n' + std::to_string(e.index_slot) + '\n' +
@@ -1305,6 +1348,7 @@ void generation_catalog_contract() {
         require(owner.transition_count() == 33 && owner.append(input).id == 1 && owner.search({}).events.size() == 1, "catalog restart and exact retry");
     }
     std::cout << "UX18-G.1 persistent generation catalog, V4 migration, radix boundary and corruption refusal: PASS\n";
+    std::cout << "UX18-G.4 streamed startup duplicate pair and path refusal: PASS\n";
 }
 void legacy_seal_migration_contract() {
     Fixture first, spare;
@@ -1380,7 +1424,7 @@ void bounded_generation_ownership_contract() {
     } limit;
     const auto before = count_fds();
     std::size_t peak = before;
-    VolumeGeneration old;
+    VolumeGeneration old, distant;
     EventId last{};
     std::string identity;
     {
@@ -1394,6 +1438,7 @@ void bounded_generation_ownership_contract() {
         for (std::size_t n = 1; n <= 130; ++n) {
             require(owner.rotate_slots(n % 2, n % 2) == StoreStatus::Ok, "real rollover beyond former generation ceiling");
             peak = std::max(peak, count_fds());
+            if (n == 100) distant = owner.active();
             if (n == 128) {
                 const auto committed = owner.append(input(late)); last = committed.id;
                 require(last == 128 * StoragePolicy::record_ceiling + 1 && committed.durability == Durability::Durable &&
@@ -1407,6 +1452,35 @@ void bounded_generation_ownership_contract() {
         const auto cycle = owner.recover_capacity(recovery);
         require(recovery == StoreStatus::Ok && cycle.status == StoreStatus::Ok && cycle.value &&
             cycle.value->usage.pending == 0, "catalog-backed manager recovery capacity");
+        // Routine maintenance must not attempt every historical owner in one
+        // tick. The distant pair is outside the first 16-record slice.
+        EventId next_pending{};
+        SplitStorageConfig far_pair{inspect_storage_location(distant.raw_path, true), inspect_storage_location(distant.index_path, true), {}, 0, distant.pair};
+        far_pair.head_reserve = true;
+        {
+            SplitEventStore competing(far_pair, SplitOpenMode::Existing);
+            auto maintenance = owner.maintain_capacity(recovery, next_pending);
+            require(recovery == StoreStatus::Ok && maintenance.status == StoreStatus::Ok && next_pending == 0,
+                "bounded scrub does not open a distant pair in its first tick");
+            require(owner.search({}).status != StoreStatus::Ok, "explicit complete history still verifies distant pair");
+            bool detected = false;
+            for (unsigned step = 0; step < 9; ++step) {
+                maintenance = owner.maintain_capacity(recovery, next_pending);
+                if (recovery != StoreStatus::Ok) { detected = true; break; }
+            }
+            require(detected && owner.append(input(row)).durability == Durability::None,
+                "bounded scrub detects distant lock and blocks ACK after known fault");
+        }
+        // Recovery requires an entire clean sweep, not merely passing a
+        // different slice after the failed one.
+        require(owner.maintain_capacity(recovery, next_pending).status != StoreStatus::Ok,
+            "known scrub fault remains sticky after original lock release");
+        bool restored = false;
+        for (unsigned step = 0; step < 20; ++step) {
+            const auto maintenance = owner.maintain_capacity(recovery, next_pending);
+            if (recovery == StoreStatus::Ok && maintenance.status == StoreStatus::Ok) { restored = true; break; }
+        }
+        require(restored && owner.append(input(row)).id == 1, "complete clean scrub restores durable retry");
         // A conflicting independent pair owner must not be read through without a lock.
         SplitStorageConfig historical{inspect_storage_location(old.raw_path, true), inspect_storage_location(old.index_path, true), {}, 0, old.pair};
         historical.head_reserve = true;
@@ -1446,12 +1520,21 @@ void bounded_generation_ownership_contract() {
         const auto cycle = owner.recover_capacity(recovery);
         require(recovery == StoreStatus::Ok && cycle.status == StoreStatus::Ok && cycle.value &&
             cycle.value->usage.pending == 0, "combined cycle recovers original history");
+        const auto pending_input = wire("ux18g4-active-pending");
+        const auto active_receipt = owner.append(input(pending_input));
+        EventId next_pending{};
+        const auto maintenance = owner.maintain_capacity(recovery, next_pending);
+        require(active_receipt.durability == Durability::Durable && recovery == StoreStatus::Ok &&
+            maintenance.status == StoreStatus::Ok && maintenance.value && maintenance.value->usage.pending == 1 &&
+            next_pending == active_receipt.id && owner.index(next_pending).durability == Durability::Durable,
+            "maintenance resolves only the verified active pending row");
         require(count_fds() <= before + 6, "bounded descriptors after restart");
     }
     require(count_fds() == before, "descriptor cleanup after restart");
     std::cout << "UX18-G.2 131 real generations, sealed rollback refusal and bounded descriptors: PASS (idle baseline "
         << before << ", peak after handoff " << peak << ", RLIMIT_NOFILE 32)\n";
     std::cout << "UX18-G.4 catalog-backed ownership and combined recovery capacity: PASS\n";
+    std::cout << "UX18-G.4 bounded routine scrub, sticky fault and active pending resolution: PASS\n";
 }
 void persistent_receipt_index_contract() {
     Fixture first, spare;

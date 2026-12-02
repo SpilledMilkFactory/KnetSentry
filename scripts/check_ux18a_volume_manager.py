@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import resource
 from pathlib import Path
 import signal
 import socket
@@ -24,8 +25,10 @@ def main():
     parser.add_argument('--manager', required=True, type=Path)
     parser.add_argument('--seed', required=True, type=Path)
     parser.add_argument('--pending-handoff', action='store_true')
+    parser.add_argument('--scalability', action='store_true', help='extend the real manager workload beyond 128 generations')
     args = parser.parse_args()
     require(os.geteuid() != 0, 'Run as ordinary user')
+    require(not (args.pending_handoff and args.scalability), 'Select one fixture extension')
     manager, seed = (str(p.resolve(strict=True)) for p in (args.manager, args.seed))
     with tempfile.TemporaryDirectory(prefix='ks-ux18a-', dir='/var/tmp') as root_name:
         root = Path(root_name)
@@ -179,13 +182,22 @@ def main():
         legacy.extend(lines[end+4:])
         body = '\n'.join(legacy) + '\n'
         manifest.write_text(hashlib.sha256(body.encode('ascii')).hexdigest() + '\n' + body)
-        for stage in (3, 4):
+        for stage in ((3, 4, 5) if args.scalability else (3, 4)):
             (root/f'audit{stage}').mkdir(mode=0o700)
             with tempfile.TemporaryFile() as output:
-                proc = subprocess.Popen(common + ['--audit-dir', str(root/f'audit{stage}')],
-                                        stdout=output, stderr=output, umask=0o077)
+                # The extended manager process (including restart) inherits a
+                # descriptor budget far below two permanent owners per pair.
+                original_limit = resource.getrlimit(resource.RLIMIT_NOFILE)
+                if args.scalability and stage >= 4:
+                    require(original_limit[0] >= 64, 'manager fixture descriptor prerequisite')
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (64, original_limit[1]))
                 try:
-                    deadline = time.monotonic() + 15
+                    proc = subprocess.Popen(common + ['--audit-dir', str(root/f'audit{stage}')],
+                                            stdout=output, stderr=output, umask=0o077)
+                finally:
+                    resource.setrlimit(resource.RLIMIT_NOFILE, original_limit)
+                try:
+                    deadline = time.monotonic() + 30
                     while b'"event":"manager_ready"' not in os.pread(output.fileno(), 65536, 0):
                         require(proc.poll() is None and time.monotonic() < deadline, 'wide journal manager readiness')
                         time.sleep(0.05)
@@ -194,11 +206,89 @@ def main():
                                 ['OK', '1', '1', '4096', '4096', '1', '1'], 'legacy ceiling IPC')
                         require(exchange('KSIPC/1 ROTATE 0123456789abcdef 0 -\n')[0].split()[3:] ==
                                 ['OK', '0', '1'], 'real handoff above legacy journal ceiling')
-                    require(exchange('KSIPC/1 VOLUMELOG 0123456789abcdef 4096\n')[0].split()[3:] ==
-                            ['OK', '0', '1', '4097', '4097', '0', '1'], 'wide cursor IPC and restart')
+                    if stage < 5:
+                        require(exchange('KSIPC/1 VOLUMELOG 0123456789abcdef 4096\n')[0].split()[3:] ==
+                                ['OK', '0', '1', '4097', '4097', '0', '1'], 'wide cursor IPC and restart')
                     require(exchange(request)[1:] == page[1:], 'wide journal retains historical evidence')
+                    def fd_count():
+                        return len(list((Path('/proc')/str(proc.pid)/'fd').iterdir()))
+                    def rss_kib():
+                        for line in (Path('/proc')/str(proc.pid)/'status').read_text().splitlines():
+                            if line.startswith('VmRSS:'):
+                                return int(line.split()[1])
+                        raise RuntimeError('manager RSS unavailable')
+                    if args.scalability and stage == 4:
+                        base_fds, base_rss = fd_count(), rss_kib()
+                        peak_fds, peak_rss = base_fds, base_rss
+                        started = time.monotonic()
+                        # Four actual generations already exist. The legacy
+                        # 4096 transition prefix was synthetic; these 127 new
+                        # handoffs each create real generation directories.
+                        for step in range(1, 128):
+                            slot = step % 2
+                            fields = exchange(f'KSIPC/1 ROTATE 0123456789abcdef {slot} -\n')[0].split()[3:]
+                            require(fields == ['OK', str(slot), '1'], f'actual handoff {step}')
+                            if step % 8 == 0 or step == 127:
+                                peak_fds = max(peak_fds, fd_count())
+                                peak_rss = max(peak_rss, rss_kib())
+                            require(time.monotonic() - started < 240, 'extended manager workload deadline')
+                        require(int(manifest.read_text().splitlines()[5]) == 131, '131 actual manager generations')
+                        require(peak_fds <= base_fds + 12 and peak_rss <= base_rss + 65536,
+                                'sampled manager resource envelope')
+                        require(exchange('KSIPC/1 VOLUMELOG 0123456789abcdef 4223\n')[0].split()[3:] ==
+                                ['OK', '1', '1', '4224', '4224', '1', '1'], 'extended ordered transition IPC')
+                        require(exchange(request)[1:] == page[1:], 'extended manager historical query')
+                        print(f'UX18-G.4 manager 127 additional handoffs: {time.monotonic() - started:.3f}s; '
+                              f'FD baseline/peak {base_fds}/{peak_fds}; RSS KiB baseline/peak {base_rss}/{peak_rss}')
+                    if args.scalability and stage == 5:
+                        require(int(manifest.read_text().splitlines()[5]) == 131 and
+                                exchange(status)[0].split()[3:] == ['OK', '1', '1'], 'extended manager restart')
+                        require(exchange('KSIPC/1 VOLUMELOG 0123456789abcdef 4223\n')[0].split()[3:] ==
+                                ['OK', '1', '1', '4224', '4224', '1', '1'], 'extended journal survives restart')
+                        # Resolve one distant historical raw directory from the
+                        # authoritative digest-verified catalog, not an orphan.
+                        ordinal = 100
+                        digest = manifest.read_text().splitlines()[6]
+                        while True:
+                            node = object_lines(digest)
+                            require(node[0] == 'KNETSENTRY-GENERATION-CATALOG-1', 'extended catalog domain')
+                            level, offset = int(node[1]), int(node[2])
+                            require(level >= 0 and offset <= ordinal, 'extended catalog address')
+                            digest = node[3 + (ordinal - offset) // (32 ** level)]
+                            if level == 0:
+                                break
+                        historical = object_lines(digest)
+                        require(historical[1] == str(ordinal), 'distant record ordinal')
+                        raw_path = Path(historical[4])
+                        require(raw_path.parent in (root/'raw0', root/'raw1') and
+                                raw_path.name.startswith('.knetsentry-generation-'), 'disposable historical directory')
+                        held = root/'held-distant-raw'
+                        raw_path.rename(held)
+                        try:
+                            unavailable = exchange(request)
+                            require(unavailable[0].split()[3] == 'UNAVAILABLE' and len(unavailable) == 1,
+                                    'explicit history refuses distant missing generation')
+                            deadline = time.monotonic() + 25
+                            while exchange(status)[0].split()[3] != 'DEGRADED':
+                                require(proc.poll() is None and time.monotonic() < deadline, 'bounded scrub detects distant loss')
+                                time.sleep(0.2)
+                        finally:
+                            held.rename(raw_path)
+                        deadline = time.monotonic() + 35
+                        while exchange(status)[0].split()[3] != 'OK':
+                            require(proc.poll() is None and time.monotonic() < deadline, 'complete clean sweep restores manager status')
+                            time.sleep(0.2)
+                        require(exchange(request)[1:] == page[1:], 'restored original manager history')
+                        require(fd_count() < 64, 'manager restart descriptor bound')
+                        print('UX18-G.4 actual manager 131 generations, bounded descriptors, restart and distant recovery: PASS')
                     proc.send_signal(signal.SIGTERM)
                     require(proc.wait(timeout=10) == 0, 'wide journal graceful stop')
+                except Exception:
+                    size = os.fstat(output.fileno()).st_size
+                    print(f'UX18-G manager fixture stage {stage} failed; exit={proc.poll()}; '
+                          f'diagnostic tail={os.pread(output.fileno(), min(size, 4096), max(size - 4096, 0))!r}',
+                          flush=True)
+                    raise
                 finally:
                     if proc.poll() is None:
                         proc.kill()
