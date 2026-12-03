@@ -106,3 +106,13 @@ for name, markers in {
     if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
         raise ValueError(f'UX19 analysis corrective missing guard: {name}')
 print('UX19 explicit capacity and descriptor guard source contract: PASS (runtime separate)')
+
+if 'std::vector<std::string> direct_volume_fixture_parents' in fixture or not all(marker in fixture for marker in (
+    'const DirectVolumeFixtureParents* direct_volume_fixture_parents{}',
+    'class DirectVolumeFixtureScope final', 'direct_volume_fixture_parents = &parents_',
+    'direct_volume_fixture_parents = nullptr', 'direct volume fixture nested scope preserves original',
+    'direct volume fixture exceptional scope reset', 'direct volume fixture normal scope reset',
+    'UX19 configured direct fixture scoped classification lifetime: PASS',
+)):
+    raise ValueError('UX19 configured direct fixture scoped lifetime missing contract')
+print('UX19 configured direct fixture scoped lifetime source contract: PASS (runtime separate)')

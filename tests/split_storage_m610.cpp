@@ -44,7 +44,9 @@ bool emulate_ntfs3{};
 using DirectoryIdentity = std::pair<dev_t, ino_t>;
 std::array<std::optional<DirectoryIdentity>, 2> direct_fixture_directories{};
 long direct_fixture_magic{OVERLAYFS_SUPER_MAGIC};
-std::vector<std::string> direct_volume_fixture_parents;
+// Non-owning test hook; only a live scoped fixture may install its paths.
+using DirectVolumeFixtureParents = std::array<std::string, 2>;
+const DirectVolumeFixtureParents* direct_volume_fixture_parents{};
 bool fail_manifest_rename{};
 bool report_exhausted_ntfs3_inodes{};
 bool fail_directory_stream{};
@@ -104,7 +106,7 @@ extern "C" int __wrap_fstatfs(int fd, struct statfs* value) {
             }
         }
     }
-    if (result == 0 && !direct_volume_fixture_parents.empty()) {
+    if (result == 0 && direct_volume_fixture_parents != nullptr) {
         // Test-only classification of descendants in a private disposable
         // fixture. Actual mounted-driver modes never enable this override.
         std::array<char, 4096> buffer{};
@@ -112,7 +114,7 @@ extern "C" int __wrap_fstatfs(int fd, struct statfs* value) {
         const auto length = readlink(link.c_str(), buffer.data(), buffer.size());
         if (length > 0 && static_cast<std::size_t>(length) < buffer.size()) {
             const std::string path(buffer.data(), static_cast<std::size_t>(length));
-            for (const auto& parent : direct_volume_fixture_parents)
+            for (const auto& parent : *direct_volume_fixture_parents)
                 if (path == parent || path.starts_with(parent + '/')) value->f_type = OVERLAYFS_SUPER_MAGIC;
         }
     }
@@ -997,13 +999,49 @@ void configured_direct_volume_remount(const std::string& state, const std::vecto
         owner.index(next.id).durability == Durability::Durable && owner.search({}).events.size() == 4, "direct actual remount new receipt");
     std::cout << "UX19 configured direct actual media remount and receipt continuity: PASS\n";
 }
+class DirectVolumeFixtureScope final {
+public:
+    explicit DirectVolumeFixtureScope(const Fixture& fixture)
+        : parents_{fixture.raw(), fixture.index()} {
+        require(direct_volume_fixture_parents == nullptr, "nested direct volume fixture refused");
+        direct_volume_fixture_parents = &parents_;
+    }
+    ~DirectVolumeFixtureScope() {
+        direct_volume_fixture_parents = nullptr;
+        fail_manifest_rename = false;
+    }
+    DirectVolumeFixtureScope(const DirectVolumeFixtureScope&) = delete;
+    DirectVolumeFixtureScope& operator=(const DirectVolumeFixtureScope&) = delete;
+private:
+    const DirectVolumeFixtureParents parents_;
+};
 void configured_direct_volume_selftest() {
     Fixture first, spare;
     const auto state = first.root + "/volume-control";
     require(mkdir(state.c_str(), 0700) == 0, "configured direct control");
-    struct Reset final { ~Reset() { direct_volume_fixture_parents.clear(); fail_manifest_rename = false; } } reset;
-    direct_volume_fixture_parents = {first.raw(), first.index()};
-    configured_direct_volume_contract(state, {first.raw(), spare.raw()}, {first.index(), spare.index()}, true);
+    // Exercise unwinding before the operational regression; no evidence writes.
+    struct ScopeProbe final {};
+    try {
+        const DirectVolumeFixtureScope scope(first);
+        const auto* installed = direct_volume_fixture_parents;
+        require(installed != nullptr, "direct volume fixture scope installed");
+        bool nested_refused = false;
+        try { const DirectVolumeFixtureScope nested(spare); }
+        catch (const std::runtime_error&) { nested_refused = true; }
+        require(nested_refused && direct_volume_fixture_parents == installed,
+            "direct volume fixture nested scope preserves original");
+        fail_manifest_rename = true;
+        throw ScopeProbe{};
+    } catch (const ScopeProbe&) {}
+    require(direct_volume_fixture_parents == nullptr && !fail_manifest_rename,
+        "direct volume fixture exceptional scope reset");
+    {
+        const DirectVolumeFixtureScope scope(first);
+        configured_direct_volume_contract(state, {first.raw(), spare.raw()}, {first.index(), spare.index()}, true);
+    }
+    require(direct_volume_fixture_parents == nullptr && !fail_manifest_rename,
+        "direct volume fixture normal scope reset");
+    std::cout << "UX19 configured direct fixture scoped classification lifetime: PASS\n";
 }
 void configured_volume_contract() {
     Fixture first; Fixture spare;
