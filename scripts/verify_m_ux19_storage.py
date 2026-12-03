@@ -142,3 +142,15 @@ if not all(marker in qualification for marker in (
 )):
     raise ValueError('UX19 direct final operational qualification missing contract')
 print('UX19 direct final operational source contract: PASS (actual driver/desktop/manager execution separate)')
+
+if not all(marker in operational for marker in (
+    'KNETSENTRY-VOLUMES-V3', 'allow_bootstrap=False', 'UX19 V3 bootstrap shape',
+    'UX19 V3 parent pin scope', 'UX19 V3 parent pin classification',
+    'def committed_raw_files', 'allow_bootstrap=bootstrap_allowed',
+    'bootstrap_allowed = False', 'def bootstrap_catalog_selftest',
+    'bootstrap_catalog_selftest()', 'UX19 V3 zero committed receipts',
+    'UX19 V3 first two committed receipts',
+    'UX19 bound V3 bootstrap and strict V5 catalog verifier: PASS',
+)):
+    raise ValueError('UX19 direct operational bootstrap catalog missing contract')
+print('UX19 direct operational bootstrap catalog source contract: PASS (runtime separate)')

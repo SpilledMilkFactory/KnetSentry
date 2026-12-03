@@ -23,7 +23,7 @@ from contextlib import closing, contextmanager
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from live_device_fixture import ENV, require, ip, isolated, configure, await_bytes
 from ux19_direct_operational_fixture import (
-    DRIVERS, DIRECT_ROLES, bounded_file, direct_references,
+    DRIVERS, DIRECT_ROLES, bounded_file, direct_references, hex_string,
     mounted_direct_storage, preview_and_desktop, reference_selftest, sha,
 )
 
@@ -46,41 +46,148 @@ def audit_events(base):
             for line in path.read_bytes().splitlines(keepends=True) if line.endswith(b'\n')]
 
 
-def catalog_records(state, paths=None, driver=None, direct_roles=DIRECT_ROLES):
-    """Small fixture catalog; validate committed digests and selected role scope."""
+def catalog_records(state, paths=None, driver=None, direct_roles=DIRECT_ROLES, *, allow_bootstrap=False):
+    """Normalize the bound V3 bootstrap and V5 paged generation inventory.
+
+    V3 is allowed only for live receipt counting before the first transition.
+    Rendered handoff and final reconciliation still require a paged V5 catalog.
+    """
     manifest = bounded_file(state/'volumes.v1', 256 * 1024)
     checksum, body = manifest.split(b'\n', 1)
-    require(hashlib.sha256(body).hexdigest().encode() == checksum, 'manifest digest')
-    lines = manifest.decode('ascii').splitlines()
-    require(lines[1] == 'KNETSENTRY-VOLUMES-V5' and lines[4] == 'B', 'catalog manifest')
-    count = int(lines[5])
-    require(1 <= count <= 32, 'small workload catalog')
+    require(hashlib.sha256(body).hexdigest().encode() == checksum and body.endswith(b'\n'), 'manifest digest')
+    lines = body.decode('ascii').split('\n')[:-1]
+    require(len(lines) >= 4 and hex_string(lines[1], 32), 'catalog manifest header')
+
+    policy = lines[2].split(':')
+    require(len(policy) == 7 and policy[0] == '128' and
+            all(v.isascii() and v.isdecimal() and len(v) <= 20 and str(int(v)) == v and int(v) < 2**64
+                for v in policy), 'catalog fixture policy')
+
+    def binding(value):
+        return hex_string(value.removeprefix('d:'), 64)
 
     def obj(digest):
-        require(len(digest) == 64 and all(c in '0123456789abcdef' for c in digest), 'object name')
+        require(hex_string(digest, 64), 'object name')
         data = bounded_file(state/'transition-history'/digest, 64 * 1024)
-        require(hashlib.sha256(data).hexdigest() == digest, 'catalog object digest')
-        return data.decode('ascii').splitlines()
+        require(hashlib.sha256(data).hexdigest() == digest and data.endswith(b'\n'), 'catalog object digest')
+        return data.decode('ascii').split('\n')[:-1]
 
-    page = obj(lines[6])
-    require(page[:3] == ['KNETSENTRY-GENERATION-CATALOG-1', '0', '0'] and len(page) == count + 3, 'catalog page')
-    records = []
-    for ordinal, digest in enumerate(page[3:]):
-        record = obj(digest)
-        require(record[0] in ('KNETSENTRY-GENERATION-1', 'KNETSENTRY-GENERATION-2', 'KNETSENTRY-GENERATION-3') and
-                len(record) >= 9 and int(record[1]) == ordinal, 'generation record')
+    if lines[0] == 'KNETSENTRY-VOLUMES-V3':
+        require(allow_bootstrap and driver in DRIVERS and paths is not None,
+                'catalog manifest: V3 only allowed for live direct bootstrap')
+        # The production configured owner preserves one bound inline entry
+        # until the first transition. Never turn an absent/invalid catalog
+        # into an empty receipt inventory.
+        require(len(lines) >= 14 and lines[3] == '1' and lines[4:6] == ['0', '0'] and
+                lines[11:14] == ['-', '-', '0'], 'UX19 V3 bootstrap shape')
+        records = [['KNETSENTRY-GENERATION-1', '0', *lines[4:11]]]
+        tail = lines[14:]
+        require(len(tail) == 1 + 2*len(paths) and tail[0] == str(len(paths)), 'UX19 V3 parent pin inventory')
+        pins = dict(zip(tail[1::2], tail[2::2]))
+        require(len(pins) == len(paths) and set(pins) == {str(path) for path in paths.values()}, 'UX19 V3 parent pin scope')
+        for key, path in paths.items():
+            pin = pins[str(path)]
+            require(binding(pin) and pin.startswith('d:') == (key in direct_roles), 'UX19 V3 parent pin classification')
+    else:
+        require(len(lines) >= 6 and lines[0] == 'KNETSENTRY-VOLUMES-V5' and lines[3] == 'B', 'catalog manifest')
+        count = int(lines[4])
+        require(1 <= count <= 32 and str(count) == lines[4], 'small workload catalog')
+        page = obj(lines[5])
+        require(page[:3] == ['KNETSENTRY-GENERATION-CATALOG-1', '0', '0'] and len(page) == count + 3, 'catalog page')
+        records = [obj(digest) for digest in page[3:]]
+
+    for ordinal, record in enumerate(records):
+        lengths = {'KNETSENTRY-GENERATION-1': 9, 'KNETSENTRY-GENERATION-2': 10, 'KNETSENTRY-GENERATION-3': 12}
+        require(bool(record) and len(record) == lengths.get(record[0]) and record[1] == str(ordinal) and
+                hex_string(record[6], 32) and binding(record[7]) and binding(record[8]), 'generation record')
         raw, indexed = Path(record[4]), Path(record[5])
+        require(all(path.is_absolute() and '..' not in path.parts and str(path) == text
+                    for path, text in ((raw, record[4]), (indexed, record[5]))), 'canonical generation path')
         if paths is None:
             require(raw.is_relative_to(state.parent) and indexed.is_relative_to(state.parent), 'disposable evidence scope')
         else:
-            for role, slot, path, binding in (('raw', record[2], raw, record[7]), ('index', record[3], indexed, record[8])):
+            for role, slot, path, pin in (('raw', record[2], raw, record[7]), ('index', record[3], indexed, record[8])):
                 require(slot in ('0', '1'), 'fixture slot')
                 key = role + slot; parent = paths[key]
                 require(path == parent or (path.parent == parent and
                         (path.name.startswith('.knetsentry-generation-') or path.name == '.knetsentry-'+role)), 'selected fixture evidence scope')
-                require(not driver or binding.startswith('d:') == (key in direct_roles), 'UX19 direct role binding classification')
-        records.append(record)
+                require(not driver or pin.startswith('d:') == (key in direct_roles), 'UX19 direct role binding classification')
     return records
+
+
+def bootstrap_catalog_selftest():
+    """Exercise the pre-transition manifest branch and the strict V5 boundary."""
+    with tempfile.TemporaryDirectory(prefix='ks-ux19-bootstrap-', dir='/var/tmp') as root_name:
+        root = Path(root_name); state = root/'manifest'; state.mkdir(mode=0o700)
+        paths = {role: root/role for role in ('raw0', 'raw1', 'index0', 'index1')}
+        raw, index = paths['raw0'], paths['index0']
+        pair = 'a'*32; pin = 'b'*64; direct = 'd:'+pin
+        raw.mkdir(mode=0o700)
+        authority = state/'direct-authorities'/sha(('KNETSENTRY-DIRECT-GENERATION-1\n'+str(raw)).encode('ascii'))
+        authority.mkdir(parents=True, mode=0o700)
+        marker = f'ks-object-{1:032x}\n{sha(b"marker")}\n6\n'
+        raw_binding = 'd:'+sha(f'KNETSENTRY-DIRECT-BINDING-1\n{0x4d44}\n{raw}\n{sha(marker.encode())}'.encode('ascii'))
+        # Only committed references are counted;
+        # physical contents are verified separately by reference_selftest.
+        entry = ['0', '0', str(raw), str(index), pair, raw_binding, pin]
+        header = ['KNETSENTRY-VOLUMES-V3', 'c'*32, '128:262144:2048:80:0:32:1048576', '1']
+        tail = ['-', '-', '0', '4']
+        for role, path in sorted(paths.items()):
+            tail.extend((str(path), direct if role in DIRECT_ROLES else pin))
+        bootstrap = header + entry + tail
+
+        def write(lines):
+            body = ('\n'.join(lines)+'\n').encode('ascii')
+            path = state/'volumes.v1'; path.write_bytes(sha(body).encode()+b'\n'+body); path.chmod(0o600)
+
+        def read(*, allow=True):
+            return catalog_records(state, paths, 'vfat', allow_bootstrap=allow)
+
+        def refused(action):
+            try: action()
+            except (RuntimeError, OSError, ValueError): return
+            raise RuntimeError('UX19 invalid bootstrap catalog accepted')
+
+        write(bootstrap)
+        expected = ['KNETSENTRY-GENERATION-1', '0', *entry]
+        require(read() == [expected], 'UX19 V3 normalized generation')
+        refused(lambda: committed_raw_files(state, paths, 'vfat'))
+        def write_authority(events):
+            refs = ['head', 'store.id'] + [f'event-{n}.raw' for n in range(1, events+1)]
+            count = len(refs)
+            body = f'KNETSENTRY-DIRECT-RAW-V2\n{count}\n{"a"*64}\n{sha(os.fsencode(raw))}\n{marker}{count}\n'
+            for n, key in enumerate(refs, 2):
+                body += f'{key}\nks-object-{n:032x}\n{sha(key.encode())}\n{len(key)}\n'
+            data = body.encode('ascii'); path = authority/'direct.v1'
+            path.write_bytes(sha(data).encode()+b'\n'+data); path.chmod(0o600)
+        write_authority(0)
+        require(committed_raw_files(state, paths, 'vfat', allow_bootstrap=True) == [], 'UX19 V3 zero committed receipts')
+        write_authority(2)
+        require(len(committed_raw_files(state, paths, 'vfat', allow_bootstrap=True)) == 2, 'UX19 V3 first two committed receipts')
+        (authority/'direct.v1').write_bytes(b'corrupt'); refused(lambda: committed_raw_files(state, paths, 'vfat', allow_bootstrap=True))
+        write_authority(2)
+        refused(lambda: read(allow=False))
+        for offset, replacement in ((0, 'KNETSENTRY-VOLUMES-V2'), (1, 'invalid'), (2, 'invalid'), (3, '0'), (3, '2'),
+                                    (4, '1'), (6, str(root/'outside')), (8, 'invalid'), (9, pin),
+                                    (11, '1'), (13, '1'), (14, '3'), (16, 'invalid')):
+            bad = bootstrap.copy(); bad[offset] = replacement; write(bad); refused(read)
+        write(bootstrap[:-1]); refused(read)
+        write(bootstrap+['extra']); refused(read)
+        write(bootstrap); path = state/'volumes.v1'; data = path.read_bytes()
+        path.write_bytes(b'0'*64+data[64:]); refused(read)
+        # Exercise the V5 path in both live and final modes, with the same
+        # normalized generation layout. No fallback on a corrupt paged root.
+        history = state/'transition-history'; history.mkdir(mode=0o700)
+        def store(lines):
+            body = ('\n'.join(lines)+'\n').encode('ascii'); digest = sha(body)
+            path = history/digest; path.write_bytes(body); path.chmod(0o600); return digest
+        record = store(expected)
+        root_digest = store(['KNETSENTRY-GENERATION-CATALOG-1', '0', '0', record])
+        paged = ['KNETSENTRY-VOLUMES-V5', *header[1:3], 'B', '1', root_digest, '-', '-', '1', 'd'*64, *tail[3:]]
+        write(paged); require(read() == read(allow=False) == [expected], 'UX19 V5 normalized generation')
+        bad = paged.copy(); bad[5] = '0'*64; write(bad); refused(read)
+        write(paged); (history/record).write_bytes(b'corrupt record'); refused(read)
+    print('UX19 bound V3 bootstrap and strict V5 catalog verifier: PASS', flush=True)
 
 
 def role_references(state, record, raw_role, driver, *, complete=False):
@@ -99,6 +206,12 @@ def role_references(state, record, raw_role, driver, *, complete=False):
             events = {f'event-{n}.raw': directory/f'event-{n}.raw' for n in range(1, count+1)}
         return events | {'head': directory/'head', 'store.id': directory/'store.id'}
     return {'projection.sqlite3': directory/'projection.sqlite3'}
+
+
+def committed_raw_files(state, paths, driver, *, allow_bootstrap=False):
+    return [path for record in catalog_records(state, paths, driver, allow_bootstrap=allow_bootstrap)
+            for key, path in role_references(state, record, True, driver).items()
+            if key.startswith('event-') and key.endswith('.raw')]
 
 
 def projection_rows(path):
@@ -248,6 +361,7 @@ def main():
     if args.reference_selftest:
         require(not any((args.manager, args.binary, args.direct_filesystem, args.desktop, args.seed)), 'standalone verifier selftest')
         reference_selftest()
+        bootstrap_catalog_selftest()
         with tempfile.TemporaryDirectory(prefix='ks-ux19-sqlite-', dir='/var/tmp') as root:
             path = Path(root)/'projection.sqlite3'
             with closing(sqlite3.connect(':memory:')) as db:
@@ -404,13 +518,13 @@ def main():
                 def status():
                     return exchange(STATUS)[0].split()[3:]
 
+                bootstrap_allowed = True
+
                 def raw_files():
                     if not driver:
                         return list(paths['raw0'].rglob('event-*.raw')) + list(paths['raw1'].rglob('event-*.raw'))
                     state = base/'manifest'
-                    return [path for record in catalog_records(state, paths, driver)
-                            for key, path in role_references(state, record, True, driver).items()
-                            if key.startswith('event-') and key.endswith('.raw')]
+                    return committed_raw_files(state, paths, driver, allow_bootstrap=bootstrap_allowed)
 
                 def raw_count():
                     return len(raw_files())
@@ -457,6 +571,7 @@ def main():
                 until(lambda: raw_count() >= 4, 30, 'continued ingress after restart')
                 require(raw_count() < TOTAL and not any((base/f'complete{i}').exists() for i in (1, 2)), 'handoff overlap prerequisite')
                 rotate('1 -', ['1', '0'])
+                bootstrap_allowed = False  # Require V5 after the first committed transition.
                 until(lambda: raw_count() >= 8, 30, 'continued raw handoff ingress')
                 require(raw_count() < TOTAL and not any((base/f'complete{i}').exists() for i in (1, 2)), 'indexed handoff overlap prerequisite')
                 rotate('- 1', ['1', '1'])
