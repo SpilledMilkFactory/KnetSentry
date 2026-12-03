@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 from check_m25_audit_runtime import DROP, UID, GID, private, ready, records, require, start
@@ -27,6 +28,76 @@ ROUTE = re.compile(rb'LIVE5 navigation: destination=([a-z]+) ms=([^ ]+)')
 ROUTES = (b'dashboard', b'assets', b'detections', b'alerts', b'investigations')
 EXPECTED_ROUTES = tuple(route for cycle in range(12)
                         for route in (ROUTES[cycle % len(ROUTES)], b'settings', b'events')) + (b'dashboard',)
+
+
+# Observe scheduler conditions outside the timed desktop workload. A busy
+# host can delay every route without a GUI-specific regression. Never use
+# these observations to waive the actual responsiveness or evidence gates.
+HOST_SAMPLE_SECONDS = 0.5
+HOST_SAMPLE_LIMIT = 24
+HOST_QUIET_SAMPLES = 3
+HOST_MAX_DELAY_MS = 20.0
+HOST_MAX_PRESSURE_PERCENT = 15.0
+
+
+def cpu_pressure_total():
+    """Linux CPU PSI cumulative stalled microseconds, if exposed by the host."""
+    try:
+        with open('/proc/pressure/cpu', encoding='ascii') as source:
+            for line in source.read(4096).splitlines():
+                if line.startswith('some '):
+                    fields = line.split()
+                    totals = [field[6:] for field in fields if field.startswith('total=')]
+                    if len(totals) == 1 and totals[0].isascii() and totals[0].isdigit():
+                        return int(totals[0])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def pressure_percent(before, after, seconds):
+    if before is None or after is None or after < before or seconds <= 0:
+        return None
+    return 100.0 * (after - before) / (seconds * 1_000_000)
+
+
+def sample_host():
+    before = cpu_pressure_total()
+    start = time.monotonic()
+    time.sleep(HOST_SAMPLE_SECONDS)
+    elapsed = time.monotonic() - start
+    return (max(0.0, (elapsed - HOST_SAMPLE_SECONDS) * 1000),
+            pressure_percent(before, cpu_pressure_total(), elapsed))
+
+
+def quiet_window(sample=sample_host, clock=time.monotonic):
+    # At most 24 observations / nominal 12 seconds; no benchmark retries.
+    # Missing PSI is explicitly reported, with scheduler delay still sampled.
+    start = clock()
+    consecutive = 0
+    peak_delay = 0.0
+    peak_pressure = None
+    for count in range(1, HOST_SAMPLE_LIMIT + 1):
+        delay, pressure = sample()
+        peak_delay = max(peak_delay, delay)
+        if pressure is not None:
+            peak_pressure = pressure if peak_pressure is None else max(peak_pressure, pressure)
+        if delay <= HOST_MAX_DELAY_MS and (pressure is None or pressure <= HOST_MAX_PRESSURE_PERCENT):
+            consecutive += 1
+        else:
+            consecutive = 0
+        if consecutive >= HOST_QUIET_SAMPLES or clock() - start >= HOST_SAMPLE_LIMIT * HOST_SAMPLE_SECONDS:
+            break
+    return consecutive >= HOST_QUIET_SAMPLES, count, peak_delay, peak_pressure
+
+
+def report_host(scale, sample=sample_host):
+    quiet, count, delay, pressure = quiet_window(sample)
+    psi = 'unavailable' if pressure is None else f'{pressure:.2f}'
+    print(f'M8.9 host preflight: scale={scale} quiet={int(quiet)} samples={count} '
+          f'peak_scheduler_delay_ms={delay:.3f} peak_cpu_pressure_percent={psi}', flush=True)
+    # Even if a quiet window cannot be obtained, execute the workload once.
+    # Persistent contention is not a PASS, a skip, or an excuse to relax a gate.
 
 
 def verify_result(result, scale):
@@ -108,7 +179,15 @@ def main():
             ready(proc)
             for scale in (1.0, 1.5):
                 env['QT_SCALE_FACTOR'] = str(scale)
+                report_host(scale)
+                pressure_before = cpu_pressure_total()
+                workload_start = time.monotonic()
                 result = invoke(desktop, '--ipc-dir', ipc, '--self-test-performance', timeout=35)
+                elapsed = time.monotonic() - workload_start
+                pressure = pressure_percent(pressure_before, cpu_pressure_total(), elapsed)
+                psi = 'unavailable' if pressure is None else f'{pressure:.2f}'
+                print(f'M8.9 host workload: scale={scale} elapsed_s={elapsed:.3f} '
+                      f'cpu_pressure_percent={psi}', flush=True)
                 verify_result(result, scale)
         finally:
             proc.terminate()

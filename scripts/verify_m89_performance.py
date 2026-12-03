@@ -55,6 +55,24 @@ def verify_metrics_contract():
             require('PRIVATE_SENTINEL' not in str(exc), 'raw diagnostic disclosure')
         require(actual == expected and 'PRIVATE_SENTINEL' not in captured.getvalue(), 'metrics parser control')
     print('M8.9 numeric metrics parser: PASS (one positive, thirteen negative controls)')
+    def observe(samples):
+        observations = iter(samples)
+        return module.quiet_window(lambda: next(observations), clock=lambda: 0.0)
+    require(observe([(1.0, 2.0)] * 3) == (True, 3, 1.0, 2.0), 'quiet host window')
+    require(observe([(1.0, 2.0)] * 2 + [(25.0, 2.0)] + [(1.0, 2.0)] * 3) ==
+            (True, 6, 25.0, 2.0), 'scheduler delay resets quiet window')
+    require(observe([(1.0, 2.0)] * 2 + [(1.0, 30.0)] + [(1.0, 2.0)] * 3) ==
+            (True, 6, 1.0, 30.0), 'CPU pressure resets quiet window')
+    require(observe([(30.0, 40.0)] * 24) == (False, 24, 30.0, 40.0), 'bounded busy host observation')
+    require(observe([(1.0, None)] * 3) == (True, 3, 1.0, None), 'unavailable PSI scheduler fallback')
+    ticks = iter((0.0, 13.0))
+    require(module.quiet_window(lambda: (30.0, 40.0), clock=lambda: next(ticks)) ==
+            (False, 1, 30.0, 40.0), 'monotonic preflight deadline')
+    require(module.pressure_percent(100, 150100, 1.0) == 15.0 and
+            module.pressure_percent(100, 99, 1.0) is None and
+            module.pressure_percent(None, 100, 1.0) is None and
+            module.pressure_percent(100, 200, 0) is None, 'CPU pressure observation validation')
+    print('UX19 M8.9 bounded host preflight and unchanged performance gate: PASS')
 
 
 def main():
@@ -85,6 +103,12 @@ def main():
                    'preexec_fn=unprivileged if DROP else None', 'for scale in (1.0, 1.5)',
                    'abs(dpr - scale) < 0.01', 'uri=True', 'M8.9 seed overwrite refusal'):
         require(marker in harness, marker)
+    for marker in ('HOST_SAMPLE_LIMIT = 24', 'HOST_SAMPLE_SECONDS = 0.5', 'report_host(scale)',
+                   'verify_result(result, scale)', 'nav_ms <= 200 and filter_ms <= 200',
+                   'M8.9 host workload:', 'cpu_pressure_total()'):
+        require(marker in harness, marker)
+    require(harness.count("result = invoke(desktop, '--ipc-dir', ipc, '--self-test-performance', timeout=35)") == 1,
+            'one actual performance invocation per scale; no measurement retry')
     require('GUI_PERFORMANCE_M89.md' in (ROOT / 'docs/README.md').read_text(), 'documentation index')
     verify_metrics_contract()
     print('M8.9 bounded GUI workload, measurement and registration contract: PASS (runtime separate)')

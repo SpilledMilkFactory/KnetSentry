@@ -2293,6 +2293,8 @@ void seed_manager_volume(const std::string& raw, const std::string& index) {
 }
 } // namespace
 int main(int argc, char** argv) {
+    // Retain completed assertions in CTest logs even if the process times out.
+    std::cout << std::unitbuf;
     try {
         if (argc == 4 && std::string_view(argv[1]) == "--ux19-legacy-readonly") {
             require(geteuid() != 0, "UX19.1 ordinary caller required");
@@ -2404,7 +2406,13 @@ int main(int argc, char** argv) {
         direct_authority_contract();
         direct_pair_contract();
         configured_direct_volume_selftest();
-        named_publication_contract(); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); generation_catalog_contract(); legacy_seal_migration_contract(); bounded_generation_ownership_contract(); generation_child_stream_contract(); persistent_receipt_index_contract(); return 0;
+        named_publication_contract(); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract();
+        std::cout << "M6.10 phase: paged transition and generation catalog\n";
+        paged_transition_contract(); generation_catalog_contract(); legacy_seal_migration_contract();
+        std::cout << "M6.10 phase: bounded generation ownership\n";
+        bounded_generation_ownership_contract();
+        std::cout << "M6.10 phase: generation child stream and receipt index\n";
+        generation_child_stream_contract(); persistent_receipt_index_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }
