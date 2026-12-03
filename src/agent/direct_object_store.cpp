@@ -152,4 +152,14 @@ ReadResult<DirectObjectReference> DirectObjectDirectory::prepare(std::string_vie
 ReadResult<std::string> DirectObjectDirectory::read(const DirectObjectReference& reference) const try {
     return {StoreStatus::Ok, impl_->load(reference)};
 } catch (const Failure& e) { return {e.status, std::nullopt}; }
+StoreStatus DirectObjectDirectory::synchronize(const DirectObjectReference& reference) const try {
+    static_cast<void>(impl_->load(reference));
+    const Fd file(safe_open(impl_->fd.get(), reference.name.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC, 0, true));
+    const auto before = impl_->file_identity(file.get());
+    require(fsync(file.get()) == 0 && fsync(impl_->fd.get()) == 0, StoreStatus::IoError);
+    const Fd current(safe_open(impl_->fd.get(), reference.name.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC, 0, true));
+    require(impl_->file_identity(current.get()) == before);
+    static_cast<void>(impl_->load(reference));
+    return StoreStatus::Ok;
+} catch (const Failure& e) { return e.status; }
 } // namespace knetsentry::storage

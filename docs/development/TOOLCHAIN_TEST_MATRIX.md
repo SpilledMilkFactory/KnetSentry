@@ -1088,3 +1088,7 @@ Combined UX19.1 accepted: 281 gates in 27m55s, 682 single-execution tests, actua
 ### UX19 direct-directory component
 
 Accepted UX19.2 target: 282 gates, 27m21s, 682 single-execution tests, FAT32/exFAT native container matrix, installed runtime and maintainer-reported merge. Existing split-storage test registration now includes direct immutable object and native reference authority regressions. Existing actual NTFS-3G and FAT container gates also require direct component publication and remount. Gate count 282, 129 structural verifiers, 682 configured CTests, maximum one execution per named test/preset; no new runtime dependency. Direct configured writer remains disabled pending operational integration. See [UX19](UI_REFINEMENT_UX19.md).
+
+### UX19 scoped direct split-pair integration
+
+Accepted direct-object target: 282 gates, 28m41s, 682 single-execution tests, actual NTFS-3G/vfat/exFAT authority remount and installed systemd; maintainer reports GUI, hosted checks and merge. The existing split-storage CTest now includes atomic raw/head direct authority, mixed role, uncertain projection and restart qualification. Existing three-driver fixture gates exercise actual direct paired raw receipts, serialized SQLite projection and two remounts. The native V1 single-reference protocol remains distinct from raw-role V2. Target actual-driver pair execution and configured generation-owner/manager integration remain outstanding. Gate/test inventories unchanged; no repeat executions or new runtime dependency. See [UX19](UI_REFINEMENT_UX19.md).

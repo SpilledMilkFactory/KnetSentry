@@ -42,10 +42,20 @@ print('UX19.2 FAT32/exFAT native container candidate and direct refusal source c
 for name, markers in {
     'include/knetsentry/storage/direct_object_store.hpp': ('class DirectObjectDirectory', 'class DirectObjectAuthority', 'entry_limit'),
     'src/agent/direct_object_store.cpp': ('O_CREAT | O_EXCL', 'RESOLVE_NO_XDEV', 'fsync(file.get())', 'hash(data) == ref.sha256', 'LOCK_EX | LOCK_NB'),
-    'src/agent/split_event_store.cpp': ('KNETSENTRY-DIRECT-V1', 'KNETSENTRY-DIRECT-MEDIA-V1', 'verify_media(decoded)', 'decoded.predecessor == digest(committed)', 'impl_->poisoned = true'),
+    'src/agent/split_event_store.cpp': ('KNETSENTRY-DIRECT-V1', 'KNETSENTRY-DIRECT-MEDIA-V1', 'verify_media(decoded)', 'decoded.predecessor == digest(committed)', 'poisoned = true'),
     'tests/split_storage_m610.cpp': ('UX19 direct immutable object preparation, fault refusal and trusted reference verification: PASS', 'UX19 direct native authority verified replacement and reopen: PASS', 'direct uncertain control directory sync'),
     'scripts/check_ux19_native_filesystems.py': ('qualify_direct_authority', '--ux19-direct-authority-seed', '--ux19-direct-authority-reopen'),
 }.items():
     if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
         raise ValueError(f'UX19 direct object component missing contract: {name}')
 print('UX19 direct object and native authority component source contract: PASS (operational integration pending)')
+
+for name, markers in {
+    'include/knetsentry/storage/split_event_store.hpp': ('raw_authority{}, index_authority{}', 'inspect_direct_storage_location'),
+    'src/agent/split_event_store.cpp': ('validate_direct_pair', 'authority.put_raw(name, bytes, head', 'synchronize_file(impl_->raw_location, "head")', 'changed == std::vector<std::string>{"head"}', 'require(!loc.direct(), StoreStatus::IntegrityFailure)', 'initial.raw_authority.empty() && initial.index_authority.empty()'),
+    'tests/split_storage_m610.cpp': ('UX19 direct split pair atomic receipt, mixed roles, projection and restart: PASS', 'direct atomic raw/head preparation failure', 'direct uncertain projection publication'),
+    'scripts/check_ux19_native_filesystems.py': ('--ux19-direct-pair-seed', '--ux19-direct-pair-detached', '--ux19-direct-pair-reopen', '--ux19-direct-pair-final', 'UX19 actual direct split pair atomic receipt and projection remount: PASS'),
+}.items():
+    if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
+        raise ValueError(f'UX19 direct split pair missing contract: {name}')
+print('UX19 scoped direct split pair source contract: PASS (configured manager integration pending)')

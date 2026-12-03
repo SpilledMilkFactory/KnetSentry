@@ -17,6 +17,10 @@ struct LocationApproval {
 };
 [[nodiscard]] LocationApproval inspect_storage_location(const std::string& path,
     bool development_overlay = false);
+// Explicit trusted-caller direct role inspection. Not a desktop approval;
+// the caller must establish driver provenance and trusted native authority.
+[[nodiscard]] LocationApproval inspect_direct_storage_location(const std::string& path,
+    bool development_overlay = false);
 struct SplitStorageConfig {
     LocationApproval raw, index;
     StoragePolicy policy{};
@@ -24,6 +28,10 @@ struct SplitStorageConfig {
     std::string expected_pair{}; // Administrator-pinned existing store identity; empty for KSA1.
     bool raw_generation_children{}, index_generation_children{}, head_reserve{}; // Only the volume owner may enable legacy direct-layout children.
     std::string expected_seal{}; // Catalog-bound immutable historical pair; never recover or admit new rows.
+    // Explicit per-role native authority directories. Empty retains the native
+    // backend. Only scoped pair CreateNew/Existing is supported here; configured
+    // volume/catalog activation remains disabled until durable role binding.
+    std::string raw_authority{}, index_authority{};
 };
 // Same-user storage uses private child directories for new pairs and reopens
 // existing direct-layout pairs without migration. No external approval record.

@@ -7,7 +7,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current work in progress: UX19 direct-directory object publication and native reference authority; configured direct FAT32/exFAT and NTFS-3G writing remain disabled pending integration. UX19.3 held; UX20 retention remains separate; M10 deferred.**
+**Current work in progress: UX19 scoped direct split-pair integration; configured direct FAT32/exFAT and NTFS-3G writing remain disabled pending generation-owner integration. UX19.3 held; UX20 retention remains separate; M10 deferred.**
+
+Direct Object Authority accepted: target 282 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED (28m41s), 682 unique test/preset executions, actual NTFS-3G/vfat/exFAT direct object preparation and authority remount, installed systemd, maintainer-reported GUI review, hosted checks and merge. Scoped split-pair integration adds atomic raw/head commitment, independent direct/native roles and projection publication; configured manager/catalog and Settings integration still outstanding. See [UX19](development/UI_REFINEMENT_UX19.md).
 
 UX19.2 native container accepted: target log 282 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED (27m21s), 682 unique test/preset executions, actual FAT32 and exFAT native containers and installed systemd qualification, maintainer-reported GUI review, hosted checks and merge. Maintainer requires direct NTFS-3G/FAT32/exFAT directory storage before UX19.3. The direct immutable object and native authority component is an intermediate implementation; no operational allowlist change. See [UX19](development/UI_REFINEMENT_UX19.md).
 

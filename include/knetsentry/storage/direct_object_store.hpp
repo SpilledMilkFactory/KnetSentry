@@ -25,6 +25,7 @@ public:
     DirectObjectDirectory& operator=(const DirectObjectDirectory&) = delete;
     [[nodiscard]] ReadResult<DirectObjectReference> prepare(std::string_view data);
     [[nodiscard]] ReadResult<std::string> read(const DirectObjectReference& reference) const;
+    [[nodiscard]] StoreStatus synchronize(const DirectObjectReference& reference) const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -36,7 +37,7 @@ class DirectObjectAuthority final {
 public:
     static constexpr std::size_t entry_limit = StoragePolicy::record_ceiling + 4;
     DirectObjectAuthority(const std::string& state_path, const std::string& media_path,
-        bool initialize, bool development_overlay = false);
+        bool initialize, bool development_overlay = false, bool atomic_raw_role = false);
     ~DirectObjectAuthority();
     DirectObjectAuthority(const DirectObjectAuthority&) = delete;
     DirectObjectAuthority& operator=(const DirectObjectAuthority&) = delete;
@@ -44,6 +45,12 @@ public:
     [[nodiscard]] ReadResult<std::uint64_t> put(std::string_view logical, std::string_view data,
         std::uint64_t expected_revision);
     [[nodiscard]] ReadResult<std::string> read(std::string_view logical) const;
+    [[nodiscard]] ReadResult<std::vector<std::string>> keys() const;
+    [[nodiscard]] StoreStatus synchronize(std::string_view logical) const;
+    // Atomically commit a new raw record and its replacement head in one
+    // native authority revision. No media rename or partial receipt commit.
+    [[nodiscard]] ReadResult<std::uint64_t> put_raw(std::string_view record,
+        std::string_view data, std::string_view head, std::uint64_t expected_revision);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

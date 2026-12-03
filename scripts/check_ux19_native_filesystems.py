@@ -333,6 +333,29 @@ def qualify_direct_authority(binary, uid, gid, root, outer):
     require(not media.exists(), 'UX19 direct media unexpectedly accessible while detached')
     outer.mount(uid, gid)
     phase('--ux19-direct-authority-reopen')
+    # Actual raw receipts and serialized SQLite projections on the direct
+    # driver, with independently trusted native authority for each role.
+    pair_control = root/'direct-pair-control'
+    pair_control.mkdir(mode=0o700)
+    os.chown(pair_control, uid, gid)
+    raw, index = outer.mountpoint/'pair-raw', outer.mountpoint/'pair-index'
+    for directory in (raw, index):
+        run('/usr/bin/mkdir', '-m', '700', str(directory), user=uid, group=gid, extra_groups=[])
+    def pair_phase(mode):
+        subprocess.run([str(binary), mode, str(pair_control), str(raw), str(index)], env=ENV,
+                       user=uid, group=gid, extra_groups=[], umask=0o077, check=True, timeout=90)
+    pair_phase('--ux19-direct-pair-seed')
+    outer.unmount()
+    require(not raw.exists() and not index.exists(), 'UX19 direct paired media accessible while detached')
+    pair_phase('--ux19-direct-pair-detached')
+    require(not raw.exists() and not index.exists(), 'UX19 detached reopen modified mountpoint')
+    outer.mount(uid, gid)
+    pair_phase('--ux19-direct-pair-reopen')
+    outer.unmount()
+    require(not raw.exists() and not index.exists(), 'UX19 direct paired media accessible while detached')
+    outer.mount(uid, gid)
+    pair_phase('--ux19-direct-pair-final')
+    print('UX19 actual direct split pair atomic receipt and projection remount: PASS', flush=True)
 
 
 def qualify_ntfs3g_container(binary, uid, gid):

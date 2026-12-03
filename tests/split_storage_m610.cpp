@@ -248,6 +248,102 @@ AppendResult append(SplitEventStore& store, std::string_view row, std::uint64_t 
 bool rejected(const SplitStorageConfig& config, SplitOpenMode mode) {
     try { SplitEventStore store(config, mode); } catch (const std::runtime_error&) { return true; } return false;
 }
+SplitStorageConfig direct_pair_config(const std::string& root, const std::string& raw,
+    const std::string& index, bool overlay, bool direct_raw = true, bool direct_index = true) {
+    SplitStorageConfig c{
+        direct_raw ? inspect_direct_storage_location(raw, overlay) : inspect_storage_location(raw, overlay),
+        direct_index ? inspect_direct_storage_location(index, overlay) : inspect_storage_location(index, overlay)};
+    c.policy.record_limit = 3;
+    c.reserve_bytes = 64 * 1024;
+    if (direct_raw) c.raw_authority = root + "/raw-authority";
+    if (direct_index) c.index_authority = root + "/index-authority";
+    return c;
+}
+void direct_pair_seed(const std::string& root, const std::string& raw_path, const std::string& index_path,
+    bool overlay, bool direct_raw = true, bool direct_index = true) {
+    auto c = direct_pair_config(root, raw_path, index_path, overlay, direct_raw, direct_index);
+    if (direct_raw) require(mkdir(c.raw_authority.c_str(), 0700) == 0, "direct raw control directory");
+    if (direct_index) require(mkdir(c.index_authority.c_str(), 0700) == 0, "direct index control directory");
+    {
+        SplitEventStore owner(c, SplitOpenMode::CreateNew);
+        const auto first = append(owner, wire("direct-pair-1"));
+        require(first.status == StoreStatus::Ok && first.id == 1 && first.durability == Durability::Durable, "direct pair first ACK");
+        require(owner.pending(0, {}, 32).ids == std::vector<EventId>{1}, "direct raw-first pending");
+        require(owner.index(1).durability == Durability::Durable && owner.search({}).events.size() == 1, "direct paired index");
+        require(owner.append({std::string(32, 'a') + std::string(64, 'b'), "ssh.service", wire("direct-pair-1"), knetsentry::agent::JournalMode::Authentication, 101}).status == StoreStatus::Conflict, "direct conflicting receipt");
+        if (direct_raw) {
+            // First raw object is synchronized; second object write fails.
+            writes_until_enospc = 2;
+            const auto failure = append(owner, wire("direct-pair-2"));
+            require(failure.durability == Durability::None && failure.id == 0 &&
+                owner.raw(2).status == StoreStatus::NotFound, "direct atomic raw/head preparation failure");
+            require(owner.pending(0, {}, 32).ids.empty(), "direct failed batch leaves no pending receipt");
+            fail_next_rename = true;
+            const auto uncertain = append(owner, wire("direct-pair-2"));
+            require(uncertain.durability == Durability::None && uncertain.id == 0 &&
+                owner.raw(2).status != StoreStatus::Ok, "direct uncertain batch no ACK");
+        } else require(append(owner, wire("direct-pair-2")).durability == Durability::Durable, "mixed native raw ACK");
+    }
+    {
+        SplitEventStore owner(c, SplitOpenMode::Existing);
+        const auto retry = append(owner, wire("direct-pair-2"));
+        require(retry.status == StoreStatus::ExactRetry && retry.id == 2 && retry.durability == Durability::Durable, "direct pair exact recovery");
+        require(owner.index(2).durability == Durability::Durable && owner.search({}).events.size() == 2, "direct pair second projection");
+        syncs_until_failure = 1;
+        require(append(owner, wire("direct-pair-1")).durability == Durability::None, "direct retry sync failure");
+        require(append(owner, wire("direct-pair-1")).durability == Durability::Durable, "direct retry re-sync");
+        if (direct_index) {
+            fail_next_rename = true;
+            require(append(owner, wire("direct-pair-3")).durability == Durability::None,
+                "direct uncertain third commit");
+            // For a native raw role the injected rename failure belongs to the
+            // native head; it is recovered by the existing native protocol.
+        } else require(append(owner, wire("direct-pair-3")).durability == Durability::Durable, "mixed direct raw third ACK");
+    }
+}
+void direct_pair_reopen(const std::string& root, const std::string& raw_path, const std::string& index_path,
+    bool overlay, bool direct_raw = true, bool direct_index = true) {
+    auto c = direct_pair_config(root, raw_path, index_path, overlay, direct_raw, direct_index);
+    SplitEventStore owner(c, SplitOpenMode::Existing);
+    const auto retry = append(owner, wire("direct-pair-3"));
+    require(retry.status == StoreStatus::ExactRetry && retry.id == 3 && retry.durability == Durability::Durable, "direct third retry");
+    require(owner.pending(0, {}, 32).ids == std::vector<EventId>{3}, "direct pending after reopen");
+    if (direct_index) {
+        fail_next_rename = true;
+        require(owner.index(3).durability == Durability::None, "direct uncertain projection publication");
+    } else require(owner.index(3).durability == Durability::Durable, "mixed native index");
+}
+void direct_pair_final(const std::string& root, const std::string& raw_path, const std::string& index_path,
+    bool overlay, bool direct_raw = true, bool direct_index = true) {
+    auto c = direct_pair_config(root, raw_path, index_path, overlay, direct_raw, direct_index);
+    SplitEventStore owner(c, SplitOpenMode::Existing);
+    const auto result = owner.index(3);
+    require(result.status == StoreStatus::ExactRetry && result.durability == Durability::Durable, "direct exact projection recovery");
+    require(owner.search({}).events.size() == 3 && owner.pending(0, {}, 32).ids.empty(), "direct complete historical projection");
+    require(append(owner, wire("direct-pair-4")).status == StoreStatus::Capacity, "direct record quota");
+    const auto cap = owner.capacity(); require(cap.status == StoreStatus::Ok && cap.value.has_value() && cap.value->admission_full, "direct admission full");
+}
+void direct_pair_contract() {
+    for (const auto& roles : {std::pair{true, true}, std::pair{true, false}, std::pair{false, true}}) {
+        Fixture f;
+        direct_pair_seed(f.root, f.raw(), f.index(), true, roles.first, roles.second);
+        direct_pair_reopen(f.root, f.raw(), f.index(), true, roles.first, roles.second);
+        direct_pair_final(f.root, f.raw(), f.index(), true, roles.first, roles.second);
+        const auto state = f.root + "/volume-state";
+        require(mkdir(state.c_str(), 0700) == 0, "direct pair volume refusal state");
+        bool volume_refused = false;
+        try { VolumeEventStore owner(state, direct_pair_config(f.root, f.raw(), f.index(), true, roles.first, roles.second)); }
+        catch (const std::runtime_error&) { volume_refused = true; }
+        require(volume_refused && fs::is_empty(state), "direct pair cannot be adopted without persisted volume authority");
+        const auto path = roles.first ? f.raw() : f.index();
+        require(rename(path.c_str(), (path + "-original").c_str()) == 0 && mkdir(path.c_str(), 0700) == 0, "direct pair replacement");
+        auto c = direct_pair_config(f.root, f.raw(), f.index(), true, roles.first, roles.second);
+        require(rejected(c, SplitOpenMode::Existing) && fs::is_empty(path), "direct pair substitute refusal");
+        require(rmdir(path.c_str()) == 0 && rename((path + "-original").c_str(), path.c_str()) == 0, "direct pair restore");
+        direct_pair_final(f.root, f.raw(), f.index(), true, roles.first, roles.second);
+    }
+    std::cout << "UX19 direct split pair atomic receipt, mixed roles, projection and restart: PASS\n";
+}
 void inspect_index(const Fixture& f) {
     sqlite3* db{};
     const auto rc = sqlite3_open_v2((f.index() + "/projection.sqlite3").c_str(), &db, SQLITE_OPEN_READONLY, nullptr);
@@ -2039,6 +2135,23 @@ int main(int argc, char** argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--ux19-direct-authority-reopen") {
             direct_authority_reopen(argv[2], argv[3], false); return 0;
         }
+        if (argc == 5 && std::string_view(argv[1]) == "--ux19-direct-pair-seed") {
+            direct_pair_seed(argv[2], argv[3], argv[4], false); return 0;
+        }
+        if (argc == 5 && std::string_view(argv[1]) == "--ux19-direct-pair-detached") {
+            bool refused = false;
+            try { SplitEventStore owner(direct_pair_config(argv[2], argv[3], argv[4], false), SplitOpenMode::Existing); }
+            catch (const std::runtime_error&) { refused = true; }
+            require(refused, "direct pair absent media reopened");
+            std::cout << "UX19 direct split pair detached reopen refused: PASS\n"; return 0;
+        }
+        if (argc == 5 && std::string_view(argv[1]) == "--ux19-direct-pair-reopen") {
+            direct_pair_reopen(argv[2], argv[3], argv[4], false); return 0;
+        }
+        if (argc == 5 && std::string_view(argv[1]) == "--ux19-direct-pair-final") {
+            direct_pair_final(argv[2], argv[3], argv[4], false); return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--ux19-direct-pair-selftest") { direct_pair_contract(); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--ux19-direct-object-selftest") {
             Fixture fixture; direct_object_contract(fixture.raw(), true); direct_authority_contract(); return 0;
         }
@@ -2060,6 +2173,7 @@ int main(int argc, char** argv) {
         std::cout << "UX19 dynamic Btrfs inode accounting and fixed inventory refusal: PASS\n";
         { Fixture fixture; direct_object_contract(fixture.raw(), true); }
         direct_authority_contract();
+        direct_pair_contract();
         named_publication_contract(); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); generation_catalog_contract(); legacy_seal_migration_contract(); bounded_generation_ownership_contract(); generation_child_stream_contract(); persistent_receipt_index_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
