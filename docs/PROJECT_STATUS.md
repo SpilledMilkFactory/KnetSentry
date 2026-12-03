@@ -7,7 +7,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current work in progress: UX19.1 NTFS-family compatibility — kernel NTFS3 accepted and merged; legacy read-only alias inspection and NTFS-3G-backed native container candidate. Direct NTFS-3G writing remains unsupported. UX20 retention remains separate; M10 deferred.**
+**Current work in progress: UX19.2 FAT32/exFAT native container candidate; direct FAT32/exFAT and NTFS-3G writing remain unsupported. UX20 retention remains separate; M10 deferred.**
+
+UX19.1 combined NTFS-family continuation accepted (target log 2026-12-03 UTC): 281 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED (27m55s), 682 unique test/preset executions; actual NTFS3, legacy read-only refusal, NTFS-3G native container publication/remount and verified teardown, installed systemd, nine hosted checks on `9724fff`, GUI review and merge reported. Direct NTFS-3G remains unsupported. UX19.2 adds protected FAT32/exFAT-backed native container qualification; direct FAT writes remain refused. Actual target fixture pending. See [UX19](development/UI_REFINEMENT_UX19.md).
 
 UX19 initial and corrective accepted (2026-12-02 UTC, hosted checks on `595751e`): 279 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED (27m10s), exactly 682 named CTest/preset executions; actual ext4/XFS/Btrfs/F2FS matrix, isolated systemd parser, installed systemd, GUI review and merge reported. The initial UX19.1 revision added the kernel NTFS3 named-publication candidate before actual driver qualification. The focused actual NTFS3 fixture formatted and mounted its disposable image but failed during initial split-store activation. Linux NTFS3 does not supply inode counts in statfs; reproducing that all-zero inventory with the original policy produces the same activation refusal. The corrective candidate permits only this unspecified inventory for NTFS3, preserves real capacity checks, and adds regression/fixture diagnostics. Actual driver qualification was required and subsequently passed as recorded below.
 

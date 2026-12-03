@@ -178,3 +178,8 @@ integrations each passed positive eligible local-volume capacity inspection,
 filesystem identity/refusal, sequential completion and fixture invariance.
 Nine hosted checks and merge were reported successful. This does not qualify
 additional physical/network filesystems or any operational writer authority.
+
+
+### UX19.2 compatibility notice
+
+Direct FAT32/exFAT, legacy NTFS and NTFS-3G remain inspection-only. The qualified NTFS-3G alternative and candidate FAT alternatives use an externally provisioned protected native image mounted separately. Select its native directory, not the outer mount or image file. FAT32/exFAT actual container qualification is pending. See [UX19](UI_REFINEMENT_UX19.md).

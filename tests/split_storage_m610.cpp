@@ -1872,6 +1872,25 @@ int main(int argc, char** argv) {
             std::cout << "UX19.1 actual legacy read-only activation refusal: PASS\n";
             return 0;
         }
+        if (argc == 4 && std::string_view(argv[1]) == "--ux19-fat-direct-refusal") {
+            require(geteuid() != 0, "UX19.2 ordinary caller required");
+            const std::string_view name(argv[3]);
+            struct statfs filesystem{};
+            require(statfs(argv[2], &filesystem) == 0 &&
+                ((name == "vfat" && filesystem.f_type == MSDOS_SUPER_MAGIC) ||
+                 (name == "exfat" && filesystem.f_type == EXFAT_SUPER_MAGIC)),
+                "UX19.2 actual FAT32/exFAT filesystem required");
+            struct stat st{};
+            require(stat(argv[2], &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid() &&
+                (st.st_mode & 07777) == 0700 && access(argv[2], R_OK | W_OK | X_OK) == 0,
+                "UX19.2 accessible private FAT control required");
+            bool refused = false;
+            try { static_cast<void>(inspect_storage_location(argv[2])); }
+            catch (const std::runtime_error&) { refused = true; }
+            require(refused, "UX19.2 direct FAT evidence writer must refuse");
+            std::cout << "UX19.2 actual " << name << " direct writer refusal: PASS\n";
+            return 0;
+        }
         if (argc == 3 && std::string_view(argv[1]) == "--ux19-ntfs3g-direct-refusal") {
             require(geteuid() != 0, "UX19.1 ordinary caller required");
             struct statfs filesystem{};
@@ -1910,6 +1929,7 @@ int main(int argc, char** argv) {
             !inode_capacity_possible(ntfs3_magic, 0, 1, 0) &&
             !inode_capacity_possible(FUSE_SUPER_MAGIC, 0, 0, 0) &&
             !inode_capacity_possible(MSDOS_SUPER_MAGIC, 0, 0, 0) &&
+            !inode_capacity_possible(EXFAT_SUPER_MAGIC, 0, 0, 0) &&
             inode_capacity_possible(ntfs3_magic, 100, 1, 1), "UX19 inode accounting");
         std::cout << "UX19 dynamic Btrfs inode accounting and fixed inventory refusal: PASS\n";
         named_publication_contract(); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); generation_catalog_contract(); legacy_seal_migration_contract(); bounded_generation_ownership_contract(); generation_child_stream_contract(); persistent_receipt_index_contract(); return 0;
