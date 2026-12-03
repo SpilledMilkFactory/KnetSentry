@@ -27,7 +27,7 @@ FAT (`vfat` / `msdos`), exFAT, NFS (`nfs` / `nfs4`) and SMB/CIFS
 (`cifs` / `smb3` / legacy `smbfs`, including Samba servers). Generic FUSE
 mounts are not accepted and `fuseblk` is not proof of underlying NTFS.
 The original four local filesystem classes are qualified for the
-[M6.10](SPLIT_STORAGE_M610.md) production writer. UX19.1 adds a kernel NTFS3 named-publication candidate pending actual driver qualification; other additional formats remain preview-only. Inspection is not evidence of write, durability or storage approval.
+[M6.10](SPLIT_STORAGE_M610.md) production writer. UX19.1 kernel NTFS3 named publication passed actual driver qualification. The Linux 7.0 legacy `ntfs` alias is read-only when present and can report NTFS3 magic; inspection recognizes it but writer validation requires an allowed mount name as well as magic. Direct NTFS-3G remains inspection-only. An externally provisioned native container candidate is described in UX19; it does not enable generic FUSE evidence writes. Inspection is not evidence of write, durability or storage approval.
 Overlay and tmpfs are not candidate volumes. A tmpfs ancestor (e.g. /run)
 is allowed for an already-mounted removable filesystem; the root overlay
 ancestor remains a development traversal exception. Ambiguous stacked mounts and remote ancestors of nested mounts are refused. The [UX19 initial candidate](UI_REFINEMENT_UX19.md) permits a verified already-mounted native descendant of an autofs mount, or one native mount stacked directly over an autofs trigger; unresolved triggers and inconsistent mount-ID ancestry remain refused.

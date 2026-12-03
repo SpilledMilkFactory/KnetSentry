@@ -1860,6 +1860,34 @@ void seed_manager_volume(const std::string& raw, const std::string& index) {
 } // namespace
 int main(int argc, char** argv) {
     try {
+        if (argc == 4 && std::string_view(argv[1]) == "--ux19-legacy-readonly") {
+            require(geteuid() != 0, "UX19.1 ordinary caller required");
+            struct statvfs space{};
+            require(statvfs(argv[2], &space) == 0 && (space.f_flag & ST_RDONLY) != 0,
+                "UX19.1 actual read-only mount required");
+            bool refused = false;
+            try { static_cast<void>(personal_storage_locations(argv[2], argv[3])); }
+            catch (const std::runtime_error&) { refused = true; }
+            require(refused, "UX19.1 legacy read-only storage must refuse activation");
+            std::cout << "UX19.1 actual legacy read-only activation refusal: PASS\n";
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--ux19-ntfs3g-direct-refusal") {
+            require(geteuid() != 0, "UX19.1 ordinary caller required");
+            struct statfs filesystem{};
+            require(statfs(argv[2], &filesystem) == 0 && filesystem.f_type == FUSE_SUPER_MAGIC,
+                "UX19.1 actual FUSE filesystem required");
+            struct stat st{};
+            require(stat(argv[2], &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid() &&
+                (st.st_mode & 07777) == 0700 && access(argv[2], R_OK | W_OK | X_OK) == 0,
+                "UX19.1 accessible private FUSE control required");
+            bool refused = false;
+            try { static_cast<void>(inspect_storage_location(argv[2])); }
+            catch (const std::runtime_error&) { refused = true; }
+            require(refused, "UX19.1 direct FUSE evidence writer must refuse");
+            std::cout << "UX19.1 actual NTFS-3G direct writer refusal: PASS\n";
+            return 0;
+        }
         if (argc == 4 && (std::string_view(argv[1]) == "--ux19-native-seed" ||
             std::string_view(argv[1]) == "--ux19-native-detached" || std::string_view(argv[1]) == "--ux19-native-reopen")) {
             native_filesystem_matrix(argv[2], argv[3], argv[1]); return 0;

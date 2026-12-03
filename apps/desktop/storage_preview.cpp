@@ -191,8 +191,8 @@ bool supported(std::string_view filesystem) {
         filesystem == "smb3" || filesystem == "smbfs";
 }
 bool matches_filesystem(std::string_view name, long type) {
-    // The two NTFS kernel drivers have different magic values; older Linux
-    // userspace headers do not expose either constant. fuseblk is generic,
+    // The original NTFS and NTFS3 magic values differ; Linux 7.0 can also
+    // expose NTFS3 as a read-only ntfs alias. fuseblk is generic,
     // not proof of NTFS-3G or any specific underlying filesystem.
     constexpr long ntfs_magic = 0x5346544eL;
     constexpr long ntfs3_magic = 0x7366746eL;
@@ -200,7 +200,7 @@ bool matches_filesystem(std::string_view name, long type) {
         (name == "xfs" && type == XFS_SUPER_MAGIC) ||
         (name == "btrfs" && type == BTRFS_SUPER_MAGIC) ||
         (name == "f2fs" && type == F2FS_SUPER_MAGIC) ||
-        (name == "ntfs" && type == ntfs_magic) ||
+        (name == "ntfs" && (type == ntfs_magic || type == ntfs3_magic)) ||
         (name == "ntfs3" && type == ntfs3_magic) ||
         (name == "fuseblk" && type == FUSE_SUPER_MAGIC) ||
         ((name == "vfat" || name == "msdos") && type == MSDOS_SUPER_MAGIC) ||
@@ -342,7 +342,8 @@ int worker(int argc, char* argv[]) try {
         const Selected selected(path);
         struct statfs fs{};
         struct statvfs space{};
-        require(fstatfs(selected.fd(), &fs) == 0 && knetsentry::storage::allowed_storage_filesystem(fs.f_type) &&
+        require(knetsentry::storage::allowed_storage_filesystem(selected.filesystem()) &&
+            fstatfs(selected.fd(), &fs) == 0 && knetsentry::storage::allowed_storage_filesystem(fs.f_type) &&
             fstatvfs(selected.fd(), &space) == 0 && (space.f_flag & ST_RDONLY) == 0 &&
             faccessat(selected.fd(), ".", R_OK | W_OK | X_OK, AT_EACCESS) == 0);
         selected.verify(path);
