@@ -42,8 +42,8 @@ def main():
             'UX14 automatic storage persistence, stable indicators and clearing: PASS', 'workspace invariance',
             "worker('inspect', root / 'index')", 'invalid pair persisted',
             'outcome in codes', 'filesystem-identified preview or explicit refusal'),
-        'tests/storage_preview_m810.cpp': ('expanded preview policy and unchanged writer eligibility',
-            '!knetsentry::storage::allowed_storage_filesystem(entry.magic)', 'preview::select_mount(removable'),
+        'tests/storage_preview_m810.cpp': ('expanded preview policy and explicit writer eligibility',
+            'knetsentry::storage::allowed_storage_filesystem(entry.magic) == (entry.name == "ntfs3")', 'preview::select_mount(removable'),
         'docs/README.md': ('STORAGE_GUI_M810.md',),
     }
     for path, markers in checks.items():
@@ -53,8 +53,9 @@ def main():
     require('knetsentry_storage_preview_contract' in DESKTOP_TESTS and
             'knetsentry_gui_storage_preview_runtime' in NONSAN_DESKTOP_TESTS, 'required CTest inventory')
     writer = (ROOT / 'include/knetsentry/storage/location_policy.hpp').read_text()
-    for extra in ('ntfs', 'NTFS', 'vfat', 'MSDOS', 'exfat', 'EXFAT', 'nfs', 'NFS', 'cifs', 'CIFS', 'FUSE', 'SMB'):
+    for extra in ('NTFS', 'vfat', 'MSDOS', 'exfat', 'EXFAT', 'nfs', 'NFS', 'cifs', 'CIFS', 'FUSE', 'SMB'):
         require(extra not in writer, 'preview-only filesystem leaked into writer policy: ' + extra)
+    require('name == "ntfs3"' in writer and 'name == "ntfs"' not in writer, 'explicit NTFS3 only')
     native = (ROOT / 'apps/desktop/storage_preview.cpp').read_text()
     model = (ROOT / 'apps/desktop/storage_preview_model.cpp').read_text()
     for prohibited in ('O_WRONLY', 'O_RDWR', 'O_CREAT', 'O_TMPFILE', 'sqlite3_', 'SplitEventStore'):

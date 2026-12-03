@@ -7,8 +7,10 @@ import os
 from pathlib import Path
 import pwd
 import shutil
+import stat
 import subprocess
 import tempfile
+import time
 
 ENV = {'PATH': '/usr/sbin:/usr/bin', 'LC_ALL': 'C'}
 FILESYSTEMS = {
@@ -24,65 +26,232 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def prerequisites():
+NTFS3 = (128, ('/usr/sbin/mkfs.ntfs', '-F', '-Q'))
+
+
+def prerequisites(ntfs3=False, ntfs3g=False):
     tools = [command[0] for _, command in FILESYSTEMS.values()]
+    if ntfs3 or ntfs3g:
+        tools.append(NTFS3[1][0])
+    if ntfs3g:
+        tools.append('/usr/bin/ntfs-3g')
+        require(Path('/dev/fuse').is_char_device(), 'UX19.1 FUSE device required')
     tools.extend(('/usr/bin/mount', '/usr/bin/umount', '/usr/sbin/losetup'))
     missing = [tool for tool in tools if not os.access(tool, os.X_OK)]
     require(not missing, 'UX19 missing fixture tools: ' + ', '.join(missing) +
-            '; install e2fsprogs xfsprogs btrfs-progs f2fs-tools explicitly')
+            '; install e2fsprogs xfsprogs btrfs-progs f2fs-tools and (for NTFS3) ntfs-3g explicitly')
     print('UX19 native filesystem fixture tools: PASS')
+    if ntfs3:
+        print('UX19.1 NTFS3 fixture tools: PASS')
+    if ntfs3g:
+        print('UX19.1 NTFS-3G container fixture tools: PASS')
 
 
-def run(*command, **kwargs):
-    return subprocess.run(command, env=ENV, check=True, timeout=60, **kwargs)
+def run(*command, timeout=60, **kwargs):
+    return subprocess.run(command, env=ENV, check=True, timeout=timeout, **kwargs)
 
 
-def qualify(binary, uid, gid, filesystem):
+def loop_name(device):
+    return device.startswith('/dev/loop') and device[9:].isascii() and device[9:].isdigit()
+
+
+def associated_loops(image, timeout=5):
+    # Association by backing file, not global device existence. A detached
+    # loop number may immediately be reused by an unrelated process.
+    require(stat.S_ISREG(image.lstat().st_mode), 'UX19 expected regular backing image')
+    result = run('/usr/sbin/losetup', '--list', '--noheadings', '--raw', '--output', 'NAME',
+                 '--associated', str(image), capture_output=True, text=True, timeout=timeout)
+    names = result.stdout.split()
+    require(not result.stderr.strip() and all(loop_name(name) for name in names) and
+            len(names) == len(set(names)), 'UX19 invalid loop association diagnostics')
+    return set(names)
+
+
+class LoopAttachment:
+    """Track only our recorded backing-file association; never detach all loops."""
+    def __init__(self, image, device):
+        require(loop_name(device), 'UX19 unexpected loop device')
+        self.image = image
+        self.device = device
+        self.detach_requested = False
+
+    def detach(self, *, wait_seconds=30):
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, f'UX19 loop detach deadline: {self.device} ({self.image})')
+            attached = associated_loops(self.image, timeout=min(5, remaining))
+            if not attached:
+                return
+            require(attached == {self.device}, f'UX19 unexpected backing loop association: {self.image}')
+            if not self.detach_requested:
+                # Linux loop detach can be deferred (autoclear). Request once,
+                # then observe completion; do not repeatedly detach a number.
+                self.detach_requested = True
+                run('/usr/sbin/losetup', '-d', self.device,
+                    timeout=min(5, max(0.001, deadline - time.monotonic())))
+            else:
+                remaining = deadline - time.monotonic()
+                require(remaining > 0, f'UX19 loop detach deadline: {self.device} ({self.image})')
+                time.sleep(min(0.2, remaining))
+
+
+def cleanup_selftest():
+    """Deterministic command-level tests; no real loop devices or privileges."""
+    from unittest.mock import patch
+
+    def scenario(observations, expected_detaches, *, failure=None, command_failure=False):
+        elapsed = 0.0
+        detach_calls = []
+        observations = iter(observations)
+        last = None
+
+        def fake_associations(image, timeout=5):
+            nonlocal last
+            require(image == Path('/fixture/image') and 0 < timeout <= 5, 'selftest association arguments')
+            last = next(observations, last)
+            if isinstance(last, Exception):
+                raise last
+            return last
+
+        def fake_run(*args, **kwargs):
+            require(args == ('/usr/sbin/losetup', '-d', '/dev/loop7'), 'selftest unrelated detach')
+            detach_calls.append(args)
+            if command_failure:
+                raise subprocess.CalledProcessError(1, args)
+
+        def fake_sleep(seconds):
+            nonlocal elapsed
+            require(0 < seconds <= 0.2, 'selftest polling interval')
+            elapsed += seconds
+
+        attachment = LoopAttachment(Path('/fixture/image'), '/dev/loop7')
+        with patch(__name__ + '.associated_loops', fake_associations), \
+                patch(__name__ + '.run', fake_run), \
+                patch.object(time, 'monotonic', lambda: elapsed), \
+                patch.object(time, 'sleep', fake_sleep):
+            try:
+                attachment.detach(wait_seconds=1)
+            except (RuntimeError, subprocess.SubprocessError) as error:
+                require(failure is not None and failure in str(error), 'selftest unexpected failure')
+            else:
+                require(failure is None, 'selftest expected refusal')
+        require(len(detach_calls) == expected_detaches and elapsed <= 1, 'selftest detach budget')
+
+    scenario([{'/dev/loop7'}, {'/dev/loop7'}, {'/dev/loop7'}, set()], 1)
+    scenario([set()], 0)
+    scenario([{'/dev/loop8'}], 0, failure='unexpected backing loop association')
+    scenario([{'/dev/loop7', '/dev/loop8'}], 0, failure='unexpected backing loop association')
+    scenario([{'/dev/loop7'}, {'/dev/loop8'}], 1, failure='unexpected backing loop association')
+    scenario([{'/dev/loop7'}], 1, failure='loop detach deadline')
+    scenario([RuntimeError('query failed')], 0, failure='query failed')
+    scenario([{'/dev/loop7'}], 1, failure='non-zero exit status', command_failure=True)
+    print('UX19.1 bounded loop cleanup regression: PASS (mocked delayed, absent, foreign, timeout and command failures)')
+
+
+def qualify(binary, uid, gid, filesystem, *, outer=None):
     root = Path(tempfile.mkdtemp(prefix='ks-ux19-', dir='/var/tmp'))
     mounts = {name: root/name for name in ('control', 'candidate')}
     devices = {}
+    images = {}
     os.chown(root, 0, gid)
     root.chmod(0o750)
 
     def mount(name, fs):
-        run('/usr/bin/mount', '-t', fs, '-o', 'rw,nodev,nosuid,noexec', devices[name], str(mounts[name]))
+        options = 'rw,nodev,nosuid,noexec'
+        if outer and name == 'candidate':
+            options += ',nodiscard'
+        if fs == 'ntfs3':
+            options += f',uid={uid},gid={gid},fmask=0177,dmask=0077'
+        run('/usr/bin/mount', '-t', fs, '-o', options, devices[name].device, str(mounts[name]))
         require(mounts[name].is_mount(), 'UX19 fixture mount missing')
 
     def native(mode):
+        # Record only disposable fixture metadata. A failure can otherwise
+        # conceal a driver-specific capacity or permission convention.
+        print(f'UX19 {filesystem} phase: {mode}', flush=True)
+        if mode != '--ux19-native-detached':
+            for name in ('raw', 'index'):
+                path = mounts['candidate']/name
+                st = path.stat()
+                space = os.statvfs(path)
+                print(f'UX19 {filesystem} {name}: mode={st.st_mode & 0o7777:04o} '
+                      f'uid={st.st_uid} gid={st.st_gid} f_files={space.f_files} '
+                      f'f_ffree={space.f_ffree} f_favail={space.f_favail} '
+                      f'f_bavail={space.f_bavail} f_frsize={space.f_frsize}', flush=True)
         subprocess.run([str(binary), mode, str(root), filesystem], env=ENV, user=uid,
                        group=gid, extra_groups=[], umask=0o077, check=True, timeout=90)
 
     try:
         for name, fs in (('control', 'ext4'), ('candidate', filesystem)):
-            size, command = FILESYSTEMS[fs]
-            image = root/(name + '.img')
+            size, command = NTFS3 if fs == 'ntfs3' else FILESYSTEMS[fs]
+            image = (outer.mountpoint if outer and name == 'candidate' else root)/(name + '.img')
             with image.open('xb') as stream:
-                stream.truncate(size * 1024 * 1024)
+                images[name] = image
+                if outer and name == 'candidate':
+                    # Fully allocate the fixed-size backing image before mounting
+                    # it; no sparse host-file growth during native admission.
+                    for _ in range(size):
+                        stream.write(b'\0' * (1024 * 1024))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                    require(os.fstat(stream.fileno()).st_blocks >= size * 2048,
+                            'UX19.1 backing image allocation incomplete')
+                else:
+                    stream.truncate(size * 1024 * 1024)
             # Format only an exclusive newly created regular file, never a device.
             if fs == 'xfs':
                 run(*command, '-d', f'file=1,name={image},size={size}m')
+            elif outer and name == 'candidate':
+                run(*command, '-E', 'nodiscard', str(image))
+                st = image.lstat()
+                require(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and stat.S_IMODE(st.st_mode) == 0o600 and
+                        st.st_nlink == 1 and st.st_blocks >= size * 2048, 'UX19.1 format/backing image validation')
+                denied = subprocess.run(['/usr/bin/test', '-r', str(image)], env=ENV, user=uid, group=gid,
+                                        extra_groups=[], timeout=10, check=False)
+                require(denied.returncode == 1, 'UX19.1 ordinary caller can read backing image')
             else:
                 run(*command, str(image))
             device = run('/usr/sbin/losetup', '--find', '--show', str(image),
                          capture_output=True, text=True).stdout.strip()
-            require(device.startswith('/dev/loop') and device[9:].isdigit(), 'UX19 unexpected loop device')
-            devices[name] = device
+            devices[name] = LoopAttachment(image, device)
             mounts[name].mkdir(mode=0o700)
             mounts[name].chmod(0o711)
             mount(name, fs)
-            mounts[name].chmod(0o711)
+            if fs != 'ntfs3':
+                mounts[name].chmod(0o711)
             for child in ('raw', 'index', 'state') if name == 'control' else ('raw', 'index'):
                 path = mounts[name]/child
-                path.mkdir(mode=0o700)
-                os.chown(path, uid, gid)
+                if fs == 'ntfs3':
+                    run('/usr/bin/mkdir', '-m', '700', str(path), user=uid, group=gid, extra_groups=[])
+                else:
+                    path.mkdir(mode=0o700)
+                    os.chown(path, uid, gid)
         require(mounts['control'].stat().st_dev != mounts['candidate'].stat().st_dev,
                 'UX19 distinct devices required')
         native('--ux19-native-seed')
         # Stop all native owners before a real unmount and mount of the same image.
         run('/usr/bin/umount', str(mounts['candidate']))
         require(not mounts['candidate'].is_mount(), 'UX19 unmount failed')
+        if outer:
+            devices['candidate'].detach()
+            del devices['candidate']
+            del images['candidate']  # verified detached before outer unmount
+            outer.unmount()
         native('--ux19-native-detached')
         require(not any(mounts['candidate'].iterdir()), 'UX19 detached mountpoint was modified')
+        if outer:
+            outer.mount(0, 0)
+            image = outer.mountpoint/'candidate.img'
+            images['candidate'] = image
+            st = image.lstat()
+            require(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and
+                    stat.S_IMODE(st.st_mode) == 0o600 and st.st_nlink == 1 and
+                    st.st_size == size * 1024 * 1024 and st.st_blocks >= size * 2048,
+                    'UX19.1 backing image identity/size/allocation invalid')
+            device = run('/usr/sbin/losetup', '--find', '--show', str(image),
+                         capture_output=True, text=True).stdout.strip()
+            devices['candidate'] = LoopAttachment(image, device)
         mount('candidate', filesystem)
         native('--ux19-native-reopen')
     finally:
@@ -93,25 +262,140 @@ def qualify(binary, uid, gid, filesystem):
                     run('/usr/bin/umount', str(mounts[name]))
             except (OSError, subprocess.SubprocessError) as error:
                 errors.append(error)
-        for name, device in devices.items():
+        for name, attachment in devices.items():
             try:
                 require(not mounts[name].is_mount(), 'UX19 fixture mount still present')
-                run('/usr/sbin/losetup', '-d', device)
+                attachment.detach()
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                errors.append(error)
+        # Also check images for which loop setup failed before returning a name.
+        for image in images.values():
+            try:
+                require(not associated_loops(image), 'UX19 backing image still attached')
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 errors.append(error)
         if errors or any(path.is_mount() for path in mounts.values()):
-            raise RuntimeError('UX19 fixture cleanup failed; disposable images retained')
+            raise RuntimeError(f'UX19 fixture cleanup failed; disposable images retained: {root}; {errors}')
         shutil.rmtree(root)
+
+
+
+class Ntfs3gOuter:
+    """Disposable real NTFS-3G mount; never used by application runtime."""
+    def __init__(self, mountpoint, device):
+        self.mountpoint = mountpoint
+        self.device = device
+
+    def mount(self, uid, gid):
+        require(not self.mountpoint.is_mount(), 'UX19.1 outer already mounted')
+        run('/usr/bin/ntfs-3g', '-o',
+            f'rw,nodev,nosuid,noexec,uid={uid},gid={gid},fmask=0177,dmask=0077',
+            self.device, str(self.mountpoint))
+        rows = Path('/proc/self/mountinfo').read_text().splitlines()
+        matches = [row.split(' - ', 1)[1].split() for row in rows
+                   if ' - ' in row and row.split()[4] == str(self.mountpoint)]
+        require(self.mountpoint.is_mount() and len(matches) == 1 and
+                matches[0][0] == 'fuseblk' and matches[0][1] == self.device,
+                'UX19.1 expected explicit NTFS-3G block mount')
+
+    def unmount(self):
+        run('/usr/bin/umount', str(self.mountpoint))
+        require(not self.mountpoint.is_mount(), 'UX19.1 outer unmount failed')
+
+
+def qualify_ntfs3g_container(binary, uid, gid):
+    root = Path(tempfile.mkdtemp(prefix='ks-ux19-ntfs3g-', dir='/var/tmp'))
+    os.chown(root, 0, gid)
+    root.chmod(0o750)
+    outer_path = root/'outer'
+    outer_path.mkdir(mode=0o700)
+    outer_path.chmod(0o711)
+    device = None
+    attachment = None
+    image = root/'ntfs.img'
+    outer = None
+    complete = False
+    try:
+        with image.open('xb') as stream:
+            stream.truncate(256 * 1024 * 1024)
+        run(*NTFS3[1], str(image))
+        device = run('/usr/sbin/losetup', '--find', '--show', str(image),
+                     capture_output=True, text=True).stdout.strip()
+        attachment = LoopAttachment(image, device)
+        outer = Ntfs3gOuter(outer_path, device)
+        outer.mount(uid, gid)
+        direct = outer_path/'direct'
+        run('/usr/bin/mkdir', '-m', '700', str(direct), user=uid, group=gid, extra_groups=[])
+        subprocess.run([str(binary), '--ux19-ntfs3g-direct-refusal', str(direct)], env=ENV,
+                       user=uid, group=gid, extra_groups=[], umask=0o077, check=True, timeout=90)
+        require(not any(direct.iterdir()), 'UX19.1 direct refusal modified storage')
+        index = outer_path/'direct-index'
+        run('/usr/bin/mkdir', '-m', '700', str(index), user=uid, group=gid, extra_groups=[])
+        outer.unmount()
+        # Linux 7.0 may register the kernel's explicitly read-only alias.
+        # Never let mount dispatch to the userspace NTFS-3G helper here.
+        registered = {row.split()[-1] for row in Path('/proc/filesystems').read_text().splitlines() if row.split()}
+        if 'ntfs' in registered:
+            run('/usr/bin/mount', '-i', '-t', 'ntfs', '-o',
+                f'ro,nodev,nosuid,noexec,uid={uid},gid={gid},fmask=0177,dmask=0077', device, str(outer_path))
+            require(outer_path.is_mount() and os.statvfs(outer_path).f_flag & os.ST_RDONLY,
+                    'UX19.1 legacy alias must be read-only')
+            subprocess.run([str(binary), '--ux19-legacy-readonly', str(direct), str(index)], env=ENV,
+                           user=uid, group=gid, extra_groups=[], umask=0o077, check=True, timeout=90)
+            require(not any(direct.iterdir()) and not any(index.iterdir()), 'UX19.1 legacy refusal modified storage')
+            outer.unmount()
+        else:
+            print('UX19.1 legacy kernel ntfs alias: NOT APPLICABLE (not registered on this host)', flush=True)
+        # Host image is inaccessible to the ordinary evidence writer. The
+        # externally mounted ext4 filesystem supplies private POSIX leaves.
+        outer.mount(0, 0)
+        require(stat.S_IMODE(outer_path.stat().st_mode) == 0o700 and outer_path.stat().st_uid == 0,
+                'UX19.1 backing mount must be private root-owned')
+        qualify(binary, uid, gid, 'ext4', outer=outer)
+        complete = True
+    finally:
+        # Verify that no inner loop still refers to the backing file before
+        # unmounting the outer filesystem. Retain images on uncertain cleanup.
+        try:
+            if outer and outer_path.is_mount():
+                backing = outer_path/'candidate.img'
+                if backing.exists():
+                    require(not associated_loops(backing), 'UX19.1 inner backing loop still attached')
+                outer.unmount()
+            require(not outer_path.is_mount(), 'UX19.1 outer mount still present')
+            if attachment:
+                attachment.detach()
+            if image.exists():
+                require(not associated_loops(image), 'UX19.1 outer backing loop still attached')
+            if complete or device is None:
+                shutil.rmtree(root)
+            else:
+                print('UX19.1 failed container fixture: detached disposable images retained', flush=True)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            raise RuntimeError(f'UX19.1 container cleanup uncertain; disposable images retained: {root}') from error
+    print('UX19.1 verified inner/control/outer loop detachment and cleanup: PASS')
+    print('UX19.1 actual NTFS-3G backed native container, direct refusal and remount: PASS')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path)
     parser.add_argument('--prerequisites', action='store_true')
+    parser.add_argument('--cleanup-selftest', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--ntfs3', action='store_true', help='qualify only the actual kernel NTFS3 driver')
+    modes.add_argument('--ntfs3g-container', action='store_true', help='qualify explicitly provisioned native container on NTFS-3G')
     args = parser.parse_args()
-    prerequisites()
+    if args.cleanup_selftest:
+        require(not (args.binary or args.prerequisites or args.ntfs3 or args.ntfs3g_container),
+                'cleanup selftest is standalone')
+        cleanup_selftest()
+        return
+    prerequisites(args.ntfs3, args.ntfs3g_container)
     if args.prerequisites:
         require(args.binary is None, 'prerequisite mode does not run binary')
+        if args.ntfs3g_container:
+            cleanup_selftest()
         return
     require(args.binary is not None and os.geteuid() == 0, 'explicit administrator fixture invocation required')
     binary = args.binary.resolve(strict=True)
@@ -123,9 +407,15 @@ def main():
     require((original.st_dev, original.st_ino) != (current.st_dev, current.st_ino), 'private mount namespace required')
     run('/usr/bin/mount', '--make-rprivate', '/')
     os.umask(0o077)
-    for fs in FILESYSTEMS:
-        qualify(binary, uid, gid, fs)
-    print('UX19 actual ext4/XFS/Btrfs/F2FS native publication, handoffs and remount matrix: PASS')
+    if args.ntfs3g_container:
+        qualify_ntfs3g_container(binary, uid, gid)
+    elif args.ntfs3:
+        qualify(binary, uid, gid, 'ntfs3')
+        print('UX19.1 actual NTFS3 publication, handoffs and remount: PASS')
+    else:
+        for fs in FILESYSTEMS:
+            qualify(binary, uid, gid, fs)
+        print('UX19 actual ext4/XFS/Btrfs/F2FS native publication, handoffs and remount matrix: PASS')
 
 
 if __name__ == '__main__':

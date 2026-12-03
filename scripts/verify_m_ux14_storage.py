@@ -27,7 +27,7 @@ def main():
     checks = {
         'apps/desktop/main.cpp': ('page->findChild<QObject*>(QStringLiteral("storageRawPath"))',
             'UX14 owned storage self-test: FAIL', 'submitRaw(QString{})', 'clear-restart', 'restore-restart'),
-        'apps/desktop/StoragePanel.qml': ('NTFS/NTFS3', 'NTFS-3G', 'FAT32', 'exFAT', 'NFS/NFS4', 'SMB/CIFS',
+        'apps/desktop/StoragePanel.qml': ('NTFS3', 'NTFS-3G', 'FAT32', 'exFAT', 'NFS/NFS4', 'SMB/CIFS',
             'Automounted locations', 'do not yet support evidence writing'),
         'apps/desktop/storage_preview.cpp': ('operation == "validate"', 'faccessat(selected.fd()', 'allowed_storage_filesystem(fs.f_type)'),
         'apps/desktop/storage_preview_model.cpp': ('restoreNext', 'persist(', 'save_locations(', 'load_locations('),

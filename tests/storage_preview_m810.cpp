@@ -61,9 +61,15 @@ int main() try {
         check(preview::supported(entry.name) && preview::matches_filesystem(entry.name, entry.magic));
         check(!preview::matches_filesystem(entry.name, EXT4_SUPER_MAGIC));
         check(!preview::matches_filesystem("ext4", entry.magic));
-        check(!knetsentry::storage::allowed_storage_filesystem(entry.name));
-        check(!knetsentry::storage::allowed_storage_filesystem(entry.magic));
+        check(knetsentry::storage::allowed_storage_filesystem(entry.name) == (entry.name == "ntfs3"));
+        check(knetsentry::storage::allowed_storage_filesystem(entry.magic) == (entry.name == "ntfs3"));
     }
+    // Linux 7.0 may expose the read-only NTFS3 compatibility alias as ntfs.
+    check(preview::matches_filesystem("ntfs", knetsentry::storage::ntfs3_magic));
+    check(!knetsentry::storage::allowed_storage_filesystem(std::string_view("ntfs")));
+    check(!knetsentry::storage::allowed_storage_filesystem(0x5346544eL));
+    check(!knetsentry::storage::allowed_storage_filesystem(FUSE_SUPER_MAGIC));
+    std::cout << "UX19.1 legacy NTFS alias inspection and generic FUSE writer refusal: PASS\n";
     for (const auto* name : {"fuse", "fuse.sshfs", "fuse.gvfsd-fuse", "autofs", "overlay", "tmpfs", "samba"}) {
         check(!preview::supported(name) && !preview::matches_filesystem(name, FUSE_SUPER_MAGIC));
     }
@@ -186,7 +192,7 @@ int main() try {
     check(!load_locations(temporary) && !save_locations(temporary, chosen));
     check(std::filesystem::is_symlink(config));
     std::cout << "UX9 private storage preferences, atomic replacement and unsafe file refusal: PASS\n";
-    std::cout << "M8.10 expanded preview policy and unchanged writer eligibility: PASS\n";
+    std::cout << "M8.10 expanded preview policy and explicit writer eligibility: PASS\n";
     std::cout << "M8.10 bounded mount parsing, path and filesystem policy: PASS\n";
     return 0;
 } catch (...) { std::cerr << "M8.10 native preview contract: FAIL\n"; return 1; }
