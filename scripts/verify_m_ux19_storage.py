@@ -59,3 +59,15 @@ for name, markers in {
     if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
         raise ValueError(f'UX19 direct split pair missing contract: {name}')
 print('UX19 scoped direct split pair source contract: PASS (configured manager integration pending)')
+
+fixture = (ROOT/'tests/split_storage_m610.cpp').read_text(encoding='utf-8')
+if not all(marker in fixture for marker in (
+    'class DirectPairFixtureMagic', 'direct_fixture_directories',
+    'direct fixture native classification refusal',
+    'direct fixture overlay must remain development only',
+    'direct fixture native classification unchanged',
+    'direct fixture classification restored',
+    'UX19 direct pair portable fixture classification and production refusal: PASS',
+)):
+    raise ValueError('UX19 portable direct pair fixture missing contract')
+print('UX19 portable direct pair fixture source contract: PASS (runtime separate)')

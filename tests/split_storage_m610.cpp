@@ -9,6 +9,8 @@
 #include <openssl/evp.h>
 #include <sstream>
 #include <algorithm>
+#include <array>
+#include <optional>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/statfs.h>
@@ -36,6 +38,11 @@ bool fail_next_rename{};
 bool restrict_available_blocks{};
 bool fail_directory_open{};
 bool emulate_ntfs3{};
+// Test executable only: emulate the already-existing development overlay
+// exception for the exact direct-role directory inodes, not native controls.
+using DirectoryIdentity = std::pair<dev_t, ino_t>;
+std::array<std::optional<DirectoryIdentity>, 2> direct_fixture_directories{};
+long direct_fixture_magic{OVERLAYFS_SUPER_MAGIC};
 bool report_exhausted_ntfs3_inodes{};
 bool fail_directory_stream{};
 unsigned directory_stream_calls{};
@@ -83,6 +90,15 @@ extern "C" int __real_fstatfs(int fd, struct statfs* value);
 extern "C" int __wrap_fstatfs(int fd, struct statfs* value) {
     const int result = __real_fstatfs(fd, value);
     if (result == 0 && emulate_ntfs3) value->f_type = knetsentry::storage::ntfs3_magic;
+    if (result == 0 && (direct_fixture_directories[0] || direct_fixture_directories[1])) {
+        struct stat st{};
+        if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+            const DirectoryIdentity identity{st.st_dev, st.st_ino};
+            for (const auto& selected : direct_fixture_directories) {
+                if (selected && *selected == identity) value->f_type = direct_fixture_magic;
+            }
+        }
+    }
     return result;
 }
 extern "C" int __real_openat(int dirfd, const char* path, int flags, ...);
@@ -323,9 +339,63 @@ void direct_pair_final(const std::string& root, const std::string& raw_path, con
     require(append(owner, wire("direct-pair-4")).status == StoreStatus::Capacity, "direct record quota");
     const auto cap = owner.capacity(); require(cap.status == StoreStatus::Ok && cap.value.has_value() && cap.value->admission_full, "direct admission full");
 }
+// The host's /var/tmp need not be overlayfs. Limit synthetic filesystem
+// classification to this scoped test and the selected direct directory inodes.
+// The actual-driver command modes never instantiate this helper.
+class DirectPairFixtureMagic final {
+public:
+    DirectPairFixtureMagic() = default;
+    ~DirectPairFixtureMagic() {
+        direct_fixture_directories = {};
+        direct_fixture_magic = OVERLAYFS_SUPER_MAGIC;
+    }
+    DirectPairFixtureMagic(const DirectPairFixtureMagic&) = delete;
+    DirectPairFixtureMagic& operator=(const DirectPairFixtureMagic&) = delete;
+    void select(const Fixture& f, bool raw, bool index) const {
+        const auto identity = [](const std::string& path) {
+            struct stat st{};
+            require(stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode), "direct fixture directory identity");
+            return DirectoryIdentity{st.st_dev, st.st_ino};
+        };
+        direct_fixture_directories = {};
+        if (raw) direct_fixture_directories[0] = identity(f.raw());
+        if (index) direct_fixture_directories[1] = identity(f.index());
+    }
+};
 void direct_pair_contract() {
     for (const auto& roles : {std::pair{true, true}, std::pair{true, false}, std::pair{false, true}}) {
         Fixture f;
+        DirectPairFixtureMagic fixture_magic;
+        fixture_magic.select(f, roles.first, roles.second);
+        const auto path = roles.first ? f.raw() : f.index();
+        // Reproduce the reported classification failure even on overlayfs.
+        // The explicit development flag must not authorize a native magic.
+        direct_fixture_magic = EXT4_SUPER_MAGIC;
+        bool native_refused = false;
+        try { (void)inspect_direct_storage_location(path, true); }
+        catch (const std::runtime_error& error) {
+            native_refused = std::string_view(error.what()) == "direct storage location rejected";
+        }
+        require(native_refused, "direct fixture native classification refusal");
+        // Check isolation while the synthetic native magic differs from the
+        // implementation environment's overlay magic.
+        std::vector<std::string> native_paths{f.root};
+        if (!roles.first) native_paths.push_back(f.raw());
+        if (!roles.second) native_paths.push_back(f.index());
+        for (const auto& native : native_paths) {
+            const int fd = open(native.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            require(fd >= 0, "direct fixture native control descriptor");
+            struct statfs actual{}, wrapped{};
+            const bool unchanged = __real_fstatfs(fd, &actual) == 0 && fstatfs(fd, &wrapped) == 0 &&
+                actual.f_type == wrapped.f_type;
+            close(fd);
+            require(unchanged, "direct fixture native classification unchanged");
+        }
+        direct_fixture_magic = OVERLAYFS_SUPER_MAGIC;
+        bool production_refused = false;
+        try { (void)inspect_direct_storage_location(path, false); }
+        catch (const std::runtime_error&) { production_refused = true; }
+        require(production_refused, "direct fixture overlay must remain development only");
         direct_pair_seed(f.root, f.raw(), f.index(), true, roles.first, roles.second);
         direct_pair_reopen(f.root, f.raw(), f.index(), true, roles.first, roles.second);
         direct_pair_final(f.root, f.raw(), f.index(), true, roles.first, roles.second);
@@ -335,13 +405,17 @@ void direct_pair_contract() {
         try { VolumeEventStore owner(state, direct_pair_config(f.root, f.raw(), f.index(), true, roles.first, roles.second)); }
         catch (const std::runtime_error&) { volume_refused = true; }
         require(volume_refused && fs::is_empty(state), "direct pair cannot be adopted without persisted volume authority");
-        const auto path = roles.first ? f.raw() : f.index();
         require(rename(path.c_str(), (path + "-original").c_str()) == 0 && mkdir(path.c_str(), 0700) == 0, "direct pair replacement");
+        fixture_magic.select(f, roles.first, roles.second);
         auto c = direct_pair_config(f.root, f.raw(), f.index(), true, roles.first, roles.second);
         require(rejected(c, SplitOpenMode::Existing) && fs::is_empty(path), "direct pair substitute refusal");
         require(rmdir(path.c_str()) == 0 && rename((path + "-original").c_str(), path.c_str()) == 0, "direct pair restore");
+        fixture_magic.select(f, roles.first, roles.second);
         direct_pair_final(f.root, f.raw(), f.index(), true, roles.first, roles.second);
     }
+    require(!direct_fixture_directories[0] && !direct_fixture_directories[1] &&
+        direct_fixture_magic == OVERLAYFS_SUPER_MAGIC, "direct fixture classification restored");
+    std::cout << "UX19 direct pair portable fixture classification and production refusal: PASS\n";
     std::cout << "UX19 direct split pair atomic receipt, mixed roles, projection and restart: PASS\n";
 }
 void inspect_index(const Fixture& f) {
