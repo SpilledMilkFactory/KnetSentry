@@ -157,20 +157,27 @@ class Fixture:
         self.attachments = {}
         self.uncertain = False
         self.children = []
+        self.child_stages = {}
         self.log = self.root/'commands.log'
         self.token = secrets.token_hex(32)
         self.token_path = self.control_mount/'fixture-owner-token'
         self.cfg = self.root/'ganesha.conf'
         self.env = ENV | {'DBUS_SYSTEM_BUS_ADDRESS': 'unix:path=/run/ks-ux19-no-system-bus'}
 
-    def start(self, command, *, stdin=subprocess.DEVNULL, stdout=None, env=None):
+    def start(self, command, *, stdin=subprocess.DEVNULL, stdout=None, env=None, stage=None):
         # All commands are fixed absolute tools, fixture-generated paths, or the
         # explicitly supplied qualification executables. No shell evaluation.
+        stage = stage or Path(command[0]).name
+        # Only fixture-owned stage labels and tool basenames, never argv
+        # (which can include an owner token).
         with self.log.open('ab') as log:
+            log.write(f'\nUX19.3 command start: {stage}\n'.encode('ascii'))
+            log.flush()
             child = subprocess.Popen([str(x) for x in command], env=env or self.env,
                                      stdin=stdin, stdout=stdout if stdout is not None else log,
                                      stderr=log, close_fds=True, umask=0o077)
         self.children.append(child)
+        self.child_stages[child] = stage
         return child
 
     def stop(self, child, *, graceful=False):
@@ -185,18 +192,24 @@ class Fixture:
                 self.uncertain = True
                 raise RuntimeError(f'child did not exit; retained PID {child.pid}') from None
 
-    def wait(self, child, timeout=60):
+    def wait(self, child, timeout=60, *, uncertain_status=None):
+        stage = self.child_stages[child]
         try:
             code = child.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            self.stop(child)
             # A killed caller does not establish completion of its remote I/O.
             self.uncertain = True
-            raise RuntimeError('command deadline; remote outcome uncertain') from None
-        require(code == 0, f'fixture command failed (status {code})')
+            self.stop(child)
+            raise RuntimeError(f'{stage}: command deadline; remote outcome uncertain') from None
+        with self.log.open('ab') as log:
+            log.write(f'UX19.3 command exit: {stage} status={code}\n'.encode('ascii'))
+        if uncertain_status is not None and (code == uncertain_status or code < 0):
+            self.uncertain = True
+            raise RuntimeError(f'{stage}: peer completion uncertain (status {code})')
+        require(code == 0, f'{stage}: fixture command failed (status {code})')
 
-    def run(self, *command, timeout=60):
-        self.wait(self.start(command), timeout)
+    def run(self, *command, timeout=60, stage=None, uncertain_status=None):
+        self.wait(self.start(command, stage=stage), timeout, uncertain_status=uncertain_status)
 
     def tool(self, name, *args, timeout=60):
         self.run(self.tools[name], *args, timeout=timeout)
@@ -263,7 +276,8 @@ class Fixture:
         print('UX19.3 two distinct isolated NFS client network namespaces: PASS', flush=True)
         # Some Ganesha builds register even v4 with a portmapper. Start only a
         # private foreground rpcbind, with no warm-start option or host sockets.
-        self.rpcbind = self.start([self.tools['rpcbind'], '-f'])
+        print('UX19.3 NFS phase: private rpcbind startup', flush=True)
+        self.rpcbind = self.start([self.tools['rpcbind'], '-f'], stage='private rpcbind')
         deadline = time.monotonic() + 10
         while self.rpcbind.poll() is None and time.monotonic() < deadline:
             try:
@@ -277,8 +291,9 @@ class Fixture:
 
     def start_server(self):
         require(self.server is None or self.server.poll() is not None, 'server already running')
+        print('UX19.3 NFS phase: isolated Ganesha startup', flush=True)
         self.server = self.start([self.tools['ganesha.nfsd'], '-F', '-f', self.cfg, '-p', self.root/'ganesha.pid',
-                                  '-L', self.root/'ganesha.log'])
+                                  '-L', self.root/'ganesha.log'], stage='isolated Ganesha')
         deadline = time.monotonic() + 30
         while self.server.poll() is None and time.monotonic() < deadline:
             try:
@@ -292,22 +307,25 @@ class Fixture:
         # Respect the configured grace period, not a repeated workload retry.
         time.sleep(12)
         require(self.server.poll() is None, 'isolated Ganesha exited')
+        print('UX19.3 NFS isolated server listening after grace: PASS', flush=True)
 
     def mount(self, index):
         path = self.mounts[index]
         require(not mounted(path), 'mountpoint already occupied')
+        print(f'UX19.3 NFS phase: client {index} mount', flush=True)
         self.run(*self.client_prefix(index), self.tools['mount'], '-n', '-t', 'nfs', '-o',
                  f'vers={self.version},proto=tcp,hard,sec=sys,local_lock=none,lookupcache=none,retry=0,nodev,nosuid,noexec,clientaddr=10.231.{41+index}.2',
-                 f'10.231.{41+index}.1:/evidence', path, timeout=40)
+                 f'10.231.{41+index}.1:/evidence', path, timeout=40, stage=f'client {index} NFS mount')
         rows = mount_rows(path)
         require(len(rows) == 1, 'actual NFS mount missing or ambiguous')
         name, source, options = rows[0].split(b' - ', 1)[1].split(b' ')
         require(name == b'nfs4' and source == f'10.231.{41+index}.1:/evidence'.encode() and
                 f'vers={self.version}'.encode() in options.split(b','), 'actual NFS mount source/version')
+        print(f'UX19.3 NFS client {index} negotiated mount: PASS', flush=True)
 
     def unmount(self, index):
         if mounted(self.mounts[index]):
-            self.run(*self.client_prefix(index), self.tools['umount'], '-n', self.mounts[index], timeout=30)
+            self.run(*self.client_prefix(index), self.tools['umount'], '-n', self.mounts[index], timeout=30, stage=f'client {index} NFS unmount')
         require(not mounted(self.mounts[index]), 'NFS mount remains')
 
     def qualify(self, binary, desktop):
@@ -317,18 +335,22 @@ class Fixture:
         # Userland capability probe is executed in the first client namespace;
         # its second descriptor belongs to the independently mounted second client.
         probe = Path(__file__).resolve().parent/'ux19_network_capability.py'
+        print('UX19.3 NFS phase: ordinary-user two-view capability probe', flush=True)
         self.run(*self.ordinary(0, sys.executable, '-I', '-B', probe, '--disposable-test-share', '--desktop', desktop,
-                                '--first', self.mounts[0]/'probe', '--second', self.mounts[1]/'probe'), timeout=60)
+                                '--first', self.mounts[0]/'probe', '--second', self.mounts[1]/'probe'), timeout=60,
+                 stage='ordinary-user two-view capability probe', uncertain_status=2)
+        print('UX19.3 NFS two-view capability probe: PASS', flush=True)
         # A server-side root-squashed client must not read the private media directory.
+        print('UX19.3 NFS phase: root-squash denial', flush=True)
         self.run(*self.client_prefix(0), sys.executable, '-I', '-B', '-c',
                  'import os,sys,errno\ntry: os.listdir(sys.argv[1])\nexcept OSError as e: sys.exit(0 if e.errno in (errno.EACCES,errno.EPERM) else 2)\nelse: sys.exit(1)',
-                 self.mounts[0]/'media', timeout=10)
+                 self.mounts[0]/'media', timeout=10, stage='root-squash private-directory denial')
         print('UX19.3 NFS export private permissions and root squash: PASS', flush=True)
         def args(index, mode, token=None):
             return self.ordinary(index, binary, mode, self.state, self.mounts[index]/'media', token or self.token)
         output = self.root/'owner.log'
         with output.open('wb') as log:
-            owner = self.start(args(0, '--ux19-nfs-seed'), stdin=subprocess.PIPE, stdout=log)
+            owner = self.start(args(0, '--ux19-nfs-seed'), stdin=subprocess.PIPE, stdout=log, stage='scoped NFS owner seed')
         deadline = time.monotonic() + 60
         while owner.poll() is None and time.monotonic() < deadline:
             if b'UX19.3 NFS scoped native authority committed: READY\n' in output.read_bytes():
@@ -339,17 +361,17 @@ class Fixture:
                 self.uncertain = True
                 self.stop(owner)
             raise RuntimeError('scoped NFS owner did not establish commitment')
-        self.run(*args(1, '--ux19-nfs-blocked'), timeout=20)
+        self.run(*args(1, '--ux19-nfs-blocked'), timeout=20, stage='independent client competing owner')
         owner.stdin.write(b'release\n'); owner.stdin.flush(); owner.stdin.close()
         self.wait(owner, 30)
         print(output.read_text(), end='', flush=True)
-        self.run(*args(1, '--ux19-nfs-peer'), timeout=20)
-        self.run(*args(1, '--ux19-nfs-foreign', secrets.token_hex(32)), timeout=20)
+        self.run(*args(1, '--ux19-nfs-peer'), timeout=20, stage='independent client released owner')
+        self.run(*args(1, '--ux19-nfs-foreign', secrets.token_hex(32)), timeout=20, stage='foreign authority token refusal')
         self.unmount(1); self.unmount(0)
         # An exposed ordinary local directory must not become the old NFS owner.
         fallback = self.mounts[0]/'media'; fallback.mkdir(mode=0o700); os.chown(fallback, self.uid, self.gid)
         before = bounded_file(self.state/'direct.v1', 64*1024)
-        self.run(*args(0, '--ux19-nfs-detached'), timeout=10)
+        self.run(*args(0, '--ux19-nfs-detached'), timeout=10, stage='detached destination refusal')
         require(not any(fallback.iterdir()) and bounded_file(self.state/'direct.v1', 64*1024) == before, 'detached NFS mountpoint or authority modified')
         fallback.rmdir()
         # Clean server restart with all clients and leases closed. This is not
@@ -361,8 +383,8 @@ class Fixture:
         persisted_token = bounded_file(self.token_path, 64).decode('ascii')
         require(persisted_token == self.token, 'trusted native owner token changed')
         self.token = persisted_token
-        self.run(*args(0, '--ux19-nfs-reopen'), timeout=60)
-        self.run(*args(1, '--ux19-nfs-peer'), timeout=20)
+        self.run(*args(0, '--ux19-nfs-reopen'), timeout=60, stage='scoped owner remount')
+        self.run(*args(1, '--ux19-nfs-peer'), timeout=20, stage='independent client released owner')
         self.unmount(1); self.unmount(0)
         self.stop(self.server, graceful=True)
         require(self.server.returncode == 0, "Ganesha final clean shutdown failed")
@@ -420,19 +442,57 @@ def qualify(tools, version, binary, desktop):
     complete = False
     try:
         fixture.setup(); fixture.qualify(binary, desktop); complete = True
+    except RuntimeError as error:
+        # Report the original fixed fixture assertion even if cleanup fails.
+        print(f'UX19.3 primary fixture failure: {error}', file=sys.stderr, flush=True)
+        raise
     finally:
+        if not complete:
+            print(f'Inspect {fixture.log}, {fixture.root}/ganesha.log and (if created) {fixture.root}/owner.log',
+                  file=sys.stderr, flush=True)
         try:
             fixture.cleanup(complete)
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             print(f'UX19.3 cleanup uncertain; retained {fixture.root}; known PIDs: {[p.pid for p in fixture.children if p.poll() is None]}',
                   file=sys.stderr, flush=True)
             raise RuntimeError('NFS fixture cleanup not established') from error
-        if not complete:
-            print(f'Inspect {fixture.log} and {fixture.root}/ganesha.log', file=sys.stderr)
     print(f'UX19.3 actual NFSv{version} scoped qualification candidate: PASS', flush=True)
 
 
+def command_diagnostic_selftest():
+    with tempfile.TemporaryDirectory(prefix='ks-ux19-nfs-diagnostic-', dir='/var/tmp') as root:
+        fixture = Fixture.__new__(Fixture)
+        fixture.log = Path(root)/'commands.log'
+        fixture.env = ENV
+        fixture.children = []
+        fixture.child_stages = {}
+        fixture.uncertain = False
+        for status, uncertain in ((0, False), (1, False), (2, True)):
+            stage = f'diagnostic child {status}'
+            try:
+                fixture.run(sys.executable, '-I', '-B', '-c', f'import sys; sys.exit({status})',
+                            stage=stage, uncertain_status=2)
+            except RuntimeError as error:
+                require(status != 0 and stage in str(error) and str(status) in str(error), 'missing child failure stage')
+            else:
+                require(status == 0, 'failed diagnostic child accepted')
+            require(fixture.uncertain == uncertain, 'incorrect uncertain child outcome')
+        fixture.uncertain = False
+        try:
+            fixture.run(sys.executable, '-I', '-B', '-c', 'import time; time.sleep(5)',
+                        stage='diagnostic child deadline', timeout=0.1, uncertain_status=2)
+        except RuntimeError as error:
+            require('diagnostic child deadline' in str(error) and fixture.uncertain, 'missing uncertain deadline')
+        else:
+            raise RuntimeError('timed-out diagnostic child accepted')
+        log = fixture.log.read_text()
+        require(all(f'UX19.3 command exit: diagnostic child {status} status={status}' in log for status in (0, 1, 2)),
+                'missing child completion log')
+    print('UX19.3 NFS fixture named failure and uncertain peer outcome controls: PASS')
+
+
 def selftest():
+    command_diagnostic_selftest()
     cfg = config_text(Path('/var/tmp/ks-ux19-nfs-test/server/export'), Path('/var/tmp/ks-ux19-nfs-test/recovery'), '4.1')
     require('Protocols = 4;' in cfg and 'Access_Type = None;' in cfg and 'Squash = Root_Squash;' in cfg and
             'Clients = 10.231.41.2, 10.231.42.2;' in cfg and 'NFS_Commit = true;' in cfg, 'restricted export config')

@@ -21,9 +21,17 @@ DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 FILE_FLAGS = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 
 
+class CapabilityRefusal(RuntimeError):
+    """Fixed diagnostics only; never include selected paths or mount options."""
+
+
+class CapabilityUncertain(RuntimeError):
+    """A peer may still be executing remote kernel I/O."""
+
+
 def require(condition, message):
     if not condition:
-        raise RuntimeError(message)
+        raise CapabilityRefusal(message)
 
 
 def mount_id(fd):
@@ -95,10 +103,13 @@ def verify_named(parent, name, fd):
 
 def profile(desktop, path):
     result = subprocess.run([str(desktop), '--storage-preview-worker', 'network-profile'],
-                            input=os.fsencode(path), capture_output=True, timeout=10, check=True)
+                            input=os.fsencode(path), capture_output=True, timeout=10, check=False)
+    require(result.returncode == 0, "network metadata worker failed")
     lines = result.stdout.decode('ascii').splitlines()
-    require(len(result.stdout) <= 128 and len(lines) == 3 and lines[0] == 'OK' and
-            lines[1] in PROFILES and lines[2].isdigit() and len(lines[2]) <= 20 and
+    require(len(result.stdout) <= 128 and len(lines) == 3 and lines[0] == 'OK', 'invalid metadata worker response')
+    if lines[1] in ('UNSAFE', 'UNSUPPORTED', 'NOT_NETWORK'):
+        raise CapabilityRefusal('network metadata classification: ' + lines[1])
+    require(lines[1] in PROFILES and lines[2].isdigit() and len(lines[2]) <= 20 and
             int(lines[2]) > 0, 'network metadata profile refused')
     return lines[1], int(lines[2])
 
@@ -154,20 +165,30 @@ def run_peer(fd, identity, payload, blocked):
                                 '--peer', str(fd), str(identity), payload.decode('ascii'),
                                 '1' if blocked else '0'], pass_fds=(fd,),
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL)
+                               stderr=None)
     try:
-        require(process.wait(timeout=15) == 0, 'peer capability refusal')
+        code = process.wait(timeout=15)
+        if code == 2 or code < 0:
+            raise CapabilityUncertain('peer reported uncertain completion')
+        require(code == 0, 'peer capability refusal')
     except subprocess.TimeoutExpired:
-        process.kill()
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
         # Hard-mounted remote I/O may remain uninterruptible even after kill.
         # Do not claim teardown or continue to cleanup in that case.
         process.poll()
-        raise RuntimeError('peer capability deadline; fixture retained') from None
+        raise CapabilityUncertain('peer capability deadline; fixture retained') from None
 
 
 def probe(first, second, desktop=None):
     require(os.geteuid() != 0, 'ordinary-user qualification only')
+    def phase(label):
+        if desktop is not None:
+            print('UX19.3 capability phase: ' + label, flush=True)
     if desktop is not None:
+        phase('metadata profiles')
         require(first != second, 'distinct mounted views required')
         first_profile = profile(desktop, first)
         second_profile = profile(desktop, second)
@@ -177,6 +198,7 @@ def probe(first, second, desktop=None):
         def managed(fd):
             stack.callback(os.close, fd)
             return fd
+        phase('private directory acquisition')
         a, b = managed(directory(first)), managed(directory(second))
         ai, bi = mount_id(a), mount_id(b)
         if desktop is not None:
@@ -191,16 +213,19 @@ def probe(first, second, desktop=None):
         payload = secrets.token_hex(32).encode('ascii')
         # Never adopt an existing probe. If any later step fails, retain the
         # unique created child rather than deleting uncertain remote data.
+        phase('exclusive child creation and directory synchronization')
         os.mkdir(name, 0o700, dir_fd=a)
         os.fsync(a)
         x = managed(os.open(name, DIR_FLAGS, dir_fd=a))
         y = managed(os.open(name, DIR_FLAGS, dir_fd=b))
         own(x, 0o700, ai)
         own(y, 0o700, bi)
+        phase('cross-view immutable object and synchronization')
         write_object(x, 'object', payload, ai)
         read_object(y, 'object', payload, bi)
         write_object(x, 'lease', b'1', ai)
         read_object(y, 'lease', b'1', bi)
+        phase('cross-process record lock exclusion and release')
         lease = os.open('lease', FILE_FLAGS, dir_fd=x)
         try:
             own(lease, 0o600, ai)
@@ -213,6 +238,7 @@ def probe(first, second, desktop=None):
             os.close(lease)
         run_peer(y, bi, payload, False)
         # Reverse visibility, without replacing the original object.
+        phase('reverse publication visibility')
         write_object(y, 'reverse', payload, bi)
         read_object(x, 'reverse', payload, ai)
         for object_name, content in (('object', payload), ('lease', b'1'), ('reverse', payload)):
@@ -230,6 +256,7 @@ def probe(first, second, desktop=None):
                     'network mount changed before cleanup')
         verify_named(a, name, x)
         verify_named(b, name, y)
+        phase('verified probe cleanup')
         for object_name in ('reverse', 'lease', 'object'):
             os.unlink(object_name, dir_fd=x)
         os.fsync(x)
@@ -242,7 +269,44 @@ def probe(first, second, desktop=None):
     print('UX19.3 two-view exclusive publication, sync, record lock and cleanup: PASS', flush=True)
 
 
+def diagnostic_selftest():
+    from unittest.mock import Mock, patch
+    for status, expected in ((0, None), (1, CapabilityRefusal), (2, CapabilityUncertain), (-9, CapabilityUncertain)):
+        process = Mock()
+        process.wait.return_value = status
+        with patch.object(subprocess, 'Popen', return_value=process):
+            try:
+                run_peer(3, 4, b'a'*64, True)
+            except (CapabilityRefusal, CapabilityUncertain) as error:
+                require(type(error) is expected, 'incorrect peer error classification')
+            else:
+                require(expected is None, 'failed peer accepted')
+    process = Mock()
+    process.wait.side_effect = subprocess.TimeoutExpired('private test argv', 15)
+    with patch.object(subprocess, 'Popen', return_value=process):
+        try:
+            run_peer(3, 4, b'a'*64, True)
+        except CapabilityUncertain as error:
+            require('private test argv' not in str(error), 'private command exposed')
+            process.kill.assert_called_once()
+        else:
+            raise RuntimeError('timed-out peer accepted')
+    for output, expected in ((b'OK\nNFS4_CANDIDATE\n42\n', None), (b'OK\nUNSAFE\n42\n', 'UNSAFE'),
+                             (b'OK\nprivate-source\n42\n', 'network metadata profile refused')):
+        result = subprocess.CompletedProcess([], 0, stdout=output)
+        with patch.object(subprocess, 'run', return_value=result):
+            try:
+                require(profile('/private/desktop', '/private/share') == ('NFS4_CANDIDATE', 42), 'wrong profile')
+            except CapabilityRefusal as error:
+                require(expected is not None and expected in str(error) and 'private-source' not in str(error),
+                        'incorrect or private profile diagnostic')
+            else:
+                require(expected is None, 'invalid profile accepted')
+    print('UX19.3 capability fixed diagnostics and uncertain peer controls: PASS')
+
+
 def selftest():
+    diagnostic_selftest()
     with tempfile.TemporaryDirectory(prefix='ks-network-probe-selftest-', dir='/var/tmp') as root:
         a, b = Path(root) / 'a', Path(root) / 'b'
         a.mkdir(mode=0o700)
@@ -302,6 +366,16 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
-        # Never print private mount sources, options, paths or credentials.
-        raise SystemExit('UX19.3 capability qualification refused; any incomplete probe retained') from None
+    except CapabilityUncertain as error:
+        print(f'UX19.3 capability outcome uncertain: {error}', file=sys.stderr, flush=True)
+        sys.exit(2)
+    except CapabilityRefusal as error:
+        print(f'UX19.3 capability qualification refused: {error}; any incomplete probe retained', file=sys.stderr, flush=True)
+        sys.exit(1)
+    except OSError as error:
+        # Do not print exception filenames or subprocess arguments.
+        print(f'UX19.3 capability qualification refused: OS errno={error.errno}; any incomplete probe retained', file=sys.stderr, flush=True)
+        sys.exit(1)
+    except (RuntimeError, subprocess.SubprocessError, ValueError) as error:
+        print(f'UX19.3 capability qualification refused: {type(error).__name__}; any incomplete probe retained', file=sys.stderr, flush=True)
+        sys.exit(1)

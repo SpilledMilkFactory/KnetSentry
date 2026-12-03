@@ -187,3 +187,15 @@ for name, markers in {
     if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
         raise ValueError(f'UX19.3-B scoped NFS qualification missing contract: {name}')
 print('UX19.3-B scoped NFSv4 native authority and isolated two-client fixture source contract: PASS (actual server execution separate)')
+
+for name, markers in {
+    'scripts/check_ux19_nfs.py': ('child_stages', 'command start:', 'command exit:', 'uncertain_status=2',
+        'primary fixture failure:', 'NFS client {index} negotiated mount: PASS',
+        'UX19.3 NFS fixture named failure and uncertain peer outcome controls: PASS'),
+    'scripts/ux19_network_capability.py': ('class CapabilityRefusal', 'class CapabilityUncertain',
+        'network metadata classification:', 'sys.exit(2)', 'stderr=None',
+        'UX19.3 capability fixed diagnostics and uncertain peer controls: PASS'),
+}.items():
+    if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
+        raise ValueError(f'UX19.3-B NFS fixture diagnostic boundary missing contract: {name}')
+print('UX19.3-B NFS fixture named diagnostics and uncertain peer source contract: PASS')
