@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include <knetsentry/storage/split_event_store.hpp>
+#include <knetsentry/storage/direct_object_store.hpp>
 #include <knetsentry/storage/location_policy.hpp>
 #include <knetsentry/storage/split_receipt_sink.hpp>
 #include "../apps/manager/storage_approval.hpp"
@@ -8,6 +9,8 @@
 #include <openssl/evp.h>
 #include <sstream>
 #include <algorithm>
+#include <array>
+#include <optional>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/statfs.h>
@@ -30,10 +33,21 @@
 
 namespace {
 unsigned writes_until_enospc{};
+unsigned syncs_until_failure{};
 bool fail_next_rename{};
 bool restrict_available_blocks{};
+bool report_zero_fragment_size{};
 bool fail_directory_open{};
 bool emulate_ntfs3{};
+// Test executable only: emulate the already-existing development overlay
+// exception for the exact direct-role directory inodes, not native controls.
+using DirectoryIdentity = std::pair<dev_t, ino_t>;
+std::array<std::optional<DirectoryIdentity>, 2> direct_fixture_directories{};
+long direct_fixture_magic{OVERLAYFS_SUPER_MAGIC};
+// Non-owning test hook; only a live scoped fixture may install its paths.
+using DirectVolumeFixtureParents = std::array<std::string, 2>;
+const DirectVolumeFixtureParents* direct_volume_fixture_parents{};
+bool fail_manifest_rename{};
 bool report_exhausted_ntfs3_inodes{};
 bool fail_directory_stream{};
 unsigned directory_stream_calls{};
@@ -47,9 +61,18 @@ extern "C" ssize_t __wrap_write(int fd, const void* buffer, size_t count) {
     }
     return __real_write(fd, buffer, count);
 }
+extern "C" int __real_fsync(int fd);
+extern "C" int __wrap_fsync(int fd) {
+    if (syncs_until_failure != 0 && --syncs_until_failure == 0) {
+        errno = EIO;
+        return -1;
+    }
+    return __real_fsync(fd);
+}
 extern "C" int __real_renameat(int olddir, const char* oldname, int newdir, const char* newname);
 extern "C" int __wrap_renameat(int olddir, const char* oldname, int newdir, const char* newname) {
-    if (fail_next_rename) {
+    if (fail_next_rename || (fail_manifest_rename && std::strcmp(newname, "volumes.v1") == 0)) {
+        fail_manifest_rename = false;
         fail_next_rename = false;
         errno = ENOSPC;
         return -1;
@@ -59,6 +82,7 @@ extern "C" int __wrap_renameat(int olddir, const char* oldname, int newdir, cons
 extern "C" int __real_fstatvfs(int fd, struct statvfs* value);
 extern "C" int __wrap_fstatvfs(int fd, struct statvfs* value) {
     const auto result = __real_fstatvfs(fd, value);
+    if (result == 0 && report_zero_fragment_size) value->f_frsize = 0;
     if (result == 0 && restrict_available_blocks && value->f_bavail > 1) value->f_bavail = 1;
     // Match the NTFS3 kernel statfs convention instead of retaining the
     // development filesystem's positive inode counters.
@@ -73,6 +97,27 @@ extern "C" int __real_fstatfs(int fd, struct statfs* value);
 extern "C" int __wrap_fstatfs(int fd, struct statfs* value) {
     const int result = __real_fstatfs(fd, value);
     if (result == 0 && emulate_ntfs3) value->f_type = knetsentry::storage::ntfs3_magic;
+    if (result == 0 && (direct_fixture_directories[0] || direct_fixture_directories[1])) {
+        struct stat st{};
+        if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+            const DirectoryIdentity identity{st.st_dev, st.st_ino};
+            for (const auto& selected : direct_fixture_directories) {
+                if (selected && *selected == identity) value->f_type = direct_fixture_magic;
+            }
+        }
+    }
+    if (result == 0 && direct_volume_fixture_parents != nullptr) {
+        // Test-only classification of descendants in a private disposable
+        // fixture. Actual mounted-driver modes never enable this override.
+        std::array<char, 4096> buffer{};
+        const auto link = "/proc/self/fd/" + std::to_string(fd);
+        const auto length = readlink(link.c_str(), buffer.data(), buffer.size());
+        if (length > 0 && static_cast<std::size_t>(length) < buffer.size()) {
+            const std::string path(buffer.data(), static_cast<std::size_t>(length));
+            for (const auto& parent : *direct_volume_fixture_parents)
+                if (path == parent || path.starts_with(parent + '/')) value->f_type = OVERLAYFS_SUPER_MAGIC;
+        }
+    }
     return result;
 }
 extern "C" int __real_openat(int dirfd, const char* path, int flags, ...);
@@ -124,15 +169,273 @@ public:
     }
     std::string root;
 };
+// The reference is deliberately kept by the trusted caller, not recovered
+// by enumerating objects. This exercises preparation, not receipt admission.
+void direct_object_contract(const std::string& path, bool negative_aliases) {
+    DirectObjectReference original, next;
+    const std::string first("raw\0evidence", 12);
+    {
+        DirectObjectDirectory owner(path);
+        bool competing = false;
+        try { DirectObjectDirectory other(path); }
+        catch (const std::runtime_error&) { competing = true; }
+        require(competing, "direct competing owner refusal");
+        const auto a = owner.prepare(first);
+        require(a.status == StoreStatus::Ok && a.value.has_value(), "direct prepare original");
+        original = a.value.value();
+        const auto b = owner.prepare("replacement projection");
+        require(b.status == StoreStatus::Ok && b.value.has_value(), "direct prepare replacement");
+        next = b.value.value();
+        require(original.name != next.name && owner.read(original).value == first &&
+            owner.read(next).value == "replacement projection", "direct immutable old/new references");
+        require(owner.prepare("").status == StoreStatus::Invalid, "direct empty refusal");
+        auto bad = original; bad.name = "../escape";
+        require(owner.read(bad).status == StoreStatus::Invalid, "direct traversal refusal");
+        bad = original; bad.bytes = DirectObjectDirectory::object_cap + 1;
+        require(owner.read(bad).status == StoreStatus::Invalid, "direct cap refusal");
+        bad = original; bad.sha256[0] = bad.sha256[0] == 'a' ? 'b' : 'a';
+        require(!owner.read(bad).value.has_value(), "direct untrusted digest refusal");
+        writes_until_enospc = 1;
+        const auto failed = owner.prepare("uncommitted partial object");
+        require(failed.status != StoreStatus::Ok && !failed.value.has_value(), "direct failed write no reference");
+        for (unsigned n : {1U, 2U}) {
+            syncs_until_failure = n;
+            const auto unsynced = owner.prepare("uncommitted unsynchronized object");
+            require(unsynced.status != StoreStatus::Ok && !unsynced.value.has_value(), "direct failed sync no reference");
+        }
+        require(owner.read(original).value == first && owner.read(next).value == "replacement projection", "direct failure preserves references");
+    }
+    DirectObjectDirectory reopened(path);
+    require(reopened.read(original).value == first && reopened.read(next).value == "replacement projection", "direct trusted references after reopen");
+    const auto file = path + '/' + original.name;
+    const int fd = open(file.c_str(), O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    require(fd >= 0, "direct corruption fixture");
+    const char changed = 'X';
+    require(pwrite(fd, &changed, 1, 0) == 1 && close(fd) == 0, "direct corruption write");
+    require(!reopened.read(original).value.has_value() && reopened.read(next).value == "replacement projection", "direct digest detects corruption");
+    if (negative_aliases) {
+        const auto alias = path + "/alias";
+        const auto next_file = path + '/' + next.name;
+        require(link(next_file.c_str(), alias.c_str()) == 0, "direct hard link fixture");
+        require(!reopened.read(next).value.has_value(), "direct hard link refusal");
+        require(unlink(alias.c_str()) == 0 && reopened.read(next).value == "replacement projection", "direct alias restored");
+        require(rename(next_file.c_str(), alias.c_str()) == 0 && symlink(alias.c_str(), next_file.c_str()) == 0, "direct symbolic link fixture");
+        require(!reopened.read(next).value.has_value(), "direct symbolic link refusal");
+        require(unlink(next_file.c_str()) == 0 && rename(alias.c_str(), next_file.c_str()) == 0 && reopened.read(next).value == "replacement projection", "direct symlink restored");
+        require(rename(path.c_str(), (path + "-original").c_str()) == 0 && mkdir(path.c_str(), 0700) == 0, "direct path replacement fixture");
+        require(!reopened.read(next).value.has_value() && !reopened.prepare("must not publish").value.has_value(), "direct substituted directory refusal");
+        require(fs::is_empty(path), "direct substitution untouched");
+    }
+    std::cout << "UX19 direct immutable object preparation, fault refusal and trusted reference verification: PASS\n";
+}
+void direct_authority_seed(const std::string& state, const std::string& media, bool overlay) {
+    {
+        DirectObjectAuthority owner(state, media, true, overlay);
+        require(owner.revision() == 0 && owner.read("head").status == StoreStatus::NotFound, "direct initial empty authority");
+        require(owner.put("head", "first head", 0).value == 1 && owner.put("projection.sqlite3", "first projection", 1).value == 2, "direct initial authority publication");
+        require(owner.put("head", "stale overwrite", 1).status == StoreStatus::Stale, "direct stale writer refusal");
+        require(owner.read("head").value == "first head", "direct stale head unchanged");
+        syncs_until_failure = 1;
+        require(!owner.put("head", "unsynchronized head", 2).value.has_value() && owner.read("head").value == "first head", "direct object fault preserves authority");
+        fail_next_rename = true;
+        require(!owner.put("head", "second head", 2).value.has_value() && !owner.read("head").value.has_value(), "direct uncertain native authority publication no result");
+    }
+    require(fs::exists(state + "/direct.v1.pending"), "direct pending publication retained");
+    DirectObjectAuthority recovered(state, media, false, overlay);
+    require(recovered.revision() == 3 && recovered.read("head").value == "second head" &&
+        recovered.read("projection.sqlite3").value == "first projection" && !fs::exists(state + "/direct.v1.pending"), "direct verified linked publication recovery");
+}
+void direct_authority_reopen(const std::string& state, const std::string& media, bool overlay) {
+    DirectObjectAuthority owner(state, media, false, overlay);
+    require(owner.revision() == 3 && owner.read("head").value == "second head" &&
+        owner.read("projection.sqlite3").value == "first projection", "direct authoritative reopen");
+    require(owner.put("projection.sqlite3", "second projection", 3).value == 4 &&
+        owner.read("projection.sqlite3").value == "second projection", "direct logical replacement");
+    std::cout << "UX19 direct native authority verified replacement and reopen: PASS\n";
+}
+void direct_authority_contract() {
+    Fixture fixture;
+    direct_authority_seed(fixture.raw(), fixture.index(), true);
+    // Native control survives; an empty substitute medium is not initialized.
+    require(rename(fixture.index().c_str(), (fixture.index() + "-original").c_str()) == 0 && mkdir(fixture.index().c_str(), 0700) == 0, "direct substitute medium");
+    bool refused = false;
+    try { DirectObjectAuthority owner(fixture.raw(), fixture.index(), false, true); }
+    catch (const std::runtime_error&) { refused = true; }
+    require(refused && fs::is_empty(fixture.index()), "direct missing marker refuses substitute medium");
+    require(rmdir(fixture.index().c_str()) == 0 && rename((fixture.index() + "-original").c_str(), fixture.index().c_str()) == 0, "direct restore original medium");
+    direct_authority_reopen(fixture.raw(), fixture.index(), true);
+    {
+        DirectObjectAuthority owner(fixture.raw(), fixture.index(), false, true);
+        syncs_until_failure = 4; // object file, object dir, control file, control dir
+        require(!owner.put("head", "third head", 4).value.has_value() &&
+            !owner.read("head").value.has_value(), "direct uncertain control directory sync");
+    }
+    DirectObjectAuthority recovered(fixture.raw(), fixture.index(), false, true);
+    require(recovered.revision() == 5 && recovered.read("head").value == "third head", "direct control sync recovery");
+}
 std::string wire(std::string_view cursor) {
     return std::string(cursor) + "\t1795000000123456\t42\t" + std::string(32, 'c') + '\t' +
         std::string(32, 'd') + "\tssh.service\tssh-failed\n";
 }
-AppendResult append(SplitEventStore& store, std::string_view row, std::uint64_t received = 100) {
+AppendResult append(SplitStoreOwner& store, std::string_view row, std::uint64_t received = 100) {
     return store.append({std::string(96, 'a'), "ssh.service", row, knetsentry::agent::JournalMode::Authentication, received});
 }
 bool rejected(const SplitStorageConfig& config, SplitOpenMode mode) {
     try { SplitEventStore store(config, mode); } catch (const std::runtime_error&) { return true; } return false;
+}
+SplitStorageConfig direct_pair_config(const std::string& root, const std::string& raw,
+    const std::string& index, bool overlay, bool direct_raw = true, bool direct_index = true) {
+    SplitStorageConfig c{
+        direct_raw ? inspect_direct_storage_location(raw, overlay) : inspect_storage_location(raw, overlay),
+        direct_index ? inspect_direct_storage_location(index, overlay) : inspect_storage_location(index, overlay)};
+    c.policy.record_limit = 3;
+    c.reserve_bytes = 64 * 1024;
+    if (direct_raw) c.raw_authority = root + "/raw-authority";
+    if (direct_index) c.index_authority = root + "/index-authority";
+    return c;
+}
+void direct_pair_seed(const std::string& root, const std::string& raw_path, const std::string& index_path,
+    bool overlay, bool direct_raw = true, bool direct_index = true) {
+    auto c = direct_pair_config(root, raw_path, index_path, overlay, direct_raw, direct_index);
+    if (direct_raw) require(mkdir(c.raw_authority.c_str(), 0700) == 0, "direct raw control directory");
+    if (direct_index) require(mkdir(c.index_authority.c_str(), 0700) == 0, "direct index control directory");
+    {
+        SplitEventStore owner(c, SplitOpenMode::CreateNew);
+        const auto first = append(owner, wire("direct-pair-1"));
+        require(first.status == StoreStatus::Ok && first.id == 1 && first.durability == Durability::Durable, "direct pair first ACK");
+        require(owner.pending(0, {}, 32).ids == std::vector<EventId>{1}, "direct raw-first pending");
+        require(owner.index(1).durability == Durability::Durable && owner.search({}).events.size() == 1, "direct paired index");
+        require(owner.append({std::string(32, 'a') + std::string(64, 'b'), "ssh.service", wire("direct-pair-1"), knetsentry::agent::JournalMode::Authentication, 101}).status == StoreStatus::Conflict, "direct conflicting receipt");
+        if (direct_raw) {
+            // First raw object is synchronized; second object write fails.
+            writes_until_enospc = 2;
+            const auto failure = append(owner, wire("direct-pair-2"));
+            require(failure.durability == Durability::None && failure.id == 0 &&
+                owner.raw(2).status == StoreStatus::NotFound, "direct atomic raw/head preparation failure");
+            require(owner.pending(0, {}, 32).ids.empty(), "direct failed batch leaves no pending receipt");
+            fail_next_rename = true;
+            const auto uncertain = append(owner, wire("direct-pair-2"));
+            require(uncertain.durability == Durability::None && uncertain.id == 0 &&
+                owner.raw(2).status != StoreStatus::Ok, "direct uncertain batch no ACK");
+        } else require(append(owner, wire("direct-pair-2")).durability == Durability::Durable, "mixed native raw ACK");
+    }
+    {
+        SplitEventStore owner(c, SplitOpenMode::Existing);
+        const auto retry = append(owner, wire("direct-pair-2"));
+        require(retry.status == StoreStatus::ExactRetry && retry.id == 2 && retry.durability == Durability::Durable, "direct pair exact recovery");
+        require(owner.index(2).durability == Durability::Durable && owner.search({}).events.size() == 2, "direct pair second projection");
+        syncs_until_failure = 1;
+        require(append(owner, wire("direct-pair-1")).durability == Durability::None, "direct retry sync failure");
+        require(append(owner, wire("direct-pair-1")).durability == Durability::Durable, "direct retry re-sync");
+        if (direct_index) {
+            fail_next_rename = true;
+            require(append(owner, wire("direct-pair-3")).durability == Durability::None,
+                "direct uncertain third commit");
+            // For a native raw role the injected rename failure belongs to the
+            // native head; it is recovered by the existing native protocol.
+        } else require(append(owner, wire("direct-pair-3")).durability == Durability::Durable, "mixed direct raw third ACK");
+    }
+}
+void direct_pair_reopen(const std::string& root, const std::string& raw_path, const std::string& index_path,
+    bool overlay, bool direct_raw = true, bool direct_index = true) {
+    auto c = direct_pair_config(root, raw_path, index_path, overlay, direct_raw, direct_index);
+    SplitEventStore owner(c, SplitOpenMode::Existing);
+    const auto retry = append(owner, wire("direct-pair-3"));
+    require(retry.status == StoreStatus::ExactRetry && retry.id == 3 && retry.durability == Durability::Durable, "direct third retry");
+    require(owner.pending(0, {}, 32).ids == std::vector<EventId>{3}, "direct pending after reopen");
+    if (direct_index) {
+        fail_next_rename = true;
+        require(owner.index(3).durability == Durability::None, "direct uncertain projection publication");
+    } else require(owner.index(3).durability == Durability::Durable, "mixed native index");
+}
+void direct_pair_final(const std::string& root, const std::string& raw_path, const std::string& index_path,
+    bool overlay, bool direct_raw = true, bool direct_index = true) {
+    auto c = direct_pair_config(root, raw_path, index_path, overlay, direct_raw, direct_index);
+    SplitEventStore owner(c, SplitOpenMode::Existing);
+    const auto result = owner.index(3);
+    require(result.status == StoreStatus::ExactRetry && result.durability == Durability::Durable, "direct exact projection recovery");
+    require(owner.search({}).events.size() == 3 && owner.pending(0, {}, 32).ids.empty(), "direct complete historical projection");
+    require(append(owner, wire("direct-pair-4")).status == StoreStatus::Capacity, "direct record quota");
+    const auto cap = owner.capacity(); require(cap.status == StoreStatus::Ok && cap.value.has_value() && cap.value->admission_full, "direct admission full");
+}
+// The host's /var/tmp need not be overlayfs. Limit synthetic filesystem
+// classification to this scoped test and the selected direct directory inodes.
+// The actual-driver command modes never instantiate this helper.
+class DirectPairFixtureMagic final {
+public:
+    DirectPairFixtureMagic() = default;
+    ~DirectPairFixtureMagic() {
+        direct_fixture_directories = {};
+        direct_fixture_magic = OVERLAYFS_SUPER_MAGIC;
+    }
+    DirectPairFixtureMagic(const DirectPairFixtureMagic&) = delete;
+    DirectPairFixtureMagic& operator=(const DirectPairFixtureMagic&) = delete;
+    void select(const Fixture& f, bool raw, bool index) const {
+        const auto identity = [](const std::string& path) {
+            struct stat st{};
+            require(stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode), "direct fixture directory identity");
+            return DirectoryIdentity{st.st_dev, st.st_ino};
+        };
+        direct_fixture_directories = {};
+        if (raw) direct_fixture_directories[0] = identity(f.raw());
+        if (index) direct_fixture_directories[1] = identity(f.index());
+    }
+};
+void direct_pair_contract() {
+    for (const auto& roles : {std::pair{true, true}, std::pair{true, false}, std::pair{false, true}}) {
+        Fixture f;
+        DirectPairFixtureMagic fixture_magic;
+        fixture_magic.select(f, roles.first, roles.second);
+        const auto path = roles.first ? f.raw() : f.index();
+        // Reproduce the reported classification failure even on overlayfs.
+        // The explicit development flag must not authorize a native magic.
+        direct_fixture_magic = EXT4_SUPER_MAGIC;
+        bool native_refused = false;
+        try { (void)inspect_direct_storage_location(path, true); }
+        catch (const std::runtime_error& error) {
+            native_refused = std::string_view(error.what()) == "direct storage location rejected";
+        }
+        require(native_refused, "direct fixture native classification refusal");
+        // Check isolation while the synthetic native magic differs from the
+        // implementation environment's overlay magic.
+        std::vector<std::string> native_paths{f.root};
+        if (!roles.first) native_paths.push_back(f.raw());
+        if (!roles.second) native_paths.push_back(f.index());
+        for (const auto& native : native_paths) {
+            const int fd = open(native.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            require(fd >= 0, "direct fixture native control descriptor");
+            struct statfs actual{}, wrapped{};
+            const bool unchanged = __real_fstatfs(fd, &actual) == 0 && fstatfs(fd, &wrapped) == 0 &&
+                actual.f_type == wrapped.f_type;
+            close(fd);
+            require(unchanged, "direct fixture native classification unchanged");
+        }
+        direct_fixture_magic = OVERLAYFS_SUPER_MAGIC;
+        bool production_refused = false;
+        try { (void)inspect_direct_storage_location(path, false); }
+        catch (const std::runtime_error&) { production_refused = true; }
+        require(production_refused, "direct fixture overlay must remain development only");
+        direct_pair_seed(f.root, f.raw(), f.index(), true, roles.first, roles.second);
+        direct_pair_reopen(f.root, f.raw(), f.index(), true, roles.first, roles.second);
+        direct_pair_final(f.root, f.raw(), f.index(), true, roles.first, roles.second);
+        const auto state = f.root + "/volume-state";
+        require(mkdir(state.c_str(), 0700) == 0, "direct pair volume refusal state");
+        bool volume_refused = false;
+        try { VolumeEventStore owner(state, direct_pair_config(f.root, f.raw(), f.index(), true, roles.first, roles.second)); }
+        catch (const std::runtime_error&) { volume_refused = true; }
+        require(volume_refused && fs::is_empty(state), "direct pair cannot be adopted without persisted volume authority");
+        require(rename(path.c_str(), (path + "-original").c_str()) == 0 && mkdir(path.c_str(), 0700) == 0, "direct pair replacement");
+        fixture_magic.select(f, roles.first, roles.second);
+        auto c = direct_pair_config(f.root, f.raw(), f.index(), true, roles.first, roles.second);
+        require(rejected(c, SplitOpenMode::Existing) && fs::is_empty(path), "direct pair substitute refusal");
+        require(rmdir(path.c_str()) == 0 && rename((path + "-original").c_str(), path.c_str()) == 0, "direct pair restore");
+        fixture_magic.select(f, roles.first, roles.second);
+        direct_pair_final(f.root, f.raw(), f.index(), true, roles.first, roles.second);
+    }
+    require(!direct_fixture_directories[0] && !direct_fixture_directories[1] &&
+        direct_fixture_magic == OVERLAYFS_SUPER_MAGIC, "direct fixture classification restored");
+    std::cout << "UX19 direct pair portable fixture classification and production refusal: PASS\n";
+    std::cout << "UX19 direct split pair atomic receipt, mixed roles, projection and restart: PASS\n";
 }
 void inspect_index(const Fixture& f) {
     sqlite3* db{};
@@ -423,7 +726,7 @@ void write_failure() {
 // publication path on the local fixture; it does not qualify an NTFS driver.
 void named_publication_contract() {
     Fixture f;
-    struct Reset { ~Reset() { emulate_ntfs3 = false; report_exhausted_ntfs3_inodes = false; restrict_available_blocks = false; } } reset;
+    struct Reset { ~Reset() { emulate_ntfs3 = false; report_exhausted_ntfs3_inodes = false; restrict_available_blocks = false; report_zero_fragment_size = false; } } reset;
     emulate_ntfs3 = true;
     auto c = f.config(); c.head_reserve = true;
     const auto capacity_refused = [&](const char* diagnostic) {
@@ -435,6 +738,10 @@ void named_publication_contract() {
         }
         throw std::runtime_error("UX19.1 expected capacity refusal");
     };
+    report_zero_fragment_size = true;
+    capacity_refused("unavailable (storage operation)");
+    report_zero_fragment_size = false;
+    std::cout << "UX19 zero filesystem fragment size refusal before publication: PASS\n";
     report_exhausted_ntfs3_inodes = true;
     capacity_refused("capacity (reported inode capacity)");
     report_exhausted_ntfs3_inodes = false;
@@ -608,6 +915,133 @@ void volume_generations() {
     catch (const std::runtime_error&) { refused = true; }
     require(refused, "corrupt manifest refused");
     std::cout << "UX18 native generations, manifest, global retries, queries and quota rollover: PASS\n";
+}
+// The same configured-volume contract runs on synthetic development storage
+// and on the actual mounted NTFS-3G/FAT drivers. Direct parents are explicit.
+void configured_direct_volume_contract(const std::string& state, const std::vector<std::string>& raw,
+    const std::vector<std::string>& index, bool overlay) {
+    const std::vector<std::string> direct{raw.at(0), index.at(0)};
+    auto policy = StoragePolicy{}; policy.record_limit = 1;
+    const auto second = StoragePolicy::record_ceiling + 1;
+    const auto third = 2 * StoragePolicy::record_ceiling + 1;
+    VolumeGeneration first;
+    {
+        VolumeEventStore owner(state, raw, index, true, policy, 0, overlay, overlay ? direct : std::vector<std::string>{}, !overlay);
+        first = owner.active();
+        require(first.raw_binding.starts_with("d:") && first.index_binding.starts_with("d:"), "direct initial catalog bindings");
+        const auto a = append(owner, wire("direct-volume-a"));
+        require(a.id == 1 && a.durability == Durability::Durable && owner.index(1).durability == Durability::Durable, "direct volume initial receipt");
+        const auto b = append(owner, wire("direct-volume-b"));
+        require(b.id == second && b.durability == Durability::Durable && owner.active().raw_slot == 1 && owner.active().index_slot == 0, "direct quota rollover");
+        require(owner.rotate_slots(1, 1) == StoreStatus::Ok && owner.active().index_slot == 1 && owner.pending(0, {}, 1).ids.empty(), "direct pending projection relocation to native");
+        const auto retry = append(owner, wire("direct-volume-a"));
+        require(retry.status == StoreStatus::ExactRetry && retry.id == 1 && retry.durability == Durability::Durable, "direct historical exact retry");
+        require(owner.search({}).events.size() == 2, "direct historical search");
+    }
+    // Missing active native index: reconstruct onto the direct index parent.
+    const auto index_saved = index.at(1) + "-original";
+    require(rename(index.at(1).c_str(), index_saved.c_str()) == 0 && mkdir(index.at(1).c_str(), 0700) == 0, "detach active index");
+    {
+        VolumeEventStore owner(state, raw, index, false, policy, 0, overlay, overlay ? direct : std::vector<std::string>{}, !overlay);
+        require(owner.recover_locations() == StoreStatus::Ok && owner.active().index_slot == 0 && owner.active().index_binding.starts_with("d:"), "direct index reconstruction from verified raw");
+        require(owner.search({}).events.size() == 2 && owner.pending(0, {}, 1).ids.empty(), "reconstructed projection complete");
+        require(fs::is_empty(index.at(1)), "no writes to substitute index parent");
+        require(rmdir(index.at(1).c_str()) == 0 && rename(index_saved.c_str(), index.at(1).c_str()) == 0, "restore original index parent");
+        require(owner.rotate_slots(0, 1) == StoreStatus::Ok, "manual direct raw and native index handoff");
+        const auto c = append(owner, wire("direct-volume-c"));
+        require(c.id == third && c.durability == Durability::Durable && owner.index(third).durability == Durability::Durable, "direct mixed active receipt");
+        require(owner.search({}).events.size() == 3, "three configured historical receipts");
+        // A failed manifest rename may have published the pending manifest.
+        fail_manifest_rename = true;
+        require(owner.rotate_slots(1, 0) == StoreStatus::IoError && !fail_manifest_rename, "interrupted direct catalog publication");
+        require(append(owner, wire("direct-volume-noack")).durability == Durability::None, "uncertain catalog blocks admission");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, policy, 0, overlay, overlay ? direct : std::vector<std::string>{}, !overlay);
+        require(owner.recover_locations() == StoreStatus::Ok && owner.active().raw_slot == 1 && owner.active().index_slot == 0, "recover direct catalog extension");
+        require(owner.search({}).events.size() == 3 && owner.transition_count() == 5, "direct catalog history after reopen");
+    }
+    // Detach a historical direct parent and present a private substitute.
+    const auto raw_saved = raw.at(0) + "-original";
+    require(rename(raw.at(0).c_str(), raw_saved.c_str()) == 0 && mkdir(raw.at(0).c_str(), 0700) == 0, "detach direct raw parent");
+    {
+        VolumeEventStore owner(state, raw, index, false, policy, 0, overlay, {}, true);
+        require(owner.recover_locations() == StoreStatus::Unavailable && owner.search({}).status == StoreStatus::Unavailable, "direct history substitution refusal");
+        require(append(owner, wire("direct-volume-a")).durability == Durability::None &&
+            append(owner, wire("direct-volume-new")).durability == Durability::None && fs::is_empty(raw.at(0)), "no ACK or writes on direct substitute");
+        require(rmdir(raw.at(0).c_str()) == 0 && rename(raw_saved.c_str(), raw.at(0).c_str()) == 0, "restore direct raw parent");
+        require(owner.recover_locations() == StoreStatus::Ok && owner.search({}).events.size() == 3, "direct history restored");
+        const auto retry = append(owner, wire("direct-volume-a"));
+        require(retry.status == StoreStatus::ExactRetry && retry.id == 1 && retry.durability == Durability::Durable, "restored direct original receipt");
+    }
+    bool refused = false;
+    try { VolumeEventStore owner(state, raw, index, false, policy, 0, overlay); }
+    catch (const std::runtime_error&) { refused = true; }
+    require(refused, "direct catalog cannot downgrade to native mode");
+    std::cout << "UX19 configured direct parent and generation authority, rollover, projection recovery and restart: PASS\n";
+}
+void configured_direct_volume_remount(const std::string& state, const std::vector<std::string>& raw,
+    const std::vector<std::string>& index, bool detached) {
+    auto policy = StoragePolicy{}; policy.record_limit = 1;
+    VolumeEventStore owner(state, raw, index, false, policy, 0, false, {}, true);
+    if (detached) {
+        require(owner.recover_locations() == StoreStatus::Unavailable && owner.search({}).status == StoreStatus::Unavailable &&
+            append(owner, wire("direct-volume-a")).durability == Durability::None &&
+            append(owner, wire("direct-volume-absent")).durability == Durability::None, "direct actual detached history refusal");
+        std::cout << "UX19 configured direct actual media detached refusal: PASS\n";
+        return;
+    }
+    require(owner.recover_locations() == StoreStatus::Ok && owner.search({}).events.size() == 3, "direct actual remount history");
+    const auto retry = append(owner, wire("direct-volume-a"));
+    require(retry.id == 1 && retry.status == StoreStatus::ExactRetry && retry.durability == Durability::Durable, "direct actual remount exact receipt");
+    const auto next = append(owner, wire("direct-volume-after-remount"));
+    require(next.id == 3 * StoragePolicy::record_ceiling + 1 && next.durability == Durability::Durable &&
+        owner.index(next.id).durability == Durability::Durable && owner.search({}).events.size() == 4, "direct actual remount new receipt");
+    std::cout << "UX19 configured direct actual media remount and receipt continuity: PASS\n";
+}
+class DirectVolumeFixtureScope final {
+public:
+    explicit DirectVolumeFixtureScope(const Fixture& fixture)
+        : parents_{fixture.raw(), fixture.index()} {
+        require(direct_volume_fixture_parents == nullptr, "nested direct volume fixture refused");
+        direct_volume_fixture_parents = &parents_;
+    }
+    ~DirectVolumeFixtureScope() {
+        direct_volume_fixture_parents = nullptr;
+        fail_manifest_rename = false;
+    }
+    DirectVolumeFixtureScope(const DirectVolumeFixtureScope&) = delete;
+    DirectVolumeFixtureScope& operator=(const DirectVolumeFixtureScope&) = delete;
+private:
+    const DirectVolumeFixtureParents parents_;
+};
+void configured_direct_volume_selftest() {
+    Fixture first, spare;
+    const auto state = first.root + "/volume-control";
+    require(mkdir(state.c_str(), 0700) == 0, "configured direct control");
+    // Exercise unwinding before the operational regression; no evidence writes.
+    struct ScopeProbe final {};
+    try {
+        const DirectVolumeFixtureScope scope(first);
+        const auto* installed = direct_volume_fixture_parents;
+        require(installed != nullptr, "direct volume fixture scope installed");
+        bool nested_refused = false;
+        try { const DirectVolumeFixtureScope nested(spare); }
+        catch (const std::runtime_error&) { nested_refused = true; }
+        require(nested_refused && direct_volume_fixture_parents == installed,
+            "direct volume fixture nested scope preserves original");
+        fail_manifest_rename = true;
+        throw ScopeProbe{};
+    } catch (const ScopeProbe&) {}
+    require(direct_volume_fixture_parents == nullptr && !fail_manifest_rename,
+        "direct volume fixture exceptional scope reset");
+    {
+        const DirectVolumeFixtureScope scope(first);
+        configured_direct_volume_contract(state, {first.raw(), spare.raw()}, {first.index(), spare.index()}, true);
+    }
+    require(direct_volume_fixture_parents == nullptr && !fail_manifest_rename,
+        "direct volume fixture normal scope reset");
+    std::cout << "UX19 configured direct fixture scoped classification lifetime: PASS\n";
 }
 void configured_volume_contract() {
     Fixture first; Fixture spare;
@@ -1859,6 +2293,8 @@ void seed_manager_volume(const std::string& raw, const std::string& index) {
 }
 } // namespace
 int main(int argc, char** argv) {
+    // Retain completed assertions in CTest logs even if the process times out.
+    std::cout << std::unitbuf;
     try {
         if (argc == 4 && std::string_view(argv[1]) == "--ux19-legacy-readonly") {
             require(geteuid() != 0, "UX19.1 ordinary caller required");
@@ -1870,6 +2306,25 @@ int main(int argc, char** argv) {
             catch (const std::runtime_error&) { refused = true; }
             require(refused, "UX19.1 legacy read-only storage must refuse activation");
             std::cout << "UX19.1 actual legacy read-only activation refusal: PASS\n";
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--ux19-fat-direct-refusal") {
+            require(geteuid() != 0, "UX19.2 ordinary caller required");
+            const std::string_view name(argv[3]);
+            struct statfs filesystem{};
+            require(statfs(argv[2], &filesystem) == 0 &&
+                ((name == "vfat" && filesystem.f_type == MSDOS_SUPER_MAGIC) ||
+                 (name == "exfat" && filesystem.f_type == EXFAT_SUPER_MAGIC)),
+                "UX19.2 actual FAT32/exFAT filesystem required");
+            struct stat st{};
+            require(stat(argv[2], &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid() &&
+                (st.st_mode & 07777) == 0700 && access(argv[2], R_OK | W_OK | X_OK) == 0,
+                "UX19.2 accessible private FAT control required");
+            bool refused = false;
+            try { static_cast<void>(inspect_storage_location(argv[2])); }
+            catch (const std::runtime_error&) { refused = true; }
+            require(refused, "UX19.2 direct FAT evidence writer must refuse");
+            std::cout << "UX19.2 actual " << name << " direct writer refusal: PASS\n";
             return 0;
         }
         if (argc == 3 && std::string_view(argv[1]) == "--ux19-ntfs3g-direct-refusal") {
@@ -1897,6 +2352,40 @@ int main(int argc, char** argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--ux18a-seed") { seed_manager_volume(argv[2], argv[3]); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
+        if (argc == 3 && std::string_view(argv[1]) == "--ux19-direct-object") {
+            direct_object_contract(argv[2], false); return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--ux19-direct-authority-seed") {
+            direct_authority_seed(argv[2], argv[3], false); return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--ux19-direct-authority-reopen") {
+            direct_authority_reopen(argv[2], argv[3], false); return 0;
+        }
+        if (argc == 5 && std::string_view(argv[1]) == "--ux19-direct-pair-seed") {
+            direct_pair_seed(argv[2], argv[3], argv[4], false); return 0;
+        }
+        if (argc == 5 && std::string_view(argv[1]) == "--ux19-direct-pair-detached") {
+            bool refused = false;
+            try { SplitEventStore owner(direct_pair_config(argv[2], argv[3], argv[4], false), SplitOpenMode::Existing); }
+            catch (const std::runtime_error&) { refused = true; }
+            require(refused, "direct pair absent media reopened");
+            std::cout << "UX19 direct split pair detached reopen refused: PASS\n"; return 0;
+        }
+        if (argc == 5 && std::string_view(argv[1]) == "--ux19-direct-pair-reopen") {
+            direct_pair_reopen(argv[2], argv[3], argv[4], false); return 0;
+        }
+        if (argc == 5 && std::string_view(argv[1]) == "--ux19-direct-pair-final") {
+            direct_pair_final(argv[2], argv[3], argv[4], false); return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--ux19-direct-volume-selftest") { configured_direct_volume_selftest(); return 0; }
+        if (argc == 7 && std::string_view(argv[1]) == "--ux19-direct-volume") { configured_direct_volume_contract(argv[2], {argv[3], argv[4]}, {argv[5], argv[6]}, false); return 0; }
+        if (argc == 7 && (std::string_view(argv[1]) == "--ux19-direct-volume-detached" || std::string_view(argv[1]) == "--ux19-direct-volume-reopen")) {
+            configured_direct_volume_remount(argv[2], {argv[3], argv[4]}, {argv[5], argv[6]}, std::string_view(argv[1]) == "--ux19-direct-volume-detached"); return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--ux19-direct-pair-selftest") { direct_pair_contract(); return 0; }
+        if (argc == 2 && std::string_view(argv[1]) == "--ux19-direct-object-selftest") {
+            Fixture fixture; direct_object_contract(fixture.raw(), true); direct_authority_contract(); return 0;
+        }
         require(argc == 1, "unknown test mode");
         require(inode_capacity_possible(BTRFS_SUPER_MAGIC, 0, 0, 0) &&
             !inode_capacity_possible(BTRFS_SUPER_MAGIC, 100, 0, 0) &&
@@ -1910,9 +2399,20 @@ int main(int argc, char** argv) {
             !inode_capacity_possible(ntfs3_magic, 0, 1, 0) &&
             !inode_capacity_possible(FUSE_SUPER_MAGIC, 0, 0, 0) &&
             !inode_capacity_possible(MSDOS_SUPER_MAGIC, 0, 0, 0) &&
+            !inode_capacity_possible(EXFAT_SUPER_MAGIC, 0, 0, 0) &&
             inode_capacity_possible(ntfs3_magic, 100, 1, 1), "UX19 inode accounting");
         std::cout << "UX19 dynamic Btrfs inode accounting and fixed inventory refusal: PASS\n";
-        named_publication_contract(); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); generation_catalog_contract(); legacy_seal_migration_contract(); bounded_generation_ownership_contract(); generation_child_stream_contract(); persistent_receipt_index_contract(); return 0;
+        { Fixture fixture; direct_object_contract(fixture.raw(), true); }
+        direct_authority_contract();
+        direct_pair_contract();
+        configured_direct_volume_selftest();
+        named_publication_contract(); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract();
+        std::cout << "M6.10 phase: paged transition and generation catalog\n";
+        paged_transition_contract(); generation_catalog_contract(); legacy_seal_migration_contract();
+        std::cout << "M6.10 phase: bounded generation ownership\n";
+        bounded_generation_ownership_contract();
+        std::cout << "M6.10 phase: generation child stream and receipt index\n";
+        generation_child_stream_contract(); persistent_receipt_index_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

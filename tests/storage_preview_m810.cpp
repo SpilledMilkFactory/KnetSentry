@@ -70,6 +70,22 @@ int main() try {
     check(!knetsentry::storage::allowed_storage_filesystem(0x5346544eL));
     check(!knetsentry::storage::allowed_storage_filesystem(FUSE_SUPER_MAGIC));
     std::cout << "UX19.1 legacy NTFS alias inspection and generic FUSE writer refusal: PASS\n";
+    check(!knetsentry::storage::allowed_storage_filesystem(std::string_view("vfat")));
+    check(!knetsentry::storage::allowed_storage_filesystem(std::string_view("exfat")));
+    check(!knetsentry::storage::allowed_storage_filesystem(MSDOS_SUPER_MAGIC));
+    check(!knetsentry::storage::allowed_storage_filesystem(EXFAT_SUPER_MAGIC));
+    std::cout << "UX19.2 FAT32/exFAT direct writer boundary: PASS\n";
+    check(preview::direct_writer_candidate("vfat", MSDOS_SUPER_MAGIC, true, false));
+    check(preview::direct_writer_candidate("exfat", EXFAT_SUPER_MAGIC, true, false));
+    check(preview::direct_writer_candidate("fuseblk", FUSE_SUPER_MAGIC, true, true));
+    check(!preview::direct_writer_candidate("fuseblk", FUSE_SUPER_MAGIC, true, false));
+    check(!preview::direct_writer_candidate("fuseblk", FUSE_SUPER_MAGIC, false, true));
+    check(!preview::direct_writer_candidate("vfat", MSDOS_SUPER_MAGIC, false, true));
+    check(!preview::direct_writer_candidate("exfat", MSDOS_SUPER_MAGIC, true, true));
+    check(!preview::direct_writer_candidate("fuse.sshfs", FUSE_SUPER_MAGIC, true, true));
+    check(!preview::direct_writer_candidate("ntfs", 0x7366746eL, true, true));
+    check(!preview::direct_writer_candidate("nfs4", NFS_SUPER_MAGIC, true, true));
+    std::cout << "UX19 configured direct desktop candidate and refusal policy: PASS\n";
     for (const auto* name : {"fuse", "fuse.sshfs", "fuse.gvfsd-fuse", "autofs", "overlay", "tmpfs", "samba"}) {
         check(!preview::supported(name) && !preview::matches_filesystem(name, FUSE_SUPER_MAGIC));
     }

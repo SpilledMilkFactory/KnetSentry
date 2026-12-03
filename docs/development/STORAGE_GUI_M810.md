@@ -178,3 +178,16 @@ integrations each passed positive eligible local-volume capacity inspection,
 filesystem identity/refusal, sequential completion and fixture invariance.
 Nine hosted checks and merge were reported successful. This does not qualify
 additional physical/network filesystems or any operational writer authority.
+
+
+### UX19.2 compatibility notice
+
+Direct FAT32/exFAT, legacy NTFS and NTFS-3G remain inspection-only. The qualified NTFS-3G alternative and candidate FAT alternatives use an externally provisioned protected native image mounted separately. Select its native directory, not the outer mount or image file. FAT32/exFAT actual container qualification is pending. See [UX19](UI_REFINEMENT_UX19.md).
+
+### UX19 configured direct candidate
+
+The configured manager candidate now supports direct private vfat, exfat and block-backed fuseblk directory roles, using a separate trusted native authority. The read-only worker checks matching mount name/magic, private owner-only directory, writable access and (for fuseblk) a root-owned block source. This is candidate eligibility, not proof of durable publication, the NTFS-3G daemon or FAT32 subtype. Legacy read-only NTFS, remote filesystems and non-block FUSE remain refused. Existing native container alternatives remain supported. The first verified manager observation establishes persistent parent identity; subsequent reopen refuses media substitution. Actual target driver and desktop/manager qualification are required. See [UX19](UI_REFINEMENT_UX19.md).
+
+### UX19 direct final operational qualification candidate
+
+The complete configured integration target baseline passed actual NTFS-3G, FAT32 and exFAT configured owner rotation, reconstruction and remount tests. Final qualification uses actual direct mount destinations in the existing read-only preview worker and rendered desktop-owned manager self-test: validate private direct directories without writes, refuse a now-missing unbound destination, restore the original mount, switch both primaries independently, verify committed direct authorities, history and persistence through restart. The preview remains read-only and is not a grant of persistent media identity. Applicable manual visual inspection remains separate. No GUI redesign, automatic provisioning or new production privilege is introduced. See [UX19](UI_REFINEMENT_UX19.md).
