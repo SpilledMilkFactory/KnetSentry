@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include <knetsentry/storage/split_event_store.hpp>
+#include <knetsentry/storage/direct_object_store.hpp>
 #include <knetsentry/storage/location_policy.hpp>
 #include <sqlite3.h>
 #include <openssl/evp.h>
@@ -646,6 +647,169 @@ SplitStorageConfig personal_storage_locations(const std::string& raw, const std:
     };
     return {child(raw_fd, raw, ".knetsentry-raw"), child(index_fd, index, ".knetsentry-index")};
 } catch (const Failure&) { throw std::runtime_error("personal storage location unavailable"); }
+namespace {
+constexpr char direct_state_name[] = "direct.v1";
+constexpr char direct_pending_name[] = "direct.v1.pending";
+constexpr std::size_t direct_state_cap = 64 * 1024;
+struct DirectState {
+    std::uint64_t revision{};
+    std::string predecessor, path_digest;
+    DirectObjectReference marker;
+    std::map<std::string, DirectObjectReference> entries;
+};
+bool logical_name(std::string_view name) {
+    return !name.empty() && name.size() <= 64 && name != "." && name != ".." &&
+        name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789._-") == name.npos;
+}
+std::string encode_ref(const DirectObjectReference& ref) {
+    return ref.name + '\n' + ref.sha256 + '\n' + std::to_string(ref.bytes) + '\n';
+}
+DirectObjectReference decode_ref(std::string_view& body) {
+    DirectObjectReference ref;
+    ref.name = take(body); ref.sha256 = take(body); const auto size = number(take(body));
+    require(ref.name.starts_with("ks-object-") && is_hex(std::string_view(ref.name).substr(10), 32) &&
+        is_hex(ref.sha256, 64) && size > 0 && size <= DirectObjectDirectory::object_cap);
+    ref.bytes = static_cast<std::size_t>(size); return ref;
+}
+std::string encode_direct_state(const DirectState& state) {
+    auto body = "KNETSENTRY-DIRECT-V1\n" + std::to_string(state.revision) + '\n' + state.predecessor + '\n' +
+        state.path_digest + '\n' + encode_ref(state.marker) + std::to_string(state.entries.size()) + '\n';
+    for (const auto& [key, ref] : state.entries) body += key + '\n' + encode_ref(ref);
+    return digest(body) + '\n' + body;
+}
+DirectState decode_direct_state(const std::string& bytes) {
+    std::string_view body(bytes); const auto sha = take(body);
+    require(is_hex(sha, 64) && digest(body) == sha && take(body) == "KNETSENTRY-DIRECT-V1");
+    DirectState state; state.revision = number(take(body)); state.predecessor = take(body); state.path_digest = take(body);
+    require((state.revision == 0 ? state.predecessor == "-" : is_hex(state.predecessor, 64)) && is_hex(state.path_digest, 64));
+    state.marker = decode_ref(body); const auto count = number(take(body));
+    require(count <= DirectObjectAuthority::entry_limit && count <= state.revision);
+    std::vector<std::string> objects{state.marker.name};
+    for (std::uint64_t i = 0; i < count; ++i) {
+        const auto key = take(body); require(logical_name(key));
+        auto ref = decode_ref(body);
+        require(std::ranges::find(objects, ref.name) == objects.end());
+        objects.push_back(ref.name);
+        require(state.entries.emplace(key, std::move(ref)).second);
+    }
+    require(body.empty() && encode_direct_state(state) == bytes);
+    return state;
+}
+LocationApproval direct_control(const std::string& state_path, const std::string& media_path, bool overlay) {
+    require(state_path != media_path && !state_path.starts_with(media_path + '/') &&
+        !media_path.starts_with(state_path + '/'), StoreStatus::Invalid);
+    const auto result = inspect_storage_location(state_path, overlay);
+    // The authority itself must use the accepted native atomic publication path.
+    require(result.filesystem_type != static_cast<std::uint64_t>(ntfs3_magic), StoreStatus::Invalid);
+    return result;
+}
+} // namespace
+struct DirectObjectAuthority::Impl {
+    Location control;
+    DirectObjectDirectory media;
+    DirectState state;
+    std::string committed;
+    bool poisoned{};
+    explicit Impl(const std::string& local, const std::string& remote, bool initialize, bool overlay)
+        : control(direct_control(local, remote, overlay)), media(remote) {
+        const auto files = names(control);
+        if (initialize) {
+            require(files.empty(), StoreStatus::Invalid);
+            const auto marker = media.prepare("KNETSENTRY-DIRECT-MEDIA-V1\n" + token());
+            require(marker.status == StoreStatus::Ok && marker.value.has_value(), marker.status);
+            state.path_digest = digest(remote); state.predecessor = "-"; state.marker = marker.value.value();
+            committed = encode_direct_state(state);
+            publish(control, direct_state_name, committed, 0);
+        } else {
+            require(files.size() == 1 || files.size() == 2);
+            require(std::ranges::find(files, direct_state_name) != files.end());
+            committed = read_file(control, direct_state_name, direct_state_cap);
+            state = decode_direct_state(committed);
+            require(state.path_digest == digest(remote), StoreStatus::Unavailable);
+            verify_media(state);
+            if (files.size() == 2) {
+                require(std::ranges::find(files, direct_pending_name) != files.end());
+                const auto candidate = read_file(control, direct_pending_name, direct_state_cap);
+                const auto decoded = decode_direct_state(candidate);
+                require(state.revision != std::numeric_limits<std::uint64_t>::max() && decoded.revision == state.revision + 1 &&
+                    decoded.predecessor == digest(committed) && decoded.path_digest == state.path_digest && decoded.marker == state.marker);
+                // Exactly one added or replaced logical reference. Never remove
+                // a committed entry or infer a new head from the remote files.
+                std::size_t changes{};
+                for (const auto& [key, ref] : state.entries) {
+                    const auto found = decoded.entries.find(key);
+                    require(found != decoded.entries.end());
+                    if (found->second != ref) ++changes;
+                }
+                require(decoded.entries.size() >= state.entries.size() &&
+                    changes + decoded.entries.size() - state.entries.size() == 1);
+                verify_media(decoded);
+                finish_pending(control, direct_pending_name, direct_state_name, committed, candidate, direct_state_cap);
+                state = decoded; committed = candidate;
+            }
+        }
+        verify_control(); verify_media(state);
+        // If rename succeeded but its directory synchronization failed, an
+        // explicit reopen must establish durability before exposing the head.
+        const Fd head(open_regular(control, direct_state_name));
+        control.verify_file_mount(head.get());
+        require(fsync(head.get()) == 0 && fsync(control.fd()) == 0, StoreStatus::IoError);
+        verify_control();
+    }
+    void verify_control(bool after_publish = false) const {
+        require(!poisoned || after_publish, StoreStatus::Unavailable);
+        const auto files = names(control);
+        require(files == std::vector<std::string>{direct_state_name} &&
+            read_file(control, direct_state_name, direct_state_cap) == committed);
+    }
+    void verify_media(const DirectState& value) const {
+        const auto marker = media.read(value.marker);
+        require(marker.status == StoreStatus::Ok && marker.value.has_value(), marker.status);
+        const std::string_view text = marker.value.value();
+        constexpr std::string_view tag = "KNETSENTRY-DIRECT-MEDIA-V1\n";
+        require(text.starts_with(tag) && is_hex(text.substr(tag.size()), 32));
+        for (const auto& [key, ref] : value.entries) {
+            static_cast<void>(key);
+            const auto object = media.read(ref);
+            require(object.status == StoreStatus::Ok && object.value.has_value(), object.status);
+        }
+    }
+};
+DirectObjectAuthority::DirectObjectAuthority(const std::string& state_path, const std::string& media_path,
+    bool initialize, bool overlay) try : impl_(std::make_unique<Impl>(state_path, media_path, initialize, overlay)) {}
+catch (const Failure& e) { throw std::runtime_error(std::string("direct object authority rejected: ") + activation_status(e.status)); }
+DirectObjectAuthority::~DirectObjectAuthority() = default;
+std::uint64_t DirectObjectAuthority::revision() const { return impl_->state.revision; }
+ReadResult<std::uint64_t> DirectObjectAuthority::put(std::string_view logical, std::string_view data,
+    std::uint64_t expected_revision) try {
+    require(logical_name(logical) && !data.empty() && data.size() <= DirectObjectDirectory::object_cap, StoreStatus::Invalid);
+    impl_->verify_control();
+    require(expected_revision == impl_->state.revision, StoreStatus::Stale);
+    require(impl_->state.revision < std::numeric_limits<std::uint64_t>::max(), StoreStatus::Exhausted);
+    const std::string key(logical);
+    require(impl_->state.entries.contains(key) || impl_->state.entries.size() < entry_limit, StoreStatus::Capacity);
+    impl_->verify_media(impl_->state);
+    const auto object = impl_->media.prepare(data);
+    require(object.status == StoreStatus::Ok && object.value.has_value(), object.status);
+    auto candidate = impl_->state; ++candidate.revision;
+    candidate.predecessor = digest(impl_->committed); candidate.entries.insert_or_assign(key, object.value.value());
+    const auto bytes = encode_direct_state(candidate); require(bytes.size() <= direct_state_cap, StoreStatus::Capacity);
+    impl_->verify_control(); impl_->verify_media(candidate);
+    // After any local publication attempt its outcome may be uncertain. No
+    // further operations until an explicit verified reopen resolves the state.
+    impl_->poisoned = true;
+    publish(impl_->control, direct_state_name, bytes, 0, true);
+    impl_->state = std::move(candidate); impl_->committed = bytes;
+    impl_->verify_control(true); impl_->verify_media(impl_->state); impl_->poisoned = false;
+    return {StoreStatus::Ok, impl_->state.revision};
+} catch (const Failure& e) { return {e.status, std::nullopt}; }
+ReadResult<std::string> DirectObjectAuthority::read(std::string_view logical) const try {
+    require(logical_name(logical), StoreStatus::Invalid);
+    impl_->verify_control(); impl_->verify_media(impl_->state);
+    const auto found = impl_->state.entries.find(std::string(logical));
+    if (found == impl_->state.entries.end()) return {StoreStatus::NotFound, std::nullopt};
+    return impl_->media.read(found->second);
+} catch (const Failure& e) { return {e.status, std::nullopt}; }
 struct SplitEventStore::Impl {
     SplitStorageConfig config;
     Location raw_location;

@@ -1084,3 +1084,7 @@ Track each disposable backing-file/device association. Before requesting detach,
 ### UX19.2 FAT32/exFAT native container candidate
 
 Combined UX19.1 accepted: 281 gates in 27m55s, 682 single-execution tests, actual NTFS3 and NTFS-3G container/remount/teardown, legacy refusal and installed systemd, nine hosted checks and GUI/merge reported. UX19.2 extends the existing storage preview and split-store tests with direct FAT refusal and adds one actual two-filesystem container gate (282 full gates, 129 structural verifiers, 682 configured CTests, maximum one execution per named test/preset). Install `dosfstools` and `exfatprogs`; early prerequisite checks include these formatters. Actual private mount fixture is mandatory and target-only. No new runtime dependency or direct FAT writer eligibility. See [UX19](UI_REFINEMENT_UX19.md).
+
+### UX19 direct-directory component
+
+Accepted UX19.2 target: 282 gates, 27m21s, 682 single-execution tests, FAT32/exFAT native container matrix, installed runtime and maintainer-reported merge. Existing split-storage test registration now includes direct immutable object and native reference authority regressions. Existing actual NTFS-3G and FAT container gates also require direct component publication and remount. Gate count 282, 129 structural verifiers, 682 configured CTests, maximum one execution per named test/preset; no new runtime dependency. Direct configured writer remains disabled pending operational integration. See [UX19](UI_REFINEMENT_UX19.md).

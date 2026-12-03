@@ -317,6 +317,24 @@ class Ntfs3gOuter:
         require(not self.mountpoint.is_mount(), 'UX19.1 outer unmount failed')
 
 
+def qualify_direct_authority(binary, uid, gid, root, outer):
+    # Independent native state, separate from the direct-media object directory.
+    # Existing production writer refusal still applies; this is a component test.
+    control = root/'direct-control'
+    control.mkdir(mode=0o700)
+    os.chown(control, uid, gid)
+    media = outer.mountpoint/'direct-authority'
+    run('/usr/bin/mkdir', '-m', '700', str(media), user=uid, group=gid, extra_groups=[])
+    def phase(mode):
+        subprocess.run([str(binary), mode, str(control), str(media)], env=ENV,
+                       user=uid, group=gid, extra_groups=[], umask=0o077, check=True, timeout=90)
+    phase('--ux19-direct-authority-seed')
+    outer.unmount()
+    require(not media.exists(), 'UX19 direct media unexpectedly accessible while detached')
+    outer.mount(uid, gid)
+    phase('--ux19-direct-authority-reopen')
+
+
 def qualify_ntfs3g_container(binary, uid, gid):
     root = Path(tempfile.mkdtemp(prefix='ks-ux19-ntfs3g-', dir='/var/tmp'))
     os.chown(root, 0, gid)
@@ -343,6 +361,12 @@ def qualify_ntfs3g_container(binary, uid, gid):
         subprocess.run([str(binary), '--ux19-ntfs3g-direct-refusal', str(direct)], env=ENV,
                        user=uid, group=gid, extra_groups=[], umask=0o077, check=True, timeout=90)
         require(not any(direct.iterdir()), 'UX19.1 direct refusal modified storage')
+        objects = outer_path/'direct-objects'
+        run('/usr/bin/mkdir', '-m', '700', str(objects), user=uid, group=gid, extra_groups=[])
+        subprocess.run([str(binary), '--ux19-direct-object', str(objects)], env=ENV,
+                       user=uid, group=gid, extra_groups=[], umask=0o077, check=True, timeout=90)
+        qualify_direct_authority(binary, uid, gid, root, outer)
+        print('UX19 actual NTFS-3G direct object preparation and authority remount: PASS', flush=True)
         index = outer_path/'direct-index'
         run('/usr/bin/mkdir', '-m', '700', str(index), user=uid, group=gid, extra_groups=[])
         outer.unmount()
@@ -451,6 +475,12 @@ def qualify_fat_container(binary, uid, gid, filesystem):
         subprocess.run([str(binary), '--ux19-fat-direct-refusal', str(direct), filesystem],
                        env=ENV, user=uid, group=gid, extra_groups=[], umask=0o077, check=True, timeout=90)
         require(not any(direct.iterdir()), 'UX19.2 direct refusal modified storage')
+        objects = outer_path/'direct-objects'
+        run('/usr/bin/mkdir', '-m', '700', str(objects), user=uid, group=gid, extra_groups=[])
+        subprocess.run([str(binary), '--ux19-direct-object', str(objects)], env=ENV,
+                       user=uid, group=gid, extra_groups=[], umask=0o077, check=True, timeout=90)
+        qualify_direct_authority(binary, uid, gid, root, outer)
+        print(f'UX19 actual {filesystem} direct object preparation and authority remount: PASS', flush=True)
         outer.unmount()
         outer.mount(0, 0)
         # Fully allocated 64 MiB ext4 image, below the FAT32 file-size limit.

@@ -38,3 +38,14 @@ print('UX19 native filesystem and mounted automount source contract: PASS (runti
 print('UX19.1 NTFS3 named publication source contract: PASS (runtime separate)')
 print('UX19.1 legacy alias and NTFS-3G native container source contract: PASS (runtime separate)')
 print('UX19.2 FAT32/exFAT native container candidate and direct refusal source contract: PASS (runtime separate)')
+
+for name, markers in {
+    'include/knetsentry/storage/direct_object_store.hpp': ('class DirectObjectDirectory', 'class DirectObjectAuthority', 'entry_limit'),
+    'src/agent/direct_object_store.cpp': ('O_CREAT | O_EXCL', 'RESOLVE_NO_XDEV', 'fsync(file.get())', 'hash(data) == ref.sha256', 'LOCK_EX | LOCK_NB'),
+    'src/agent/split_event_store.cpp': ('KNETSENTRY-DIRECT-V1', 'KNETSENTRY-DIRECT-MEDIA-V1', 'verify_media(decoded)', 'decoded.predecessor == digest(committed)', 'impl_->poisoned = true'),
+    'tests/split_storage_m610.cpp': ('UX19 direct immutable object preparation, fault refusal and trusted reference verification: PASS', 'UX19 direct native authority verified replacement and reopen: PASS', 'direct uncertain control directory sync'),
+    'scripts/check_ux19_native_filesystems.py': ('qualify_direct_authority', '--ux19-direct-authority-seed', '--ux19-direct-authority-reopen'),
+}.items():
+    if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
+        raise ValueError(f'UX19 direct object component missing contract: {name}')
+print('UX19 direct object and native authority component source contract: PASS (operational integration pending)')

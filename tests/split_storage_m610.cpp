@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include <knetsentry/storage/split_event_store.hpp>
+#include <knetsentry/storage/direct_object_store.hpp>
 #include <knetsentry/storage/location_policy.hpp>
 #include <knetsentry/storage/split_receipt_sink.hpp>
 #include "../apps/manager/storage_approval.hpp"
@@ -30,6 +31,7 @@
 
 namespace {
 unsigned writes_until_enospc{};
+unsigned syncs_until_failure{};
 bool fail_next_rename{};
 bool restrict_available_blocks{};
 bool fail_directory_open{};
@@ -46,6 +48,14 @@ extern "C" ssize_t __wrap_write(int fd, const void* buffer, size_t count) {
         return -1;
     }
     return __real_write(fd, buffer, count);
+}
+extern "C" int __real_fsync(int fd);
+extern "C" int __wrap_fsync(int fd) {
+    if (syncs_until_failure != 0 && --syncs_until_failure == 0) {
+        errno = EIO;
+        return -1;
+    }
+    return __real_fsync(fd);
 }
 extern "C" int __real_renameat(int olddir, const char* oldname, int newdir, const char* newname);
 extern "C" int __wrap_renameat(int olddir, const char* oldname, int newdir, const char* newname) {
@@ -124,6 +134,110 @@ public:
     }
     std::string root;
 };
+// The reference is deliberately kept by the trusted caller, not recovered
+// by enumerating objects. This exercises preparation, not receipt admission.
+void direct_object_contract(const std::string& path, bool negative_aliases) {
+    DirectObjectReference original, next;
+    const std::string first("raw\0evidence", 12);
+    {
+        DirectObjectDirectory owner(path);
+        bool competing = false;
+        try { DirectObjectDirectory other(path); }
+        catch (const std::runtime_error&) { competing = true; }
+        require(competing, "direct competing owner refusal");
+        const auto a = owner.prepare(first);
+        require(a.status == StoreStatus::Ok && a.value.has_value(), "direct prepare original");
+        original = a.value.value();
+        const auto b = owner.prepare("replacement projection");
+        require(b.status == StoreStatus::Ok && b.value.has_value(), "direct prepare replacement");
+        next = b.value.value();
+        require(original.name != next.name && owner.read(original).value == first &&
+            owner.read(next).value == "replacement projection", "direct immutable old/new references");
+        require(owner.prepare("").status == StoreStatus::Invalid, "direct empty refusal");
+        auto bad = original; bad.name = "../escape";
+        require(owner.read(bad).status == StoreStatus::Invalid, "direct traversal refusal");
+        bad = original; bad.bytes = DirectObjectDirectory::object_cap + 1;
+        require(owner.read(bad).status == StoreStatus::Invalid, "direct cap refusal");
+        bad = original; bad.sha256[0] = bad.sha256[0] == 'a' ? 'b' : 'a';
+        require(!owner.read(bad).value.has_value(), "direct untrusted digest refusal");
+        writes_until_enospc = 1;
+        const auto failed = owner.prepare("uncommitted partial object");
+        require(failed.status != StoreStatus::Ok && !failed.value.has_value(), "direct failed write no reference");
+        for (unsigned n : {1U, 2U}) {
+            syncs_until_failure = n;
+            const auto unsynced = owner.prepare("uncommitted unsynchronized object");
+            require(unsynced.status != StoreStatus::Ok && !unsynced.value.has_value(), "direct failed sync no reference");
+        }
+        require(owner.read(original).value == first && owner.read(next).value == "replacement projection", "direct failure preserves references");
+    }
+    DirectObjectDirectory reopened(path);
+    require(reopened.read(original).value == first && reopened.read(next).value == "replacement projection", "direct trusted references after reopen");
+    const auto file = path + '/' + original.name;
+    const int fd = open(file.c_str(), O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    require(fd >= 0, "direct corruption fixture");
+    const char changed = 'X';
+    require(pwrite(fd, &changed, 1, 0) == 1 && close(fd) == 0, "direct corruption write");
+    require(!reopened.read(original).value.has_value() && reopened.read(next).value == "replacement projection", "direct digest detects corruption");
+    if (negative_aliases) {
+        const auto alias = path + "/alias";
+        const auto next_file = path + '/' + next.name;
+        require(link(next_file.c_str(), alias.c_str()) == 0, "direct hard link fixture");
+        require(!reopened.read(next).value.has_value(), "direct hard link refusal");
+        require(unlink(alias.c_str()) == 0 && reopened.read(next).value == "replacement projection", "direct alias restored");
+        require(rename(next_file.c_str(), alias.c_str()) == 0 && symlink(alias.c_str(), next_file.c_str()) == 0, "direct symbolic link fixture");
+        require(!reopened.read(next).value.has_value(), "direct symbolic link refusal");
+        require(unlink(next_file.c_str()) == 0 && rename(alias.c_str(), next_file.c_str()) == 0 && reopened.read(next).value == "replacement projection", "direct symlink restored");
+        require(rename(path.c_str(), (path + "-original").c_str()) == 0 && mkdir(path.c_str(), 0700) == 0, "direct path replacement fixture");
+        require(!reopened.read(next).value.has_value() && !reopened.prepare("must not publish").value.has_value(), "direct substituted directory refusal");
+        require(fs::is_empty(path), "direct substitution untouched");
+    }
+    std::cout << "UX19 direct immutable object preparation, fault refusal and trusted reference verification: PASS\n";
+}
+void direct_authority_seed(const std::string& state, const std::string& media, bool overlay) {
+    {
+        DirectObjectAuthority owner(state, media, true, overlay);
+        require(owner.revision() == 0 && owner.read("head").status == StoreStatus::NotFound, "direct initial empty authority");
+        require(owner.put("head", "first head", 0).value == 1 && owner.put("projection.sqlite3", "first projection", 1).value == 2, "direct initial authority publication");
+        require(owner.put("head", "stale overwrite", 1).status == StoreStatus::Stale, "direct stale writer refusal");
+        require(owner.read("head").value == "first head", "direct stale head unchanged");
+        syncs_until_failure = 1;
+        require(!owner.put("head", "unsynchronized head", 2).value.has_value() && owner.read("head").value == "first head", "direct object fault preserves authority");
+        fail_next_rename = true;
+        require(!owner.put("head", "second head", 2).value.has_value() && !owner.read("head").value.has_value(), "direct uncertain native authority publication no result");
+    }
+    require(fs::exists(state + "/direct.v1.pending"), "direct pending publication retained");
+    DirectObjectAuthority recovered(state, media, false, overlay);
+    require(recovered.revision() == 3 && recovered.read("head").value == "second head" &&
+        recovered.read("projection.sqlite3").value == "first projection" && !fs::exists(state + "/direct.v1.pending"), "direct verified linked publication recovery");
+}
+void direct_authority_reopen(const std::string& state, const std::string& media, bool overlay) {
+    DirectObjectAuthority owner(state, media, false, overlay);
+    require(owner.revision() == 3 && owner.read("head").value == "second head" &&
+        owner.read("projection.sqlite3").value == "first projection", "direct authoritative reopen");
+    require(owner.put("projection.sqlite3", "second projection", 3).value == 4 &&
+        owner.read("projection.sqlite3").value == "second projection", "direct logical replacement");
+    std::cout << "UX19 direct native authority verified replacement and reopen: PASS\n";
+}
+void direct_authority_contract() {
+    Fixture fixture;
+    direct_authority_seed(fixture.raw(), fixture.index(), true);
+    // Native control survives; an empty substitute medium is not initialized.
+    require(rename(fixture.index().c_str(), (fixture.index() + "-original").c_str()) == 0 && mkdir(fixture.index().c_str(), 0700) == 0, "direct substitute medium");
+    bool refused = false;
+    try { DirectObjectAuthority owner(fixture.raw(), fixture.index(), false, true); }
+    catch (const std::runtime_error&) { refused = true; }
+    require(refused && fs::is_empty(fixture.index()), "direct missing marker refuses substitute medium");
+    require(rmdir(fixture.index().c_str()) == 0 && rename((fixture.index() + "-original").c_str(), fixture.index().c_str()) == 0, "direct restore original medium");
+    direct_authority_reopen(fixture.raw(), fixture.index(), true);
+    {
+        DirectObjectAuthority owner(fixture.raw(), fixture.index(), false, true);
+        syncs_until_failure = 4; // object file, object dir, control file, control dir
+        require(!owner.put("head", "third head", 4).value.has_value() &&
+            !owner.read("head").value.has_value(), "direct uncertain control directory sync");
+    }
+    DirectObjectAuthority recovered(fixture.raw(), fixture.index(), false, true);
+    require(recovered.revision() == 5 && recovered.read("head").value == "third head", "direct control sync recovery");
+}
 std::string wire(std::string_view cursor) {
     return std::string(cursor) + "\t1795000000123456\t42\t" + std::string(32, 'c') + '\t' +
         std::string(32, 'd') + "\tssh.service\tssh-failed\n";
@@ -1916,6 +2030,18 @@ int main(int argc, char** argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--ux18a-seed") { seed_manager_volume(argv[2], argv[3]); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }
+        if (argc == 3 && std::string_view(argv[1]) == "--ux19-direct-object") {
+            direct_object_contract(argv[2], false); return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--ux19-direct-authority-seed") {
+            direct_authority_seed(argv[2], argv[3], false); return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--ux19-direct-authority-reopen") {
+            direct_authority_reopen(argv[2], argv[3], false); return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--ux19-direct-object-selftest") {
+            Fixture fixture; direct_object_contract(fixture.raw(), true); direct_authority_contract(); return 0;
+        }
         require(argc == 1, "unknown test mode");
         require(inode_capacity_possible(BTRFS_SUPER_MAGIC, 0, 0, 0) &&
             !inode_capacity_possible(BTRFS_SUPER_MAGIC, 100, 0, 0) &&
@@ -1932,6 +2058,8 @@ int main(int argc, char** argv) {
             !inode_capacity_possible(EXFAT_SUPER_MAGIC, 0, 0, 0) &&
             inode_capacity_possible(ntfs3_magic, 100, 1, 1), "UX19 inode accounting");
         std::cout << "UX19 dynamic Btrfs inode accounting and fixed inventory refusal: PASS\n";
+        { Fixture fixture; direct_object_contract(fixture.raw(), true); }
+        direct_authority_contract();
         named_publication_contract(); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); generation_catalog_contract(); legacy_seal_migration_contract(); bounded_generation_ownership_contract(); generation_child_stream_contract(); persistent_receipt_index_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }

@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 Chris Sutton
+// SPDX-License-Identifier: MIT
+#pragma once
+#include <knetsentry/storage/event_store.hpp>
+#include <memory>
+
+namespace knetsentry::storage {
+// Reference to an immutable physical object. Only trusted local control state
+// may select a reference; an object found by enumerating media is not committed.
+struct DirectObjectReference {
+    std::string name, sha256;
+    std::size_t bytes{};
+    bool operator==(const DirectObjectReference&) const = default;
+};
+// Building block for a future direct-directory owner. This is NOT a storage
+// location approval, a durable receipt, or cross-remount identity verification.
+// Caller must establish driver provenance and durable authority separately.
+// One mount-scoped private directory lease; serialized calls only.
+class DirectObjectDirectory final {
+public:
+    static constexpr std::size_t object_cap = StoragePolicy::page_ceiling * StoragePolicy::page_bytes;
+    explicit DirectObjectDirectory(const std::string& path);
+    ~DirectObjectDirectory();
+    DirectObjectDirectory(const DirectObjectDirectory&) = delete;
+    DirectObjectDirectory& operator=(const DirectObjectDirectory&) = delete;
+    [[nodiscard]] ReadResult<DirectObjectReference> prepare(std::string_view data);
+    [[nodiscard]] ReadResult<std::string> read(const DirectObjectReference& reference) const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+// Native local authority for one bounded generation/role. Direct media holds
+// immutable payloads; the native state commits logical references. Not yet
+// connected to VolumeEventStore or desktop location selection.
+class DirectObjectAuthority final {
+public:
+    static constexpr std::size_t entry_limit = StoragePolicy::record_ceiling + 4;
+    DirectObjectAuthority(const std::string& state_path, const std::string& media_path,
+        bool initialize, bool development_overlay = false);
+    ~DirectObjectAuthority();
+    DirectObjectAuthority(const DirectObjectAuthority&) = delete;
+    DirectObjectAuthority& operator=(const DirectObjectAuthority&) = delete;
+    [[nodiscard]] std::uint64_t revision() const;
+    [[nodiscard]] ReadResult<std::uint64_t> put(std::string_view logical, std::string_view data,
+        std::uint64_t expected_revision);
+    [[nodiscard]] ReadResult<std::string> read(std::string_view logical) const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+} // namespace knetsentry::storage

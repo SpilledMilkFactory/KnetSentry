@@ -7,7 +7,9 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current work in progress: UX19.2 FAT32/exFAT native container candidate; direct FAT32/exFAT and NTFS-3G writing remain unsupported. UX20 retention remains separate; M10 deferred.**
+**Current work in progress: UX19 direct-directory object publication and native reference authority; configured direct FAT32/exFAT and NTFS-3G writing remain disabled pending integration. UX19.3 held; UX20 retention remains separate; M10 deferred.**
+
+UX19.2 native container accepted: target log 282 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED (27m21s), 682 unique test/preset executions, actual FAT32 and exFAT native containers and installed systemd qualification, maintainer-reported GUI review, hosted checks and merge. Maintainer requires direct NTFS-3G/FAT32/exFAT directory storage before UX19.3. The direct immutable object and native authority component is an intermediate implementation; no operational allowlist change. See [UX19](development/UI_REFINEMENT_UX19.md).
 
 UX19.1 combined NTFS-family continuation accepted (target log 2026-12-03 UTC): 281 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED (27m55s), 682 unique test/preset executions; actual NTFS3, legacy read-only refusal, NTFS-3G native container publication/remount and verified teardown, installed systemd, nine hosted checks on `9724fff`, GUI review and merge reported. Direct NTFS-3G remains unsupported. UX19.2 adds protected FAT32/exFAT-backed native container qualification; direct FAT writes remain refused. Actual target fixture pending. See [UX19](development/UI_REFINEMENT_UX19.md).
 
