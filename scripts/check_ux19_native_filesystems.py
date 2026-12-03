@@ -317,6 +317,48 @@ class Ntfs3gOuter:
         require(not self.mountpoint.is_mount(), 'UX19.1 outer unmount failed')
 
 
+def configured_native_workspace(root, uid, gid):
+    """Keep root provisioning protected; let only the test user rename native leaves."""
+    st = root.lstat()
+    require(uid > 0 and gid > 0 and stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and
+            st.st_gid == gid and stat.S_IMODE(st.st_mode) == 0o750,
+            'UX19 expected protected fixture root')
+    workspace = root/'direct-native-workspace'
+    workspace.mkdir(mode=0o700)
+    control, raw, index = (workspace/name for name in ('control', 'raw', 'index'))
+    for directory in (control, raw, index):
+        directory.mkdir(mode=0o700)
+        os.chown(directory, uid, gid)
+    # Transfer only this newly created subtree, never the image wrapper.
+    os.chown(workspace, uid, gid)
+    # Exercise the actual rename/substitute/restore operations as the ordinary
+    # caller before any evidence exists. A leaf's mode alone is insufficient.
+    probe = """
+import os
+from pathlib import Path
+import stat
+import sys
+root, workspace, index = map(Path, sys.argv[1:])
+if os.geteuid() == 0 or os.access(root, os.W_OK) or not os.access(workspace, os.W_OK | os.X_OK):
+    raise RuntimeError('UX19 fixture privilege boundary incorrect')
+for directory in (workspace, index):
+    st = directory.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o700:
+        raise RuntimeError('UX19 fixture private workspace ownership incorrect')
+saved = index.with_name(index.name + '-original')
+index.rename(saved)
+index.mkdir(mode=0o700)
+index.rmdir()
+saved.rename(index)
+if not index.is_dir() or any(index.iterdir()) or saved.exists():
+    raise RuntimeError('UX19 native index fixture preflight did not restore empty directory')
+"""
+    run('/usr/bin/python3', '-I', '-B', '-c', probe, str(root), str(workspace), str(index),
+        user=uid, group=gid, extra_groups=[], umask=0o077)
+    print('UX19 configured native workspace protected wrapper and ordinary-user index substitution: PASS', flush=True)
+    return control, raw, index
+
+
 def qualify_direct_authority(binary, uid, gid, root, outer):
     # Independent native state, separate from the direct-media object directory.
     # Existing production writer refusal still applies; this is a component test.
@@ -359,12 +401,8 @@ def qualify_direct_authority(binary, uid, gid, root, outer):
     # Configured multi-volume owner on direct media; native spares and trusted
     # control remain outside the outer mount. No production daemon or GUI gate
     # is implied by this fixture.
-    volume_control = root/'direct-volume-control'
-    native_raw, native_index = root/'direct-native-raw', root/'direct-native-index'
+    volume_control, native_raw, native_index = configured_native_workspace(root, uid, gid)
     direct_raw, direct_index = outer.mountpoint/'volume-raw', outer.mountpoint/'volume-index'
-    for directory in (volume_control, native_raw, native_index):
-        directory.mkdir(mode=0o700)
-        os.chown(directory, uid, gid)
     for directory in (direct_raw, direct_index):
         run('/usr/bin/mkdir', '-m', '700', str(directory), user=uid, group=gid, extra_groups=[])
     def volume_phase(mode):

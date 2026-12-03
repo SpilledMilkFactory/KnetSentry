@@ -7,7 +7,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current work in progress: UX19 configured direct operational integration candidate; final actual configured-driver and executable-manager/desktop qualification pending. UX19.3 held; UX20 retention remains separate; M10 deferred.**
+**Current work in progress: UX19 configured direct operational integration fixture corrective; final actual configured-driver and executable-manager/desktop qualification pending. UX19.3 held; UX20 retention remains separate; M10 deferred.**
 
 Direct Object Authority accepted: target 282 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED (28m41s), 682 unique test/preset executions, actual NTFS-3G/vfat/exFAT direct object preparation and authority remount, installed systemd, maintainer-reported GUI review, hosted checks and merge. Scoped split-pair integration adds atomic raw/head commitment, independent direct/native roles and projection publication; configured manager/catalog and Settings integration still outstanding. See [UX19](development/UI_REFINEMENT_UX19.md).
 

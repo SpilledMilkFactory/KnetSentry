@@ -83,3 +83,15 @@ for name, markers in {
     if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
         raise ValueError(f'UX19 configured direct integration missing contract: {name}')
 print('UX19 configured direct volume and Settings candidate source contract: PASS (runtime separate)')
+
+workspace_fixture = (ROOT/'scripts/check_ux19_native_filesystems.py').read_text(encoding='utf-8')
+if not all(marker in workspace_fixture for marker in (
+    'def configured_native_workspace(root, uid, gid)',
+    "workspace = root/'direct-native-workspace'", 'os.chown(workspace, uid, gid)',
+    'st.st_uid == 0', 'stat.S_IMODE(st.st_mode) == 0o750',
+    'os.access(root, os.W_OK)', 'index.rename(saved)', 'saved.rename(index)',
+    'volume_control, native_raw, native_index = configured_native_workspace(root, uid, gid)',
+    'UX19 configured native workspace protected wrapper and ordinary-user index substitution: PASS',
+)):
+    raise ValueError('UX19 configured native fixture privilege boundary missing contract')
+print('UX19 configured native workspace source contract: PASS (runtime separate)')
