@@ -21,6 +21,10 @@ checks = {
         'mkfs.xfs', 'mkfs.btrfs', 'mkfs.f2fs', 'mkfs.ntfs', 'UX19.1 actual NTFS3 publication, handoffs and remount: PASS', 'user=uid', 'UX19 detached mountpoint was modified',
         'UX19 actual ext4/XFS/Btrfs/F2FS native publication, handoffs and remount matrix: PASS',
         '--ntfs3g-container', 'nodiscard', 'inner backing loop still attached', 'ordinary caller can read backing image',
+        'class LoopAttachment', 'time.monotonic()', 'self.detach_requested', '--associated',
+        'require(attached == {self.device}', 'attachment.detach()', '--cleanup-selftest',
+        'UX19.1 bounded loop cleanup regression: PASS',
+        'UX19.1 verified inner/control/outer loop detachment and cleanup: PASS',
         'UX19.1 actual NTFS-3G backed native container, direct refusal and remount: PASS'),
     'docs/README.md': ('UI_REFINEMENT_UX19.md',),
 }

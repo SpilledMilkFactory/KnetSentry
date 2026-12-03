@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 
 ENV = {'PATH': '/usr/sbin:/usr/bin', 'LC_ALL': 'C'}
 FILESYSTEMS = {
@@ -46,14 +47,113 @@ def prerequisites(ntfs3=False, ntfs3g=False):
         print('UX19.1 NTFS-3G container fixture tools: PASS')
 
 
-def run(*command, **kwargs):
-    return subprocess.run(command, env=ENV, check=True, timeout=60, **kwargs)
+def run(*command, timeout=60, **kwargs):
+    return subprocess.run(command, env=ENV, check=True, timeout=timeout, **kwargs)
+
+
+def loop_name(device):
+    return device.startswith('/dev/loop') and device[9:].isascii() and device[9:].isdigit()
+
+
+def associated_loops(image, timeout=5):
+    # Association by backing file, not global device existence. A detached
+    # loop number may immediately be reused by an unrelated process.
+    require(stat.S_ISREG(image.lstat().st_mode), 'UX19 expected regular backing image')
+    result = run('/usr/sbin/losetup', '--list', '--noheadings', '--raw', '--output', 'NAME',
+                 '--associated', str(image), capture_output=True, text=True, timeout=timeout)
+    names = result.stdout.split()
+    require(not result.stderr.strip() and all(loop_name(name) for name in names) and
+            len(names) == len(set(names)), 'UX19 invalid loop association diagnostics')
+    return set(names)
+
+
+class LoopAttachment:
+    """Track only our recorded backing-file association; never detach all loops."""
+    def __init__(self, image, device):
+        require(loop_name(device), 'UX19 unexpected loop device')
+        self.image = image
+        self.device = device
+        self.detach_requested = False
+
+    def detach(self, *, wait_seconds=30):
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, f'UX19 loop detach deadline: {self.device} ({self.image})')
+            attached = associated_loops(self.image, timeout=min(5, remaining))
+            if not attached:
+                return
+            require(attached == {self.device}, f'UX19 unexpected backing loop association: {self.image}')
+            if not self.detach_requested:
+                # Linux loop detach can be deferred (autoclear). Request once,
+                # then observe completion; do not repeatedly detach a number.
+                self.detach_requested = True
+                run('/usr/sbin/losetup', '-d', self.device,
+                    timeout=min(5, max(0.001, deadline - time.monotonic())))
+            else:
+                remaining = deadline - time.monotonic()
+                require(remaining > 0, f'UX19 loop detach deadline: {self.device} ({self.image})')
+                time.sleep(min(0.2, remaining))
+
+
+def cleanup_selftest():
+    """Deterministic command-level tests; no real loop devices or privileges."""
+    from unittest.mock import patch
+
+    def scenario(observations, expected_detaches, *, failure=None, command_failure=False):
+        elapsed = 0.0
+        detach_calls = []
+        observations = iter(observations)
+        last = None
+
+        def fake_associations(image, timeout=5):
+            nonlocal last
+            require(image == Path('/fixture/image') and 0 < timeout <= 5, 'selftest association arguments')
+            last = next(observations, last)
+            if isinstance(last, Exception):
+                raise last
+            return last
+
+        def fake_run(*args, **kwargs):
+            require(args == ('/usr/sbin/losetup', '-d', '/dev/loop7'), 'selftest unrelated detach')
+            detach_calls.append(args)
+            if command_failure:
+                raise subprocess.CalledProcessError(1, args)
+
+        def fake_sleep(seconds):
+            nonlocal elapsed
+            require(0 < seconds <= 0.2, 'selftest polling interval')
+            elapsed += seconds
+
+        attachment = LoopAttachment(Path('/fixture/image'), '/dev/loop7')
+        with patch(__name__ + '.associated_loops', fake_associations), \
+                patch(__name__ + '.run', fake_run), \
+                patch.object(time, 'monotonic', lambda: elapsed), \
+                patch.object(time, 'sleep', fake_sleep):
+            try:
+                attachment.detach(wait_seconds=1)
+            except (RuntimeError, subprocess.SubprocessError) as error:
+                require(failure is not None and failure in str(error), 'selftest unexpected failure')
+            else:
+                require(failure is None, 'selftest expected refusal')
+        require(len(detach_calls) == expected_detaches and elapsed <= 1, 'selftest detach budget')
+
+    scenario([{'/dev/loop7'}, {'/dev/loop7'}, {'/dev/loop7'}, set()], 1)
+    scenario([set()], 0)
+    scenario([{'/dev/loop8'}], 0, failure='unexpected backing loop association')
+    scenario([{'/dev/loop7', '/dev/loop8'}], 0, failure='unexpected backing loop association')
+    scenario([{'/dev/loop7'}, {'/dev/loop8'}], 1, failure='unexpected backing loop association')
+    scenario([{'/dev/loop7'}], 1, failure='loop detach deadline')
+    scenario([RuntimeError('query failed')], 0, failure='query failed')
+    scenario([{'/dev/loop7'}], 1, failure='non-zero exit status', command_failure=True)
+    print('UX19.1 bounded loop cleanup regression: PASS (mocked delayed, absent, foreign, timeout and command failures)')
 
 
 def qualify(binary, uid, gid, filesystem, *, outer=None):
     root = Path(tempfile.mkdtemp(prefix='ks-ux19-', dir='/var/tmp'))
     mounts = {name: root/name for name in ('control', 'candidate')}
     devices = {}
+    images = {}
     os.chown(root, 0, gid)
     root.chmod(0o750)
 
@@ -63,7 +163,7 @@ def qualify(binary, uid, gid, filesystem, *, outer=None):
             options += ',nodiscard'
         if fs == 'ntfs3':
             options += f',uid={uid},gid={gid},fmask=0177,dmask=0077'
-        run('/usr/bin/mount', '-t', fs, '-o', options, devices[name], str(mounts[name]))
+        run('/usr/bin/mount', '-t', fs, '-o', options, devices[name].device, str(mounts[name]))
         require(mounts[name].is_mount(), 'UX19 fixture mount missing')
 
     def native(mode):
@@ -87,6 +187,7 @@ def qualify(binary, uid, gid, filesystem, *, outer=None):
             size, command = NTFS3 if fs == 'ntfs3' else FILESYSTEMS[fs]
             image = (outer.mountpoint if outer and name == 'candidate' else root)/(name + '.img')
             with image.open('xb') as stream:
+                images[name] = image
                 if outer and name == 'candidate':
                     # Fully allocate the fixed-size backing image before mounting
                     # it; no sparse host-file growth during native admission.
@@ -113,8 +214,7 @@ def qualify(binary, uid, gid, filesystem, *, outer=None):
                 run(*command, str(image))
             device = run('/usr/sbin/losetup', '--find', '--show', str(image),
                          capture_output=True, text=True).stdout.strip()
-            require(device.startswith('/dev/loop') and device[9:].isdigit(), 'UX19 unexpected loop device')
-            devices[name] = device
+            devices[name] = LoopAttachment(image, device)
             mounts[name].mkdir(mode=0o700)
             mounts[name].chmod(0o711)
             mount(name, fs)
@@ -134,17 +234,16 @@ def qualify(binary, uid, gid, filesystem, *, outer=None):
         run('/usr/bin/umount', str(mounts['candidate']))
         require(not mounts['candidate'].is_mount(), 'UX19 unmount failed')
         if outer:
-            run('/usr/sbin/losetup', '-d', devices['candidate'])
+            devices['candidate'].detach()
             del devices['candidate']
-            attached = run('/usr/sbin/losetup', '-j', str(outer.mountpoint/'candidate.img'),
-                           capture_output=True, text=True)
-            require(not attached.stdout.strip(), 'UX19.1 inner backing loop still attached')
+            del images['candidate']  # verified detached before outer unmount
             outer.unmount()
         native('--ux19-native-detached')
         require(not any(mounts['candidate'].iterdir()), 'UX19 detached mountpoint was modified')
         if outer:
             outer.mount(0, 0)
             image = outer.mountpoint/'candidate.img'
+            images['candidate'] = image
             st = image.lstat()
             require(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and
                     stat.S_IMODE(st.st_mode) == 0o600 and st.st_nlink == 1 and
@@ -152,8 +251,7 @@ def qualify(binary, uid, gid, filesystem, *, outer=None):
                     'UX19.1 backing image identity/size/allocation invalid')
             device = run('/usr/sbin/losetup', '--find', '--show', str(image),
                          capture_output=True, text=True).stdout.strip()
-            require(device.startswith('/dev/loop') and device[9:].isdigit(), 'UX19 unexpected loop device')
-            devices['candidate'] = device
+            devices['candidate'] = LoopAttachment(image, device)
         mount('candidate', filesystem)
         native('--ux19-native-reopen')
     finally:
@@ -164,14 +262,20 @@ def qualify(binary, uid, gid, filesystem, *, outer=None):
                     run('/usr/bin/umount', str(mounts[name]))
             except (OSError, subprocess.SubprocessError) as error:
                 errors.append(error)
-        for name, device in devices.items():
+        for name, attachment in devices.items():
             try:
                 require(not mounts[name].is_mount(), 'UX19 fixture mount still present')
-                run('/usr/sbin/losetup', '-d', device)
+                attachment.detach()
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                errors.append(error)
+        # Also check images for which loop setup failed before returning a name.
+        for image in images.values():
+            try:
+                require(not associated_loops(image), 'UX19 backing image still attached')
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 errors.append(error)
         if errors or any(path.is_mount() for path in mounts.values()):
-            raise RuntimeError('UX19 fixture cleanup failed; disposable images retained')
+            raise RuntimeError(f'UX19 fixture cleanup failed; disposable images retained: {root}; {errors}')
         shutil.rmtree(root)
 
 
@@ -207,16 +311,17 @@ def qualify_ntfs3g_container(binary, uid, gid):
     outer_path.mkdir(mode=0o700)
     outer_path.chmod(0o711)
     device = None
+    attachment = None
+    image = root/'ntfs.img'
     outer = None
     complete = False
     try:
-        image = root/'ntfs.img'
         with image.open('xb') as stream:
             stream.truncate(256 * 1024 * 1024)
         run(*NTFS3[1], str(image))
         device = run('/usr/sbin/losetup', '--find', '--show', str(image),
                      capture_output=True, text=True).stdout.strip()
-        require(device.startswith('/dev/loop') and device[9:].isdigit(), 'UX19 unexpected loop device')
+        attachment = LoopAttachment(image, device)
         outer = Ntfs3gOuter(outer_path, device)
         outer.mount(uid, gid)
         direct = outer_path/'direct'
@@ -255,20 +360,20 @@ def qualify_ntfs3g_container(binary, uid, gid):
             if outer and outer_path.is_mount():
                 backing = outer_path/'candidate.img'
                 if backing.exists():
-                    result = run('/usr/sbin/losetup', '-j', str(backing), capture_output=True, text=True)
-                    require(not result.stdout.strip(), 'UX19.1 inner backing loop still attached')
+                    require(not associated_loops(backing), 'UX19.1 inner backing loop still attached')
                 outer.unmount()
-            if device:
-                run('/usr/sbin/losetup', '-d', device)
-                attached = run('/usr/sbin/losetup', '-j', str(root/'ntfs.img'), capture_output=True, text=True)
-                require(not attached.stdout.strip(), 'UX19.1 outer backing loop still attached')
             require(not outer_path.is_mount(), 'UX19.1 outer mount still present')
+            if attachment:
+                attachment.detach()
+            if image.exists():
+                require(not associated_loops(image), 'UX19.1 outer backing loop still attached')
             if complete or device is None:
                 shutil.rmtree(root)
             else:
                 print('UX19.1 failed container fixture: detached disposable images retained', flush=True)
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-            raise RuntimeError('UX19.1 container cleanup uncertain; disposable images retained') from error
+            raise RuntimeError(f'UX19.1 container cleanup uncertain; disposable images retained: {root}') from error
+    print('UX19.1 verified inner/control/outer loop detachment and cleanup: PASS')
     print('UX19.1 actual NTFS-3G backed native container, direct refusal and remount: PASS')
 
 
@@ -276,13 +381,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path)
     parser.add_argument('--prerequisites', action='store_true')
+    parser.add_argument('--cleanup-selftest', action='store_true')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--ntfs3', action='store_true', help='qualify only the actual kernel NTFS3 driver')
     modes.add_argument('--ntfs3g-container', action='store_true', help='qualify explicitly provisioned native container on NTFS-3G')
     args = parser.parse_args()
+    if args.cleanup_selftest:
+        require(not (args.binary or args.prerequisites or args.ntfs3 or args.ntfs3g_container),
+                'cleanup selftest is standalone')
+        cleanup_selftest()
+        return
     prerequisites(args.ntfs3, args.ntfs3g_container)
     if args.prerequisites:
         require(args.binary is None, 'prerequisite mode does not run binary')
+        if args.ntfs3g_container:
+            cleanup_selftest()
         return
     require(args.binary is not None and os.geteuid() == 0, 'explicit administrator fixture invocation required')
     binary = args.binary.resolve(strict=True)
