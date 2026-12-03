@@ -199,3 +199,8 @@ Direct NTFS-3G/FAT32/exFAT actual desktop/manager and authenticated operational 
 
 
 UX19.3-B first candidate: scoped NFSv4 authority qualification does not alter Settings, preview writer eligibility or capacity sampling. The existing read-only `network-profile` mode remains metadata-only. Actual isolated NFSv4 fixture uses it to validate mount classification; no configured network writer selection, automatic mounting, server discovery or credentials management is enabled. See [UX19](UI_REFINEMENT_UX19.md).
+
+
+### Network storage deferral
+
+Current scope supersedes earlier remote preview and diagnostic descriptions: NFS/NFS4 and SMB/CIFS mounts are refused before opening known remote paths in the desktop storage worker. Network-profile diagnostics and scoped remote writer qualification are inactive. Local mounted drives and supported local automounts remain eligible under existing policy. The operating system native chooser is not a sandbox or a guarantee against all kernel I/O. Network writer support remains deferred.

@@ -860,12 +860,8 @@ struct DirectObjectAuthority::Impl {
     DirectState state;
     std::string committed;
     bool poisoned{};
-    explicit Impl(const std::string& local, const std::string& remote, bool initialize, bool overlay, bool atomic_raw_role, bool recover_pending, std::optional<DirectMountIdentity> expected, const std::string& expected_binding, const std::optional<NfsQualification>& nfs)
-        : control(direct_control(local, remote, overlay)), media(remote, expected, [&] {
-            require(!nfs || (nfs->initialize_claim == initialize && expected_binding.empty()), StoreStatus::Invalid);
-            require(!nfs || (initialize ? names(control).empty() : !names(control).empty()), StoreStatus::Invalid);
-            return nfs;
-        }()) {
+    explicit Impl(const std::string& local, const std::string& remote, bool initialize, bool overlay, bool atomic_raw_role, bool recover_pending, std::optional<DirectMountIdentity> expected, const std::string& expected_binding)
+        : control(direct_control(local, remote, overlay)), media(remote, expected) {
         const auto files = names(control);
         if (initialize) {
             require(expected_binding.empty(), StoreStatus::Invalid);
@@ -957,8 +953,8 @@ struct DirectObjectAuthority::Impl {
     }
 };
 DirectObjectAuthority::DirectObjectAuthority(const std::string& state_path, const std::string& media_path,
-    bool initialize, bool overlay, bool atomic_raw_role, bool recover_pending, std::optional<DirectMountIdentity> expected, std::string expected_binding, std::optional<NfsQualification> nfs) try
-    : impl_(std::make_unique<Impl>(state_path, media_path, initialize, overlay, atomic_raw_role, recover_pending, expected, expected_binding, nfs)) {}
+    bool initialize, bool overlay, bool atomic_raw_role, bool recover_pending, std::optional<DirectMountIdentity> expected, std::string expected_binding) try
+    : impl_(std::make_unique<Impl>(state_path, media_path, initialize, overlay, atomic_raw_role, recover_pending, expected, expected_binding)) {}
 catch (const Failure& e) { throw std::runtime_error(std::string("direct object authority rejected: ") + activation_status(e.status)); }
 DirectObjectAuthority::~DirectObjectAuthority() = default;
 std::uint64_t DirectObjectAuthority::revision() const { return impl_->state.revision; }

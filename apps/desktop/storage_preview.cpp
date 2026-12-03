@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 #include "storage_preview.hpp"
 #include <knetsentry/storage/location_policy.hpp>
-#include <knetsentry/storage/network_mount_policy.hpp>
 #include <algorithm>
 #include <charconv>
 #include <cerrno>
@@ -68,10 +67,9 @@ std::vector<Mount> read_mounts() {
     return parse_mounts(data);
 }
 } // namespace
-Mount select_mount(const std::vector<Mount>& mounts, const std::string& path, bool network_metadata) {
-    const auto eligible_stack = [network_metadata](std::string_view name) {
-        return knetsentry::storage::allowed_storage_filesystem(name) ||
-            (network_metadata && knetsentry::storage::network_filesystem(name));
+Mount select_mount(const std::vector<Mount>& mounts, const std::string& path) {
+    const auto eligible_stack = [](std::string_view name) {
+        return knetsentry::storage::allowed_storage_filesystem(name);
     };
     require(valid_path(path, true));
     const Mount* found = nullptr;
@@ -89,7 +87,6 @@ Mount select_mount(const std::vector<Mount>& mounts, const std::string& path, bo
         found = deepest.front();
     } else {
         // Only resolve a single, explicitly stacked eligible mount over autofs.
-        // Remote leaves are recognized solely by the metadata-only mode.
         if (deepest.size() != 2) throw std::runtime_error("storage preview unavailable");
         const auto* first = deepest.front();
         const auto* second = deepest.back();
@@ -145,8 +142,8 @@ int open_selected(int root, const Mount& mount, const std::string& path) {
 }
 class Selected final {
 public:
-    explicit Selected(const std::string& path, bool writer = false) : mount_(select_mount(read_mounts(), path)),
-        root_(open_root(mount_, writer)),
+    explicit Selected(const std::string& path) : mount_(select_mount(read_mounts(), path)),
+        root_(open_directory(AT_FDCWD, mount_.path, false)),
         dir_(open_selected(root_.get(), mount_, path)) {
         verify(path);
     }
@@ -167,12 +164,6 @@ public:
             before.st_dev == now.st_dev && before.st_ino == now.st_ino);
     }
 private:
-    static int open_root(const Mount& mount, bool writer) {
-        // Remote writers remain disabled. Refuse from mount metadata before
-        // open/statfs can enter a potentially blocked network filesystem.
-        require(!writer || !knetsentry::storage::network_filesystem(mount.filesystem));
-        return open_directory(AT_FDCWD, mount.path, false);
-    }
     Mount mount_;
     Descriptor root_, dir_;
 };
@@ -202,9 +193,7 @@ bool supported(std::string_view filesystem) {
     // Preview eligibility only. Never extend the production writer policy here.
     return knetsentry::storage::allowed_storage_filesystem(filesystem) ||
         filesystem == "ntfs" || filesystem == "ntfs3" || filesystem == "fuseblk" ||
-        filesystem == "vfat" || filesystem == "msdos" || filesystem == "exfat" ||
-        filesystem == "nfs" || filesystem == "nfs4" || filesystem == "cifs" ||
-        filesystem == "smb3" || filesystem == "smbfs";
+        filesystem == "vfat" || filesystem == "msdos" || filesystem == "exfat";
 }
 bool matches_filesystem(std::string_view name, long type) {
     // The original NTFS and NTFS3 magic values differ; Linux 7.0 can also
@@ -220,10 +209,7 @@ bool matches_filesystem(std::string_view name, long type) {
         (name == "ntfs3" && type == ntfs3_magic) ||
         (name == "fuseblk" && type == FUSE_SUPER_MAGIC) ||
         ((name == "vfat" || name == "msdos") && type == MSDOS_SUPER_MAGIC) ||
-        (name == "exfat" && type == EXFAT_SUPER_MAGIC) ||
-        ((name == "nfs" || name == "nfs4") && type == NFS_SUPER_MAGIC) ||
-        ((name == "cifs" || name == "smb3") && (type == CIFS_SUPER_MAGIC || type == SMB2_SUPER_MAGIC)) ||
-        (name == "smbfs" && type == SMB_SUPER_MAGIC);
+        (name == "exfat" && type == EXFAT_SUPER_MAGIC);
 }
 bool direct_writer_candidate(std::string_view name, long type, bool private_owner, bool block_source) {
     return private_owner && ((name == "vfat" && type == MSDOS_SUPER_MAGIC) ||
@@ -291,7 +277,7 @@ std::vector<std::string> children(const std::string& path) {
         if ((entry->d_type != DT_DIR && entry->d_type != DT_UNKNOWN) || name == "." || name == "..") { continue; }
         const auto child = (path == "/" ? path : path + '/') + std::string(name);
         if (!valid_path(child) || std::ranges::any_of(mounts, [&](const Mount& mount) { return mount.path == child; })) { continue; }
-        // Some network/removable filesystems do not supply d_type. Inspect
+        // Some removable filesystems do not supply d_type. Inspect
         // metadata only, without following links or activating automounts.
         if (entry->d_type == DT_UNKNOWN) {
             struct stat child_stat{};
@@ -345,7 +331,7 @@ int worker(int argc, char* argv[]) try {
     const std::string_view operation(argv[2]);
     require(argc == 3);
     std::string path;
-    if (operation == "browse" || operation == "inspect" || operation == "validate" || operation == "capacity" || operation == "network-profile") {
+    if (operation == "browse" || operation == "inspect" || operation == "validate" || operation == "capacity") {
         // Private paths travel over the child stdin pipe, not argv or logs.
         path.resize(4096);
         std::cin.read(path.data(), static_cast<std::streamsize>(path.size()));
@@ -358,28 +344,9 @@ int worker(int argc, char* argv[]) try {
         for (const auto& choice : paths) { std::cout << choice << '\n'; }
         return 0;
     }
-    if (operation == "network-profile") {
-        // Metadata only: do not open the remote path, trigger an automount,
-        // resolve a hostname, or return source/options (which can be private).
-        require(valid_path(path));
-        const auto mount = select_mount(read_mounts(), path, true);
-        using knetsentry::storage::NetworkProfile;
-        const auto profile = knetsentry::storage::network_mount_profile(mount.filesystem, mount.options, mount.super_options);
-        const char* label = "UNSAFE";
-        switch (profile) {
-        case NetworkProfile::NotNetwork: label = "NOT_NETWORK"; break;
-        case NetworkProfile::Unsupported: label = "UNSUPPORTED"; break;
-        case NetworkProfile::Unsafe: break;
-        case NetworkProfile::Nfs3: label = "NFS3_CANDIDATE"; break;
-        case NetworkProfile::Nfs4: label = "NFS4_CANDIDATE"; break;
-        case NetworkProfile::Smb3: label = "SMB3_CANDIDATE"; break;
-        }
-        std::cout << "OK\n" << label << '\n' << mount.id << '\n';
-        return 0;
-    }
     if (operation == "validate" || operation == "capacity") {
         require(valid_path(path));
-        const Selected selected(path, true);
+        const Selected selected(path);
         struct statfs fs{};
         struct statvfs space{};
         struct stat st{};

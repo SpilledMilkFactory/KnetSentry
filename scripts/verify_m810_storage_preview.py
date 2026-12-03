@@ -20,7 +20,7 @@ def main():
             'max_scan = 4096', 'RESOLVE_NO_SYMLINKS', 'RESOLVE_NO_MAGICLINKS', 'RESOLVE_NO_XDEV',
             'STATX_MNT_ID', 'fstatvfs', 'selected.verify(path)', 'std::cin.read', 'geteuid() != 0',
             'matches_filesystem(expected.filesystem, fs.f_type)', 'AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT',
-            'filesystem == "nfs4"', 'filesystem == "smb3"', 'filesystem == "fuseblk"'),
+            '!supported(found->filesystem)', 'filesystem == "fuseblk"'),
         'apps/desktop/storage_preview_model.cpp': ('QCoreApplication::applicationFilePath()', 'process_.write(pendingPath_)',
             'process_.closeWriteChannel()', 'deadline_.start(3000)', 'operation_ = Operation::None',
             'storage_preview::independent', 'QProcess::nullDevice()', 'workerActive_ = true',
@@ -43,7 +43,7 @@ def main():
             "worker('inspect', root / 'index')", 'invalid pair persisted',
             'outcome in codes', 'filesystem-identified preview or explicit refusal'),
         'tests/storage_preview_m810.cpp': ('expanded preview policy and explicit writer eligibility',
-            'knetsentry::storage::allowed_storage_filesystem(entry.magic) == (entry.name == "ntfs3")', 'preview::select_mount(removable'),
+            'knetsentry::storage::allowed_storage_filesystem(entry.magic) == (entry.name == "ntfs3")', 'preview::select_mount(removable', 'UX19 deferred network filesystem selection and writer refusal: PASS'),
         'docs/README.md': ('STORAGE_GUI_M810.md',),
     }
     for path, markers in checks.items():

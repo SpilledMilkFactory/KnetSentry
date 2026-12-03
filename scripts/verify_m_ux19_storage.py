@@ -156,46 +156,27 @@ if not all(marker in operational for marker in (
 print('UX19 direct operational bootstrap catalog source contract: PASS (runtime separate)')
 
 
+# Network storage is intentionally out of scope; negative boundaries stay active.
 for name, markers in {
-    'include/knetsentry/storage/network_mount_policy.hpp': ('network_mount_profile', 'options_limit = 16384',
-        'token_limit = 256', 'local_lock', 'nobrl', 'nonstrictsync', 'seal', 'NetworkProfile::Unsafe'),
-    'apps/desktop/storage_preview.cpp': ('operation == "network-profile"', 'select_mount(read_mounts(), path, true)',
-        'mount.super_options', 'const Selected selected(path, true)', '!writer || !knetsentry::storage::network_filesystem'),
-    'tests/storage_preview_m810.cpp': ('UX19.3 bounded network mount profiles, mounted automount metadata and writer refusal: PASS',
-        'metadata_refuses', 'NetworkProfile::Unsupported', 'NetworkProfile::Unsafe'),
-    'scripts/ux19_network_capability.py': ('--disposable-test-share', 'ai != bi', 'O_EXCL', 'os.fsync',
-        'fcntl.lockf', 'pass_fds=(fd,)', 'verify_named', 'UX19.3 local capability probe controls (not network qualification): PASS'),
+    'src/agent/direct_object_store.cpp': ('fs.f_type != NFS_SUPER_MAGIC', 'fs.f_type != CIFS_SUPER_MAGIC',
+        'fs.f_type != SMB2_SUPER_MAGIC', 'fs.f_type != SMB_SUPER_MAGIC'),
+    'apps/desktop/storage_preview.cpp': ('!supported(found->filesystem)', 'const Selected selected(path)'),
+    'tests/storage_preview_m810.cpp': ('UX19 deferred network filesystem selection and writer refusal: PASS',
+        '!preview::direct_writer_candidate(entry.name, entry.magic, true, true)'),
 }.items():
     if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
-        raise ValueError(f'UX19.3 network capability boundary missing contract: {name}')
-print('UX19.3 network mount screening and capability probe source contract: PASS (actual server qualification outstanding)')
-
-for name, markers in {
-    'include/knetsentry/storage/direct_object_store.hpp': ('struct NfsQualification', 'class NetworkOwnerClaim', 'std::optional<NfsQualification>'),
-    'src/agent/direct_object_store.cpp': ('NetworkProfile nfs_profile', 'result == NetworkProfile::Nfs4',
-        'require_empty_claim_directory', 'ks-owner-v1', 'flock(file.get(), LOCK_EX | LOCK_NB)',
-        'pread(file.get()', 'remote_failed = true', 'fs.f_type != NFS_SUPER_MAGIC'),
-    'src/agent/split_event_store.cpp': ('nfs->initialize_claim == initialize', 'expected_binding.empty()', 'media(remote, expected'),
-    'tests/split_storage_m610.cpp': ('network_owner_claim_contract', 'uncertain claim never taken over',
-        'nonempty claim directory refusal', '--ux19-nfs-seed', '--ux19-nfs-reopen', '--ux19-nfs-foreign',
-        '--ux19-nfs-detached', 'NFS atomic raw reference commitment'),
-    'scripts/check_ux19_nfs.py': ('CLONE_NEWNS | os.CLONE_NEWNET', '--make-rprivate', 'Root_Squash',
-        'Clients = 10.231.41.2, 10.231.42.2', "'--net'", 'distinct client namespaces', 'local_lock=none',
-        'self.uncertain = True', 'refusing cleanup', 'associated_loops(image)', 'separate native authority filesystem',
-        'independent server-side committed object reconciliation', 'clean restart: PASS', '4.1', '4.2'),
+        raise ValueError(f'UX19 network storage refusal missing contract: {name}')
+for name, tokens in {
+    'include/knetsentry/storage/direct_object_store.hpp': ('NfsQualification', 'NetworkOwnerClaim'),
+    'src/agent/direct_object_store.cpp': ('nfs_profile', 'remote_claim'),
+    'src/agent/split_event_store.cpp': ('NfsQualification',),
+    'apps/desktop/storage_preview.cpp': ('network-profile', 'network_mount_profile'),
+    'tests/split_storage_m610.cpp': ('--ux19-nfs-', 'network_owner_claim_contract'),
 }.items():
-    if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
-        raise ValueError(f'UX19.3-B scoped NFS qualification missing contract: {name}')
-print('UX19.3-B scoped NFSv4 native authority and isolated two-client fixture source contract: PASS (actual server execution separate)')
-
-for name, markers in {
-    'scripts/check_ux19_nfs.py': ('child_stages', 'command start:', 'command exit:', 'uncertain_status=2',
-        'primary fixture failure:', 'NFS client {index} negotiated mount: PASS',
-        'UX19.3 NFS fixture named failure and uncertain peer outcome controls: PASS'),
-    'scripts/ux19_network_capability.py': ('class CapabilityRefusal', 'class CapabilityUncertain',
-        'network metadata classification:', 'sys.exit(2)', 'stderr=None',
-        'UX19.3 capability fixed diagnostics and uncertain peer controls: PASS'),
-}.items():
-    if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
-        raise ValueError(f'UX19.3-B NFS fixture diagnostic boundary missing contract: {name}')
-print('UX19.3-B NFS fixture named diagnostics and uncertain peer source contract: PASS')
+    if any(token in (ROOT/name).read_text(encoding='utf-8') for token in tokens):
+        raise ValueError(f'UX19 deferred network entry point remains active: {name}')
+for name in ('scripts/check_ux19_nfs.py', 'scripts/ux19_network_capability.py',
+             'include/knetsentry/storage/network_mount_policy.hpp'):
+    if (ROOT/name).exists():
+        raise ValueError(f'UX19 deferred experimental source remains active: {name}')
+print('UX19 local-only storage and deferred network refusal source contract: PASS (runtime separate)')
