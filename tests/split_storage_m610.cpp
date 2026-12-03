@@ -43,6 +43,8 @@ bool emulate_ntfs3{};
 using DirectoryIdentity = std::pair<dev_t, ino_t>;
 std::array<std::optional<DirectoryIdentity>, 2> direct_fixture_directories{};
 long direct_fixture_magic{OVERLAYFS_SUPER_MAGIC};
+std::vector<std::string> direct_volume_fixture_parents;
+bool fail_manifest_rename{};
 bool report_exhausted_ntfs3_inodes{};
 bool fail_directory_stream{};
 unsigned directory_stream_calls{};
@@ -66,7 +68,8 @@ extern "C" int __wrap_fsync(int fd) {
 }
 extern "C" int __real_renameat(int olddir, const char* oldname, int newdir, const char* newname);
 extern "C" int __wrap_renameat(int olddir, const char* oldname, int newdir, const char* newname) {
-    if (fail_next_rename) {
+    if (fail_next_rename || (fail_manifest_rename && std::strcmp(newname, "volumes.v1") == 0)) {
+        fail_manifest_rename = false;
         fail_next_rename = false;
         errno = ENOSPC;
         return -1;
@@ -97,6 +100,18 @@ extern "C" int __wrap_fstatfs(int fd, struct statfs* value) {
             for (const auto& selected : direct_fixture_directories) {
                 if (selected && *selected == identity) value->f_type = direct_fixture_magic;
             }
+        }
+    }
+    if (result == 0 && !direct_volume_fixture_parents.empty()) {
+        // Test-only classification of descendants in a private disposable
+        // fixture. Actual mounted-driver modes never enable this override.
+        std::array<char, 4096> buffer{};
+        const auto link = "/proc/self/fd/" + std::to_string(fd);
+        const auto length = readlink(link.c_str(), buffer.data(), buffer.size());
+        if (length > 0 && static_cast<std::size_t>(length) < buffer.size()) {
+            const std::string path(buffer.data(), static_cast<std::size_t>(length));
+            for (const auto& parent : direct_volume_fixture_parents)
+                if (path == parent || path.starts_with(parent + '/')) value->f_type = OVERLAYFS_SUPER_MAGIC;
         }
     }
     return result;
@@ -258,7 +273,7 @@ std::string wire(std::string_view cursor) {
     return std::string(cursor) + "\t1795000000123456\t42\t" + std::string(32, 'c') + '\t' +
         std::string(32, 'd') + "\tssh.service\tssh-failed\n";
 }
-AppendResult append(SplitEventStore& store, std::string_view row, std::uint64_t received = 100) {
+AppendResult append(SplitStoreOwner& store, std::string_view row, std::uint64_t received = 100) {
     return store.append({std::string(96, 'a'), "ssh.service", row, knetsentry::agent::JournalMode::Authentication, received});
 }
 bool rejected(const SplitStorageConfig& config, SplitOpenMode mode) {
@@ -892,6 +907,97 @@ void volume_generations() {
     catch (const std::runtime_error&) { refused = true; }
     require(refused, "corrupt manifest refused");
     std::cout << "UX18 native generations, manifest, global retries, queries and quota rollover: PASS\n";
+}
+// The same configured-volume contract runs on synthetic development storage
+// and on the actual mounted NTFS-3G/FAT drivers. Direct parents are explicit.
+void configured_direct_volume_contract(const std::string& state, const std::vector<std::string>& raw,
+    const std::vector<std::string>& index, bool overlay) {
+    const std::vector<std::string> direct{raw.at(0), index.at(0)};
+    auto policy = StoragePolicy{}; policy.record_limit = 1;
+    const auto second = StoragePolicy::record_ceiling + 1;
+    const auto third = 2 * StoragePolicy::record_ceiling + 1;
+    VolumeGeneration first;
+    {
+        VolumeEventStore owner(state, raw, index, true, policy, 0, overlay, overlay ? direct : std::vector<std::string>{}, !overlay);
+        first = owner.active();
+        require(first.raw_binding.starts_with("d:") && first.index_binding.starts_with("d:"), "direct initial catalog bindings");
+        const auto a = append(owner, wire("direct-volume-a"));
+        require(a.id == 1 && a.durability == Durability::Durable && owner.index(1).durability == Durability::Durable, "direct volume initial receipt");
+        const auto b = append(owner, wire("direct-volume-b"));
+        require(b.id == second && b.durability == Durability::Durable && owner.active().raw_slot == 1 && owner.active().index_slot == 0, "direct quota rollover");
+        require(owner.rotate_slots(1, 1) == StoreStatus::Ok && owner.active().index_slot == 1 && owner.pending(0, {}, 1).ids.empty(), "direct pending projection relocation to native");
+        const auto retry = append(owner, wire("direct-volume-a"));
+        require(retry.status == StoreStatus::ExactRetry && retry.id == 1 && retry.durability == Durability::Durable, "direct historical exact retry");
+        require(owner.search({}).events.size() == 2, "direct historical search");
+    }
+    // Missing active native index: reconstruct onto the direct index parent.
+    const auto index_saved = index.at(1) + "-original";
+    require(rename(index.at(1).c_str(), index_saved.c_str()) == 0 && mkdir(index.at(1).c_str(), 0700) == 0, "detach active index");
+    {
+        VolumeEventStore owner(state, raw, index, false, policy, 0, overlay, overlay ? direct : std::vector<std::string>{}, !overlay);
+        require(owner.recover_locations() == StoreStatus::Ok && owner.active().index_slot == 0 && owner.active().index_binding.starts_with("d:"), "direct index reconstruction from verified raw");
+        require(owner.search({}).events.size() == 2 && owner.pending(0, {}, 1).ids.empty(), "reconstructed projection complete");
+        require(fs::is_empty(index.at(1)), "no writes to substitute index parent");
+        require(rmdir(index.at(1).c_str()) == 0 && rename(index_saved.c_str(), index.at(1).c_str()) == 0, "restore original index parent");
+        require(owner.rotate_slots(0, 1) == StoreStatus::Ok, "manual direct raw and native index handoff");
+        const auto c = append(owner, wire("direct-volume-c"));
+        require(c.id == third && c.durability == Durability::Durable && owner.index(third).durability == Durability::Durable, "direct mixed active receipt");
+        require(owner.search({}).events.size() == 3, "three configured historical receipts");
+        // A failed manifest rename may have published the pending manifest.
+        fail_manifest_rename = true;
+        require(owner.rotate_slots(1, 0) == StoreStatus::IoError && !fail_manifest_rename, "interrupted direct catalog publication");
+        require(append(owner, wire("direct-volume-noack")).durability == Durability::None, "uncertain catalog blocks admission");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, policy, 0, overlay, overlay ? direct : std::vector<std::string>{}, !overlay);
+        require(owner.recover_locations() == StoreStatus::Ok && owner.active().raw_slot == 1 && owner.active().index_slot == 0, "recover direct catalog extension");
+        require(owner.search({}).events.size() == 3 && owner.transition_count() == 5, "direct catalog history after reopen");
+    }
+    // Detach a historical direct parent and present a private substitute.
+    const auto raw_saved = raw.at(0) + "-original";
+    require(rename(raw.at(0).c_str(), raw_saved.c_str()) == 0 && mkdir(raw.at(0).c_str(), 0700) == 0, "detach direct raw parent");
+    {
+        VolumeEventStore owner(state, raw, index, false, policy, 0, overlay, {}, true);
+        require(owner.recover_locations() == StoreStatus::Unavailable && owner.search({}).status == StoreStatus::Unavailable, "direct history substitution refusal");
+        require(append(owner, wire("direct-volume-a")).durability == Durability::None &&
+            append(owner, wire("direct-volume-new")).durability == Durability::None && fs::is_empty(raw.at(0)), "no ACK or writes on direct substitute");
+        require(rmdir(raw.at(0).c_str()) == 0 && rename(raw_saved.c_str(), raw.at(0).c_str()) == 0, "restore direct raw parent");
+        require(owner.recover_locations() == StoreStatus::Ok && owner.search({}).events.size() == 3, "direct history restored");
+        const auto retry = append(owner, wire("direct-volume-a"));
+        require(retry.status == StoreStatus::ExactRetry && retry.id == 1 && retry.durability == Durability::Durable, "restored direct original receipt");
+    }
+    bool refused = false;
+    try { VolumeEventStore owner(state, raw, index, false, policy, 0, overlay); }
+    catch (const std::runtime_error&) { refused = true; }
+    require(refused, "direct catalog cannot downgrade to native mode");
+    std::cout << "UX19 configured direct parent and generation authority, rollover, projection recovery and restart: PASS\n";
+}
+void configured_direct_volume_remount(const std::string& state, const std::vector<std::string>& raw,
+    const std::vector<std::string>& index, bool detached) {
+    auto policy = StoragePolicy{}; policy.record_limit = 1;
+    VolumeEventStore owner(state, raw, index, false, policy, 0, false, {}, true);
+    if (detached) {
+        require(owner.recover_locations() == StoreStatus::Unavailable && owner.search({}).status == StoreStatus::Unavailable &&
+            append(owner, wire("direct-volume-a")).durability == Durability::None &&
+            append(owner, wire("direct-volume-absent")).durability == Durability::None, "direct actual detached history refusal");
+        std::cout << "UX19 configured direct actual media detached refusal: PASS\n";
+        return;
+    }
+    require(owner.recover_locations() == StoreStatus::Ok && owner.search({}).events.size() == 3, "direct actual remount history");
+    const auto retry = append(owner, wire("direct-volume-a"));
+    require(retry.id == 1 && retry.status == StoreStatus::ExactRetry && retry.durability == Durability::Durable, "direct actual remount exact receipt");
+    const auto next = append(owner, wire("direct-volume-after-remount"));
+    require(next.id == 3 * StoragePolicy::record_ceiling + 1 && next.durability == Durability::Durable &&
+        owner.index(next.id).durability == Durability::Durable && owner.search({}).events.size() == 4, "direct actual remount new receipt");
+    std::cout << "UX19 configured direct actual media remount and receipt continuity: PASS\n";
+}
+void configured_direct_volume_selftest() {
+    Fixture first, spare;
+    const auto state = first.root + "/volume-control";
+    require(mkdir(state.c_str(), 0700) == 0, "configured direct control");
+    struct Reset final { ~Reset() { direct_volume_fixture_parents.clear(); fail_manifest_rename = false; } } reset;
+    direct_volume_fixture_parents = {first.raw(), first.index()};
+    configured_direct_volume_contract(state, {first.raw(), spare.raw()}, {first.index(), spare.index()}, true);
 }
 void configured_volume_contract() {
     Fixture first; Fixture spare;
@@ -2225,6 +2331,11 @@ int main(int argc, char** argv) {
         if (argc == 5 && std::string_view(argv[1]) == "--ux19-direct-pair-final") {
             direct_pair_final(argv[2], argv[3], argv[4], false); return 0;
         }
+        if (argc == 2 && std::string_view(argv[1]) == "--ux19-direct-volume-selftest") { configured_direct_volume_selftest(); return 0; }
+        if (argc == 7 && std::string_view(argv[1]) == "--ux19-direct-volume") { configured_direct_volume_contract(argv[2], {argv[3], argv[4]}, {argv[5], argv[6]}, false); return 0; }
+        if (argc == 7 && (std::string_view(argv[1]) == "--ux19-direct-volume-detached" || std::string_view(argv[1]) == "--ux19-direct-volume-reopen")) {
+            configured_direct_volume_remount(argv[2], {argv[3], argv[4]}, {argv[5], argv[6]}, std::string_view(argv[1]) == "--ux19-direct-volume-detached"); return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--ux19-direct-pair-selftest") { direct_pair_contract(); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--ux19-direct-object-selftest") {
             Fixture fixture; direct_object_contract(fixture.raw(), true); direct_authority_contract(); return 0;
@@ -2248,6 +2359,7 @@ int main(int argc, char** argv) {
         { Fixture fixture; direct_object_contract(fixture.raw(), true); }
         direct_authority_contract();
         direct_pair_contract();
+        configured_direct_volume_selftest();
         named_publication_contract(); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract(); paged_transition_contract(); generation_catalog_contract(); legacy_seal_migration_contract(); bounded_generation_ownership_contract(); generation_child_stream_contract(); persistent_receipt_index_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }

@@ -48,7 +48,7 @@ for name, markers in {
 }.items():
     if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
         raise ValueError(f'UX19 direct object component missing contract: {name}')
-print('UX19 direct object and native authority component source contract: PASS (operational integration pending)')
+print('UX19 direct object and native authority component source contract: PASS (operational integration qualified separately)')
 
 for name, markers in {
     'include/knetsentry/storage/split_event_store.hpp': ('raw_authority{}, index_authority{}', 'inspect_direct_storage_location'),
@@ -58,7 +58,7 @@ for name, markers in {
 }.items():
     if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
         raise ValueError(f'UX19 direct split pair missing contract: {name}')
-print('UX19 scoped direct split pair source contract: PASS (configured manager integration pending)')
+print('UX19 scoped direct split pair source contract: PASS (configured integration qualified separately)')
 
 fixture = (ROOT/'tests/split_storage_m610.cpp').read_text(encoding='utf-8')
 if not all(marker in fixture for marker in (
@@ -71,3 +71,15 @@ if not all(marker in fixture for marker in (
 )):
     raise ValueError('UX19 portable direct pair fixture missing contract')
 print('UX19 portable direct pair fixture source contract: PASS (runtime separate)')
+
+for name, markers in {
+    'src/agent/split_event_store.cpp': ('KNETSENTRY-DIRECT-PARENT-1', 'KNETSENTRY-DIRECT-GENERATION-1', 'KNETSENTRY-DIRECT-BINDING-1', 'select_direct_parents(pool_pins)', 'direct_pin(binding)', 'create_authority', 'verified_parent_binding', 'existing_authority'),
+    'apps/manager/main.cpp': ('false, std::vector<std::string>{}, true',),
+    'apps/desktop/storage_preview.cpp': ('direct_writer_candidate', 'S_ISBLK(st.st_mode)', 'native || direct'),
+    'tests/split_storage_m610.cpp': ('UX19 configured direct parent and generation authority, rollover, projection recovery and restart: PASS', 'no ACK or writes on direct substitute'),
+    'tests/storage_preview_m810.cpp': ('UX19 configured direct desktop candidate and refusal policy: PASS',),
+    'scripts/check_ux19_native_filesystems.py': ('--ux19-direct-volume-detached', '--ux19-direct-volume-reopen', 'UX19 actual configured direct volume rotation, recovery and remount: PASS'),
+}.items():
+    if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
+        raise ValueError(f'UX19 configured direct integration missing contract: {name}')
+print('UX19 configured direct volume and Settings candidate source contract: PASS (runtime separate)')

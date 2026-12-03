@@ -10,7 +10,7 @@
 namespace knetsentry::desktop::storage_preview {
 struct Mount {
     std::uint64_t id{}, parent_id{};
-    std::string path, filesystem;
+    std::string path, filesystem, source{};
     bool operator==(const Mount&) const = default;
 };
 // Desktop-visible metadata only; never an M6.10 LocationApproval.
@@ -19,6 +19,7 @@ struct Mount {
 [[nodiscard]] std::vector<Mount> parse_mounts(std::string_view data);
 [[nodiscard]] bool supported(std::string_view filesystem);
 [[nodiscard]] bool matches_filesystem(std::string_view name, long type);
+[[nodiscard]] bool direct_writer_candidate(std::string_view name, long type, bool private_owner, bool block_source);
 [[nodiscard]] Mount select_mount(const std::vector<Mount>& mounts, const std::string& path);
 [[nodiscard]] std::vector<std::string> locations();
 [[nodiscard]] std::vector<std::string> children(const std::string& path);

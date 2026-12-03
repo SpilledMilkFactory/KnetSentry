@@ -29,9 +29,10 @@ struct SplitStorageConfig {
     bool raw_generation_children{}, index_generation_children{}, head_reserve{}; // Only the volume owner may enable legacy direct-layout children.
     std::string expected_seal{}; // Catalog-bound immutable historical pair; never recover or admit new rows.
     // Explicit per-role native authority directories. Empty retains the native
-    // backend. Only scoped pair CreateNew/Existing is supported here; configured
-    // volume/catalog activation remains disabled until durable role binding.
+    // backend. Configured owners derive these paths from trusted state and
+    // bind the immutable media marker before reopening a generation.
     std::string raw_authority{}, index_authority{};
+    std::string raw_media_binding{}, index_media_binding{};
 };
 // Same-user storage uses private child directories for new pairs and reopens
 // existing direct-layout pairs without migration. No external approval record.
@@ -74,7 +75,8 @@ public:
         std::size_t limit) const override;
 private:
     friend class VolumeEventStore;
-    void relocate_projection(const LocationApproval& destination, bool create, bool missing_index = false);
+    void relocate_projection(const LocationApproval& destination, bool create, bool missing_index = false,
+        const std::string& authority = {}, const std::string& binding = {});
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
@@ -111,9 +113,12 @@ public:
     VolumeEventStore(const std::string& state_directory, StoragePolicy policy,
         std::uint64_t reserve_bytes, bool development_overlay = false);
     // Explicit manager mode: initialize only on request; otherwise reopen only.
+    // Discover direct classes only on explicitly configured paths; committed
+    // pins retain their original backend across unavailable-media restarts.
     VolumeEventStore(const std::string& state_directory, std::vector<std::string> raw_pool,
         std::vector<std::string> index_pool, bool initialize, StoragePolicy policy = {},
-        std::uint64_t reserve_bytes = 1024 * 1024, bool development_overlay = false);
+        std::uint64_t reserve_bytes = 1024 * 1024, bool development_overlay = false,
+        std::vector<std::string> direct_parents = {}, bool discover_direct = false);
     ~VolumeEventStore() override;
     VolumeEventStore(const VolumeEventStore&) = delete;
     VolumeEventStore& operator=(const VolumeEventStore&) = delete;

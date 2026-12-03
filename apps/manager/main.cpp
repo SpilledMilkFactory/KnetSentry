@@ -305,7 +305,8 @@ using knetsentry::service::AuditLog;
     if (volumes) {
         try {
             auto owner = std::make_unique<knetsentry::storage::VolumeEventStore>(
-                std::string(volume_state), std::move(raw_pool), std::move(index_pool), volume_init);
+                std::string(volume_state), std::move(raw_pool), std::move(index_pool), volume_init,
+                knetsentry::storage::StoragePolicy{}, 1024 * 1024, false, std::vector<std::string>{}, true);
             volume_store = owner.get(); split_store = std::move(owner);
         } catch (...) { std::cerr << "knetsentryd: volume storage unavailable (no fallback)\n"; return fail(4); }
         if (!audit.record(AuditEvent::StorageActivated)) return audit_failure();

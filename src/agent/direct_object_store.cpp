@@ -89,7 +89,8 @@ struct DirectObjectDirectory::Impl {
     std::string path;
     Fd fd;
     Identity pin;
-    explicit Impl(const std::string& value) : path(value), fd(directory(path)), pin(identity(fd.get(), true)) {
+    explicit Impl(const std::string& value, std::optional<DirectMountIdentity> expected) : path(value), fd(directory(path)), pin(identity(fd.get(), true)) {
+        require(!expected || (pin.device == expected->device && pin.inode == expected->inode && pin.mount == expected->mount), StoreStatus::Unavailable);
         require(flock(fd.get(), LOCK_EX | LOCK_NB) == 0, StoreStatus::Unavailable);
         verify();
     }
@@ -120,7 +121,7 @@ struct DirectObjectDirectory::Impl {
         verify(); return data;
     }
 };
-DirectObjectDirectory::DirectObjectDirectory(const std::string& path) try : impl_(std::make_unique<Impl>(path)) {}
+DirectObjectDirectory::DirectObjectDirectory(const std::string& path, std::optional<DirectMountIdentity> expected) try : impl_(std::make_unique<Impl>(path, expected)) {}
 catch (const Failure&) { throw std::runtime_error("direct object directory lease rejected"); }
 DirectObjectDirectory::~DirectObjectDirectory() = default;
 ReadResult<DirectObjectReference> DirectObjectDirectory::prepare(std::string_view data) try {
@@ -135,16 +136,18 @@ ReadResult<DirectObjectReference> DirectObjectDirectory::prepare(std::string_vie
     // leave an unreferenced partial file; only trusted authority can reclaim it.
     const int descriptor = safe_open(impl_->fd.get(), ref.name.c_str(),
         O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600, true);
-    if (descriptor < 0) throw Failure{StoreStatus::IoError};
+    if (descriptor < 0) throw Failure{errno == ENOSPC || errno == EDQUOT ? StoreStatus::Capacity : StoreStatus::IoError};
     const Fd file(descriptor);
     const auto id = impl_->file_identity(file.get());
     std::size_t offset{};
     while (offset < data.size()) {
         const auto n = write(file.get(), data.data() + offset, data.size() - offset);
         if (n < 0 && errno == EINTR) continue;
-        require(n > 0, StoreStatus::IoError); offset += static_cast<std::size_t>(n);
+        if (n <= 0) throw Failure{n < 0 && (errno == ENOSPC || errno == EDQUOT) ? StoreStatus::Capacity : StoreStatus::IoError};
+        offset += static_cast<std::size_t>(n);
     }
-    require(fsync(file.get()) == 0 && fsync(impl_->fd.get()) == 0, StoreStatus::IoError);
+    if (fsync(file.get()) != 0 || fsync(impl_->fd.get()) != 0)
+        throw Failure{errno == ENOSPC || errno == EDQUOT ? StoreStatus::Capacity : StoreStatus::IoError};
     const Fd published(safe_open(impl_->fd.get(), ref.name.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC, 0, true));
     require(impl_->file_identity(published.get()) == id && impl_->load(ref) == data);
     return {StoreStatus::Ok, std::move(ref)};

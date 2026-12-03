@@ -356,6 +356,29 @@ def qualify_direct_authority(binary, uid, gid, root, outer):
     outer.mount(uid, gid)
     pair_phase('--ux19-direct-pair-final')
     print('UX19 actual direct split pair atomic receipt and projection remount: PASS', flush=True)
+    # Configured multi-volume owner on direct media; native spares and trusted
+    # control remain outside the outer mount. No production daemon or GUI gate
+    # is implied by this fixture.
+    volume_control = root/'direct-volume-control'
+    native_raw, native_index = root/'direct-native-raw', root/'direct-native-index'
+    direct_raw, direct_index = outer.mountpoint/'volume-raw', outer.mountpoint/'volume-index'
+    for directory in (volume_control, native_raw, native_index):
+        directory.mkdir(mode=0o700)
+        os.chown(directory, uid, gid)
+    for directory in (direct_raw, direct_index):
+        run('/usr/bin/mkdir', '-m', '700', str(directory), user=uid, group=gid, extra_groups=[])
+    def volume_phase(mode):
+        subprocess.run([str(binary), mode, str(volume_control), str(direct_raw), str(native_raw),
+                        str(direct_index), str(native_index)], env=ENV, user=uid, group=gid,
+                       extra_groups=[], umask=0o077, check=True, timeout=180)
+    volume_phase('--ux19-direct-volume')
+    outer.unmount()
+    require(not direct_raw.exists() and not direct_index.exists(), 'UX19 configured direct media accessible while detached')
+    volume_phase('--ux19-direct-volume-detached')
+    require(not any(outer.mountpoint.iterdir()), 'UX19 configured direct detached mountpoint modified')
+    outer.mount(uid, gid)
+    volume_phase('--ux19-direct-volume-reopen')
+    print('UX19 actual configured direct volume rotation, recovery and remount: PASS', flush=True)
 
 
 def qualify_ntfs3g_container(binary, uid, gid):

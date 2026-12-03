@@ -16,10 +16,13 @@ struct DirectObjectReference {
 // location approval, a durable receipt, or cross-remount identity verification.
 // Caller must establish driver provenance and durable authority separately.
 // One mount-scoped private directory lease; serialized calls only.
+struct DirectMountIdentity {
+    std::uint64_t device{}, inode{}, mount{}, filesystem_type{};
+};
 class DirectObjectDirectory final {
 public:
     static constexpr std::size_t object_cap = StoragePolicy::page_ceiling * StoragePolicy::page_bytes;
-    explicit DirectObjectDirectory(const std::string& path);
+    explicit DirectObjectDirectory(const std::string& path, std::optional<DirectMountIdentity> expected = {});
     ~DirectObjectDirectory();
     DirectObjectDirectory(const DirectObjectDirectory&) = delete;
     DirectObjectDirectory& operator=(const DirectObjectDirectory&) = delete;
@@ -37,11 +40,13 @@ class DirectObjectAuthority final {
 public:
     static constexpr std::size_t entry_limit = StoragePolicy::record_ceiling + 4;
     DirectObjectAuthority(const std::string& state_path, const std::string& media_path,
-        bool initialize, bool development_overlay = false, bool atomic_raw_role = false);
+        bool initialize, bool development_overlay = false, bool atomic_raw_role = false, bool recover_pending = true,
+        std::optional<DirectMountIdentity> expected = {}, std::string expected_binding = {});
     ~DirectObjectAuthority();
     DirectObjectAuthority(const DirectObjectAuthority&) = delete;
     DirectObjectAuthority& operator=(const DirectObjectAuthority&) = delete;
     [[nodiscard]] std::uint64_t revision() const;
+    [[nodiscard]] ReadResult<std::string> media_binding() const;
     [[nodiscard]] ReadResult<std::uint64_t> put(std::string_view logical, std::string_view data,
         std::uint64_t expected_revision);
     [[nodiscard]] ReadResult<std::string> read(std::string_view logical) const;

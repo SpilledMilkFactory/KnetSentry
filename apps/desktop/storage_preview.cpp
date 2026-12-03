@@ -147,6 +147,11 @@ public:
     }
     [[nodiscard]] int fd() const { return dir_.get(); }
     [[nodiscard]] const std::string& filesystem() const { return mount_.filesystem; }
+    [[nodiscard]] bool block_source() const {
+        struct stat st{};
+        return mount_.source.starts_with("/dev/") && mount_.source.find('\\') == std::string::npos &&
+            stat(mount_.source.c_str(), &st) == 0 && S_ISBLK(st.st_mode) && st.st_uid == 0;
+    }
     void verify(const std::string& path) const {
         require(select_mount(read_mounts(), path) == mount_);
         verify_mount(dir_.get(), mount_);
@@ -209,6 +214,11 @@ bool matches_filesystem(std::string_view name, long type) {
         ((name == "cifs" || name == "smb3") && (type == CIFS_SUPER_MAGIC || type == SMB2_SUPER_MAGIC)) ||
         (name == "smbfs" && type == SMB_SUPER_MAGIC);
 }
+bool direct_writer_candidate(std::string_view name, long type, bool private_owner, bool block_source) {
+    return private_owner && ((name == "vfat" && type == MSDOS_SUPER_MAGIC) ||
+        (name == "exfat" && type == EXFAT_SUPER_MAGIC) ||
+        (name == "fuseblk" && type == FUSE_SUPER_MAGIC && block_source));
+}
 std::vector<Mount> parse_mounts(std::string_view data) {
     require(!data.empty() && data.size() <= max_mount_bytes && data.back() == '\n');
     std::istringstream input{std::string(data)};
@@ -231,7 +241,7 @@ std::vector<Mount> parse_mounts(std::string_view data) {
         // Keep unsupported mounts in the table to detect nested mount boundaries.
         const auto decoded = decode(path);
         require(!decoded.empty() && decoded.front() == '/');
-        result.push_back({number, parent_number, decoded, filesystem});
+        result.push_back({number, parent_number, decoded, filesystem, source});
     }
     return result;
 }
@@ -342,9 +352,13 @@ int worker(int argc, char* argv[]) try {
         const Selected selected(path);
         struct statfs fs{};
         struct statvfs space{};
-        require(knetsentry::storage::allowed_storage_filesystem(selected.filesystem()) &&
-            fstatfs(selected.fd(), &fs) == 0 && knetsentry::storage::allowed_storage_filesystem(fs.f_type) &&
-            fstatvfs(selected.fd(), &space) == 0 && (space.f_flag & ST_RDONLY) == 0 &&
+        struct stat st{};
+        require(fstatfs(selected.fd(), &fs) == 0 && fstat(selected.fd(), &st) == 0);
+        const bool native = knetsentry::storage::allowed_storage_filesystem(selected.filesystem()) &&
+            knetsentry::storage::allowed_storage_filesystem(fs.f_type);
+        const bool direct = direct_writer_candidate(selected.filesystem(), fs.f_type,
+            st.st_uid == geteuid() && (st.st_mode & 07777) == 0700, selected.filesystem() == "fuseblk" && selected.block_source());
+        require((native || direct) && fstatvfs(selected.fd(), &space) == 0 && (space.f_flag & ST_RDONLY) == 0 &&
             faccessat(selected.fd(), ".", R_OK | W_OK | X_OK, AT_EACCESS) == 0);
         selected.verify(path);
         if (operation == "capacity") {
