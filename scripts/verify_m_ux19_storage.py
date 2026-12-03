@@ -95,3 +95,14 @@ if not all(marker in workspace_fixture for marker in (
 )):
     raise ValueError('UX19 configured native fixture privilege boundary missing contract')
 print('UX19 configured native workspace source contract: PASS (runtime separate)')
+
+for name, markers in {
+    'src/agent/split_event_store.cpp': ('if (fd_ < 0) throw Failure{StoreStatus::Unavailable}',
+        'if (fstatvfs(fd(), &fs) != 0 || fs.f_frsize == 0 || (fs.f_flag & ST_RDONLY) != 0)',
+        'if (published_fd < 0) throw Failure{StoreStatus::Unavailable}', 'const Fd published(published_fd)'),
+    'tests/split_storage_m610.cpp': ('report_zero_fragment_size', 'value->f_frsize = 0',
+        'UX19 zero filesystem fragment size refusal before publication: PASS'),
+}.items():
+    if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
+        raise ValueError(f'UX19 analysis corrective missing guard: {name}')
+print('UX19 explicit capacity and descriptor guard source contract: PASS (runtime separate)')

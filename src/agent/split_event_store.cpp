@@ -47,7 +47,9 @@ const char* activation_status(StoreStatus status) noexcept {
 }
 class Fd final {
 public:
-    explicit Fd(int fd) : fd_(fd) { require(fd_ >= 0, StoreStatus::Unavailable); }
+    explicit Fd(int fd) : fd_(fd) {
+        if (fd_ < 0) throw Failure{StoreStatus::Unavailable};
+    }
     ~Fd() { if (fd_ >= 0) close(fd_); }
     Fd(const Fd&) = delete;
     Fd& operator=(const Fd&) = delete;
@@ -210,7 +212,8 @@ public:
     }
     void space(std::uint64_t reserve, std::size_t bytes) const {
         verify(); struct statvfs fs{};
-        require(fstatvfs(fd(), &fs) == 0 && fs.f_frsize > 0 && (fs.f_flag & ST_RDONLY) == 0, StoreStatus::Unavailable);
+        if (fstatvfs(fd(), &fs) != 0 || fs.f_frsize == 0 || (fs.f_flag & ST_RDONLY) != 0)
+            throw Failure{StoreStatus::Unavailable};
         const auto required = reserve + bytes;
         const auto blocks = required / fs.f_frsize + (required % fs.f_frsize != 0 ? 1U : 0U);
         require(fs.f_bavail >= blocks, StoreStatus::Capacity, "available byte capacity");
@@ -359,7 +362,9 @@ void publish_named(const Location& loc, const char* target, std::uint64_t reserv
     // or synchronization after this point is uncertain and not a capacity retry.
     require(syscall(SYS_renameat2, loc.fd(), staging_name, loc.fd(), target, RENAME_NOREPLACE) == 0,
         StoreStatus::IoError, "named staging non-replacing rename");
-    const Fd published(open_regular(loc, target));
+    const auto published_fd = open_regular(loc, target);
+    if (published_fd < 0) throw Failure{StoreStatus::Unavailable};
+    const Fd published(published_fd);
     loc.verify_file_mount(published.get());
     struct stat before{}, after{};
     require(fstat(fd.get(), &before) == 0 && fstat(published.get(), &after) == 0 &&

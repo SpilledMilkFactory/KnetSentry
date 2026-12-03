@@ -36,6 +36,7 @@ unsigned writes_until_enospc{};
 unsigned syncs_until_failure{};
 bool fail_next_rename{};
 bool restrict_available_blocks{};
+bool report_zero_fragment_size{};
 bool fail_directory_open{};
 bool emulate_ntfs3{};
 // Test executable only: emulate the already-existing development overlay
@@ -79,6 +80,7 @@ extern "C" int __wrap_renameat(int olddir, const char* oldname, int newdir, cons
 extern "C" int __real_fstatvfs(int fd, struct statvfs* value);
 extern "C" int __wrap_fstatvfs(int fd, struct statvfs* value) {
     const auto result = __real_fstatvfs(fd, value);
+    if (result == 0 && report_zero_fragment_size) value->f_frsize = 0;
     if (result == 0 && restrict_available_blocks && value->f_bavail > 1) value->f_bavail = 1;
     // Match the NTFS3 kernel statfs convention instead of retaining the
     // development filesystem's positive inode counters.
@@ -722,7 +724,7 @@ void write_failure() {
 // publication path on the local fixture; it does not qualify an NTFS driver.
 void named_publication_contract() {
     Fixture f;
-    struct Reset { ~Reset() { emulate_ntfs3 = false; report_exhausted_ntfs3_inodes = false; restrict_available_blocks = false; } } reset;
+    struct Reset { ~Reset() { emulate_ntfs3 = false; report_exhausted_ntfs3_inodes = false; restrict_available_blocks = false; report_zero_fragment_size = false; } } reset;
     emulate_ntfs3 = true;
     auto c = f.config(); c.head_reserve = true;
     const auto capacity_refused = [&](const char* diagnostic) {
@@ -734,6 +736,10 @@ void named_publication_contract() {
         }
         throw std::runtime_error("UX19.1 expected capacity refusal");
     };
+    report_zero_fragment_size = true;
+    capacity_refused("unavailable (storage operation)");
+    report_zero_fragment_size = false;
+    std::cout << "UX19 zero filesystem fragment size refusal before publication: PASS\n";
     report_exhausted_ntfs3_inodes = true;
     capacity_refused("capacity (reported inode capacity)");
     report_exhausted_ntfs3_inodes = false;
