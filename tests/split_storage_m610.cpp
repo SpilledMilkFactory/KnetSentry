@@ -169,6 +169,101 @@ public:
     }
     std::string root;
 };
+// Ordinary development storage controls; not remote protocol qualification.
+void network_owner_claim_contract() {
+    Fixture fixture;
+    const std::string token(64, 'a'), foreign(64, 'b');
+    const auto path = fixture.raw() + "/ks-owner-v1";
+    const int fd = open(fixture.raw().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    require(fd >= 0, "network claim fixture descriptor");
+    const auto rejects = [&](const std::string& value, bool initialize) {
+        try { NetworkOwnerClaim owner(fd, value, initialize); }
+        catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    try {
+        require(rejects(token, false) && rejects("invalid", true) && !fs::exists(path), "missing and invalid claim refusal");
+        const auto unrelated = fixture.raw() + "/unrelated";
+        { std::ofstream file(unrelated); file << "original"; }
+        require(rejects(token, true) && !fs::exists(path) && fs::file_size(unrelated) == 8, "nonempty claim directory refusal");
+        require(unlink(unrelated.c_str()) == 0, "remove local unrelated fixture");
+        {
+            NetworkOwnerClaim owner(fd, token, true);
+            require(owner.verify() == StoreStatus::Ok && rejects(token, false) && rejects(token, true), "competing claim refused");
+            require(rename(path.c_str(), (path + ".saved").c_str()) == 0, "claim substitution");
+            require(owner.verify() != StoreStatus::Ok, "claim substitution refusal");
+            require(rename((path + ".saved").c_str(), path.c_str()) == 0 && owner.verify() != StoreStatus::Ok, "claim sticky refusal");
+        }
+        require(rejects(foreign, false) && rejects(token, true), "foreign and takeover refusal");
+        { NetworkOwnerClaim owner(fd, token, false); require(owner.verify() == StoreStatus::Ok, "original claim reopen"); }
+        bool local_nfs_refused = false;
+        try { DirectObjectDirectory owner(fixture.raw(), {}, NfsQualification{token, false}); }
+        catch (const std::runtime_error&) { local_nfs_refused = true; }
+        require(local_nfs_refused, "local filesystem not an NFS qualification");
+    } catch (...) { close(fd); throw; }
+    close(fd);
+    const int failed_fd = open(fixture.index().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    require(failed_fd >= 0, "uncertain claim descriptor");
+    try {
+        syncs_until_failure = 1;
+        bool refused = false;
+        try { NetworkOwnerClaim owner(failed_fd, token, true); }
+        catch (const std::runtime_error&) { refused = true; }
+        syncs_until_failure = 0;
+        require(refused && fs::exists(fixture.index() + "/ks-owner-v1"), "uncertain claim retained");
+        refused = false;
+        try { NetworkOwnerClaim owner(failed_fd, foreign, true); }
+        catch (const std::runtime_error&) { refused = true; }
+        require(refused, "uncertain claim never taken over");
+    } catch (...) { close(failed_fd); throw; }
+    close(failed_fd);
+    std::cout << "UX19.3 persistent network owner claim, contention, substitution and uncertain creation: PASS (local controls)\n";
+}
+void nfs_scoped_contract(const std::string& mode, const std::string& state, const std::string& media,
+    const std::string& token) {
+    const auto nfs = NfsQualification{token, mode == "--ux19-nfs-seed"};
+    if (mode == "--ux19-nfs-blocked" || mode == "--ux19-nfs-peer" || mode == "--ux19-nfs-detached" || mode == "--ux19-nfs-foreign") {
+        bool refused = false;
+        try {
+            if (mode == "--ux19-nfs-detached") {
+                DirectObjectAuthority owner(state, media, false, false, true, true, {}, {}, nfs);
+            } else {
+                DirectObjectDirectory owner(media, {}, nfs);
+            }
+        } catch (const std::runtime_error&) { refused = true; }
+        require(refused == (mode != "--ux19-nfs-peer"), "NFS scoped claim result");
+        if (mode == "--ux19-nfs-blocked") std::cout << "UX19.3 independent NFS client ownership exclusion: PASS\n";
+        else if (mode == "--ux19-nfs-peer") std::cout << "UX19.3 independent NFS client lease after release: PASS\n";
+        else if (mode == "--ux19-nfs-foreign") std::cout << "UX19.3 foreign NFS authority token refused: PASS\n";
+        else std::cout << "UX19.3 detached NFS destination refused: PASS\n";
+        return;
+    }
+    if (mode == "--ux19-nfs-seed") {
+        bool native_refused = false;
+        try { DirectObjectDirectory owner(media); }
+        catch (const std::runtime_error&) { native_refused = true; }
+        require(native_refused, "implicit NFS writer refused");
+        DirectObjectAuthority owner(state, media, true, false, true, true, {}, {}, nfs);
+        require(owner.put("store.id", "synthetic store identity", 0).value == 1 &&
+            owner.put("head", "initial head", 1).value == 2 &&
+            owner.put_raw("event-1.raw", "synthetic raw record", "first head", 2).value == 3 &&
+            owner.synchronize("event-1.raw") == StoreStatus::Ok, "NFS atomic raw reference commitment");
+        std::cout << "UX19.3 NFS scoped native authority committed: READY\n" << std::flush;
+        std::string command;
+        require(static_cast<bool>(std::getline(std::cin, command)) && command == "release", "NFS fixture release command");
+        require(owner.read("event-1.raw").value == "synthetic raw record" && owner.read("head").value == "first head", "NFS retained original commitment");
+        std::cout << "UX19.3 NFS scoped immutable raw/head publication: PASS\n";
+        return;
+    }
+    require(mode == "--ux19-nfs-reopen", "NFS test mode");
+    DirectObjectAuthority owner(state, media, false, false, true, true, {}, {}, nfs);
+    require(owner.revision() == 3 && owner.read("event-1.raw").value == "synthetic raw record" &&
+        owner.read("head").value == "first head" && owner.synchronize("event-1.raw") == StoreStatus::Ok &&
+        owner.put_raw("event-2.raw", "second synthetic raw record", "second head", 3).value == 4 &&
+        owner.read("event-1.raw").value == "synthetic raw record" && owner.read("event-2.raw").value == "second synthetic raw record",
+        "NFS native authority restart reconciliation");
+    std::cout << "UX19.3 NFS scoped native authority remount and subsequent commitment: PASS\n";
+}
 // The reference is deliberately kept by the trusted caller, not recovered
 // by enumerating objects. This exercises preparation, not receipt admission.
 void direct_object_contract(const std::string& path, bool negative_aliases) {
@@ -2377,6 +2472,8 @@ int main(int argc, char** argv) {
         if (argc == 5 && std::string_view(argv[1]) == "--ux19-direct-pair-final") {
             direct_pair_final(argv[2], argv[3], argv[4], false); return 0;
         }
+        if (argc == 2 && std::string_view(argv[1]) == "--ux19-nfs-claim-selftest") { network_owner_claim_contract(); return 0; }
+        if (argc == 5 && std::string_view(argv[1]).starts_with("--ux19-nfs-")) { nfs_scoped_contract(argv[1], argv[2], argv[3], argv[4]); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--ux19-direct-volume-selftest") { configured_direct_volume_selftest(); return 0; }
         if (argc == 7 && std::string_view(argv[1]) == "--ux19-direct-volume") { configured_direct_volume_contract(argv[2], {argv[3], argv[4]}, {argv[5], argv[6]}, false); return 0; }
         if (argc == 7 && (std::string_view(argv[1]) == "--ux19-direct-volume-detached" || std::string_view(argv[1]) == "--ux19-direct-volume-reopen")) {
@@ -2404,6 +2501,7 @@ int main(int argc, char** argv) {
         std::cout << "UX19 dynamic Btrfs inode accounting and fixed inventory refusal: PASS\n";
         { Fixture fixture; direct_object_contract(fixture.raw(), true); }
         direct_authority_contract();
+        network_owner_claim_contract();
         direct_pair_contract();
         configured_direct_volume_selftest();
         named_publication_contract(); approval_contract(); persistent_approval_contract(); personal_storage_contract(); operational_receipt_contract(); exercise(); head_recovery(); index_integrity(); write_failure(); audit_projection(); volume_generations(); configured_volume_contract(); pending_relocation_contract(); linked_publication_recovery(); durable_handoff_contract(); direct_layout_handoff_contract(); initial_establishment_contract(); directory_enumeration_failure_contract(); unavailable_volume_contract(); unavailable_index_contract(); unavailable_pending_manifest_contract(); volume_v2_migration_contract();

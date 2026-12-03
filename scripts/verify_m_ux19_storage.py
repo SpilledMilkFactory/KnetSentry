@@ -169,3 +169,21 @@ for name, markers in {
     if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
         raise ValueError(f'UX19.3 network capability boundary missing contract: {name}')
 print('UX19.3 network mount screening and capability probe source contract: PASS (actual server qualification outstanding)')
+
+for name, markers in {
+    'include/knetsentry/storage/direct_object_store.hpp': ('struct NfsQualification', 'class NetworkOwnerClaim', 'std::optional<NfsQualification>'),
+    'src/agent/direct_object_store.cpp': ('NetworkProfile nfs_profile', 'result == NetworkProfile::Nfs4',
+        'require_empty_claim_directory', 'ks-owner-v1', 'flock(file.get(), LOCK_EX | LOCK_NB)',
+        'pread(file.get()', 'remote_failed = true', 'fs.f_type != NFS_SUPER_MAGIC'),
+    'src/agent/split_event_store.cpp': ('nfs->initialize_claim == initialize', 'expected_binding.empty()', 'media(remote, expected'),
+    'tests/split_storage_m610.cpp': ('network_owner_claim_contract', 'uncertain claim never taken over',
+        'nonempty claim directory refusal', '--ux19-nfs-seed', '--ux19-nfs-reopen', '--ux19-nfs-foreign',
+        '--ux19-nfs-detached', 'NFS atomic raw reference commitment'),
+    'scripts/check_ux19_nfs.py': ('CLONE_NEWNS | os.CLONE_NEWNET', '--make-rprivate', 'Root_Squash',
+        'Clients = 10.231.41.2, 10.231.42.2', "'--net'", 'distinct client namespaces', 'local_lock=none',
+        'self.uncertain = True', 'refusing cleanup', 'associated_loops(image)', 'separate native authority filesystem',
+        'independent server-side committed object reconciliation', 'clean restart: PASS', '4.1', '4.2'),
+}.items():
+    if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
+        raise ValueError(f'UX19.3-B scoped NFS qualification missing contract: {name}')
+print('UX19.3-B scoped NFSv4 native authority and isolated two-client fixture source contract: PASS (actual server execution separate)')

@@ -19,10 +19,31 @@ struct DirectObjectReference {
 struct DirectMountIdentity {
     std::uint64_t device{}, inode{}, mount{}, filesystem_type{};
 };
+// Explicit scoped NFS qualification only. The caller must retain a unique
+// authority token in trusted native state. No automatic adoption/takeover.
+struct NfsQualification {
+    std::string owner_token;
+    bool initialize_claim{};
+};
+// Low-level persistent owner claim on an already verified private directory.
+// This is not mount authorization or distributed fencing. The borrowed
+// directory descriptor must outlive the claim; serialized calls only.
+class NetworkOwnerClaim final {
+public:
+    NetworkOwnerClaim(int directory_fd, std::string token, bool initialize);
+    ~NetworkOwnerClaim();
+    NetworkOwnerClaim(const NetworkOwnerClaim&) = delete;
+    NetworkOwnerClaim& operator=(const NetworkOwnerClaim&) = delete;
+    [[nodiscard]] StoreStatus verify() const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 class DirectObjectDirectory final {
 public:
     static constexpr std::size_t object_cap = StoragePolicy::page_ceiling * StoragePolicy::page_bytes;
-    explicit DirectObjectDirectory(const std::string& path, std::optional<DirectMountIdentity> expected = {});
+    explicit DirectObjectDirectory(const std::string& path, std::optional<DirectMountIdentity> expected = {},
+        std::optional<NfsQualification> nfs = {});
     ~DirectObjectDirectory();
     DirectObjectDirectory(const DirectObjectDirectory&) = delete;
     DirectObjectDirectory& operator=(const DirectObjectDirectory&) = delete;
@@ -41,7 +62,8 @@ public:
     static constexpr std::size_t entry_limit = StoragePolicy::record_ceiling + 4;
     DirectObjectAuthority(const std::string& state_path, const std::string& media_path,
         bool initialize, bool development_overlay = false, bool atomic_raw_role = false, bool recover_pending = true,
-        std::optional<DirectMountIdentity> expected = {}, std::string expected_binding = {});
+        std::optional<DirectMountIdentity> expected = {}, std::string expected_binding = {},
+        std::optional<NfsQualification> nfs = {});
     ~DirectObjectAuthority();
     DirectObjectAuthority(const DirectObjectAuthority&) = delete;
     DirectObjectAuthority& operator=(const DirectObjectAuthority&) = delete;
