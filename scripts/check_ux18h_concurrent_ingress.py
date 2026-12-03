@@ -13,6 +13,7 @@ import resource
 import signal
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,10 @@ from contextlib import closing, contextmanager
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from live_device_fixture import ENV, require, ip, isolated, configure, await_bytes
+from ux19_direct_operational_fixture import (
+    DRIVERS, DIRECT_ROLES, bounded_file, direct_references,
+    mounted_direct_storage, preview_and_desktop, reference_selftest, sha,
+)
 
 TOTAL = 160
 ENDPOINTS = ('11' + '0' * 30, '12' + '0' * 30)
@@ -41,9 +46,9 @@ def audit_events(base):
             for line in path.read_bytes().splitlines(keepends=True) if line.endswith(b'\n')]
 
 
-def catalog_rows(base):
-    """Small fixture catalog, independently verify committed digests and IDs."""
-    manifest = (base/'manifest/volumes.v1').read_bytes()
+def catalog_records(state, paths=None, driver=None, direct_roles=DIRECT_ROLES):
+    """Small fixture catalog; validate committed digests and selected role scope."""
+    manifest = bounded_file(state/'volumes.v1', 256 * 1024)
     checksum, body = manifest.split(b'\n', 1)
     require(hashlib.sha256(body).hexdigest().encode() == checksum, 'manifest digest')
     lines = manifest.decode('ascii').splitlines()
@@ -53,39 +58,86 @@ def catalog_rows(base):
 
     def obj(digest):
         require(len(digest) == 64 and all(c in '0123456789abcdef' for c in digest), 'object name')
-        data = (base/'manifest/transition-history'/digest).read_bytes()
+        data = bounded_file(state/'transition-history'/digest, 64 * 1024)
         require(hashlib.sha256(data).hexdigest() == digest, 'catalog object digest')
         return data.decode('ascii').splitlines()
 
     page = obj(lines[6])
     require(page[:3] == ['KNETSENTRY-GENERATION-CATALOG-1', '0', '0'] and len(page) == count + 3, 'catalog page')
-    evidence = {}
-    identities = set()
+    records = []
     for ordinal, digest in enumerate(page[3:]):
         record = obj(digest)
         require(record[0] in ('KNETSENTRY-GENERATION-1', 'KNETSENTRY-GENERATION-2', 'KNETSENTRY-GENERATION-3') and
-                int(record[1]) == ordinal, 'generation record')
+                len(record) >= 9 and int(record[1]) == ordinal, 'generation record')
         raw, indexed = Path(record[4]), Path(record[5])
-        require(raw.is_relative_to(base) and indexed.is_relative_to(base), 'disposable evidence scope')
-        ids = []
-        for path in raw.glob('event-*.raw'):
-            data = path.read_bytes()
-            sha, payload = data.split(b'\n', 1)
-            require(hashlib.sha256(payload).hexdigest().encode() == sha, 'raw digest')
+        if paths is None:
+            require(raw.is_relative_to(state.parent) and indexed.is_relative_to(state.parent), 'disposable evidence scope')
+        else:
+            for role, slot, path, binding in (('raw', record[2], raw, record[7]), ('index', record[3], indexed, record[8])):
+                require(slot in ('0', '1'), 'fixture slot')
+                key = role + slot; parent = paths[key]
+                require(path == parent or (path.parent == parent and
+                        (path.name.startswith('.knetsentry-generation-') or path.name == '.knetsentry-'+role)), 'selected fixture evidence scope')
+                require(not driver or binding.startswith('d:') == (key in direct_roles), 'UX19 direct role binding classification')
+        records.append(record)
+    return records
+
+
+def role_references(state, record, raw_role, driver, *, complete=False):
+    directory = Path(record[4 if raw_role else 5])
+    binding = record[7 if raw_role else 8]
+    if driver and binding.startswith('d:'):
+        return direct_references(state, directory, binding, driver, raw_role, complete=complete)
+    if raw_role:
+        if complete or not driver:
+            events = {path.name: path for path in directory.glob('event-*.raw')}
+        else:
+            # A native record can be physically prepared before its head is
+            # committed. Count only committed IDs in the direct-mode workload.
+            count = int(bounded_file(directory/'head', 80).split(b'\n', 1)[0])
+            require(0 <= count <= 128, 'UX19 native committed raw count')
+            events = {f'event-{n}.raw': directory/f'event-{n}.raw' for n in range(1, count+1)}
+        return events | {'head': directory/'head', 'store.id': directory/'store.id'}
+    return {'projection.sqlite3': directory/'projection.sqlite3'}
+
+
+def projection_rows(path):
+    # Read serialized bytes through the bounded no-follow reader. Never open a
+    # privileged writable SQLite database or create a journal on evidence media.
+    with closing(sqlite3.connect(':memory:')) as db:
+        db.deserialize(bounded_file(path, 8 * 1024 * 1024))
+        db.execute('PRAGMA trusted_schema=OFF')
+        db.execute('PRAGMA query_only=ON')
+        return db.execute('SELECT id,unit,status_id FROM projection ORDER BY id').fetchall()
+
+
+def catalog_rows(base, paths=None, driver=None):
+    state = base/'manifest'; evidence = {}; identities = set()
+    for ordinal, record in enumerate(catalog_records(state, paths, driver)):
+        refs = role_references(state, record, True, driver, complete=True)
+        ids = []; digests = {}
+        require(bounded_file(refs['store.id'], 32) == record[6].encode('ascii'), 'raw store pairing')
+        for key, path in refs.items():
+            if key in ('head', 'store.id'): continue
+            data = bounded_file(path, 4096)
+            checksum, payload = data.split(b'\n', 1)
+            require(hashlib.sha256(payload).hexdigest().encode() == checksum, 'raw digest')
             row = data.decode('ascii').splitlines()
             require(len(row) == 9 and row[1] == 'KNETSENTRY-RAW-M610-V1' and row[2] == record[6], 'raw provenance')
             local = int(row[3])
-            require(1 <= local <= 128 and path.name == f'event-{local}.raw' and row[5] == '1' and row[7] == 'ssh.service', 'raw identity')
+            require(1 <= local <= 128 and key == f'event-{local}.raw' and row[5] == '1' and row[7] == 'ssh.service', 'raw identity')
             cursor = row[8].split('\t')[0]
             identity = (row[6][:32], cursor)
             require(identity not in identities, 'duplicate durable receipt')
             identities.add(identity)
             global_id = ordinal * 128 + local
             require(global_id not in evidence, 'duplicate global ID')
-            evidence[global_id] = data
-            ids.append(local)
-        with closing(sqlite3.connect((indexed/'projection.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
-            rows = db.execute('SELECT id,unit,status_id FROM projection ORDER BY id').fetchall()
+            evidence[global_id] = data; ids.append(local); digests[local] = checksum.decode('ascii')
+        require(sorted(ids) == list(range(1, len(ids)+1)), 'contiguous raw identities')
+        head_input = 'KNETSENTRY-RAW-HEAD-V1\n' + record[6] + '\n' + ''.join(digests[n] for n in sorted(ids))
+        require(bounded_file(refs['head'], 80) == f'{len(ids)}\n{sha(head_input.encode("ascii"))}'.encode('ascii'), 'raw head reconciliation')
+        projection = role_references(state, record, False, driver, complete=True)['projection.sqlite3']
+        rows = projection_rows(projection)
         require(rows == [(n, 'ssh.service', 2) for n in sorted(ids)], 'raw/index reconciliation')
     require(identities == {(endpoint, f'cursor-{i}') for endpoint in ENDPOINTS for i in range(1, 81)}, 'complete endpoint/cursor reconciliation')
     return evidence
@@ -186,9 +238,36 @@ def mounted_storage(uid, gid):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--manager', type=Path, required=True)
-    parser.add_argument('--binary', type=Path, required=True)
+    parser.add_argument('--manager', type=Path)
+    parser.add_argument('--binary', type=Path)
+    parser.add_argument('--direct-filesystem', choices=DRIVERS)
+    parser.add_argument('--desktop', type=Path)
+    parser.add_argument('--seed', type=Path)
+    parser.add_argument('--reference-selftest', action='store_true')
     args = parser.parse_args()
+    if args.reference_selftest:
+        require(not any((args.manager, args.binary, args.direct_filesystem, args.desktop, args.seed)), 'standalone verifier selftest')
+        reference_selftest()
+        with tempfile.TemporaryDirectory(prefix='ks-ux19-sqlite-', dir='/var/tmp') as root:
+            path = Path(root)/'projection.sqlite3'
+            with closing(sqlite3.connect(':memory:')) as db:
+                db.execute('CREATE TABLE projection (id INTEGER, unit TEXT, status_id INTEGER)')
+                db.execute("INSERT INTO projection VALUES (1, 'ssh.service', 2)")
+                path.write_bytes(db.serialize()); path.chmod(0o600)
+            require(projection_rows(path) == [(1, 'ssh.service', 2)], 'UX19 serialized projection reader')
+            path.write_bytes(b'corrupt projection')
+            try:
+                projection_rows(path)
+            except sqlite3.Error:
+                pass
+            else:
+                raise RuntimeError('UX19 invalid projection accepted')
+        print('UX19 bounded read-only serialized projection verifier: PASS', flush=True)
+        return
+    require(args.manager and args.binary and ((args.direct_filesystem and args.desktop and args.seed) or
+            (not args.direct_filesystem and not args.desktop and not args.seed)),
+            'manager and sender required; direct mode also requires desktop and split-store seed')
+    driver = args.direct_filesystem
     manager, binary = args.manager.resolve(strict=True), args.binary.resolve(strict=True)
     require(os.geteuid() == 0, 'explicit administrator invocation required')
     uid, gid = int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID'])
@@ -200,7 +279,12 @@ def main():
     require((original.st_dev, original.st_ino) != (now.st_dev, now.st_ino), 'namespace unchanged')
     isolated({'lo'})
     ordinary = {'user': uid, 'group': gid, 'extra_groups': [], 'env': ENV, 'umask': 0o077}
-    with mounted_storage(uid, gid) as (base, paths, mount, detach, pressure):
+    storage = mounted_direct_storage(uid, gid, driver) if driver else mounted_storage(uid, gid)
+    with storage as (base, paths, mount, detach, pressure):
+        if driver:
+            print(f'UX19 actual direct operational driver: {driver}', flush=True)
+            preview_and_desktop(args.desktop.resolve(strict=True), manager, args.seed.resolve(strict=True),
+                                base, paths, mount, detach, ordinary, driver)
         for name in ('profile', 'registry', 'agent', 'agent2', 'spool', 'spool2', 'conflict-spool', 'store',
                      'manifest', 'ipc', 'audit0', 'audit1'):
             (base/name).mkdir(mode=0o700)
@@ -321,7 +405,12 @@ def main():
                     return exchange(STATUS)[0].split()[3:]
 
                 def raw_files():
-                    return list(paths['raw0'].rglob('event-*.raw')) + list(paths['raw1'].rglob('event-*.raw'))
+                    if not driver:
+                        return list(paths['raw0'].rglob('event-*.raw')) + list(paths['raw1'].rglob('event-*.raw'))
+                    state = base/'manifest'
+                    return [path for record in catalog_records(state, paths, driver)
+                            for key, path in role_references(state, record, True, driver).items()
+                            if key.startswith('event-') and key.endswith('.raw')]
 
                 def raw_count():
                     return len(raw_files())
@@ -349,7 +438,21 @@ def main():
                 until(lambda: all((base/f'closed{i}').is_file() for i in (1, 2)), 10, 'discarded ACK sessions closed')
                 # Let the manager observe both EOFs before restarting the listener.
                 time.sleep(1.1)
-                stop(); start(1); marker('resume-senders')
+                if driver:
+                    # A real abrupt loss of the known fixture manager after both
+                    # commits, before either sender can consume its ACK. Remove
+                    # only its verified stale fixture IPC socket after reaping.
+                    socket_path = base/'ipc/manager.sock'; original_socket = socket_path.lstat()
+                    require(stat.S_ISSOCK(original_socket.st_mode) and original_socket.st_uid == uid, 'UX19 fixture IPC socket identity')
+                    proc.kill(); require(proc.wait(timeout=10) == -signal.SIGKILL, 'UX19 abrupt manager stop')
+                    stale = socket_path.lstat()
+                    require(stat.S_ISSOCK(stale.st_mode) and stale.st_uid == uid and
+                            (stale.st_dev, stale.st_ino) == (original_socket.st_dev, original_socket.st_ino), 'UX19 stale socket identity')
+                    socket_path.unlink()
+                else:
+                    stop()
+                start(1); marker('resume-senders')
+                if driver: print('UX19 actual manager SIGKILL and committed lost ACK recovery: PASS', flush=True)
                 phase = 'manual independent handoffs during delivery'
                 until(lambda: raw_count() >= 4, 30, 'continued ingress after restart')
                 require(raw_count() < TOTAL and not any((base/f'complete{i}').exists() for i in (1, 2)), 'handoff overlap prerequisite')
@@ -360,24 +463,60 @@ def main():
                 at_index_switch = raw_count()
                 phase = 'distant raw unavailability during delivery'
                 detach('raw0')
+                substitute = None; original_substitute = None
                 try:
+                    if driver:
+                        # Offer a private, writable native directory at the
+                        # previously bound direct path. It must not be adopted.
+                        substitute = paths['raw0']; substitute.mkdir(mode=0o700); os.chown(substitute, uid, gid)
+                        original_substitute = substitute.lstat()
                     until(lambda: status()[0] == 'DEGRADED', 15, 'degraded history detected')
                     require(exchange(REQUEST)[0].split()[3] == 'UNAVAILABLE', 'complete history refuses missing raw')
                     committed = audit_events(base/'audit1').count('ingress_receipt_committed')
                     time.sleep(3)
                     require(audit_events(base/'audit1').count('ingress_receipt_committed') == committed, 'ACK authority blocked during missing history')
                 finally:
+                    if original_substitute is not None:
+                        observed = substitute.lstat()
+                        require(stat.S_ISDIR(observed.st_mode) and observed.st_uid == uid and
+                                (observed.st_dev, observed.st_ino) == (original_substitute.st_dev, original_substitute.st_ino) and
+                                not any(substitute.iterdir()), 'UX19 no writes to substituted direct parent')
+                        substitute.rmdir()
                     mount('raw0')
                 until(lambda: status() == ['OK', '1', '1'], 25, 'original media recovery')
+                if driver: print('UX19 actual bound direct media substitution refusal and recovery: PASS', flush=True)
                 phase = 'active indexed mount loss and raw-derived reconstruction'
                 until(lambda: raw_count() >= at_index_switch + 1,
                       25, 'active evidence before indexed loss')
                 existing = {p: p.read_bytes() for p in raw_files()}
                 require(raw_count() <= 20, 'early handoff workload bound')
+                direct_projection_original = []
+                if driver:
+                    # Prove the active direct index actually contains a real
+                    # authenticated receipt before removing that mount.
+                    def direct_projection_present():
+                        state = base/'manifest'
+                        try:
+                            current = catalog_records(state, paths, driver)[-1]
+                            require(current[3] == '1' and current[8].startswith('d:'), 'UX19 active direct index binding')
+                            projection = role_references(state, current, False, driver, complete=True)['projection.sqlite3']
+                            rows = projection_rows(projection)
+                            if not rows: return False
+                            require(all(1 <= n <= 128 and unit == 'ssh.service' and status_id == 2 for n, unit, status_id in rows),
+                                    'UX19 direct indexed evidence identity')
+                            direct_projection_original[:] = [(projection, sha(bounded_file(projection, 8*1024*1024)))]
+                            return True
+                        except (RuntimeError, OSError, sqlite3.Error):
+                            return False
+                    until(direct_projection_present, 25, 'UX19 authenticated direct index projection before loss')
+                    print('UX19 authenticated direct index projection before mount loss: PASS', flush=True)
                 detach('index1')
                 until(lambda: status() == ['OK', '1', '0'], 25, 'automatic indexed reconstruction')
                 require(all(p.read_bytes() == data for p, data in existing.items()), 'indexed reconstruction changed raw evidence')
                 mount('index1')
+                if driver:
+                    require(len(direct_projection_original) == 1 and all(sha(bounded_file(path, 8*1024*1024)) == digest
+                            for path, digest in direct_projection_original), 'UX19 original direct projection preserved after reconstruction')
                 marker('continue-load')
                 phase = 'sustained ingress and automatic quota rollover'
                 until(lambda: status() == ['OK', '0', '0'], 400, 'automatic raw quota rollover preserves index role')
@@ -393,8 +532,8 @@ def main():
 
                 def fully_indexed():
                     try:
-                        return len(catalog_rows(base)) == TOTAL
-                    except (RuntimeError, FileNotFoundError, sqlite3.Error):
+                        return len(catalog_rows(base, paths if driver else None, driver)) == TOTAL
+                    except (RuntimeError, OSError, sqlite3.Error):
                         return False
 
                 until(fully_indexed, 45, 'complete projection drain')
@@ -426,7 +565,7 @@ def main():
                 # Explicit profile withdrawal must end the listener and manager.
                 (base/'profile/ingress.conf').unlink()
                 require(proc.wait(timeout=12) == 1 and not (base/'ipc/manager.sock').exists(), 'profile withdrawal')
-                evidence = catalog_rows(base)
+                evidence = catalog_rows(base, paths if driver else None, driver)
                 require(ids == sorted(evidence), 'manager page/raw/index ID reconciliation')
                 events = audit_events(base/'audit0') + audit_events(base/'audit1')
                 require(events.count('ingress_receipt_committed') >= TOTAL + 2 and 0 < events.count('pending_indexed') <= TOTAL and
@@ -439,6 +578,8 @@ def main():
                 print(f'UX18-H delivered {TOTAL} unique records; elapsed {time.monotonic()-started:.3f}s; '
                       f'FD baseline/peak {baseline_fds}/{peak_fds}; RSS KiB baseline/peak {baseline_rss}/{peak_rss}', flush=True)
                 print('UX18-H simultaneous authenticated senders, lost ACK restart, manual and automatic handoffs, degraded recovery and exact evidence reconciliation: PASS')
+                if driver:
+                    print(f'UX19 actual {driver} direct authenticated manager, capacity rollover and exact reconciliation: PASS', flush=True)
             except BaseException:
                 size = os.fstat(output.fileno()).st_size
                 tail = os.pread(output.fileno(), min(size, 4096), max(0, size-4096))
@@ -456,6 +597,9 @@ def main():
                         try: os.kill(child, signal.SIGKILL)
                         except ProcessLookupError: pass
                     os.waitpid(child, 0)
+
+    if driver:
+        print(f'UX19 actual {driver} direct operational closure candidate: PASS', flush=True)
 
 
 if __name__ == '__main__':

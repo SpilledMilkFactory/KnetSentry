@@ -116,3 +116,29 @@ if 'std::vector<std::string> direct_volume_fixture_parents' in fixture or not al
 )):
     raise ValueError('UX19 configured direct fixture scoped lifetime missing contract')
 print('UX19 configured direct fixture scoped lifetime source contract: PASS (runtime separate)')
+
+operational = (ROOT/'scripts/check_ux18h_concurrent_ingress.py').read_text()
+qualification = (ROOT/'scripts/ux19_direct_operational_fixture.py').read_text()
+if not all(marker in qualification for marker in (
+    "DRIVERS = ('ntfs3g', 'vfat', 'exfat')", "DIRECT_ROLES = ('raw0', 'index1')",
+    'CLONE_NEWNS', '--make-rprivate', 'LoopAttachment', 'associated_loops(images[role])',
+    'verify_private_backing(image, uid, gid)', 'os.O_NOFOLLOW', 'os.O_EXCL',
+    'KNETSENTRY-DIRECT-RAW-V2', 'KNETSENTRY-DIRECT-BINDING-1', 'UX19 direct object digest',
+    'UX19 unresolved direct authority', 'UX19 actual FAT32 boot sector',
+    'UX19 direct operational independent authority verifier selftest: PASS',
+    '--storage-preview-worker', '--self-test-owned-volumes',
+    'UX19 invalid unbound preview-to-startup destination refusal',
+    'UX19 actual direct rendered Settings handoffs, history, restart and committed authorities: PASS',
+    'UX19 actual direct raw filesystem pressure below configured reserve: PASS',
+    'UX19 verified direct operational loop detachment and cleanup: PASS',
+)) or not all(marker in operational for marker in (
+    '--direct-filesystem', '--reference-selftest', 'CLONE_NEWNET', 'db.deserialize',
+    'PRAGMA trusted_schema=OFF', 'PRAGMA query_only=ON', 'raw head reconciliation',
+    'complete endpoint/cursor reconciliation', 'manager page/raw/index ID reconciliation',
+    'UX19 bounded read-only serialized projection verifier: PASS',
+    'UX19 actual manager SIGKILL and committed lost ACK recovery: PASS',
+    'UX19 no writes to substituted direct parent', 'UX19 original direct projection preserved after reconstruction',
+    'UX19 actual {driver} direct operational closure candidate: PASS',
+)):
+    raise ValueError('UX19 direct final operational qualification missing contract')
+print('UX19 direct final operational source contract: PASS (actual driver/desktop/manager execution separate)')
