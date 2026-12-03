@@ -154,3 +154,18 @@ if not all(marker in operational for marker in (
 )):
     raise ValueError('UX19 direct operational bootstrap catalog missing contract')
 print('UX19 direct operational bootstrap catalog source contract: PASS (runtime separate)')
+
+
+for name, markers in {
+    'include/knetsentry/storage/network_mount_policy.hpp': ('network_mount_profile', 'options_limit = 16384',
+        'token_limit = 256', 'local_lock', 'nobrl', 'nonstrictsync', 'seal', 'NetworkProfile::Unsafe'),
+    'apps/desktop/storage_preview.cpp': ('operation == "network-profile"', 'select_mount(read_mounts(), path, true)',
+        'mount.super_options', 'const Selected selected(path, true)', '!writer || !knetsentry::storage::network_filesystem'),
+    'tests/storage_preview_m810.cpp': ('UX19.3 bounded network mount profiles, mounted automount metadata and writer refusal: PASS',
+        'metadata_refuses', 'NetworkProfile::Unsupported', 'NetworkProfile::Unsafe'),
+    'scripts/ux19_network_capability.py': ('--disposable-test-share', 'ai != bi', 'O_EXCL', 'os.fsync',
+        'fcntl.lockf', 'pass_fds=(fd,)', 'verify_named', 'UX19.3 local capability probe controls (not network qualification): PASS'),
+}.items():
+    if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
+        raise ValueError(f'UX19.3 network capability boundary missing contract: {name}')
+print('UX19.3 network mount screening and capability probe source contract: PASS (actual server qualification outstanding)')

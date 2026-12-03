@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <knetsentry/storage/location_policy.hpp>
+#include <knetsentry/storage/network_mount_policy.hpp>
 #include <iostream>
 #include <stdexcept>
 
@@ -137,6 +138,56 @@ int main() try {
     expired.pop_back();
     check(refuses(expired, "/stack/index"));
     std::cout << "UX19 mounted native automount topology and unresolved/ambiguous refusal: PASS\n";
+    using knetsentry::storage::NetworkProfile;
+    using knetsentry::storage::network_mount_profile;
+    constexpr auto nfs3 = "rw,vers=3,hard,proto=tcp,sec=sys,local_lock=none";
+    constexpr auto nfs4 = "rw,vers=4.2,hard,proto=tcp6,sec=krb5p,local_lock=none";
+    constexpr auto smb3 = "rw,vers=3.1.1,sec=ntlmssp,cache=strict,serverino,seal";
+    check(network_mount_profile("nfs", "rw,nosuid,nodev", nfs3) == NetworkProfile::Nfs3);
+    check(network_mount_profile("nfs4", "rw", nfs4) == NetworkProfile::Nfs4);
+    check(network_mount_profile("cifs", "rw", smb3) == NetworkProfile::Smb3);
+    check(network_mount_profile("smb3", "rw", smb3) == NetworkProfile::Smb3);
+    check(network_mount_profile("smbfs", "rw", smb3) == NetworkProfile::Unsupported);
+    check(network_mount_profile("ext4", "rw", smb3) == NetworkProfile::NotNetwork);
+    for (const auto* suffix : {",soft", ",softerr", ",softreval", ",nolock", ",ro", ",local_lock=all", ",vers=4.2", ",", ",=bad", ",bad=", ",bad\noption"}) {
+        check(network_mount_profile("nfs", "rw", std::string(nfs3) + suffix) == NetworkProfile::Unsafe);
+    }
+    for (const auto* suffix : {",nobrl", ",noperm", ",locallease", ",noserverino", ",nonstrictsync", ",guest", ",multiuser", ",fsc", ",cache=loose"}) {
+        check(network_mount_profile("cifs", "rw", std::string(smb3) + suffix) == NetworkProfile::Unsafe);
+    }
+    check(network_mount_profile("nfs4", "rw", nfs3) == NetworkProfile::Unsupported);
+    check(network_mount_profile("nfs", "rw,vers=4.2", nfs3) == NetworkProfile::Unsafe);
+    check(network_mount_profile("nfs", "ro", nfs3) == NetworkProfile::Unsafe);
+    check(network_mount_profile("nfs", "rw", "rw,vers=3,hard,proto=tcp,sec=sys") == NetworkProfile::Unsafe);
+    check(network_mount_profile("nfs", "rw", "rw,vers=3,hard,proto=udp,sec=sys,local_lock=none") == NetworkProfile::Unsafe);
+    check(network_mount_profile("cifs", "rw", "rw,vers=2.1,sec=ntlmssp,cache=strict,serverino") == NetworkProfile::Unsupported);
+    check(network_mount_profile("cifs", "rw", "rw,vers=3.1.1,sec=ntlmssp,cache=strict,serverino") == NetworkProfile::Unsafe);
+    check(network_mount_profile("cifs", "rw", std::string(16385, 'x')) == NetworkProfile::Unsafe);
+    std::string too_many(smb3);
+    for (int i = 0; i < 257; ++i) too_many += ",opt" + std::to_string(i);
+    check(network_mount_profile("cifs", "rw", too_many) == NetworkProfile::Unsafe);
+    // Metadata-only mode can recognize an already mounted network leaf without
+    // changing the existing writer/browse policy or activating an autofs trigger.
+    check(preview::select_mount(removable, "/auto/share/raw", true) == removable.at(4));
+    check(preview::select_mount(removable, "/stack/raw", true) == removable.at(8));
+    check(preview::select_mount(removable, "/remote/index", true).super_options == "rw");
+    const auto metadata_refuses = [](const std::vector<preview::Mount>& table, const char* path) {
+        try { static_cast<void>(preview::select_mount(table, path, true)); }
+        catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    check(metadata_refuses(removable, "/auto/unmounted"));
+    check(metadata_refuses(removable, "/remote/nested/raw"));
+    auto wrong_remote = removable;
+    wrong_remote.at(4).parent_id = 21;
+    check(metadata_refuses(wrong_remote, "/auto/share/raw"));
+    wrong_remote = removable;
+    wrong_remote.push_back({30, 28, "/stack", "nfs4"});
+    check(metadata_refuses(wrong_remote, "/stack/raw"));
+    check(!preview::direct_writer_candidate("cifs", SMB2_SUPER_MAGIC, true, true));
+    check(!knetsentry::storage::allowed_storage_filesystem(NFS_SUPER_MAGIC));
+    check(!knetsentry::storage::allowed_storage_filesystem(SMB2_SUPER_MAGIC));
+    std::cout << "UX19.3 bounded network mount profiles, mounted automount metadata and writer refusal: PASS\n";
     check(!preview::supported("overlay") && !preview::supported("autofs"));
     check(knetsentry::storage::allowed_storage_filesystem(BTRFS_SUPER_MAGIC) &&
         knetsentry::storage::allowed_storage_filesystem(F2FS_SUPER_MAGIC) &&

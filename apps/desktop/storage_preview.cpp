@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "storage_preview.hpp"
 #include <knetsentry/storage/location_policy.hpp>
+#include <knetsentry/storage/network_mount_policy.hpp>
 #include <algorithm>
 #include <charconv>
 #include <cerrno>
@@ -67,7 +68,11 @@ std::vector<Mount> read_mounts() {
     return parse_mounts(data);
 }
 } // namespace
-Mount select_mount(const std::vector<Mount>& mounts, const std::string& path) {
+Mount select_mount(const std::vector<Mount>& mounts, const std::string& path, bool network_metadata) {
+    const auto eligible_stack = [network_metadata](std::string_view name) {
+        return knetsentry::storage::allowed_storage_filesystem(name) ||
+            (network_metadata && knetsentry::storage::network_filesystem(name));
+    };
     require(valid_path(path, true));
     const Mount* found = nullptr;
     std::vector<const Mount*> deepest;
@@ -83,15 +88,15 @@ Mount select_mount(const std::vector<Mount>& mounts, const std::string& path) {
     if (deepest.size() == 1) {
         found = deepest.front();
     } else {
-        // Only resolve a single, explicitly stacked native mount over autofs.
-        // Arbitrary overmounts, competing leaves and remote stacks stay refused.
+        // Only resolve a single, explicitly stacked eligible mount over autofs.
+        // Remote leaves are recognized solely by the metadata-only mode.
         if (deepest.size() != 2) throw std::runtime_error("storage preview unavailable");
         const auto* first = deepest.front();
         const auto* second = deepest.back();
         if (first->filesystem == "autofs" && second->parent_id == first->id &&
-            knetsentry::storage::allowed_storage_filesystem(second->filesystem)) found = second;
+            eligible_stack(second->filesystem)) found = second;
         else if (second->filesystem == "autofs" && first->parent_id == second->id &&
-            knetsentry::storage::allowed_storage_filesystem(first->filesystem)) found = first;
+            eligible_stack(first->filesystem)) found = first;
     }
     if (!found || !supported(found->filesystem)) throw std::runtime_error("storage preview unavailable");
     // A mounted native descendant can be inspected, but an unresolved autofs
@@ -110,7 +115,7 @@ Mount select_mount(const std::vector<Mount>& mounts, const std::string& path) {
     for (const auto& mount : mounts) {
         if (mount.id == found->id || !below(mount.path, found->path)) continue;
         if (mount.filesystem == "autofs") {
-            require(knetsentry::storage::allowed_storage_filesystem(found->filesystem) && ancestor(mount.id));
+            require(eligible_stack(found->filesystem) && ancestor(mount.id));
         } else {
             require(mount.path != found->path && (knetsentry::storage::allowed_storage_filesystem(mount.filesystem) ||
                 mount.filesystem == "tmpfs" || (mount.path == "/" && mount.filesystem == "overlay")));
@@ -140,8 +145,8 @@ int open_selected(int root, const Mount& mount, const std::string& path) {
 }
 class Selected final {
 public:
-    explicit Selected(const std::string& path) : mount_(select_mount(read_mounts(), path)),
-        root_(open_directory(AT_FDCWD, mount_.path, false)),
+    explicit Selected(const std::string& path, bool writer = false) : mount_(select_mount(read_mounts(), path)),
+        root_(open_root(mount_, writer)),
         dir_(open_selected(root_.get(), mount_, path)) {
         verify(path);
     }
@@ -162,6 +167,12 @@ public:
             before.st_dev == now.st_dev && before.st_ino == now.st_ino);
     }
 private:
+    static int open_root(const Mount& mount, bool writer) {
+        // Remote writers remain disabled. Refuse from mount metadata before
+        // open/statfs can enter a potentially blocked network filesystem.
+        require(!writer || !knetsentry::storage::network_filesystem(mount.filesystem));
+        return open_directory(AT_FDCWD, mount.path, false);
+    }
     Mount mount_;
     Descriptor root_, dir_;
 };
@@ -241,7 +252,7 @@ std::vector<Mount> parse_mounts(std::string_view data) {
         // Keep unsupported mounts in the table to detect nested mount boundaries.
         const auto decoded = decode(path);
         require(!decoded.empty() && decoded.front() == '/');
-        result.push_back({number, parent_number, decoded, filesystem, source});
+        result.push_back({number, parent_number, decoded, filesystem, source, options, super});
     }
     return result;
 }
@@ -334,7 +345,7 @@ int worker(int argc, char* argv[]) try {
     const std::string_view operation(argv[2]);
     require(argc == 3);
     std::string path;
-    if (operation == "browse" || operation == "inspect" || operation == "validate" || operation == "capacity") {
+    if (operation == "browse" || operation == "inspect" || operation == "validate" || operation == "capacity" || operation == "network-profile") {
         // Private paths travel over the child stdin pipe, not argv or logs.
         path.resize(4096);
         std::cin.read(path.data(), static_cast<std::streamsize>(path.size()));
@@ -347,9 +358,28 @@ int worker(int argc, char* argv[]) try {
         for (const auto& choice : paths) { std::cout << choice << '\n'; }
         return 0;
     }
+    if (operation == "network-profile") {
+        // Metadata only: do not open the remote path, trigger an automount,
+        // resolve a hostname, or return source/options (which can be private).
+        require(valid_path(path));
+        const auto mount = select_mount(read_mounts(), path, true);
+        using knetsentry::storage::NetworkProfile;
+        const auto profile = knetsentry::storage::network_mount_profile(mount.filesystem, mount.options, mount.super_options);
+        const char* label = "UNSAFE";
+        switch (profile) {
+        case NetworkProfile::NotNetwork: label = "NOT_NETWORK"; break;
+        case NetworkProfile::Unsupported: label = "UNSUPPORTED"; break;
+        case NetworkProfile::Unsafe: break;
+        case NetworkProfile::Nfs3: label = "NFS3_CANDIDATE"; break;
+        case NetworkProfile::Nfs4: label = "NFS4_CANDIDATE"; break;
+        case NetworkProfile::Smb3: label = "SMB3_CANDIDATE"; break;
+        }
+        std::cout << "OK\n" << label << '\n' << mount.id << '\n';
+        return 0;
+    }
     if (operation == "validate" || operation == "capacity") {
         require(valid_path(path));
-        const Selected selected(path);
+        const Selected selected(path, true);
         struct statfs fs{};
         struct statvfs space{};
         struct stat st{};
