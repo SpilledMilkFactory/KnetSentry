@@ -14,7 +14,7 @@ for path, markers in {
     if not all(marker in (ROOT / path).read_text() for marker in markers):
         raise ValueError('UX20-A missing registration: ' + path)
 source = (ROOT / 'src/agent/split_event_store.cpp').read_text()
-body = source.split('VolumeEventStore::assess_retention_age(', 1)[1].split('VolumeEventStore::inspect_sealed_receipt(', 1)[0]
+body = source.split('VolumeEventStore::assess_retention_age(', 1)[1].split('VolumeEventStore::backfill_sealed_receipts(', 1)[0]
 for marker in ('impl_->verify()', 'impl_->open_bound(entry)', 'owner->impl_->load()', 'owner->impl_->read_index(*raw)',
                'owner->impl_->seal_value(*raw) == entry.seal', 'record.received_ms <= now_ms',
                'now_ms - result.newest_received_ms', 'ages.raw_age_ms != 0', 'ages.index_age_ms != 0',
@@ -46,3 +46,19 @@ for marker in ('UX20-B.1 sealed receipt commitment and read-only comparison: PAS
     if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
         raise ValueError('UX20-B.1 missing regression marker: ' + marker)
 print('UX20-B.1 versioned sealed receipt commitment source contract: PASS (runtime separate)')
+
+backfill = source.split('VolumeEventStore::backfill_sealed_receipts(', 1)[1].split('VolumeEventStore::inspect_sealed_receipt(', 1)[0]
+for marker in ('!impl_->pending_manifest', '!impl_->receipt_fault', '!impl_->sealed_audit_fault', '!impl_->handoff',
+               'impl_->open_bound(entry)', 'impl_->derive_backfill', 'updated.set(ordinal', 'impl_->commit(true)'):
+    if marker not in backfill:
+        raise ValueError('UX20-B.2 missing backfill boundary: ' + marker)
+for marker in ('KNETSENTRY-GENERATION-4', 'original.id == id_value && current.id == id_value',
+               'derive_backfill(*owner, *changed, entry, false) == entry.commitment_root',
+               'migrated.id == leaf.id'):
+    if marker not in source:
+        raise ValueError('UX20-B.2 missing commitment authority: ' + marker)
+for marker in ('UX20-B.2 verified legacy receipt backfill and interrupted recovery: PASS',
+               'UX20-B.2 direct generation commitment backfill: PASS'):
+    if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
+        raise ValueError('UX20-B.2 missing runtime marker: ' + marker)
+print('UX20-B.2 generation-local verified receipt backfill source contract: PASS (runtime separate)')

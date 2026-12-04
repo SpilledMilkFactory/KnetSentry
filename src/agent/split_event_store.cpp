@@ -1569,7 +1569,7 @@ void receipt_audit(const Location& loc, const std::string& root, std::uint64_t& 
         if (!node.children[n].empty()) receipt_audit(loc, node.children[n], remaining, max_id, node.prefix + receipt_digits[n]);
     }
 }
-constexpr std::size_t generation_record_cap = 8600;
+constexpr std::size_t generation_record_cap = 8700;
 std::string generation_bytes(const VolumeGeneration& e, std::size_t ordinal) {
     const bool bound = !e.raw_binding.empty();
     require(e.raw_slot < 128 && e.index_slot < 128 && is_hex(e.pair, 32) &&
@@ -1579,12 +1579,16 @@ std::string generation_bytes(const VolumeGeneration& e, std::size_t ordinal) {
     require(e.receipt_root.empty() ? e.receipt_count == 0 : bound && !e.seal.empty() &&
         e.receipt_count <= static_cast<std::uint64_t>(ordinal + 1) * volume_stride &&
         (e.receipt_count == 0 ? e.receipt_root == "-" : is_hex(e.receipt_root, 64)));
-    auto bytes = std::string(!e.receipt_root.empty() ? "KNETSENTRY-GENERATION-3\n" : e.seal.empty() ? "KNETSENTRY-GENERATION-1\n" : "KNETSENTRY-GENERATION-2\n") + std::to_string(ordinal) + '\n' +
+    require(e.commitment_root.empty() || (!e.receipt_root.empty() &&
+        (e.commitment_root == "-" || is_hex(e.commitment_root, 64))));
+    auto bytes = std::string(!e.commitment_root.empty() ? "KNETSENTRY-GENERATION-4\n" :
+        !e.receipt_root.empty() ? "KNETSENTRY-GENERATION-3\n" : e.seal.empty() ? "KNETSENTRY-GENERATION-1\n" : "KNETSENTRY-GENERATION-2\n") + std::to_string(ordinal) + '\n' +
         std::to_string(e.raw_slot) + '\n' + std::to_string(e.index_slot) + '\n' +
         e.raw_path + '\n' + e.index_path + '\n' + e.pair + '\n' +
         (bound ? e.raw_binding : "-") + '\n' + (bound ? e.index_binding : "-") + '\n';
     if (!e.seal.empty()) bytes += e.seal + '\n';
     if (!e.receipt_root.empty()) bytes += e.receipt_root + '\n' + std::to_string(e.receipt_count) + '\n';
+    if (!e.commitment_root.empty()) bytes += e.commitment_root + '\n';
     require(bytes.size() <= generation_record_cap);
     return bytes;
 }
@@ -1609,14 +1613,15 @@ VolumeGeneration generation_read(const Location& loc, const std::string& hash, s
     require(digest(bytes) == hash);
     std::string_view v(bytes);
     const auto version = take(v);
-    require((version == "KNETSENTRY-GENERATION-1" || version == "KNETSENTRY-GENERATION-2" || version == "KNETSENTRY-GENERATION-3") && number(take(v)) == ordinal);
+    require((version == "KNETSENTRY-GENERATION-1" || version == "KNETSENTRY-GENERATION-2" || version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4") && number(take(v)) == ordinal);
     const auto raw = number(take(v)), index = number(take(v));
     require(raw < 128 && index < 128);
     VolumeGeneration e{static_cast<std::size_t>(raw), static_cast<std::size_t>(index), take(v), take(v), take(v)};
     e.raw_binding = take(v); e.index_binding = take(v);
     if (e.raw_binding == "-" && e.index_binding == "-") { e.raw_binding.clear(); e.index_binding.clear(); }
     if (version != "KNETSENTRY-GENERATION-1") { e.seal = take(v); require(is_hex(e.seal, 64)); }
-    if (version == "KNETSENTRY-GENERATION-3") { e.receipt_root = take(v); e.receipt_count = number(take(v)); require(!e.receipt_root.empty()); }
+    if (version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4") { e.receipt_root = take(v); e.receipt_count = number(take(v)); require(!e.receipt_root.empty()); }
+    if (version == "KNETSENTRY-GENERATION-4") { e.commitment_root = take(v); require(!e.commitment_root.empty()); }
     require(v.empty() && generation_bytes(e, ordinal) == bytes);
     return e;
 }
@@ -2263,6 +2268,7 @@ struct VolumeEventStore::Impl {
                     require((n == 0 || !previous.receipt_root.empty()) && e.receipt_count >= previous_count &&
                         e.receipt_count - previous_count <= policy.record_limit);
                     if (n != 0 && e.receipt_count == previous_count) require(e.receipt_root == previous.receipt_root);
+                    if (!e.commitment_root.empty()) require((e.receipt_count == previous_count) == (e.commitment_root == "-"));
                 }
                 require(bound == !e.raw_binding.empty() && (n + 1 != count || e.seal.empty()));
                 // Unsealed records are allowed only in the bounded legacy prefix.
@@ -2427,6 +2433,34 @@ struct VolumeEventStore::Impl {
         require(prefix.count <= static_cast<std::uint64_t>(n + 1) * volume_stride);
         return prefix;
     }
+    // Re-derive a generation-local V2 tree, leaving cumulative historical roots
+    // unchanged. Verify each original mapping and the latest cumulative mapping.
+    [[nodiscard]] std::string derive_backfill(const SplitEventStore& owner, std::size_t n,
+        const VolumeGeneration& entry, bool persist) const {
+        require(history && n + 1 < entries.size() && !entry.seal.empty() && !entry.receipt_root.empty());
+        const auto prior_count = n == 0 ? std::uint64_t{} : entries.at(n - 1).receipt_count;
+        const auto latest = entries.at(entries.size() - 2);
+        auto raw = owner.impl_->load();
+        const auto ids = owner.impl_->read_index(*raw);
+        require(ids.size() == raw->committed && owner.impl_->seal_value(*raw) == entry.seal &&
+            entry.receipt_count >= prior_count && entry.receipt_count - prior_count == raw->committed);
+        std::string root{"-"};
+        for (const auto& record : raw->records) {
+            const RawInput input{record.binding, record.unit, record.canonical_row, record.mode, record.received_ms};
+            const auto key = receipt_key(input), commitment = receipt_commitment(input);
+            const auto id_value = global_id(n, record.id);
+            const auto original = receipt_lookup(*history, entry.receipt_root, key);
+            const auto current = receipt_lookup(*history, latest.receipt_root, key);
+            require(original.id == id_value && current.id == id_value && original.commitment == current.commitment &&
+                (original.commitment.empty() || original.commitment == commitment));
+            root = receipt_insert(*history, root, key, id_value, commitment, persist);
+        }
+        owner.impl_->raw_location.verify(); owner.impl_->index_location->verify();
+        return root;
+    }
+    void verify_backfill(const SplitEventStore& owner, std::size_t n, const VolumeGeneration& e) const {
+        if (!e.commitment_root.empty()) require(derive_backfill(owner, n, e, false) == e.commitment_root);
+    }
     // All legacy pairs without a committed index keep the original scan path.
     // A modern cumulative root covers every historical generation before the active one.
     [[nodiscard]] AppendResult lookup_receipt(const RawInput& input) const {
@@ -2474,6 +2508,11 @@ struct VolumeEventStore::Impl {
         auto owner = open_bound(e);
         if (!e.seal.empty()) {
             if (!owner) sealed_audit_fault = true;
+            else {
+                try { verify_backfill(*owner, n, e); }
+                catch (const Failure&) { sealed_audit_fault = true; }
+                catch (const std::runtime_error&) { sealed_audit_fault = true; }
+            }
             owner.reset();
         }
         set_owner(n, std::move(owner));
@@ -2529,6 +2568,7 @@ struct VolumeEventStore::Impl {
                         // entire pair. No second path lookup needed.
                         const auto owner = open_bound(e);
                         require(static_cast<bool>(owner), StoreStatus::Unavailable);
+                        verify_backfill(*owner, n, e);
                     } else if (!bound_path(e.raw_path, e.raw_binding, true) || !bound_path(e.index_path, e.index_binding)) {
                         available = false; sealed_available = false;
                     }
@@ -2573,6 +2613,7 @@ struct VolumeEventStore::Impl {
                 require(!e.seal.empty() && !e.receipt_root.empty());
                 const auto owner = open_bound(e);
                 require(static_cast<bool>(owner), StoreStatus::Unavailable);
+                verify_backfill(*owner, scrub_next, e);
             } catch (const Failure&) { mark_fault(); }
               catch (const std::runtime_error&) { mark_fault(); }
             ++scrub_next;
@@ -2702,22 +2743,46 @@ struct VolumeEventStore::Impl {
                 if (!next.at(n).receipt_root.empty()) prefix = {next.at(n).receipt_root, next.at(n).receipt_count};
             }
         }
-        const bool metadata_only = next == entries || migration || sealing;
+        bool backfill = false;
+        if (!migration && !sealing && next.size() == entries.size() && next_catalog.count != 0) {
+            std::optional<std::size_t> changed;
+            bool compatible = true;
+            for (std::size_t n = 0; n < entries.size(); ++n) {
+                auto expected = entries.at(n);
+                const auto candidate_entry = next.at(n);
+                if (expected == candidate_entry) continue;
+                if (changed || n + 1 == entries.size() || !expected.commitment_root.empty() ||
+                    candidate_entry.commitment_root.empty()) { compatible = false; break; }
+                expected.commitment_root = candidate_entry.commitment_root;
+                if (expected != candidate_entry) { compatible = false; break; }
+                changed = n;
+            }
+            if (compatible && changed) {
+                require(next_handoff == handoff && !handoff && next_pins == pool_pins &&
+                    history_extends(next_journal, next_transitions, true));
+                const auto entry = next.at(*changed);
+                const auto owner = open_bound(entries.at(*changed));
+                require(static_cast<bool>(owner), StoreStatus::Unavailable);
+                require(derive_backfill(*owner, *changed, entry, false) == entry.commitment_root);
+                backfill = true;
+            }
+        }
+        const bool metadata_only = next == entries || migration || sealing || backfill;
         const bool legacy_extension = !metadata_only && history_count() == 0 && next_journal.count == 0 && next_transitions.empty() &&
             committed.substr(65).starts_with("KNETSENTRY-VOLUMES-V1\n") && candidate.substr(65).starts_with("KNETSENTRY-VOLUMES-V1\n");
         require(legacy_extension || history_extends(next_journal, next_transitions, metadata_only));
         const bool pin_update = next_pins != pool_pins;
         if (pin_update && !migration) require(metadata_only && next_handoff == handoff &&
             next_pins == configured_pins(pool_pins));
-        require(!metadata_only || migration || sealing || pin_update || next_handoff != handoff);
+        require(!metadata_only || migration || sealing || backfill || pin_update || next_handoff != handoff);
         require(metadata_only || (next_handoff == handoff && !pin_update));
         const bool relocation = !metadata_only && next.size() == entries.size() &&
             entries.prefix_equal(next, entries.size() - 1);
         if (metadata_only) {
             poisoned = true;
-            if (migration || sealing) entries = next;
+            if (migration || sealing || backfill) entries = next;
             pool_pins = next_pins;
-            // Only the durable handoff intent, verified bindings or seals changed; no evidence pair changed.
+            // Only the durable handoff intent, verified bindings, seals or backfill changed; no evidence pair changed.
         } else if (relocation) {
             check_entry(next.back(), true);
             const auto& old = entries.back();
@@ -3344,6 +3409,37 @@ ReadResult<GenerationRetentionAssessment> VolumeEventStore::assess_retention_age
     return {StoreStatus::Ok, std::move(result)};
 } catch (const Failure& e) { return {e.status, std::nullopt}; }
   catch (const std::runtime_error&) { return {StoreStatus::Unavailable, std::nullopt}; }
+StoreStatus VolumeEventStore::backfill_sealed_receipts(std::size_t ordinal) try {
+    impl_->verify();
+    require(!impl_->raw_pool.empty() && impl_->catalog.count == impl_->entries.size() &&
+        !impl_->pending_manifest && !impl_->receipt_fault && !impl_->sealed_audit_fault && !impl_->handoff,
+        StoreStatus::Unavailable);
+    require(ordinal < impl_->entries.size() - 1, StoreStatus::Invalid);
+    auto entry = impl_->entries.at(ordinal);
+    require(!entry.seal.empty() && !entry.receipt_root.empty(), StoreStatus::Unavailable);
+    const auto owner = impl_->open_bound(entry);
+    require(static_cast<bool>(owner), StoreStatus::Unavailable);
+    if (!entry.commitment_root.empty()) {
+        impl_->verify_backfill(*owner, ordinal, entry);
+        impl_->verify();
+        return StoreStatus::Ok;
+    }
+    entry.commitment_root = impl_->derive_backfill(*owner, ordinal, entry, true);
+    impl_->verify();
+    auto updated = impl_->entries;
+    updated.set(ordinal, std::move(entry));
+    impl_->verify();
+    impl_->poisoned = true;
+    impl_->entries = std::move(updated);
+    impl_->commit(true);
+    return StoreStatus::Ok;
+} catch (const Failure& e) {
+    if (e.status == StoreStatus::IntegrityFailure) {
+        impl_->sealed_audit_fault = true; impl_->scrub_next = 0; impl_->scrub_failed = false;
+    }
+    return e.status;
+}
+  catch (const std::runtime_error&) { return StoreStatus::Unavailable; }
 ReadResult<SealedReceiptProof> VolumeEventStore::inspect_sealed_receipt(const RawInput& input) const try {
     require(input.received_ms != 0 && input.received_ms <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()),
         StoreStatus::Invalid);
@@ -3361,7 +3457,18 @@ ReadResult<SealedReceiptProof> VolumeEventStore::inspect_sealed_receipt(const Ra
     impl_->verify();
     if (leaf.id == 0) return {};
     require((leaf.id - 1) / volume_stride < impl_->entries.size() - 1);
-    // Legacy V1 leaves cannot establish content equality without raw evidence.
+    // A backfill is anchored to the same global ID and its sealed generation.
+    const auto entry = impl_->entries.at(static_cast<std::size_t>((leaf.id - 1) / volume_stride));
+    if (!entry.commitment_root.empty()) {
+        try {
+            const auto migrated = receipt_lookup(*impl_->history, entry.commitment_root, key);
+            require(migrated.id == leaf.id && !migrated.commitment.empty() &&
+                (leaf.commitment.empty() || leaf.commitment == migrated.commitment));
+            leaf.commitment = migrated.commitment;
+        } catch (const Failure&) { impl_->sealed_audit_fault = true; impl_->scrub_next = 0; impl_->scrub_failed = false; throw; }
+    }
+    impl_->verify();
+    // Legacy V1 leaves cannot establish content equality without a backfill.
     require(!leaf.commitment.empty(), StoreStatus::Unavailable);
     const bool matches = leaf.commitment == receipt_commitment(input);
     return {StoreStatus::Ok, SealedReceiptProof{leaf.id, matches}};

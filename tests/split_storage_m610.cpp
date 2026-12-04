@@ -944,6 +944,7 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
         const auto row = wire("direct-volume-a"); const std::string binding(96, 'a');
         const auto proof = owner.inspect_sealed_receipt({binding, "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 500});
         require(proof.value && proof.value->id == 1 && proof.value->matches, "direct sealed receipt proof");
+        require(owner.backfill_sealed_receipts(0) == StoreStatus::Ok, "direct verified backfill");
     }
     // Missing active native index: reconstruct onto the direct index parent.
     const auto index_saved = index.at(1) + "-original";
@@ -976,6 +977,7 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
         VolumeEventStore owner(state, raw, index, false, policy, 0, overlay, {}, true);
         require(owner.recover_locations() == StoreStatus::Unavailable && owner.search({}).status == StoreStatus::Unavailable, "direct history substitution refusal");
         require(!owner.assess_retention_age(0, 200, {1, 1}).value, "UX20-A direct substitute retention refusal");
+        require(owner.backfill_sealed_receipts(0) == StoreStatus::Unavailable, "direct substitute backfill refusal");
         require(append(owner, wire("direct-volume-a")).durability == Durability::None &&
             append(owner, wire("direct-volume-new")).durability == Durability::None && fs::is_empty(raw.at(0)), "no ACK or writes on direct substitute");
         require(rmdir(raw.at(0).c_str()) == 0 && rename(raw_saved.c_str(), raw.at(0).c_str()) == 0, "restore direct raw parent");
@@ -990,6 +992,7 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
     std::cout << "UX19 configured direct parent and generation authority, rollover, projection recovery and restart: PASS\n";
     std::cout << "UX20-A direct sealed generation retention age and substitution refusal: PASS\n";
     std::cout << "UX20-B.1 direct sealed receipt commitment: PASS\n";
+    std::cout << "UX20-B.2 direct generation commitment backfill: PASS\n";
 }
 void configured_direct_volume_remount(const std::string& state, const std::vector<std::string>& raw,
     const std::vector<std::string>& index, bool detached) {
@@ -1111,11 +1114,21 @@ void retention_age_contract() {
         require(rename(file.c_str(), saved.c_str()) == 0, "retention remove verified record");
         require(!owner.assess_retention_age(0, 300, {1, 1}).value && !fs::exists(file),
             "retention missing raw refused without repair");
+        require(owner.backfill_sealed_receipts(0) == StoreStatus::Unavailable && !fs::exists(file),
+            "missing raw backfill refused without repair");
         const auto detached_proof = owner.inspect_sealed_receipt(retry_input);
         require(detached_proof.value && detached_proof.value->id == 1 && detached_proof.value->matches && !fs::exists(file),
             "historical comparison independent of raw bytes, not admission");
         require(rename(saved.c_str(), file.c_str()) == 0, "retention restore verified record");
         require(owner.assess_retention_age(0, 300, {1, 1}).value.has_value(), "retention restored evidence");
+        require(owner.backfill_sealed_receipts(0) == StoreStatus::Ok && owner.backfill_sealed_receipts(1) == StoreStatus::Ok,
+            "multi-record and empty generation commitment backfill");
+        require(owner.inspect_sealed_receipt(retry_input).value && owner.inspect_sealed_receipt(retry_input).value->matches,
+            "backfilled multi-record comparison");
+        require(rename(file.c_str(), saved.c_str()) == 0, "detach backfilled raw");
+        require(owner.inspect_sealed_receipt(retry_input).value && owner.inspect_sealed_receipt(retry_input).value->matches &&
+            !owner.assess_retention_age(0, 300, {1, 1}).value, "backfilled comparison is not expiry authority");
+        require(rename(saved.c_str(), file.c_str()) == 0, "restore backfilled raw");
         require(owner.set_handoff(VolumeHandoff{1, 1}) == StoreStatus::Ok &&
             !owner.assess_retention_age(0, 300, {1, 1}).value, "retention queued handoff refused");
         require(!owner.inspect_sealed_receipt(retry_input).value, "receipt proof queued handoff refusal");
@@ -1512,6 +1525,7 @@ void native_filesystem_matrix(const std::string& root, std::string_view filesyst
     const auto receipt_row = wire("ux19-first");
     const auto proof = owner.inspect_sealed_receipt(input(receipt_row));
     require(proof.value && proof.value->id == 1 && proof.value->matches, "actual native sealed receipt proof");
+    require(owner.backfill_sealed_receipts(0) == StoreStatus::Ok, "actual native verified backfill");
     std::cout << "UX20-A actual native " << filesystem << " age assessment: PASS\n";
     std::cout << "UX19 native " << filesystem << (reopen ? " remount, historical retry and return handoff" :
         " durable raw/index publication and independent cross-filesystem handoffs") << ": PASS\n";
@@ -2395,8 +2409,68 @@ void persistent_receipt_index_contract() {
             const auto proof = owner.inspect_sealed_receipt(input(b));
             require(proof.value && proof.value->matches && owner.inspect_sealed_receipt(input(a)).status == StoreStatus::Unavailable,
                 "mixed trie restart");
+            require(owner.backfill_sealed_receipts(2) == StoreStatus::Invalid, "active backfill refused");
+            require(owner.set_handoff(VolumeHandoff{1, 1}) == StoreStatus::Ok &&
+                owner.backfill_sealed_receipts(0) == StoreStatus::Unavailable &&
+                owner.set_handoff(std::nullopt) == StoreStatus::Ok, "queued handoff backfill refusal");
+            fail_manifest_rename = true;
+            require(owner.backfill_sealed_receipts(0) == StoreStatus::IoError && !fail_manifest_rename &&
+                fs::exists(mf + ".pending") && !owner.inspect_sealed_receipt(input(a)).value &&
+                owner.append(input(d)).durability == Durability::None, "interrupted backfill blocks proof and ACK");
+        }
+        // A self-consistent but incorrect candidate commitment must not recover.
+        const auto good_pending = read(mf + ".pending");
+        auto bad = lines(good_pending);
+        auto bad_cat = lines(read(hist + bad.at(6)));
+        auto bad_gen = lines(read(hist + bad_cat.at(3)));
+        require(bad_gen.at(0) == "KNETSENTRY-GENERATION-4" && bad_gen.size() == 13, "backfill record shape");
+        auto bad_leaf = lines(read(hist + bad_gen.at(12)));
+        bad_leaf.at(4) = std::string(64, 'f');
+        const auto bad_leaf_body = join(bad_leaf); bad_gen[12] = checksum(bad_leaf_body); write(hist + bad_gen[12], bad_leaf_body);
+        const auto bad_gen_body = join(bad_gen); bad_cat[3] = checksum(bad_gen_body); write(hist + bad_cat[3], bad_gen_body);
+        const auto bad_cat_body = join(bad_cat); bad[6] = checksum(bad_cat_body); write(hist + bad[6], bad_cat_body);
+        bad.erase(bad.begin()); const auto bad_body = join(bad); write(mf + ".pending", checksum(bad_body) + '\n' + bad_body);
+        const auto old_manifest = read(mf);
+        bool rejected = false;
+        try { VolumeEventStore owner(dir, rp, ip, false, {}, 0, true); }
+        catch (const std::runtime_error&) { rejected = true; }
+        require(rejected && read(mf) == old_manifest && fs::exists(mf + ".pending"), "forged backfill pending refusal");
+        write(mf + ".pending", good_pending);
+        {
+            VolumeEventStore owner(dir, rp, ip, false, {}, 0, true);
+            const auto proof = owner.inspect_sealed_receipt(input(a));
+            require(!fs::exists(mf + ".pending") && proof.value && proof.value->matches && proof.value->id == 1 &&
+                owner.transition_count() == 2 && owner.append(input(a)).id == 1, "verified legacy backfill recovery");
+            const auto committed = read(mf);
+            require(owner.backfill_sealed_receipts(0) == StoreStatus::Ok && read(mf) == committed,
+                "idempotent backfill");
+            const auto changed = owner.inspect_sealed_receipt({binding,
+                "ssh.service", a, knetsentry::agent::JournalMode::Authentication, 500});
+            require(changed.value && changed.value->matches, "backfilled receiver-time equivalence");
+            auto conflict_binding = binding; conflict_binding.back() = 'b';
+            const auto conflict = owner.inspect_sealed_receipt({conflict_binding, "ssh.service", a,
+                knetsentry::agent::JournalMode::Authentication, 100});
+            require(conflict.value && !conflict.value->matches, "backfilled content conflict");
+            require(owner.backfill_sealed_receipts(1) == StoreStatus::Ok && owner.rotate_slots(1, 1) == StoreStatus::Ok &&
+                owner.backfill_sealed_receipts(2) == StoreStatus::Ok, "V2 and empty generation backfill");
+        }
+        {
+            VolumeEventStore owner(dir, rp, ip, false, {}, 0, true);
+            const auto proof = owner.inspect_sealed_receipt(input(a));
+            require(proof.value && proof.value->matches && owner.search({}).events.size() == 2,
+                "backfilled proof survives later rollover and restart");
+            const auto catalog = lines(read(hist + lines(read(mf)).at(6)));
+            const auto record = lines(read(hist + catalog.at(3)));
+            const auto path = hist + record.at(12), bytes = read(path);
+            require(fs::remove(path), "remove backfill leaf");
+            require(!owner.inspect_sealed_receipt(input(a)).value && owner.append(input(d)).durability == Durability::None,
+                "backfill fault blocks proof and admission");
+            write(path, bytes);
+            require(owner.recover_locations() == StoreStatus::Ok && owner.inspect_sealed_receipt(input(a)).value,
+                "verified recovery clears backfill fault");
         }
     }
+    std::cout << "UX20-B.2 verified legacy receipt backfill and interrupted recovery: PASS\n";
     std::cout << "UX20-B.1 legacy pending and mixed receipt formats: PASS\n";
     std::cout << "UX18-G.3 persistent receipt trie, targeted retry, migration and cursor revision: PASS\n";
 }
