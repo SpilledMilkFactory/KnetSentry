@@ -98,27 +98,43 @@ def catalog_records(state, paths=None, driver=None, direct_roles=DIRECT_ROLES, *
 
     for ordinal, record in enumerate(records):
         lengths = {'KNETSENTRY-GENERATION-1': 9, 'KNETSENTRY-GENERATION-2': 10, 'KNETSENTRY-GENERATION-3': 12, 'KNETSENTRY-GENERATION-4': 13, 'KNETSENTRY-GENERATION-5': 15}
-        require(bool(record) and (len(record) == lengths.get(record[0]) or (record[0] == 'KNETSENTRY-GENERATION-6' and 17 <= len(record) <= 145)) and record[1] == str(ordinal) and
+        v7 = bool(record) and record[0] == 'KNETSENTRY-GENERATION-7'
+        references = bool(record) and record[0] in ('KNETSENTRY-GENERATION-6', 'KNETSENTRY-GENERATION-7')
+        require(bool(record) and (len(record) == lengths.get(record[0]) or (references and (25 <= len(record) <= 153 if v7 else 17 <= len(record) <= 145))) and record[1] == str(ordinal) and
                 hex_string(record[6], 32) and binding(record[7]) and binding(record[8]), 'generation record')
-        if record[0] in ('KNETSENTRY-GENERATION-4', 'KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6'):
+        if record[0] in ('KNETSENTRY-GENERATION-4', 'KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6', 'KNETSENTRY-GENERATION-7'):
             require(ordinal + 1 < len(records) and hex_string(record[9], 64) and
                     (record[10] == '-' or hex_string(record[10], 64)) and
                     record[11].isascii() and record[11].isdecimal() and len(record[11]) <= 20 and
                     (record[12] == '-' or hex_string(record[12], 64) or
-                     (record[0] in ('KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6') and record[12] == 'none')), 'generation-local commitment root shape')
-        if record[0] in ('KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6'):
+                     (record[0] in ('KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6', 'KNETSENTRY-GENERATION-7') and record[12] == 'none')), 'generation-local commitment root shape')
+        if record[0] in ('KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6', 'KNETSENTRY-GENERATION-7'):
             require(record[13].isascii() and record[13].isdecimal() and len(record[13]) <= 20 and
-                    (0 < int(record[13]) < 2**64 or (record[0] == 'KNETSENTRY-GENERATION-6' and record[13] == '0' and record[14] == '0')) and str(int(record[13])) == record[13] and
+                    (0 < int(record[13]) < 2**64 or (references and record[13] == '0' and record[14] == '0')) and str(int(record[13])) == record[13] and
                     record[14] in ('0', '1', '2', '3'), 'generation hold revision and mask')
-        if record[0] == 'KNETSENTRY-GENERATION-6':
+        if references:
             require(record[15].isascii() and record[15].isdecimal() and len(record[15]) <= 20 and
-                    0 < int(record[15]) < 2**64 and str(int(record[15])) == record[15] and
+                    (0 < int(record[15]) < 2**64 or (v7 and record[15] == '0' and record[16] == '0')) and str(int(record[15])) == record[15] and
                     record[16].isascii() and record[16].isdecimal() and len(record[16]) <= 2 and
                     0 <= int(record[16]) <= 64 and str(int(record[16])) == record[16] and
-                    len(record) == 17 + 2 * int(record[16]), 'reference revision and count')
-            ids = record[17::2]
+                    len(record) == 17 + 2 * int(record[16]) + (8 if v7 else 0), 'reference revision and count')
+            ref_end = 17 + 2 * int(record[16])
+            ids = record[17:ref_end:2]
             require(ids == sorted(set(ids)) and all(hex_string(value, 64) for value in ids) and
-                    all(mask in ('1', '2', '3') for mask in record[18::2]), 'canonical reference entries')
+                    all(mask in ('1', '2', '3') for mask in record[18:ref_end:2]), 'canonical reference entries')
+        if v7:
+            values = record[ref_end:]
+            require(len(values) == 8 and all(value.isascii() and value.isdecimal() and len(value) <= 20 and
+                    int(value) < 2**64 and str(int(value)) == value for value in values), 'expiration numeric shape')
+            revision, roles, assessed, raw_age, index_age, hold_revision, ref_revision, policy_revision = map(int, values)
+            require(revision > 0 and 0 <= roles <= 3, 'expiration revision and roles')
+            if roles == 0:
+                require(not any((assessed, raw_age, index_age, hold_revision, ref_revision, policy_revision)), 'canonical expiration cancellation')
+            else:
+                require(hex_string(record[12], 64) and 0 < assessed < 2**63 and policy_revision > 0 and
+                        hold_revision <= int(record[13]) and ref_revision <= int(record[15]) and
+                        (not roles & 1 or 0 < raw_age <= assessed) and (not roles & 2 or 0 < index_age <= assessed),
+                        'expiration policy and protection binding')
         raw, indexed = Path(record[4]), Path(record[5])
         require(all(path.is_absolute() and '..' not in path.parts and str(path) == text
                     for path, text in ((raw, record[4]), (indexed, record[5]))), 'canonical generation path')
@@ -220,6 +236,14 @@ def bootstrap_catalog_selftest():
         hold_manifest(refs); require(read() == [refs, active], 'UX20 protected reference record')
         for offset, value in ((15, '0'), (16, '3'), (17, 'b'*64), (18, '0'), (19, 'A'*64)):
             invalid = refs.copy(); invalid[offset] = value; hold_manifest(invalid); refused(read)
+        expiry = ['KNETSENTRY-GENERATION-7', *refs[1:], '1', '2', '200', '100', '100', '1', '2', '1']
+        expiry[12] = 'c'*64
+        hold_manifest(expiry); require(read() == [expiry, active], 'UX20 expiration record shape')
+        for offset, value in ((21, '0'), (22, '4'), (23, str(2**63)), (25, '0'), (26, '2'), (27, '3'), (28, '0')):
+            invalid = expiry.copy(); invalid[offset] = value; hold_manifest(invalid); refused(read)
+        cancelled = expiry[:21] + ['2', '0', '0', '0', '0', '0', '0', '0']
+        hold_manifest(cancelled); require(read() == [cancelled, active], 'UX20 canonical expiration cancellation')
+        invalid = cancelled.copy(); invalid[-1] = '1'; hold_manifest(invalid); refused(read)
         bad = paged.copy(); bad[5] = store(['KNETSENTRY-GENERATION-CATALOG-1', '0', '0', store(hold)])
         write(bad); refused(read)
         write(paged); (history/record).write_bytes(b'corrupt record'); refused(read)

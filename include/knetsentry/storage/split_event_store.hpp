@@ -105,6 +105,15 @@ struct ProtectedReferenceState {
     bool operator==(const ProtectedReferenceState&) const = default;
 };
 inline constexpr std::size_t generation_reference_limit = 64;
+// Durable age-policy decision, not physical reclamation permission. Zero roles
+// is an explicit cancellation; revision never rolls back. Policy and protection
+// snapshots must still match at execution, which is not enabled by UX20-B.
+struct ExpirationAuthority {
+    std::uint64_t revision{};
+    unsigned roles{};
+    std::uint64_t assessed_ms{}, raw_age_ms{}, index_age_ms{}, hold_revision{}, reference_revision{}, policy_revision{};
+    bool operator==(const ExpirationAuthority&) const = default;
+};
 struct VolumeGeneration {
     std::size_t raw_slot{}, index_slot{};
     std::string raw_path, index_path, pair;
@@ -115,6 +124,7 @@ struct VolumeGeneration {
     std::string commitment_root{}; // Verified per-generation V2 receipt backfill; "-" is empty.
     GenerationHoldState holds{};
     ProtectedReferenceState protection{};
+    ExpirationAuthority expiration{};
     bool operator==(const VolumeGeneration&) const = default;
 };
 struct VolumeHandoff {
@@ -129,7 +139,7 @@ struct VolumeTransition {
 // Zero ages disable the corresponding assessment; received time is trusted
 // receiver time, not event-source time. Ordinals are zero-based.
 struct RetentionAgePolicy {
-    std::uint64_t raw_age_ms{}, index_age_ms{};
+    std::uint64_t raw_age_ms{}, index_age_ms{}, revision{}; // Nonzero trusted policy epoch for durable decisions.
 };
 struct GenerationRetentionAssessment {
     std::size_t ordinal{}, records{};
@@ -139,6 +149,8 @@ struct GenerationRetentionAssessment {
     GenerationHoldState holds{}; // Age observations do not override these holds.
     ProtectedReferenceState protection{};
     bool raw_protected{}, index_protected{}; // Union of explicit holds and references.
+    ExpirationAuthority expiration{};
+    unsigned current_expiration_roles{}; // Verified decision only, never permission to unlink.
 };
 // A catalog-bound receipt comparison only. Never an ACK, admission result,
 // proof of current media availability, or authorization to expire evidence.
@@ -188,6 +200,12 @@ public:
     // only that reference. Capacity refusal never evicts protection. No expiry.
     [[nodiscard]] StoreStatus set_protected_reference(std::size_t ordinal,
         std::uint64_t expected_revision, std::string_view reference, unsigned roles);
+    // Trusted serialized owner only. The caller must provide the currently
+    // authorized policy and trusted receiver-clock snapshot. Zero roles cancels.
+    [[nodiscard]] StoreStatus set_expiration_authority(std::size_t ordinal,
+        std::uint64_t expected_revision, std::uint64_t expected_hold_revision,
+        std::uint64_t expected_reference_revision, unsigned roles,
+        std::uint64_t now_ms, RetentionAgePolicy ages);
     // Inspect only the sealed historical prefix; unmigrated V1 leaves are unavailable.
     [[nodiscard]] ReadResult<SealedReceiptProof> inspect_sealed_receipt(const RawInput& input) const;
     [[nodiscard]] std::optional<VolumeHandoff> handoff() const;

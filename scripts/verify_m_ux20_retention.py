@@ -85,7 +85,7 @@ for marker in ('UX20-B.3.1 durable role holds, stale release and interrupted rec
         raise ValueError('UX20-B.3.1 missing runtime marker: ' + marker)
 print('UX20-B.3.1 versioned generation role hold source contract: PASS (runtime separate)')
 
-references = source.split('VolumeEventStore::set_protected_reference(', 1)[1].split('VolumeEventStore::inspect_sealed_receipt(', 1)[0]
+references = source.split('VolumeEventStore::set_protected_reference(', 1)[1].split('VolumeEventStore::set_expiration_authority(', 1)[0]
 for marker in ('entry.protection.revision == expected_revision', 'impl_->verify_hold_target(ordinal, entry)',
                'refs.size() < generation_reference_limit', 'impl_->commit(true)', '!impl_->pending_manifest',
                '!impl_->receipt_fault', '!impl_->sealed_audit_fault', '!impl_->handoff'):
@@ -99,3 +99,25 @@ for forbidden in ('unlink', 'append(', 'Durability::Durable', 'recover_locations
     if forbidden in references:
         raise ValueError('UX20-B.3.2 reference operation must not reclaim or ACK: ' + forbidden)
 print('UX20-B.3.2 bounded protected reference source contract: PASS (runtime separate)')
+
+expiry = source.split('VolumeEventStore::set_expiration_authority(', 1)[1].split('VolumeEventStore::inspect_sealed_receipt(', 1)[0]
+for marker in ('entry.expiration.revision == expected_revision', 'entry.holds.revision == expected_hold_revision',
+               'entry.protection.revision == expected_reference_revision', 'impl_->verify_expiration_target(ordinal, entry)',
+               'impl_->commit(true)', '!impl_->pending_manifest', '!impl_->receipt_fault', '!impl_->sealed_audit_fault', '!impl_->handoff'):
+    if marker not in expiry:
+        raise ValueError('UX20-B.3 missing expiration boundary: ' + marker)
+for marker in ('KNETSENTRY-GENERATION-7', 'ages.revision == a.policy_revision', 'now_ms >= a.assessed_ms',
+               '(a.roles & protected_roles(e)) == 0', 'e.protection.references.size() < generation_reference_limit',
+               'candidate_entry.expiration.revision != expected.expiration.revision + 1',
+               'verify_expiration_target(*changed, next.at(*changed))', 'result.current_expiration_roles = entry.expiration.roles'):
+    if marker not in source:
+        raise ValueError('UX20-B.3 missing durable decision authority: ' + marker)
+for forbidden in ('unlink', 'append(', 'Durability::Durable', 'recover_locations('):
+    if forbidden in expiry:
+        raise ValueError('UX20-B.3 decision operation must not reclaim or ACK: ' + forbidden)
+for marker in ('UX20-B.3 durable expiration authority and stale decision refusal: PASS',
+               'UX20-B.3 direct expiration authority and substitution refusal: PASS',
+               'UX20-B.3 forged expiration transition refusal: PASS'):
+    if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
+        raise ValueError('UX20-B.3 missing runtime marker: ' + marker)
+print('UX20-B.3 versioned expiration decision source contract: PASS (runtime separate)')

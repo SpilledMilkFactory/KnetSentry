@@ -1569,7 +1569,35 @@ void receipt_audit(const Location& loc, const std::string& root, std::uint64_t& 
         if (!node.children[n].empty()) receipt_audit(loc, node.children[n], remaining, max_id, node.prefix + receipt_digits[n]);
     }
 }
-constexpr std::size_t generation_record_cap = 13400;
+constexpr std::size_t generation_record_cap = 13600;
+// Stale decisions remain visible but cannot become current again after a
+// protection revision changes. Cancellation preserves the decision revision.
+bool expiration_shape(const VolumeGeneration& e) {
+    const auto& a = e.expiration;
+    if (a.roles == 0) return a.assessed_ms == 0 && a.raw_age_ms == 0 && a.index_age_ms == 0 &&
+        a.hold_revision == 0 && a.reference_revision == 0 && a.policy_revision == 0;
+    return a.revision != 0 && a.policy_revision != 0 && a.roles <= 3 && !e.commitment_root.empty() && e.commitment_root != "-" &&
+        a.assessed_ms != 0 && a.assessed_ms <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) &&
+        a.hold_revision <= e.holds.revision && a.reference_revision <= e.protection.revision &&
+        ((a.roles & 1U) == 0 || (a.raw_age_ms != 0 && a.raw_age_ms <= a.assessed_ms)) &&
+        ((a.roles & 2U) == 0 || (a.index_age_ms != 0 && a.index_age_ms <= a.assessed_ms));
+}
+unsigned protected_roles(const VolumeGeneration& e) {
+    unsigned mask = static_cast<unsigned>(e.holds.raw) + 2U * static_cast<unsigned>(e.holds.index);
+    for (const auto& ref : e.protection.references) mask |= ref.roles;
+    return mask;
+}
+bool expiration_matches(const VolumeGeneration& e, std::uint64_t now_ms, RetentionAgePolicy ages,
+    std::uint64_t newest_received_ms) {
+    const auto& a = e.expiration;
+    return a.roles != 0 && expiration_shape(e) && a.hold_revision == e.holds.revision &&
+        a.reference_revision == e.protection.revision && e.protection.references.size() < generation_reference_limit &&
+        (a.roles & protected_roles(e)) == 0 &&
+        ages.revision == a.policy_revision && ages.raw_age_ms == a.raw_age_ms && ages.index_age_ms == a.index_age_ms &&
+        now_ms >= a.assessed_ms && newest_received_ms != 0 && newest_received_ms <= a.assessed_ms &&
+        ((a.roles & 1U) == 0 || a.assessed_ms - newest_received_ms >= a.raw_age_ms) &&
+        ((a.roles & 2U) == 0 || a.assessed_ms - newest_received_ms >= a.index_age_ms);
+}
 std::string generation_bytes(const VolumeGeneration& e, std::size_t ordinal) {
     const bool bound = !e.raw_binding.empty();
     require(e.raw_slot < 128 && e.index_slot < 128 && is_hex(e.pair, 32) &&
@@ -1589,7 +1617,9 @@ std::string generation_bytes(const VolumeGeneration& e, std::size_t ordinal) {
         require(is_hex(ref.id, 64) && ref.id > previous_reference && ref.roles >= 1 && ref.roles <= 3);
         previous_reference = ref.id;
     }
-    auto bytes = std::string(e.protection.revision != 0 ? "KNETSENTRY-GENERATION-6\n" :
+    require(expiration_shape(e) && (e.expiration.revision == 0 || !e.receipt_root.empty()));
+    auto bytes = std::string(e.expiration.revision != 0 ? "KNETSENTRY-GENERATION-7\n" :
+        e.protection.revision != 0 ? "KNETSENTRY-GENERATION-6\n" :
         e.holds.revision != 0 ? "KNETSENTRY-GENERATION-5\n" :
         !e.commitment_root.empty() ? "KNETSENTRY-GENERATION-4\n" :
         !e.receipt_root.empty() ? "KNETSENTRY-GENERATION-3\n" : e.seal.empty() ? "KNETSENTRY-GENERATION-1\n" : "KNETSENTRY-GENERATION-2\n") + std::to_string(ordinal) + '\n' +
@@ -1598,14 +1628,21 @@ std::string generation_bytes(const VolumeGeneration& e, std::size_t ordinal) {
         (bound ? e.raw_binding : "-") + '\n' + (bound ? e.index_binding : "-") + '\n';
     if (!e.seal.empty()) bytes += e.seal + '\n';
     if (!e.receipt_root.empty()) bytes += e.receipt_root + '\n' + std::to_string(e.receipt_count) + '\n';
-    if (e.holds.revision != 0 || e.protection.revision != 0) {
+    if (e.holds.revision != 0 || e.protection.revision != 0 || e.expiration.revision != 0) {
         bytes += (e.commitment_root.empty() ? "none" : e.commitment_root) + '\n';
         bytes += std::to_string(e.holds.revision) + '\n';
         bytes += std::to_string(static_cast<unsigned>(e.holds.raw) + 2U * static_cast<unsigned>(e.holds.index)) + '\n';
     } else if (!e.commitment_root.empty()) bytes += e.commitment_root + '\n';
-    if (e.protection.revision != 0) {
+    if (e.protection.revision != 0 || e.expiration.revision != 0) {
         bytes += std::to_string(e.protection.revision) + '\n' + std::to_string(e.protection.references.size()) + '\n';
         for (const auto& ref : e.protection.references) bytes += ref.id + '\n' + std::to_string(ref.roles) + '\n';
+    }
+    if (e.expiration.revision != 0) {
+        const auto& a = e.expiration;
+        bytes += std::to_string(a.revision) + '\n' + std::to_string(a.roles) + '\n' +
+            std::to_string(a.assessed_ms) + '\n' + std::to_string(a.raw_age_ms) + '\n' +
+            std::to_string(a.index_age_ms) + '\n' + std::to_string(a.hold_revision) + '\n' +
+            std::to_string(a.reference_revision) + '\n' + std::to_string(a.policy_revision) + '\n';
     }
     require(bytes.size() <= generation_record_cap);
     return bytes;
@@ -1644,35 +1681,46 @@ VolumeGeneration generation_read(const Location& loc, const std::string& hash, s
     require(digest(bytes) == hash);
     std::string_view v(bytes);
     const auto version = take(v);
-    require((version == "KNETSENTRY-GENERATION-1" || version == "KNETSENTRY-GENERATION-2" || version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4" || version == "KNETSENTRY-GENERATION-5" || version == "KNETSENTRY-GENERATION-6") && number(take(v)) == ordinal);
+    const bool v7 = version == "KNETSENTRY-GENERATION-7";
+    const bool references = version == "KNETSENTRY-GENERATION-6" || v7;
+    require((version == "KNETSENTRY-GENERATION-1" || version == "KNETSENTRY-GENERATION-2" || version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4" || version == "KNETSENTRY-GENERATION-5" || references) && number(take(v)) == ordinal);
     const auto raw = number(take(v)), index = number(take(v));
     require(raw < 128 && index < 128);
     VolumeGeneration e{static_cast<std::size_t>(raw), static_cast<std::size_t>(index), take(v), take(v), take(v)};
     e.raw_binding = take(v); e.index_binding = take(v);
     if (e.raw_binding == "-" && e.index_binding == "-") { e.raw_binding.clear(); e.index_binding.clear(); }
     if (version != "KNETSENTRY-GENERATION-1") { e.seal = take(v); require(is_hex(e.seal, 64)); }
-    if (version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4" || version == "KNETSENTRY-GENERATION-5" || version == "KNETSENTRY-GENERATION-6") { e.receipt_root = take(v); e.receipt_count = number(take(v)); require(!e.receipt_root.empty()); }
+    if (version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4" || version == "KNETSENTRY-GENERATION-5" || references) { e.receipt_root = take(v); e.receipt_count = number(take(v)); require(!e.receipt_root.empty()); }
     if (version == "KNETSENTRY-GENERATION-4") { e.commitment_root = take(v); require(!e.commitment_root.empty()); }
-    if (version == "KNETSENTRY-GENERATION-5" || version == "KNETSENTRY-GENERATION-6") {
+    if (version == "KNETSENTRY-GENERATION-5" || references) {
         e.commitment_root = take(v);
         if (e.commitment_root == "none") e.commitment_root.clear();
         else require(!e.commitment_root.empty());
         e.holds.revision = number(take(v));
         const auto mask = number(take(v));
-        require((version == "KNETSENTRY-GENERATION-6" || e.holds.revision != 0) && mask <= 3);
+        require((references || e.holds.revision != 0) && mask <= 3);
         e.holds.raw = (mask & 1U) != 0;
         e.holds.index = (mask & 2U) != 0;
     }
-    if (version == "KNETSENTRY-GENERATION-6") {
+    if (references) {
         e.protection.revision = number(take(v));
         const auto count = number(take(v));
-        require(e.protection.revision != 0 && count <= generation_reference_limit);
+        require((e.protection.revision != 0 || (v7 && count == 0)) && count <= generation_reference_limit);
         for (std::uint64_t n = 0; n < count; ++n) {
             const auto id = take(v);
             const auto roles = number(take(v));
             require(roles >= 1 && roles <= 3);
             e.protection.references.push_back({id, static_cast<unsigned>(roles)});
         }
+    }
+    if (v7) {
+        auto& a = e.expiration;
+        a.revision = number(take(v));
+        const auto roles = number(take(v));
+        require(a.revision != 0 && roles <= 3);
+        a.roles = static_cast<unsigned>(roles);
+        a.assessed_ms = number(take(v)); a.raw_age_ms = number(take(v)); a.index_age_ms = number(take(v));
+        a.hold_revision = number(take(v)); a.reference_revision = number(take(v)); a.policy_revision = number(take(v));
     }
     require(v.empty() && generation_bytes(e, ordinal) == bytes);
     return e;
@@ -2524,6 +2572,22 @@ struct VolumeEventStore::Impl {
         verify_backfill(*owner, n, e);
         owner->impl_->raw_location.verify(); owner->impl_->index_location->verify();
     }
+    void verify_expiration_target(std::size_t n, const VolumeGeneration& e) const {
+        require(n + 1 < entries.size() && !e.seal.empty() && !e.receipt_root.empty(), StoreStatus::Invalid);
+        const auto owner = open_bound(e);
+        if (!owner) throw Failure{StoreStatus::Unavailable};
+        const auto raw = owner->impl_->load();
+        require(owner->impl_->read_index(*raw).size() == raw->committed && owner->impl_->seal_value(*raw) == e.seal);
+        verify_backfill(*owner, n, e);
+        const auto& a = e.expiration;
+        if (a.roles != 0) {
+            require(!e.commitment_root.empty() && e.commitment_root != "-" && !raw->records.empty(), StoreStatus::Invalid);
+            std::uint64_t newest{};
+            for (const auto& record : raw->records) newest = std::max(newest, record.received_ms);
+            require(expiration_matches(e, a.assessed_ms, {a.raw_age_ms, a.index_age_ms, a.policy_revision}, newest), StoreStatus::Invalid);
+        }
+        owner->impl_->raw_location.verify(); owner->impl_->index_location->verify();
+    }
     // All legacy pairs without a committed index keep the original scan path.
     // A modern cumulative root covers every historical generation before the active one.
     [[nodiscard]] AppendResult lookup_receipt(const RawInput& input) const {
@@ -2879,20 +2943,46 @@ struct VolumeEventStore::Impl {
                 reference_update = true;
             }
         }
-        const bool metadata_only = next == entries || migration || sealing || backfill || hold_update || reference_update;
+        bool expiration_update = false;
+        if (!migration && !sealing && !backfill && !hold_update && !reference_update &&
+            next.size() == entries.size() && next_catalog.count != 0) {
+            std::optional<std::size_t> changed;
+            bool compatible = true;
+            for (std::size_t n = 0; n < entries.size(); ++n) {
+                auto expected = entries.at(n);
+                const auto candidate_entry = next.at(n);
+                if (expected == candidate_entry) continue;
+                if (changed || n + 1 == entries.size() ||
+                    expected.expiration.revision == std::numeric_limits<std::uint64_t>::max() ||
+                    candidate_entry.expiration.revision != expected.expiration.revision + 1) {
+                    compatible = false; break;
+                }
+                expected.expiration = candidate_entry.expiration;
+                if (expected != candidate_entry) { compatible = false; break; }
+                changed = n;
+            }
+            if (compatible && changed) {
+                require(next_handoff == handoff && !handoff && next_pins == pool_pins &&
+                    history_extends(next_journal, next_transitions, true));
+                require(!receipt_fault && !sealed_audit_fault, StoreStatus::Unavailable);
+                verify_expiration_target(*changed, next.at(*changed));
+                expiration_update = true;
+            }
+        }
+        const bool metadata_only = next == entries || migration || sealing || backfill || hold_update || reference_update || expiration_update;
         const bool legacy_extension = !metadata_only && history_count() == 0 && next_journal.count == 0 && next_transitions.empty() &&
             committed.substr(65).starts_with("KNETSENTRY-VOLUMES-V1\n") && candidate.substr(65).starts_with("KNETSENTRY-VOLUMES-V1\n");
         require(legacy_extension || history_extends(next_journal, next_transitions, metadata_only));
         const bool pin_update = next_pins != pool_pins;
         if (pin_update && !migration) require(metadata_only && next_handoff == handoff &&
             next_pins == configured_pins(pool_pins));
-        require(!metadata_only || migration || sealing || backfill || hold_update || reference_update || pin_update || next_handoff != handoff);
+        require(!metadata_only || migration || sealing || backfill || hold_update || reference_update || expiration_update || pin_update || next_handoff != handoff);
         require(metadata_only || (next_handoff == handoff && !pin_update));
         const bool relocation = !metadata_only && next.size() == entries.size() &&
             entries.prefix_equal(next, entries.size() - 1);
         if (metadata_only) {
             poisoned = true;
-            if (migration || sealing || backfill || hold_update || reference_update) entries = next;
+            if (migration || sealing || backfill || hold_update || reference_update || expiration_update) entries = next;
             pool_pins = next_pins;
             // Only the durable handoff intent, verified bindings, seals, backfill or holds changed; no evidence pair changed.
         } else if (relocation) {
@@ -3506,6 +3596,7 @@ ReadResult<GenerationRetentionAssessment> VolumeEventStore::assess_retention_age
     GenerationRetentionAssessment result{ordinal, raw->committed, impl_->id, entry.pair, entry.seal};
     result.holds = entry.holds;
     result.protection = entry.protection;
+    result.expiration = entry.expiration;
     result.raw_protected = entry.holds.raw;
     result.index_protected = entry.holds.index;
     for (const auto& ref : entry.protection.references) {
@@ -3522,6 +3613,10 @@ ReadResult<GenerationRetentionAssessment> VolumeEventStore::assess_retention_age
         const auto elapsed = now_ms - result.newest_received_ms;
         result.raw_age_elapsed = ages.raw_age_ms != 0 && elapsed >= ages.raw_age_ms;
         result.index_age_elapsed = ages.index_age_ms != 0 && elapsed >= ages.index_age_ms;
+    }
+    if (expiration_matches(entry, now_ms, ages, result.newest_received_ms)) {
+        impl_->verify_backfill(*owner, ordinal, entry);
+        result.current_expiration_roles = entry.expiration.roles;
     }
     owner->impl_->raw_location.verify();
     owner->impl_->index_location->verify();
@@ -3612,6 +3707,40 @@ StoreStatus VolumeEventStore::set_protected_reference(std::size_t ordinal,
         refs.insert(it, {std::string(reference), roles});
     }
     ++entry.protection.revision;
+    auto updated = impl_->entries;
+    updated.set(ordinal, std::move(entry));
+    impl_->verify();
+    impl_->poisoned = true;
+    impl_->entries = std::move(updated);
+    impl_->commit(true);
+    return StoreStatus::Ok;
+} catch (const Failure& e) {
+    if (e.status == StoreStatus::IntegrityFailure) {
+        impl_->sealed_audit_fault = true; impl_->scrub_next = 0; impl_->scrub_failed = false;
+    }
+    return e.status;
+} catch (const std::runtime_error&) { return StoreStatus::Unavailable; }
+StoreStatus VolumeEventStore::set_expiration_authority(std::size_t ordinal,
+    std::uint64_t expected_revision, std::uint64_t expected_hold_revision,
+    std::uint64_t expected_reference_revision, unsigned roles, std::uint64_t now_ms,
+    RetentionAgePolicy ages) try {
+    require(roles <= 3 && (roles != 0 || (now_ms == 0 && ages.raw_age_ms == 0 && ages.index_age_ms == 0 && ages.revision == 0)),
+        StoreStatus::Invalid);
+    impl_->verify();
+    require(!impl_->raw_pool.empty() && impl_->catalog.count == impl_->entries.size() &&
+        !impl_->pending_manifest && !impl_->receipt_fault && !impl_->sealed_audit_fault && !impl_->handoff,
+        StoreStatus::Unavailable);
+    require(ordinal < impl_->entries.size() - 1, StoreStatus::Invalid);
+    auto entry = impl_->entries.at(ordinal);
+    require(entry.expiration.revision == expected_revision && entry.holds.revision == expected_hold_revision &&
+        entry.protection.revision == expected_reference_revision, StoreStatus::Stale);
+    require(expected_revision != std::numeric_limits<std::uint64_t>::max(), StoreStatus::Exhausted);
+    const ExpirationAuthority proposed{expected_revision + 1, roles, now_ms, ages.raw_age_ms, ages.index_age_ms,
+        roles == 0 ? 0 : expected_hold_revision, roles == 0 ? 0 : expected_reference_revision, ages.revision};
+    entry.expiration = proposed;
+    require(expiration_shape(entry), StoreStatus::Invalid);
+    impl_->verify_expiration_target(ordinal, entry);
+    impl_->verify();
     auto updated = impl_->entries;
     updated.set(ordinal, std::move(entry));
     impl_->verify();
