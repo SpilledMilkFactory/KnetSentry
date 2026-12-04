@@ -930,3 +930,13 @@ manager reconfiguration and reopening after application restart. Use the
 maintained private runner with `--full --refresh-installed-manager` (257
 expected gates, 116 structural verifiers, 682 configured CTests, maximum five
 executions per named test/preset).
+
+### Current UX19 local-drive closeout acceptance
+
+Network evidence storage is deferred; historical network qualification instructions are not active requirements. On the dedicated development host with the existing inactive development systemd installation, run the maintained private runner as an ordinary user:
+
+```bash
+bash run_local_acceptance.sh --full --refresh-installed-manager
+```
+
+The explicit option authorizes the guarded installed-manager binary refresh, if needed, after preceding required checks succeed. It does not authorize unit/launcher replacement or bypass preflight, final byte equality or live confinement. Without the option, the runner refuses a mismatch immediately after the fresh Release build. Review any unsafe installation or active service condition rather than forcing the check to pass. See [UX19](UI_REFINEMENT_UX19.md) and the [systemd guide](SYSTEMD_SERVICE_M27.md).
