@@ -97,14 +97,19 @@ def catalog_records(state, paths=None, driver=None, direct_roles=DIRECT_ROLES, *
         records = [obj(digest) for digest in page[3:]]
 
     for ordinal, record in enumerate(records):
-        lengths = {'KNETSENTRY-GENERATION-1': 9, 'KNETSENTRY-GENERATION-2': 10, 'KNETSENTRY-GENERATION-3': 12, 'KNETSENTRY-GENERATION-4': 13}
+        lengths = {'KNETSENTRY-GENERATION-1': 9, 'KNETSENTRY-GENERATION-2': 10, 'KNETSENTRY-GENERATION-3': 12, 'KNETSENTRY-GENERATION-4': 13, 'KNETSENTRY-GENERATION-5': 15}
         require(bool(record) and len(record) == lengths.get(record[0]) and record[1] == str(ordinal) and
                 hex_string(record[6], 32) and binding(record[7]) and binding(record[8]), 'generation record')
-        if record[0] == 'KNETSENTRY-GENERATION-4':
+        if record[0] in ('KNETSENTRY-GENERATION-4', 'KNETSENTRY-GENERATION-5'):
             require(ordinal + 1 < len(records) and hex_string(record[9], 64) and
                     (record[10] == '-' or hex_string(record[10], 64)) and
                     record[11].isascii() and record[11].isdecimal() and len(record[11]) <= 20 and
-                    (record[12] == '-' or hex_string(record[12], 64)), 'generation-local commitment root shape')
+                    (record[12] == '-' or hex_string(record[12], 64) or
+                     (record[0] == 'KNETSENTRY-GENERATION-5' and record[12] == 'none')), 'generation-local commitment root shape')
+        if record[0] == 'KNETSENTRY-GENERATION-5':
+            require(record[13].isascii() and record[13].isdecimal() and len(record[13]) <= 20 and
+                    0 < int(record[13]) < 2**64 and str(int(record[13])) == record[13] and
+                    record[14] in ('0', '1', '2', '3'), 'generation hold revision and mask')
         raw, indexed = Path(record[4]), Path(record[5])
         require(all(path.is_absolute() and '..' not in path.parts and str(path) == text
                     for path, text in ((raw, record[4]), (indexed, record[5]))), 'canonical generation path')
@@ -191,6 +196,19 @@ def bootstrap_catalog_selftest():
         paged = ['KNETSENTRY-VOLUMES-V5', *header[1:3], 'B', '1', root_digest, '-', '-', '1', 'd'*64, *tail[3:]]
         write(paged); require(read() == read(allow=False) == [expected], 'UX19 V5 normalized generation')
         bad = paged.copy(); bad[5] = '0'*64; write(bad); refused(read)
+        # Independent parser accepts a sealed hold record, not an active one;
+        # unknown masks, zero/noncanonical/overflow revisions are refused.
+        hold = ['KNETSENTRY-GENERATION-5', '0', *entry, 'e'*64, '-', '0', 'none', '1', '3']
+        active = ['KNETSENTRY-GENERATION-1', '1', *entry]
+        def hold_manifest(held):
+            page = store(['KNETSENTRY-GENERATION-CATALOG-1', '0', '0', store(held), store(active)])
+            candidate = paged.copy(); candidate[4] = '2'; candidate[5] = page
+            write(candidate)
+        hold_manifest(hold); require(read() == [hold, active], 'UX20 generation hold record')
+        for offset, value in ((13, '0'), (13, '01'), (13, str(2**64)), (14, '4'), (14, '03'), (12, 'invalid')):
+            invalid = hold.copy(); invalid[offset] = value; hold_manifest(invalid); refused(read)
+        bad = paged.copy(); bad[5] = store(['KNETSENTRY-GENERATION-CATALOG-1', '0', '0', store(hold)])
+        write(bad); refused(read)
         write(paged); (history/record).write_bytes(b'corrupt record'); refused(read)
     print('UX19 bound V3 bootstrap and strict V5 catalog verifier: PASS', flush=True)
 

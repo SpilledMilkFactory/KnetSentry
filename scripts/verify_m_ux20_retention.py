@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Chris Sutton
 # SPDX-License-Identifier: MIT
-"""UX20-A/B.1 source registration; actual sealed-pair qualification is separate."""
+"""UX20-A/B source registration; actual sealed-pair qualification is separate."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,7 +47,7 @@ for marker in ('UX20-B.1 sealed receipt commitment and read-only comparison: PAS
         raise ValueError('UX20-B.1 missing regression marker: ' + marker)
 print('UX20-B.1 versioned sealed receipt commitment source contract: PASS (runtime separate)')
 
-backfill = source.split('VolumeEventStore::backfill_sealed_receipts(', 1)[1].split('VolumeEventStore::inspect_sealed_receipt(', 1)[0]
+backfill = source.split('VolumeEventStore::backfill_sealed_receipts(', 1)[1].split('VolumeEventStore::set_generation_holds(', 1)[0]
 for marker in ('!impl_->pending_manifest', '!impl_->receipt_fault', '!impl_->sealed_audit_fault', '!impl_->handoff',
                'impl_->open_bound(entry)', 'impl_->derive_backfill', 'updated.set(ordinal', 'impl_->commit(true)'):
     if marker not in backfill:
@@ -62,3 +62,25 @@ for marker in ('UX20-B.2 verified legacy receipt backfill and interrupted recove
     if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
         raise ValueError('UX20-B.2 missing runtime marker: ' + marker)
 print('UX20-B.2 generation-local verified receipt backfill source contract: PASS (runtime separate)')
+
+
+holds = source.split('VolumeEventStore::set_generation_holds(', 1)[1].split('VolumeEventStore::inspect_sealed_receipt(', 1)[0]
+for marker in ('impl_->verify()', '!impl_->pending_manifest', '!impl_->receipt_fault', '!impl_->sealed_audit_fault',
+               '!impl_->handoff', 'ordinal < impl_->entries.size() - 1', 'entry.holds.revision == expected_revision',
+               'impl_->verify_hold_target(ordinal, entry)', 'StoreStatus::Exhausted', 'updated.set(ordinal', 'impl_->commit(true)'):
+    if marker not in holds:
+        raise ValueError('UX20-B.3.1 missing hold boundary: ' + marker)
+for marker in ('KNETSENTRY-GENERATION-5', 'mask <= 3', 'result.holds = entry.holds',
+               'proposed.revision != prior.revision + 1', 'expected.holds = proposed',
+               'verify_hold_target(*changed, entries.at(*changed))'):
+    if marker not in source:
+        raise ValueError('UX20-B.3.1 missing hold authority: ' + marker)
+for forbidden in ('unlink', 'append(', 'Durability::Durable', 'recover_locations('):
+    if forbidden in holds:
+        raise ValueError('UX20-B.3.1 hold operation must not reclaim or ACK: ' + forbidden)
+for marker in ('UX20-B.3.1 durable role holds, stale release and interrupted recovery: PASS',
+               'UX20-B.3.1 direct durable role holds and substitution refusal: PASS',
+               'UX20-B.3.1 forged hold transition refusal: PASS'):
+    if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
+        raise ValueError('UX20-B.3.1 missing runtime marker: ' + marker)
+print('UX20-B.3.1 versioned generation role hold source contract: PASS (runtime separate)')

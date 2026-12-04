@@ -1569,7 +1569,7 @@ void receipt_audit(const Location& loc, const std::string& root, std::uint64_t& 
         if (!node.children[n].empty()) receipt_audit(loc, node.children[n], remaining, max_id, node.prefix + receipt_digits[n]);
     }
 }
-constexpr std::size_t generation_record_cap = 8700;
+constexpr std::size_t generation_record_cap = 8800;
 std::string generation_bytes(const VolumeGeneration& e, std::size_t ordinal) {
     const bool bound = !e.raw_binding.empty();
     require(e.raw_slot < 128 && e.index_slot < 128 && is_hex(e.pair, 32) &&
@@ -1581,14 +1581,20 @@ std::string generation_bytes(const VolumeGeneration& e, std::size_t ordinal) {
         (e.receipt_count == 0 ? e.receipt_root == "-" : is_hex(e.receipt_root, 64)));
     require(e.commitment_root.empty() || (!e.receipt_root.empty() &&
         (e.commitment_root == "-" || is_hex(e.commitment_root, 64))));
-    auto bytes = std::string(!e.commitment_root.empty() ? "KNETSENTRY-GENERATION-4\n" :
+    require(e.holds.revision == 0 ? !e.holds.raw && !e.holds.index : !e.receipt_root.empty());
+    auto bytes = std::string(e.holds.revision != 0 ? "KNETSENTRY-GENERATION-5\n" :
+        !e.commitment_root.empty() ? "KNETSENTRY-GENERATION-4\n" :
         !e.receipt_root.empty() ? "KNETSENTRY-GENERATION-3\n" : e.seal.empty() ? "KNETSENTRY-GENERATION-1\n" : "KNETSENTRY-GENERATION-2\n") + std::to_string(ordinal) + '\n' +
         std::to_string(e.raw_slot) + '\n' + std::to_string(e.index_slot) + '\n' +
         e.raw_path + '\n' + e.index_path + '\n' + e.pair + '\n' +
         (bound ? e.raw_binding : "-") + '\n' + (bound ? e.index_binding : "-") + '\n';
     if (!e.seal.empty()) bytes += e.seal + '\n';
     if (!e.receipt_root.empty()) bytes += e.receipt_root + '\n' + std::to_string(e.receipt_count) + '\n';
-    if (!e.commitment_root.empty()) bytes += e.commitment_root + '\n';
+    if (e.holds.revision != 0) {
+        bytes += (e.commitment_root.empty() ? "none" : e.commitment_root) + '\n';
+        bytes += std::to_string(e.holds.revision) + '\n';
+        bytes += std::to_string(static_cast<unsigned>(e.holds.raw) + 2U * static_cast<unsigned>(e.holds.index)) + '\n';
+    } else if (!e.commitment_root.empty()) bytes += e.commitment_root + '\n';
     require(bytes.size() <= generation_record_cap);
     return bytes;
 }
@@ -1613,15 +1619,25 @@ VolumeGeneration generation_read(const Location& loc, const std::string& hash, s
     require(digest(bytes) == hash);
     std::string_view v(bytes);
     const auto version = take(v);
-    require((version == "KNETSENTRY-GENERATION-1" || version == "KNETSENTRY-GENERATION-2" || version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4") && number(take(v)) == ordinal);
+    require((version == "KNETSENTRY-GENERATION-1" || version == "KNETSENTRY-GENERATION-2" || version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4" || version == "KNETSENTRY-GENERATION-5") && number(take(v)) == ordinal);
     const auto raw = number(take(v)), index = number(take(v));
     require(raw < 128 && index < 128);
     VolumeGeneration e{static_cast<std::size_t>(raw), static_cast<std::size_t>(index), take(v), take(v), take(v)};
     e.raw_binding = take(v); e.index_binding = take(v);
     if (e.raw_binding == "-" && e.index_binding == "-") { e.raw_binding.clear(); e.index_binding.clear(); }
     if (version != "KNETSENTRY-GENERATION-1") { e.seal = take(v); require(is_hex(e.seal, 64)); }
-    if (version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4") { e.receipt_root = take(v); e.receipt_count = number(take(v)); require(!e.receipt_root.empty()); }
+    if (version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4" || version == "KNETSENTRY-GENERATION-5") { e.receipt_root = take(v); e.receipt_count = number(take(v)); require(!e.receipt_root.empty()); }
     if (version == "KNETSENTRY-GENERATION-4") { e.commitment_root = take(v); require(!e.commitment_root.empty()); }
+    if (version == "KNETSENTRY-GENERATION-5") {
+        e.commitment_root = take(v);
+        if (e.commitment_root == "none") e.commitment_root.clear();
+        else require(!e.commitment_root.empty());
+        e.holds.revision = number(take(v));
+        const auto mask = number(take(v));
+        require(e.holds.revision != 0 && mask <= 3);
+        e.holds.raw = (mask & 1U) != 0;
+        e.holds.index = (mask & 2U) != 0;
+    }
     require(v.empty() && generation_bytes(e, ordinal) == bytes);
     return e;
 }
@@ -2461,6 +2477,17 @@ struct VolumeEventStore::Impl {
     void verify_backfill(const SplitEventStore& owner, std::size_t n, const VolumeGeneration& e) const {
         if (!e.commitment_root.empty()) require(derive_backfill(owner, n, e, false) == e.commitment_root);
     }
+    // A hold update always verifies the original sealed evidence and any
+    // existing commitment. Neither hold state changes evidence availability.
+    void verify_hold_target(std::size_t n, const VolumeGeneration& e) const {
+        require(n + 1 < entries.size() && !e.seal.empty() && !e.receipt_root.empty(), StoreStatus::Invalid);
+        const auto owner = open_bound(e);
+        if (!owner) throw Failure{StoreStatus::Unavailable};
+        const auto raw = owner->impl_->load();
+        require(owner->impl_->read_index(*raw).size() == raw->committed && owner->impl_->seal_value(*raw) == e.seal);
+        verify_backfill(*owner, n, e);
+        owner->impl_->raw_location.verify(); owner->impl_->index_location->verify();
+    }
     // All legacy pairs without a committed index keep the original scan path.
     // A modern cumulative root covers every historical generation before the active one.
     [[nodiscard]] AppendResult lookup_receipt(const RawInput& input) const {
@@ -2767,22 +2794,48 @@ struct VolumeEventStore::Impl {
                 backfill = true;
             }
         }
-        const bool metadata_only = next == entries || migration || sealing || backfill;
+        bool hold_update = false;
+        if (!migration && !sealing && !backfill && next.size() == entries.size() && next_catalog.count != 0) {
+            std::optional<std::size_t> changed;
+            bool compatible = true;
+            for (std::size_t n = 0; n < entries.size(); ++n) {
+                auto expected = entries.at(n);
+                const auto candidate_entry = next.at(n);
+                if (expected == candidate_entry) continue;
+                const auto prior = expected.holds;
+                const auto proposed = candidate_entry.holds;
+                if (changed || n + 1 == entries.size() || prior.revision == std::numeric_limits<std::uint64_t>::max() ||
+                    proposed.revision != prior.revision + 1 || (prior.raw == proposed.raw && prior.index == proposed.index)) {
+                    compatible = false; break;
+                }
+                expected.holds = proposed;
+                if (expected != candidate_entry) { compatible = false; break; }
+                changed = n;
+            }
+            if (compatible && changed) {
+                require(next_handoff == handoff && !handoff && next_pins == pool_pins &&
+                    history_extends(next_journal, next_transitions, true));
+                require(!receipt_fault && !sealed_audit_fault, StoreStatus::Unavailable);
+                verify_hold_target(*changed, entries.at(*changed));
+                hold_update = true;
+            }
+        }
+        const bool metadata_only = next == entries || migration || sealing || backfill || hold_update;
         const bool legacy_extension = !metadata_only && history_count() == 0 && next_journal.count == 0 && next_transitions.empty() &&
             committed.substr(65).starts_with("KNETSENTRY-VOLUMES-V1\n") && candidate.substr(65).starts_with("KNETSENTRY-VOLUMES-V1\n");
         require(legacy_extension || history_extends(next_journal, next_transitions, metadata_only));
         const bool pin_update = next_pins != pool_pins;
         if (pin_update && !migration) require(metadata_only && next_handoff == handoff &&
             next_pins == configured_pins(pool_pins));
-        require(!metadata_only || migration || sealing || backfill || pin_update || next_handoff != handoff);
+        require(!metadata_only || migration || sealing || backfill || hold_update || pin_update || next_handoff != handoff);
         require(metadata_only || (next_handoff == handoff && !pin_update));
         const bool relocation = !metadata_only && next.size() == entries.size() &&
             entries.prefix_equal(next, entries.size() - 1);
         if (metadata_only) {
             poisoned = true;
-            if (migration || sealing || backfill) entries = next;
+            if (migration || sealing || backfill || hold_update) entries = next;
             pool_pins = next_pins;
-            // Only the durable handoff intent, verified bindings, seals or backfill changed; no evidence pair changed.
+            // Only the durable handoff intent, verified bindings, seals, backfill or holds changed; no evidence pair changed.
         } else if (relocation) {
             check_entry(next.back(), true);
             const auto& old = entries.back();
@@ -3392,6 +3445,7 @@ ReadResult<GenerationRetentionAssessment> VolumeEventStore::assess_retention_age
     const auto ids = owner->impl_->read_index(*raw);
     require(ids.size() == raw->committed && owner->impl_->seal_value(*raw) == entry.seal);
     GenerationRetentionAssessment result{ordinal, raw->committed, impl_->id, entry.pair, entry.seal};
+    result.holds = entry.holds;
     if (!raw->records.empty()) {
         result.oldest_received_ms = now_ms;
         for (const auto& record : raw->records) {
@@ -3440,6 +3494,33 @@ StoreStatus VolumeEventStore::backfill_sealed_receipts(std::size_t ordinal) try 
     return e.status;
 }
   catch (const std::runtime_error&) { return StoreStatus::Unavailable; }
+StoreStatus VolumeEventStore::set_generation_holds(std::size_t ordinal,
+    std::uint64_t expected_revision, bool raw, bool index) try {
+    impl_->verify();
+    require(!impl_->raw_pool.empty() && impl_->catalog.count == impl_->entries.size() &&
+        !impl_->pending_manifest && !impl_->receipt_fault && !impl_->sealed_audit_fault && !impl_->handoff,
+        StoreStatus::Unavailable);
+    require(ordinal < impl_->entries.size() - 1, StoreStatus::Invalid);
+    auto entry = impl_->entries.at(ordinal);
+    require(entry.holds.revision == expected_revision, StoreStatus::Stale);
+    impl_->verify_hold_target(ordinal, entry);
+    impl_->verify();
+    if (entry.holds.raw == raw && entry.holds.index == index) return StoreStatus::Ok;
+    require(entry.holds.revision != std::numeric_limits<std::uint64_t>::max(), StoreStatus::Exhausted);
+    entry.holds = {entry.holds.revision + 1, raw, index};
+    auto updated = impl_->entries;
+    updated.set(ordinal, std::move(entry));
+    impl_->verify();
+    impl_->poisoned = true;
+    impl_->entries = std::move(updated);
+    impl_->commit(true);
+    return StoreStatus::Ok;
+} catch (const Failure& e) {
+    if (e.status == StoreStatus::IntegrityFailure) {
+        impl_->sealed_audit_fault = true; impl_->scrub_next = 0; impl_->scrub_failed = false;
+    }
+    return e.status;
+} catch (const std::runtime_error&) { return StoreStatus::Unavailable; }
 ReadResult<SealedReceiptProof> VolumeEventStore::inspect_sealed_receipt(const RawInput& input) const try {
     require(input.received_ms != 0 && input.received_ms <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()),
         StoreStatus::Invalid);
