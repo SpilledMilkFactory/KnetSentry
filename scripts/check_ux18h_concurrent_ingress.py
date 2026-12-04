@@ -25,6 +25,7 @@ from live_device_fixture import ENV, require, ip, isolated, configure, await_byt
 from ux19_direct_operational_fixture import (
     DRIVERS, DIRECT_ROLES, bounded_file, direct_references, hex_string,
     mounted_direct_storage, preview_and_desktop, reference_selftest, sha,
+    LIVE_REPLACEMENT_ATTEMPTS,
 )
 
 TOTAL = 160
@@ -179,13 +180,13 @@ def audit_events(base):
             for line in path.read_bytes().splitlines(keepends=True) if line.endswith(b'\n')]
 
 
-def catalog_records(state, paths=None, driver=None, direct_roles=DIRECT_ROLES, *, allow_bootstrap=False):
+def catalog_records(state, paths=None, driver=None, direct_roles=DIRECT_ROLES, *, allow_bootstrap=False, live=False):
     """Normalize the bound V3 bootstrap and V5 paged generation inventory.
 
     V3 is allowed only for live receipt counting before the first transition.
     Rendered handoff and final reconciliation still require a paged V5 catalog.
     """
-    manifest = bounded_file(state/'volumes.v1', 256 * 1024)
+    manifest = bounded_file(state/'volumes.v1', 256 * 1024, live_replace=live)
     checksum, body = manifest.split(b'\n', 1)
     require(hashlib.sha256(body).hexdigest().encode() == checksum and body.endswith(b'\n'), 'manifest digest')
     lines = body.decode('ascii').split('\n')[:-1]
@@ -422,28 +423,139 @@ def bootstrap_catalog_selftest():
     print('UX19 bound V3 bootstrap and strict V5 catalog verifier: PASS', flush=True)
 
 
-def role_references(state, record, raw_role, driver, *, complete=False):
+def role_references(state, record, raw_role, driver, *, complete=False, live=False):
+    require(not (complete and live), 'UX19 final role verification must remain strict')
     directory = Path(record[4 if raw_role else 5])
     binding = record[7 if raw_role else 8]
     if driver and binding.startswith('d:'):
-        return direct_references(state, directory, binding, driver, raw_role, complete=complete)
+        return direct_references(state, directory, binding, driver, raw_role, complete=complete, live=live)
     if raw_role:
         if complete or not driver:
             events = {path.name: path for path in directory.glob('event-*.raw')}
         else:
             # A native record can be physically prepared before its head is
             # committed. Count only committed IDs in the direct-mode workload.
-            count = int(bounded_file(directory/'head', 80).split(b'\n', 1)[0])
-            require(0 <= count <= 128, 'UX19 native committed raw count')
+            head = bounded_file(directory/'head', 80, live_replace=live).decode('ascii').split('\n')
+            require(len(head) == 2 and head[0].isascii() and head[0].isdecimal() and
+                    len(head[0]) <= 3 and str(int(head[0])) == head[0] and
+                    0 <= int(head[0]) <= 128 and hex_string(head[1], 64), 'UX19 native committed raw head shape')
+            count = int(head[0])
             events = {f'event-{n}.raw': directory/f'event-{n}.raw' for n in range(1, count+1)}
         return events | {'head': directory/'head', 'store.id': directory/'store.id'}
     return {'projection.sqlite3': directory/'projection.sqlite3'}
 
 
-def committed_raw_files(state, paths, driver, *, allow_bootstrap=False):
-    return [path for record in catalog_records(state, paths, driver, allow_bootstrap=allow_bootstrap)
-            for key, path in role_references(state, record, True, driver).items()
+def committed_raw_files(state, paths, driver, *, allow_bootstrap=False, live=False):
+    records = catalog_records(state, paths, driver, allow_bootstrap=allow_bootstrap, live=live)
+    return [path for ordinal, record in enumerate(records)
+            for key, path in role_references(state, record, True, driver,
+                                             live=live and ordinal + 1 == len(records)).items()
             if key.startswith('event-') and key.endswith('.raw')]
+
+
+def live_authority_selftest():
+    """Force real rename-over-open races without a manager, mounts or timing luck."""
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory(prefix='ks-ux20-live-read-', dir='/var/tmp') as root_name:
+        root = Path(root_name)
+        original_open = os.open
+        original_fstat = os.fstat
+        head = root/'head'
+        candidate = root/'next'
+        record = ['KNETSENTRY-GENERATION-1', '0', '1', '0', str(root), str(root),
+                  'a'*32, 'b'*64, 'c'*64]
+
+        def publish(path, data):
+            path.write_bytes(data); path.chmod(0o600)
+
+        def force_replacement(path, action, *, repeat=False, invalid=False, remove=False, after_read=False):
+            calls = 0
+            opened_fd = None
+            stats = 0
+
+            def replace(fd):
+                nonlocal calls
+                calls += 1
+                if remove:
+                    path.unlink()
+                else:
+                    publish(candidate, b'2\n'+b'c'*64)
+                    if invalid: candidate.chmod(0o644)
+                    os.replace(candidate, path)
+                require(original_fstat(fd).st_nlink == 0, 'UX20-E real rename-over-open reproduction')
+
+            def opened(name, flags, *args, **kwargs):
+                nonlocal opened_fd, stats
+                fd = original_open(name, flags, *args, **kwargs)
+                if name == path.name and (repeat or calls == 0):
+                    if after_read:
+                        opened_fd = fd; stats = 0
+                    else:
+                        replace(fd)
+                return fd
+
+            def inspected(fd):
+                nonlocal stats, opened_fd
+                if fd == opened_fd:
+                    stats += 1
+                    if stats == 2:
+                        replace(fd); opened_fd = None
+                return original_fstat(fd)
+
+            with patch('os.open', side_effect=opened), patch('os.fstat', side_effect=inspected):
+                result = action()
+            return result, calls
+
+        def refused(action, expected):
+            try:
+                action()
+            except (RuntimeError, OSError, ValueError) as error:
+                require((isinstance(error, OSError) and error.errno == expected) if isinstance(expected, int)
+                        else expected in str(error), f'UX20-E unexpected refusal: {error}')
+                return
+            raise RuntimeError('UX20-E invalid live authority accepted')
+
+        for name in ('head', 'volumes.v1', 'direct.v1'):
+            path = root/name
+            publish(path, b'1\n'+b'b'*64)
+            refused(lambda: force_replacement(path, lambda: bounded_file(path, 80)), 'nlink=0')
+            publish(path, b'1\n'+b'b'*64)
+            data, calls = force_replacement(path, lambda: bounded_file(path, 80, live_replace=True))
+            require(data == b'2\n'+b'c'*64 and calls == 1, 'UX20-E verified successor read')
+        publish(head, b'1\n'+b'b'*64)
+        data, calls = force_replacement(head, lambda: bounded_file(head, 80, live_replace=True), after_read=True)
+        require(data == b'2\n'+b'c'*64 and calls == 1, 'UX20-E verified replacement after read')
+        publish(head, b'1\n'+b'b'*64)
+        refs, calls = force_replacement(head, lambda: role_references(root, record, True, 'vfat', live=True))
+        require('event-2.raw' in refs and 'event-3.raw' not in refs and calls == 1,
+                'UX20-E live native head committed count')
+        refused(lambda: force_replacement(head, lambda: bounded_file(head, 80, live_replace=True), repeat=True),
+                'replacement budget exhausted')
+        refused(lambda: force_replacement(head, lambda: bounded_file(head, 80, live_replace=True), invalid=True),
+                'unverified authority replacement')
+        head.chmod(0o600)
+        refused(lambda: force_replacement(head, lambda: bounded_file(head, 80, live_replace=True), remove=True),
+                f'errno={errno.ENOENT}')
+        publish(head, b'1\n'+b'b'*64)
+        alias = root/'alias'; os.link(head, alias)
+        refused(lambda: bounded_file(head, 80, live_replace=True), 'nlink=2'); alias.unlink()
+        head.chmod(0o644)
+        refused(lambda: bounded_file(head, 80, live_replace=True), 'invalid fixture evidence object')
+        publish(head, b'')
+        refused(lambda: bounded_file(head, 80, live_replace=True), 'size=0')
+        publish(head, b'0'*81)
+        refused(lambda: bounded_file(head, 80, live_replace=True), 'size=81')
+        publish(head, b'01\n'+b'b'*64)
+        refused(lambda: role_references(root, record, True, 'vfat', live=True), 'head shape')
+        publish(head, b'1\n'+b'G'*64)
+        refused(lambda: role_references(root, record, True, 'vfat', live=True), 'head shape')
+        head.unlink(); head.symlink_to(root/'direct.v1')
+        refused(lambda: bounded_file(head, 80, live_replace=True), errno.ELOOP)
+        refused(lambda: bounded_file(root/'immutable', 80, live_replace=True), 'mutable authority name')
+        refused(lambda: role_references(root, record, True, 'vfat', complete=True, live=True), 'must remain strict')
+        require(LIVE_REPLACEMENT_ATTEMPTS == 8, 'UX20-E bounded reopen inventory')
+    print('UX20-E live authority atomic replacement and strict final read selftest: PASS', flush=True)
 
 
 def projection_rows(path):
@@ -595,6 +707,7 @@ def main():
         reference_selftest()
         bootstrap_catalog_selftest()
         ipc_selftest()
+        live_authority_selftest()
         with tempfile.TemporaryDirectory(prefix='ks-ux19-sqlite-', dir='/var/tmp') as root:
             path = Path(root)/'projection.sqlite3'
             with closing(sqlite3.connect(':memory:')) as db:
@@ -754,7 +867,7 @@ def main():
                     if not driver:
                         return list(paths['raw0'].rglob('event-*.raw')) + list(paths['raw1'].rglob('event-*.raw'))
                     state = base/'manifest'
-                    return committed_raw_files(state, paths, driver, allow_bootstrap=bootstrap_allowed)
+                    return committed_raw_files(state, paths, driver, allow_bootstrap=bootstrap_allowed, live=True)
 
                 def raw_count():
                     return len(raw_files())
