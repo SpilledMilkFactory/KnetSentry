@@ -1934,7 +1934,7 @@ void ingress_fixture_client(const std::filesystem::path& base, bool classified =
 // UX18-H: two independent bounded durable senders, each using the real TLS
 // delivery contract. Fixed fixture-only addresses; no outbound policy bypass
 // in the production agent. The first application ACK is deliberately not read.
-void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool conflict = false) {
+void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool conflict = false, bool retention = false) {
     const auto credentials_dir = base / (second ? "agent2" : "agent");
     const FixtureFd agent_dir(::open(credentials_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     auto key = knetsentry::identity::load_key(agent_dir.fd, Role::Agent);
@@ -1953,7 +1953,7 @@ void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool 
     Fingerprint pin{}; require(pin_bytes.size() == pin.size() && key.key, "multi fixture credentials");
     std::ranges::copy(pin_bytes, pin.begin());
     enroll::EndpointId id{}; id[0] = second ? 18 : 17;
-    DeliverySource source; source.total = conflict ? 1U : 80U; source.classified = true;
+    DeliverySource source; source.total = conflict ? 1U : retention ? 8U : 80U; source.classified = true;
     if (conflict) source.realtime = 101;
     telemetry::JournalCollector queue(source, "ssh.service", (base / (conflict ? "conflict-spool" : second ? "spool2" : "spool")).string(),
         telemetry::JournalMode::Authentication, telemetry::delivery_binding(id, pin));
@@ -1972,7 +1972,7 @@ void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool 
         }
     };
     const auto overall = std::chrono::steady_clock::now() + std::chrono::seconds(420);
-    bool discard_first = !conflict;
+    bool discard_first = !conflict && !retention;
     std::size_t retries{};
     while (queue.count() != 0) {
         require(std::chrono::steady_clock::now() < overall && retries <= 400, "multi fixture retry budget");
@@ -2036,7 +2036,9 @@ void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool 
         } else if (queue.count() + 1 == prior) {
             retries = 0;
             if (queue.count() == 0) marker("complete");
-            if (queue.count() == source.total - 10) {
+            if (retention && queue.count() == 4) {
+                marker("retention-half"); wait_marker("retention-continue", std::chrono::seconds(180));
+            } else if (!retention && queue.count() == source.total - 10) {
                 marker("first-ten"); wait_marker("continue-load", std::chrono::seconds(90));
             }
         } else {
@@ -2060,6 +2062,10 @@ int main(int argc, char** argv) {
             ingress_fixture_multi(argv[2], false);
         } else if (argc == 3 && std::string_view(argv[1]) == "--ux18h-sender2") {
             ingress_fixture_multi(argv[2], true);
+        } else if (argc == 3 && std::string_view(argv[1]) == "--ux20f-sender1") {
+            ingress_fixture_multi(argv[2], false, false, true);
+        } else if (argc == 3 && std::string_view(argv[1]) == "--ux20f-sender2") {
+            ingress_fixture_multi(argv[2], true, false, true);
         } else if (argc == 3 && std::string_view(argv[1]) == "--ux18h-conflict") {
             ingress_fixture_multi(argv[2], false, true);
         } else if (argc == 3 && std::string_view(argv[1]) == "--ingress-fixture-seed") {

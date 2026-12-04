@@ -693,6 +693,208 @@ def mounted_storage(uid, gid):
         shutil.rmtree(root)
 
 
+
+@contextmanager
+def retention_pressure(parent, uid):
+    # Keep a working publication reserve. This is intentionally different
+    # from the inherited near-full rollover test. Only a verified disposable
+    # mount of the inherited fixture is eligible.
+    require(parent.parent.is_mount() and parent.stat().st_dev == parent.parent.stat().st_dev and
+            parent.stat().st_uid == uid, 'retention pressure fixture mount')
+    filler = parent.parent/'ux20f-pressure.bin'
+    fd = os.open(filler, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        written = 0
+        while True:
+            info = os.fstatvfs(fd)
+            require(0 < info.f_frsize and 0 < info.f_blocks * info.f_frsize <= 64 * 1024 * 1024 and
+                    os.fstat(fd).st_dev == parent.stat().st_dev, 'retention pressure fixture identity')
+            if info.f_bavail * 100 <= info.f_blocks * 65:
+                break
+            chunk = min(256 * 1024, (info.f_bavail - info.f_blocks * 65 // 100) * info.f_frsize)
+            require(0 < chunk and written + chunk <= 64 * 1024 * 1024, 'retention filler bound')
+            count = os.write(fd, b'\0' * chunk)
+            require(0 < count <= chunk, 'retention filler write')
+            written += count
+        os.fsync(fd)
+        info = os.fstatvfs(fd)
+        require(info.f_bavail * info.f_frsize >= 4 * 1024 * 1024 and
+                info.f_bavail * 100 <= info.f_blocks * 65, 'retention pressure with publication reserve')
+        yield
+    finally:
+        os.close(fd)
+        filler.unlink()
+
+
+def retention_ingress(base, paths, manager, binary, seed, ordinary, driver, go_w, ready_r):
+    """Second workload, no change to inherited retention-disabled assertions."""
+    root = base/'retention'
+    uid, gid = ordinary['user'], ordinary['group']
+    def directory(path):
+        subprocess.run(['/usr/bin/mkdir', '-m', '700', str(path)], **ordinary, check=True, timeout=10)
+    directory(root)
+    for name in ('profile', 'registry', 'agent', 'agent2', 'spool', 'spool2', 'store', 'manifest', 'ipc', 'audit0', 'audit1'):
+        directory(root/name)
+    # Both direct evidence roles (when present) are selected together for
+    # the historical cohorts; active writes go to the native alternate pair.
+    selected = {role: paths[original].parent/'store-ux20f' for role, original in
+                zip(('raw0', 'raw1', 'index0', 'index1'), ('raw0', 'raw1', 'index1', 'index0'))}
+    for role, path in selected.items():
+        require(path.parent.is_mount() and path.parent.stat().st_dev == paths[role if role.startswith('raw') else
+                ('index1' if role == 'index0' else 'index0')].stat().st_dev, 'retention selected disposable mount')
+        if driver and role in ('raw0', 'index0'):
+            directory(path)
+        else:
+            path.mkdir(mode=0o700); os.chown(path, uid, gid)
+        require(path.stat().st_uid == uid and stat.S_IMODE(path.stat().st_mode) == 0o700, 'retention private storage owner')
+    def marker(name, value='ready\n'):
+        with (root/name).open('x') as stream:
+            stream.write(value); os.fchown(stream.fileno(), uid, gid); os.fchmod(stream.fileno(), 0o600)
+    marker('profile/ingress.conf', 'KSI3 ksrecv0 192.168.253.10 255.255.255.0 35484 2 '
+           f'192.168.253.20 {ENDPOINTS[0]} authentication ssh.service '
+           f'192.168.253.22 {ENDPOINTS[1]} authentication ssh.service\n')
+    subprocess.run([str(binary), '--ux18h-seed', str(root)], **ordinary, check=True, timeout=30)
+    fixture_args = [str(root), *(str(path) for path in selected.values())]
+    subprocess.run([str(seed), '--ux20f-ingress-seed', *fixture_args], **ordinary, check=True, timeout=90)
+    command = [str(manager), '--storage-raw', str(selected['raw0']), '--storage-raw-next', str(selected['raw1']),
+               '--storage-index', str(selected['index0']), '--storage-index-next', str(selected['index1']),
+               '--storage-volume-state', str(root/'manifest'), '--ipc-dir', str(root/'ipc'), '--index-pending', 'yes',
+               '--ingress-profile', str(root/'profile'), '--enrollment-dir', str(root/'registry'),
+               '--retention-policy', '1:0:2:1:0:80']
+    proc = None
+    phase = 'initial retention'
+    peak_fd = peak_rss = base_fd = base_rss = 0
+    with tempfile.TemporaryFile() as output:
+        def sample():
+            nonlocal peak_fd, peak_rss, base_fd, base_rss
+            fd = len(list((Path('/proc')/str(proc.pid)/'fd').iterdir()))
+            rss = next(int(line.split()[1]) for line in (Path('/proc')/str(proc.pid)/'status').read_text().splitlines() if line.startswith('VmRSS:'))
+            if not base_fd:
+                base_fd, base_rss = fd, rss
+            peak_fd, peak_rss = max(peak_fd, fd), max(peak_rss, rss)
+        def until(test, seconds, label):
+            deadline = time.monotonic() + seconds
+            while True:
+                require(proc.poll() is None and time.monotonic() < deadline, label)
+                sample()
+                if test(): return
+                time.sleep(0.2)
+        def start(stage):
+            nonlocal proc
+            output.seek(0); output.truncate()
+            old = resource.getrlimit(resource.RLIMIT_NOFILE)
+            require(old[0] == resource.RLIM_INFINITY or old[0] >= 64, 'retention descriptor prerequisite')
+            resource.setrlimit(resource.RLIMIT_NOFILE, (64, old[1]))
+            try:
+                proc = subprocess.Popen(command + ['--audit-dir', str(root/f'audit{stage}')],
+                                        **ordinary, stdout=output, stderr=output)
+            finally:
+                resource.setrlimit(resource.RLIMIT_NOFILE, old)
+            until(lambda: b'"event":"manager_ready"' in os.pread(output.fileno(), 65536, 0), 40, 'retention manager readiness')
+        def stop():
+            proc.send_signal(signal.SIGTERM)
+            require(proc.wait(timeout=20) == 0, 'retention graceful shutdown')
+        def protect(ordinal, manifest='-', revision='-', roles='-'):
+            request = f'KSIPC/1 PROTECT 0123456789abcdef {manifest} {ordinal} - {revision} {roles}\n'
+            lines = fixture_exchange(root/'ipc/manager.sock', request, ordinary)
+            require(len(lines) == 1, 'retention protection line count')
+            fields = lines[0].split()
+            require(fields[:3] == request.split()[:3] and len(fields) == 10 and fields[3] == 'OK' and
+                    hex_string(fields[4], 32) and fields[5] == str(ordinal) and fields[6].isascii() and fields[6].isdecimal() and
+                    all(v in ('0', '1', '2', '3') for v in fields[7:]), 'retention protection reply')
+            return fields[4:]
+        def free_raw():
+            info = os.statvfs(selected['raw0'])
+            return info.f_bavail * info.f_frsize
+        def events(stage):
+            return audit_events(root/f'audit{stage}')
+        def query():
+            result = []
+            request = REQUEST
+            for _ in range(4):
+                page = fixture_exchange(root/'ipc/manager.sock', request, ordinary)
+                header = page[0].split()
+                require(header[:3] == request.split()[:3] and len(header) == 7 and header[3] == 'OK', 'retention historical query')
+                result.extend(int(row.split()[0]) for row in page[1:])
+                if header[6] == '0': return result
+                require(len(page) == 9, 'retention bounded page')
+                request = f'KSIPC/1 EVENTS 0123456789abcdef A - - - {result[-1]} {header[5]} {header[4]}\n'
+            raise RuntimeError('retention query page budget')
+        try:
+            with retention_pressure(selected['raw0'], uid):
+                before = free_raw()
+                start(0)
+                until(lambda: events(0).count('retention_reclaimed') >= 2, 90, 'initial independent expiry waves')
+                require(protect(0)[-1] == '3' and protect(1)[-1] == '1' and protect(2)[-3:] == ['3', '3', '0'],
+                        'independent expiry and held cohort')
+                first = free_raw()
+                require(first > before, 'actual raw blocks returned')
+                phase = 'authenticated exact retries and new ingress with retention enabled'
+                os.write(go_w, b'U')
+                until(lambda: all((root/f'retention-half{i}').is_file() for i in (1, 2)), 90, 'two authenticated outboxes half drained')
+                require(not any((root/f'complete{i}').exists() for i in (1, 2)) and
+                        events(0).count('ingress_receipt_committed') >= 8, 'authenticated half-drain before release')
+                held = protect(2)
+                require(held[-3:] == ['3', '3', '0'], 'hold survives repeated policy scans')
+                require(protect(2, held[0], held[2], '0')[-3:] == ['0', '0', '0'], 'explicit hold release')
+                phase = 'third reclamation wave with two unfinished outboxes'
+                until(lambda: events(0).count('retention_reclaimed') >= 3, 90, 'released cohort reclamation')
+                require(protect(2)[-1] == '3' and free_raw() > first and
+                        not any((root/f'complete{i}').exists() for i in (1, 2)), 'released cohort expiry and returned blocks')
+                until(lambda: query() == [129, 130, 385, 386], 45, 'retained index and half-drained new IDs')
+                phase = 'manager restart and remaining authenticated ingress'
+                stop(); start(1)
+                require(protect(0)[-1] == '3' and protect(1)[-1] == '1' and protect(2)[-1] == '3', 'durable expiry after restart')
+                marker('retention-continue')
+                until(lambda: all((root/f'complete{i}').is_file() for i in (1, 2)), 120, 'remaining outboxes drain')
+                await_bytes(ready_r, b'V', 10)
+                expected = [129, 130, *range(385, 395)]
+                def projected_tail():
+                    page = fixture_exchange(root/'ipc/manager.sock', REQUEST.replace(' A ', ' D '), ordinary)
+                    require(page[0].split()[3] == 'OK', 'retention newest projection query')
+                    return len(page) > 1 and page[1].split()[0] == str(expected[-1])
+                until(projected_tail, 45, 'complete new projection')
+                require(query() == expected, 'complete retained historical IPC and new projection')
+                require(events(1).count('ingress_receipt_committed') >= 8 and
+                        peak_fd <= 64 and peak_rss <= base_rss + 65536, 'retention post-restart ingress and resource envelope')
+                stop()
+                audit = events(0) + events(1)
+                require(audit.count('retention_authorized') == 3 and audit.count('retention_reclaimed') == 3 and
+                        'retention_refused' not in audit and 'retention_sealed' not in audit, 'retention audit reconciliation')
+                # The independent catalog parser and the owner reopen are both
+                # evaluated with the manager stopped, never against transient data.
+                records = catalog_records(root/'manifest', selected, driver, ('raw0', 'index0'))
+                require(len(records) == 4 and [r[-5] for r in records[:3]] == ['3', '1', '3'], 'strict expiry catalog')
+                for record in records[:3]:
+                    for role, bit, plan, path in (('raw', 1, record[-4], Path(record[4])),
+                                                   ('index', 2, record[-3], Path(record[5]))):
+                        if not int(record[-5]) & bit: continue
+                        data = bounded_file(root/'manifest/transition-history'/plan, 1024 * 1024)
+                        require(sha(data) == plan, 'committed deletion inventory digest')
+                        lines = data.decode('ascii').splitlines()
+                        require(lines[:4] == ['KNETSENTRY-RECLAIM-1', record[6], role, record[7 if bit == 1 else 8]] and
+                                lines[4].isdigit() and 0 < int(lines[4]) <= 4096 and len(lines) == 5 + 3 * int(lines[4]),
+                                'committed deletion inventory shape')
+                        for name in lines[5::3]:
+                            require(name not in ('', '.', '..') and '/' not in name and not (path/name).exists() and
+                                    not (path/name).is_symlink(), 'expired physical inventory remains absent')
+                require(free_raw() > before, 'raw volume capacity gain after restart')
+                subprocess.run([str(seed), '--ux20f-ingress-final', *fixture_args], **ordinary, check=True, timeout=90)
+                authority = [file for file in (root/'manifest/transition-history').iterdir() if file.is_file()]
+                print(f'UX20-F retained authority objects/bytes: {len(authority)}/{sum(file.stat().st_size for file in authority)} '
+                      '(finite sample, not a metadata bound)', flush=True)
+                print(f'UX20-F {driver or "ext4"} raw bytes available before/after: {before}/{free_raw()}; '
+                      f'FD peak {peak_fd}; RSS KiB baseline/peak {base_rss}/{peak_rss}', flush=True)
+                print(f'UX20-F actual {driver or "ext4"} retention-enabled authenticated ingress, expiry, pressure and restart: PASS', flush=True)
+        except BaseException:
+            print(f'UX20-F failed phase: {phase}; manager exit: {proc.poll() if proc else None}', file=sys.stderr, flush=True)
+            size = os.fstat(output.fileno()).st_size
+            print(os.pread(output.fileno(), min(size, 4096), max(0, size-4096)).decode('utf-8', errors='replace'), file=sys.stderr)
+            raise
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.kill(); proc.wait(timeout=10)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manager', type=Path)
@@ -725,8 +927,8 @@ def main():
         print('UX19 bounded read-only serialized projection verifier: PASS', flush=True)
         return
     require(args.manager and args.binary and ((args.direct_filesystem and args.desktop and args.seed) or
-            (not args.direct_filesystem and not args.desktop and not args.seed)),
-            'manager and sender required; direct mode also requires desktop and split-store seed')
+            (not args.direct_filesystem and not args.desktop and args.seed)),
+            'manager, sender and split-store seed required; direct mode also requires desktop')
     driver = args.direct_filesystem
     manager, binary = args.manager.resolve(strict=True), args.binary.resolve(strict=True)
     require(os.geteuid() == 0, 'explicit administrator invocation required')
@@ -798,7 +1000,15 @@ def main():
                         pass
                 subprocess.run([str(binary), '--ux18h-conflict', str(base)], **ordinary, check=True, timeout=25)
                 os.write(ready_w, b'F')
-                await_bytes(go_r, b'Q', 90)
+                await_bytes(go_r, b'U', 240)
+                clients = []
+                for option in ('--ux20f-sender1', '--ux20f-sender2'):
+                    clients.append(subprocess.Popen([str(binary), option, str(base/'retention')], **ordinary))
+                deadline = time.monotonic() + 420
+                for client in clients:
+                    require(client.wait(timeout=max(1, deadline-time.monotonic())) == 0, 'retention sender failed')
+                os.write(ready_w, b'V')
+                await_bytes(go_r, b'Q', 180)
             except BaseException as error:
                 print(f'UX18-H sender namespace failure: {error}', file=sys.stderr, flush=True)
                 for client in clients:
@@ -1041,6 +1251,8 @@ def main():
                 require(events.count('ingress_receipt_committed') >= TOTAL + 2 and 0 < events.count('pending_indexed') <= TOTAL and
                         events.count('storage_rotated') == 5 and 'storage_unavailable' in events and 'storage_recovered' in events,
                         'durable receipt/index/transition/recovery audit reconciliation')
+                phase = 'UX20-F retention-enabled authenticated ingress'
+                retention_ingress(base, paths, manager, binary, args.seed.resolve(strict=True), ordinary, driver, go_w, ready_r)
                 os.write(go_w, b'Q')
                 _, child_status = os.waitpid(child, 0)
                 child_reaped = True

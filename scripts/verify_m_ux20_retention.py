@@ -202,3 +202,20 @@ print('UX20-E operational policy, protection and scheduling source contract: PAS
 # This deliberately does not substitute for the real mounted manager fixture.
 subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'scripts/check_ux18f_storage_recovery.py'),
                 '--preflight-selftest'], check=True, timeout=15)
+
+for path, markers in {
+    'src/agent/split_event_store.cpp': ('if (e.reclamation.pending != 0) { safe = false; return; }',
+        'const auto loc = retention_location(e, raw, true);', 'safe = physical_inventory(*loc, e, raw).empty();'),
+    'tests/split_storage_m610.cpp': ('sustained_retention_cycles(*owner, raw, indexed)',
+        'sustained_retention_cycles(owner, raw, index)', 'sustained_retention_cycles(owner, raw, indexed)',
+        'UX20-F four local reuse cycles, allocated evidence reclamation and receipt continuity: PASS',
+        '--ux20f-ingress-seed', '--ux20f-ingress-final', 'retention expired retry and conflict'),
+    'tests/enrollment_m44.cpp': ('--ux20f-sender1', '--ux20f-sender2', 'retention-half', 'retention-continue'),
+    'scripts/check_ux18h_concurrent_ingress.py': ('retention_ingress(base, paths, manager, binary, args.seed',
+        'retention_pressure(selected[', '1:0:2:1:0:80', 'actual raw blocks returned',
+        'expired physical inventory remains absent', 'retention post-restart ingress and resource envelope',
+        'retention audit reconciliation', 'retention-enabled authenticated ingress, expiry, pressure and restart: PASS'),
+}.items():
+    if not all(marker in (ROOT / path).read_text() for marker in markers):
+        raise ValueError('UX20-F missing qualification boundary: ' + path)
+print('UX20-F sustained local reuse and retention-enabled authenticated fixture source contract: PASS (runtime separate)')
