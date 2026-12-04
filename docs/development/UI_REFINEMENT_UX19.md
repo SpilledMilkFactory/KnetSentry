@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # UX19 — Expanded operational filesystem compatibility
 
-Status: UX18 and local filesystem increments through UX19.2 (including direct NTFS-3G) accepted and merged; UX19.3-A network profile and capability foundation candidate. Network writers remain disabled. Physical qualification remains outstanding. See [UX18-H](UI_REFINEMENT_UX18_H.md).
+Status: UX18 and local filesystem increments through UX19.2 (including direct NTFS-3G) accepted and merged; UX19 local-drive scope closeout accepted; UX19.3 network work deferred. Network writers remain disabled. Physical qualification remains outstanding. See [UX18-H](UI_REFINEMENT_UX18_H.md).
 
 ## Scope and finite roadmap
 
@@ -224,7 +224,7 @@ Target focused qualification: prerequisites, applicable structural verification,
 
 ## Scope closeout — network storage deferred
 
-The maintainer has deferred UX19.3-A through E network storage capability work. The preceding entries are historical, not current support claims. The scoped network authority, metadata diagnostic and actual-server fixture code are outside the active source and acceptance inventory; known network filesystems are refused in desktop preview/selection and local writer policy. The unresolved NFSv4.1 EREMOTEIO (121) at reverse visibility is not passed, and the remaining actual NFS/SMB, fencing, outage and integration requirements remain prerequisites to future enablement. All native and direct local filesystem qualification remains mandatory. UX20 proceeds on the local-drive baseline only. The target closeout candidate has not yet been accepted.
+The maintainer has deferred UX19.3-A through E network storage capability work. The preceding entries are historical, not current support claims. The scoped network authority, metadata diagnostic and actual-server fixture code are outside the active source and acceptance inventory; known network filesystems are refused in desktop preview/selection and local writer policy. The unresolved NFSv4.1 EREMOTEIO (121) at reverse visibility is not passed, and the remaining actual NFS/SMB, fencing, outage and integration requirements remain prerequisites to future enablement. All native and direct local filesystem qualification remains mandatory. UX20 proceeds on the local-drive baseline only. The final closeout acceptance is recorded below.
 
 ## Local-drive closeout — installed-runtime qualification follow-up
 
@@ -235,3 +235,7 @@ bash run_local_acceptance.sh --full --refresh-installed-manager
 ```
 
 Removing linked experimental storage code changes the manager executable. A stale installed manager is not a storage contract failure, but it prevents installed-runtime qualification. The explicit refresh option permits replacement of the existing inactive development manager only after all preceding mandatory gates pass and the existing systemd preflight, protected installation metadata and launcher/unit equality checks pass. Final byte equality and live confinement remain required. Without refresh permission, the updated runner checks equality immediately after building Release and refuses to continue on mismatch; it never silently installs a binary. No runtime or storage policy, test assertion, CTest inventory, or network deferral changes. The expected successful full inventory remains 286 gates (287 with optional synthetic GUI), 129 structural verifiers and 682 single-execution CTest/preset combinations. Do not consider a run missing the installed-runtime gate to be accepted.
+
+## Local-drive scope closeout accepted
+
+Final target run finished 2026-12-04 UTC with 286 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 682 distinct CTest/preset executions, guarded installed-manager refresh, exact equality and live systemd confinement. Maintainer reports GUI review, nine green hosted checks on `153ffb5` and merge of PR #282. Network storage remains deferred, not qualified. [UX20](UI_REFINEMENT_UX20.md) proceeds on local drives only.
