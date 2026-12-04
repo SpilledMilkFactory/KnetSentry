@@ -157,3 +157,19 @@ for marker in ('UX20-D native reclamation and restart: PASS', 'UX20-D direct rec
     if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
         raise ValueError('UX20-D missing regression marker: ' + marker)
 print('UX20-D durable intent and descriptor-relative reclamation source contract: PASS (runtime separate)')
+
+# The retained-index decoder must validate exact wire domains before returning
+# typed values, never cast arbitrary integers into an enum and validate later.
+enum_decoder = source.split('Enum snapshot_enum(', 1)[1].split('bool snapshot_matches(', 1)[0]
+for marker in ('value == static_cast<std::uint64_t>(allowed)', 'return allowed', 'throw Failure{StoreStatus::IntegrityFailure}',
+               'C::Base, C::Authentication', 'A::Unknown, A::Logon, A::Logoff',
+               'S::Unknown, S::Success, S::Failure', 'M::Classified, M::MetadataOnly, M::AuditTypeUnmapped, M::Redacted, M::Unclassified',
+               'G::Unknown, G::IdentityAndAccessManagement', 'V::Unknown, V::Informational, V::Low, V::Medium, V::High, V::Critical, V::Fatal, V::Other',
+               'J::Metadata, J::Authentication, J::Audit'):
+    if marker not in enum_decoder:
+        raise ValueError('UX20-D missing exact enum domain: ' + marker)
+if 'static_cast<agent::' in enum_decoder or 'enum_value' in enum_decoder or 'J::Unsupported' in enum_decoder:
+    raise ValueError('UX20-D unsafe retained index enum conversion')
+if 'UX20-D retained index enum domain refusal: PASS' not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
+    raise ValueError('UX20-D missing malformed enum regression')
+print('UX20-D exact retained-index enum domain source contract: PASS (runtime separate)')

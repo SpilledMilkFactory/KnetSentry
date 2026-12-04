@@ -1159,6 +1159,83 @@ void reclamation_contract(bool direct) {
         require(retry.id == 1 && retry.status == StoreStatus::ExactRetry && retry.durability == Durability::Durable, "expired exact retry");
         auto changed = a; changed.replace(changed.find("1795000000123456"), 16, "1795000000123457");
         require(append(*owner, changed).durability != Durability::Durable, "expired conflict");
+    }
+    if (!direct) {
+        // The raw role has durably expired, so the retained snapshot is the
+        // independent source of indexed classifications. Rehash the malformed
+        // synthetic snapshot and catalog to exercise parsing, not just digest
+        // mismatch refusal. This is not a test of control-store authentication.
+        const auto manifest = state + "/volumes.v1", history = state + "/transition-history/";
+        const auto snapshot = original.index_path + "/retention-index.v1";
+        const auto read = [](const std::string& path) {
+            std::ifstream file(path, std::ios::binary); require(file.good(), "retired enum fixture read");
+            std::ostringstream out; out << file.rdbuf(); return out.str();
+        };
+        const auto write = [](const std::string& path, const std::string& bytes) {
+            std::ofstream file(path, std::ios::binary | std::ios::trunc); file << bytes;
+            require(file.good(), "retired enum fixture write"); file.close();
+            require(chmod(path.c_str(), 0600) == 0, "retired enum fixture mode");
+        };
+        const auto lines = [](const std::string& bytes) {
+            std::vector<std::string> out; std::istringstream file(bytes);
+            for (std::string line; std::getline(file, line);) out.push_back(line);
+            return out;
+        };
+        const auto join = [](const std::vector<std::string>& rows) {
+            std::string out; for (const auto& row : rows) out += row + '\n'; return out;
+        };
+        const auto checksum = [](const std::string& body) {
+            std::array<unsigned char, 32> sha{}; std::size_t length{};
+            require(EVP_Q_digest(nullptr, "SHA256", nullptr, body.data(), body.size(), sha.data(), &length) == 1 &&
+                length == sha.size(), "retired enum fixture checksum");
+            std::string hex; constexpr std::string_view digits = "0123456789abcdef";
+            for (const auto byte : sha) { hex += digits[byte >> 4U]; hex += digits[byte & 15U]; }
+            return hex;
+        };
+        const auto good_manifest = read(manifest), good_snapshot = read(snapshot);
+        const auto original_manifest = lines(good_manifest);
+        const auto original_catalog = lines(read(history + original_manifest.at(6)));
+        const auto original_generation = lines(read(history + original_catalog.at(3)));
+        require(original_generation.front() == "KNETSENTRY-GENERATION-9", "retired enum V9 fixture");
+        const auto name = std::ranges::find(original_generation, "retention-index.v1");
+        require(name != original_generation.end(), "retired enum snapshot reference");
+        const auto ref = static_cast<std::size_t>(name - original_generation.begin());
+        // All seven domain-specific invalid values were within the former
+        // shared <= 3002 check. Unsupported JournalMode is also not evidence.
+        constexpr std::array<unsigned, 7> invalid{1, 3, 3, 5, 1, 7, 3};
+        for (std::size_t n = 0; n < invalid.size(); ++n) {
+            auto rows = lines(good_snapshot); rows.at(8 + n) = std::to_string(invalid[n]);
+            const auto forged = join(rows); write(snapshot, forged);
+            auto generation = original_generation;
+            generation.at(ref + 1) = checksum(forged); generation.at(ref + 2) = std::to_string(forged.size());
+            const auto generation_bytes = join(generation);
+            auto catalog = original_catalog; catalog.at(3) = checksum(generation_bytes);
+            write(history + catalog.at(3), generation_bytes);
+            const auto catalog_bytes = join(catalog);
+            auto candidate = original_manifest; candidate.at(6) = checksum(catalog_bytes);
+            write(history + candidate.at(6), catalog_bytes);
+            candidate.erase(candidate.begin()); const auto body = join(candidate);
+            const auto forged_manifest = checksum(body) + '\n' + body;
+            write(manifest, forged_manifest);
+            bool refused = false;
+            try {
+                auto owner = open(false);
+                refused = owner->search({}).status != StoreStatus::Ok &&
+                    owner->recover_locations() != StoreStatus::Ok && append(*owner, a).durability != Durability::Durable;
+            } catch (const std::runtime_error&) { refused = true; }
+            require(refused && read(manifest) == forged_manifest, "retired malformed enum refuses read, recovery and ACK");
+            write(snapshot, good_snapshot); write(manifest, good_manifest);
+        }
+        {
+            auto owner = open(false);
+            require(owner->recover_locations() == StoreStatus::Ok && owner->search({}).events.size() == 2 &&
+                append(*owner, a).durability == Durability::Durable, "restored retained snapshot and receipt");
+        }
+        std::cout << "UX20-D retained index enum domain refusal: PASS\n";
+    }
+    {
+        auto owner = open(false);
+        require(owner->recover_locations() == StoreStatus::Ok, "verified first-role expiry before second");
         manifest_renames_until_failure = 2;
         require(owner->reclaim_generation(0, 2, other, 200, ages) != StoreStatus::Ok && manifest_renames_until_failure == 0,
             "second role completion interrupted");

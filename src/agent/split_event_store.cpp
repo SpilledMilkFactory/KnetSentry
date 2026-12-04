@@ -684,6 +684,16 @@ std::string snapshot_bytes(const RawSet& raw, const std::string& pair, const std
     require(bytes.size() <= snapshot_cap, StoreStatus::Capacity);
     return bytes;
 }
+// Decode only named wire values. Never construct an enum from untrusted
+// integers, even temporarily: the different enum domains are not contiguous.
+template <typename Enum, typename... Others>
+Enum snapshot_enum(std::string_view& bytes, Enum first, Others... rest) {
+    const auto value = number(take(bytes));
+    for (const Enum allowed : {first, rest...}) {
+        if (value == static_cast<std::uint64_t>(allowed)) return allowed;
+    }
+    throw Failure{StoreStatus::IntegrityFailure};
+}
 std::vector<IndexedRow> decode_snapshot(std::string_view bytes, const std::string& pair,
     const std::string& seal, std::string_view index_bytes, std::size_t limit) {
     require(take(bytes) == "KNETSENTRY-SEALED-INDEX-1" && take(bytes) == pair && take(bytes) == seal &&
@@ -694,14 +704,20 @@ std::vector<IndexedRow> decode_snapshot(std::string_view bytes, const std::strin
         EventSummary row; row.id = number(take(bytes)); require(row.id == id);
         row.time_ms = number(take(bytes)); row.received_ms = number(take(bytes));
         require(row.received_ms != 0 && row.received_ms <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()));
-        const auto enum_value = [&] { const auto n = number(take(bytes)); require(n <= 3002); return n; };
-        row.class_uid = static_cast<agent::OcsfClass>(enum_value());
-        row.activity_id = static_cast<agent::OcsfActivity>(enum_value());
-        row.status_id = static_cast<agent::OcsfStatus>(enum_value());
-        row.mapping = static_cast<agent::MappingResult>(enum_value());
-        row.category = static_cast<agent::OcsfCategory>(enum_value());
-        row.severity = static_cast<agent::OcsfSeverity>(enum_value());
-        row.source_mode = static_cast<agent::JournalMode>(enum_value());
+        using C = agent::OcsfClass;
+        using A = agent::OcsfActivity;
+        using S = agent::OcsfStatus;
+        using M = agent::MappingResult;
+        using G = agent::OcsfCategory;
+        using V = agent::OcsfSeverity;
+        using J = agent::JournalMode;
+        row.class_uid = snapshot_enum(bytes, C::Base, C::Authentication);
+        row.activity_id = snapshot_enum(bytes, A::Unknown, A::Logon, A::Logoff);
+        row.status_id = snapshot_enum(bytes, S::Unknown, S::Success, S::Failure);
+        row.mapping = snapshot_enum(bytes, M::Classified, M::MetadataOnly, M::AuditTypeUnmapped, M::Redacted, M::Unclassified);
+        row.category = snapshot_enum(bytes, G::Unknown, G::IdentityAndAccessManagement);
+        row.severity = snapshot_enum(bytes, V::Unknown, V::Informational, V::Low, V::Medium, V::High, V::Critical, V::Fatal, V::Other);
+        row.source_mode = snapshot_enum(bytes, J::Metadata, J::Authentication, J::Audit);
         row.audit_type = number(take(bytes)); row.source_unit = take(bytes);
         const auto binding_hash = take(bytes);
         SearchQuery shape; shape.class_uid = row.class_uid; shape.activity = row.activity_id;
@@ -2135,17 +2151,37 @@ EventId global_id(std::size_t generation, EventId local) {
 }
 } // namespace
 struct VolumeEventStore::Impl {
-    const std::string state_path;
-    const StoragePolicy policy;
+    // Group private members by alignment; the persistent catalog is encoded
+    // explicitly and does not depend on this in-memory layout.
     const std::uint64_t reserve;
-    const bool overlay;
-    Location state;
+    std::size_t scrub_next{};
+    std::unique_ptr<Location> history;
+    std::optional<std::size_t> reclaiming{};
+    std::vector<VolumeTransition> transitions;
+    std::vector<std::string> raw_pool, index_pool, direct_parents;
+    const std::string state_path;
     std::string id, committed;
     std::optional<std::string> pending_manifest;
-    GenerationInventory entries;
+    std::optional<VolumeHandoff> handoff;
+    JournalRef journal, catalog;
+    // Volatile bounded scrub state, tied to the committed catalog root.
+    // Known failures remain sticky until a complete sweep or explicit recovery.
+    JournalRef scrub_catalog;
+    const StoragePolicy policy;
     // Sparse resident owners: only the active pair and bounded unsealed legacy
     // pairs. No placeholder allocation proportional to a sealed catalog.
     std::map<std::size_t, std::unique_ptr<SplitEventStore>> stores;
+    PoolPins pool_pins;
+    GenerationInventory entries;
+    Location state;
+    const bool overlay;
+    bool poisoned{}, sealed_audit_fault{};
+    mutable bool receipt_fault{};
+    bool scrub_failed{}, direct_root{}, discover_direct{};
+    std::array<bool, 128> scrub_raw_slots{}, scrub_index_slots{};
+    // Only legacy V2/V3 decoding is bounded by its original format ceiling.
+    static constexpr std::size_t legacy_transition_limit = 4096;
+    static constexpr std::size_t scrub_batch = 16;
     [[nodiscard]] SplitEventStore* resident(std::size_t n) const {
         const auto found = stores.find(n);
         return found == stores.end() ? nullptr : found->second.get();
@@ -2163,24 +2199,6 @@ struct VolumeEventStore::Impl {
         if (!owner) throw Failure{StoreStatus::Unavailable};
         return *owner;
     }
-    bool poisoned{}, sealed_audit_fault{};
-    std::optional<std::size_t> reclaiming{};
-    mutable bool receipt_fault{};
-    std::optional<VolumeHandoff> handoff;
-    std::vector<VolumeTransition> transitions;
-    // Only legacy V2/V3 decoding is bounded by its original format ceiling.
-    static constexpr std::size_t legacy_transition_limit = 4096;
-    JournalRef journal, catalog;
-    // Volatile scrub cursor and fixed-size membership summary, bound to the
-    // committed catalog root. Reopen still performs full validation. A known
-    // failure remains sticky until a complete successful sweep or explicit
-    // recovery. A clean tick means no known fault, not a fresh global audit.
-    JournalRef scrub_catalog;
-    std::array<bool, 128> scrub_raw_slots{}, scrub_index_slots{};
-    std::size_t scrub_next{};
-    bool scrub_failed{};
-    static constexpr std::size_t scrub_batch = 16;
-    std::unique_ptr<Location> history;
     void open_history(bool create) {
         if (history) {
             history->verify();
@@ -2228,10 +2246,6 @@ struct VolumeEventStore::Impl {
             if (transitions[n] != history_at(*history, next, n)) return false;
         return true;
     }
-    std::vector<std::string> raw_pool, index_pool;
-    PoolPins pool_pins;
-    std::vector<std::string> direct_parents;
-    bool direct_root{}, discover_direct{};
     [[nodiscard]] bool direct_parent(const std::string& path) const {
         return std::ranges::find(direct_parents, path) != direct_parents.end();
     }
@@ -2335,10 +2349,15 @@ struct VolumeEventStore::Impl {
         return result;
     }
     Impl(const std::string& path, StoragePolicy p, std::uint64_t r, bool o)
-        : state_path(path), policy(p), reserve(r), overlay(o), state(inspect_storage_location(path, o)) {
+        : reserve(r), state_path(path), policy(p), state(inspect_storage_location(path, o)), overlay(o) {
         require(geteuid() != 0 && valid_storage_policy(policy) && policy.retention_ms == 0 &&
             reserve <= (std::uint64_t{1} << 50U), StoreStatus::Invalid);
         transitions.reserve(legacy_transition_limit);
+    }
+    ~Impl() {
+        // Release child leases while the exclusive control-directory lock
+        // is still held, regardless of the optimized member order.
+        stores.clear(); history.reset();
     }
     void configure(std::vector<std::string> raw, std::vector<std::string> index, std::vector<std::string> direct, bool discover) {
         require(!raw.empty() && !index.empty() && raw.size() <= 128 && index.size() <= 128 &&
