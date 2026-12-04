@@ -31,11 +31,144 @@ TOTAL = 160
 ENDPOINTS = ('11' + '0' * 30, '12' + '0' * 30)
 REQUEST = 'KSIPC/1 EVENTS 0123456789abcdef A - - - 0 0 -\n'
 STATUS = 'KSIPC/1 VOLUMES 0123456789abcdef\n'
-QUERY = ('import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(5); '
-         's.connect(sys.argv[1]); b=bytes.fromhex(sys.argv[2]); '
-         's.sendall(len(b).to_bytes(4,"big")+b); f=s.makefile("rb"); '
-         'h=f.read(4); assert len(h)==4; n=int.from_bytes(h,"big"); '
-         'assert 0<n<=4096; p=f.read(n); assert len(p)==n; sys.stdout.buffer.write(p)')
+# The quota seal may synchronously verify and publish an entire generation on
+# real media. Only that read-only observation gets a larger per-call budget.
+IPC_SECONDS = 5.0
+QUOTA_IPC_SECONDS = 20.0
+QUERY = """import socket, sys, time
+stage = 'setup'
+try:
+    budget = float(sys.argv[3])
+    if not 0 < budget <= 20:
+        raise ValueError('invalid IPC budget')
+    deadline = time.monotonic() + budget
+    with socket.socket(socket.AF_UNIX) as s:
+        def remaining():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError('IPC deadline elapsed')
+            s.settimeout(left)
+        def exact(n):
+            data = bytearray()
+            while len(data) < n:
+                remaining()
+                chunk = s.recv(n - len(data))
+                if not chunk:
+                    raise EOFError('short IPC frame')
+                data.extend(chunk)
+            return bytes(data)
+        stage = 'connect'
+        remaining()
+        s.connect(sys.argv[1])
+        stage = 'send'
+        b = bytes.fromhex(sys.argv[2])
+        remaining()
+        s.sendall(len(b).to_bytes(4, 'big') + b)
+        stage = 'response header'
+        n = int.from_bytes(exact(4), 'big')
+        if not 0 < n <= 4096:
+            raise ValueError('invalid IPC frame length')
+        stage = 'response body'
+        p = exact(n)
+        sys.stdout.buffer.write(p)
+except (OSError, EOFError, ValueError) as error:
+    print(f'{stage}: {type(error).__name__}: {error}', file=sys.stderr)
+    sys.exit(1)
+"""
+
+
+def fixture_exchange(path, command, ordinary, timeout=IPC_SECONDS):
+    require(0 < timeout <= QUOTA_IPC_SECONDS, 'IPC timeout bound')
+    require(timeout <= IPC_SECONDS or command == STATUS, 'extended IPC wait is read-only VOLUMES only')
+    started = time.monotonic()
+    try:
+        result = subprocess.run(['/usr/bin/python3', '-I', '-c', QUERY, str(path),
+                                 command.encode('ascii').hex(), str(timeout)],
+                                **ordinary, capture_output=True, timeout=timeout + 2)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f'manager IPC {command.split()[1]} subprocess deadline ({timeout:.3f}s)') from error
+    elapsed = time.monotonic() - started
+    if result.returncode != 0:
+        detail = result.stderr.decode('utf-8', errors='replace').strip()[:512]
+        raise RuntimeError(f'manager IPC {command.split()[1]} exit={result.returncode} '
+                           f'elapsed={elapsed:.3f}s budget={timeout:.3f}s: {detail or "no diagnostic"}')
+    if elapsed > IPC_SECONDS:
+        print(f'UX18-H slow IPC observation: {command.split()[1]} elapsed={elapsed:.3f}s '
+              f'budget={timeout:.3f}s (not a production latency guarantee)', flush=True)
+    return result.stdout.decode('ascii').splitlines()
+
+
+def volume_status(lines):
+    require(len(lines) == 1, 'manager VOLUMES reply line count')
+    fields = lines[0].split()
+    require(len(fields) == 6 and fields[:3] == STATUS.split() and
+            fields[3] in ('OK', 'PENDING', 'DEGRADED', 'REFUSED') and
+            all(v.isascii() and v.isdecimal() and len(v) <= 3 and
+                str(int(v)) == v and int(v) < 128 for v in fields[4:]),
+            'manager VOLUMES reply shape')
+    return fields[3:]
+
+
+def ipc_selftest():
+    # Actual ordinary-user Unix socket and subprocess, no manager or mounts.
+    import socket
+    import threading
+
+    def trial(reply, pause, timeout, failure=None):
+        with tempfile.TemporaryDirectory(prefix='ks-ux20-ipc-', dir='/var/tmp') as root:
+            path = Path(root)/'socket'
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(str(path)); server.listen(1); server.settimeout(3)
+                errors = []
+
+                def serve():
+                    try:
+                        with server.accept()[0] as conn:
+                            conn.settimeout(2)
+                            with conn.makefile('rb') as stream:
+                                n = int.from_bytes(stream.read(4), 'big')
+                                require(n == len(STATUS) and stream.read(n) == STATUS.encode('ascii'),
+                                        'IPC selftest request')
+                            time.sleep(pause)
+                            if reply:
+                                conn.sendall(reply)
+                    except BaseException as error:
+                        errors.append(error)
+
+                worker = threading.Thread(target=serve)
+                worker.start()
+                try:
+                    try:
+                        result = fixture_exchange(path, STATUS, {}, timeout)
+                    except RuntimeError as error:
+                        require(failure is not None and failure in str(error), 'unexpected IPC selftest failure')
+                    else:
+                        require(failure is None and volume_status(result) == ['OK', '0', '0'],
+                                'unexpected IPC selftest success')
+                finally:
+                    worker.join(4)
+                    require(not worker.is_alive() and not errors, 'IPC selftest server failure')
+
+    body = b'KSIPC/1 VOLUMES 0123456789abcdef OK 0 0\n'
+    trial(len(body).to_bytes(4, 'big') + body, 0.3, 2)
+    trial(b'', 0.3, 0.1, 'response header: TimeoutError')
+    trial(b'\x00\x00', 0, 2, 'response header: EOFError')
+    trial((4097).to_bytes(4, 'big'), 0, 2, 'invalid IPC frame length')
+    trial((10).to_bytes(4, 'big') + b'x', 0, 2, 'response body: EOFError')
+    for lines in ([], ['KSIPC/1 VOLUMES wrong OK 0 0'], ['KSIPC/1 VOLUMES 0123456789abcdef OK 128 0']):
+        try:
+            volume_status(lines)
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError('malformed VOLUMES reply accepted')
+    try:
+        fixture_exchange(Path('/nonexistent'), 'KSIPC/1 ROTATE 0123456789abcdef 0 0\n', {}, QUOTA_IPC_SECONDS)
+    except RuntimeError as error:
+        require('read-only VOLUMES only' in str(error), 'mutation wait guard')
+    else:
+        raise RuntimeError('extended mutation wait accepted')
+    print('UX20-E bounded rollover IPC observation and transport diagnostics selftest: PASS (local sockets, no manager or mounts)', flush=True)
 
 
 def audit_events(base):
@@ -461,6 +594,7 @@ def main():
         require(not any((args.manager, args.binary, args.direct_filesystem, args.desktop, args.seed)), 'standalone verifier selftest')
         reference_selftest()
         bootstrap_catalog_selftest()
+        ipc_selftest()
         with tempfile.TemporaryDirectory(prefix='ks-ux19-sqlite-', dir='/var/tmp') as root:
             path = Path(root)/'projection.sqlite3'
             with closing(sqlite3.connect(':memory:')) as db:
@@ -608,14 +742,11 @@ def main():
                     until(lambda: b'"event":"manager_ready"' in os.pread(output.fileno(), 65536, 0), 25, 'manager readiness')
                     sample()
 
-                def exchange(command):
-                    result = subprocess.run(['/usr/bin/python3', '-I', '-c', QUERY, str(base/'ipc/manager.sock'), command.encode('ascii').hex()],
-                                            **ordinary, capture_output=True, timeout=8)
-                    require(result.returncode == 0, 'manager IPC')
-                    return result.stdout.decode('ascii').splitlines()
+                def exchange(command, timeout=IPC_SECONDS):
+                    return fixture_exchange(base/'ipc/manager.sock', command, ordinary, timeout)
 
-                def status():
-                    return exchange(STATUS)[0].split()[3:]
+                def status(timeout=IPC_SECONDS):
+                    return volume_status(exchange(STATUS, timeout))
 
                 bootstrap_allowed = True
 
@@ -733,7 +864,19 @@ def main():
                             for path, digest in direct_projection_original), 'UX19 original direct projection preserved after reconstruction')
                 marker('continue-load')
                 phase = 'sustained ingress and automatic quota rollover'
-                until(lambda: status() == ['OK', '0', '0'], 400, 'automatic raw quota rollover preserves index role')
+                # Retain the original 400-second phase deadline; a slow
+                # read-only observation is not a second execution of a test,
+                # nor permission to retry a failed request or replay a mutation.
+                quota_deadline = time.monotonic() + 400
+                while True:
+                    remaining = quota_deadline - time.monotonic()
+                    require(proc.poll() is None and remaining > 0, 'automatic raw quota rollover preserves index role')
+                    observed = status(min(QUOTA_IPC_SECONDS, remaining))
+                    require(time.monotonic() < quota_deadline, 'automatic raw quota rollover phase deadline')
+                    if observed == ['OK', '0', '0']:
+                        break
+                    sample()
+                    time.sleep(0.05)
                 require(raw_count() < TOTAL and not all((base/f'complete{i}').exists() for i in (1, 2)), 'raw capacity overlap prerequisite')
                 phase = 'actual raw filesystem capacity pressure during delivery'
                 with pressure('raw0'):
