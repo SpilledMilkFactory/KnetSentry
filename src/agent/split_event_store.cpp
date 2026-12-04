@@ -1450,19 +1450,29 @@ std::string receipt_key(const RawInput& input) {
     require(parsed.has_value(), StoreStatus::Invalid);
     return digest("KNETSENTRY-RECEIPT-KEY-1\n" + std::string(input.binding.substr(0, 32)) + '\n' + parsed->cursor);
 }
+// Match exactly the existing receipt conflict semantics. Receiver time is
+// intentionally excluded: a legitimate retry can arrive at a different time.
+std::string receipt_commitment(const RawInput& input) {
+    const auto frame = [](std::string_view value) { return std::to_string(value.size()) + ':' + std::string(value); };
+    return digest("KNETSENTRY-RECEIPT-COMMITMENT-1\n" + frame(input.binding) + frame(input.unit) +
+        frame(std::to_string(static_cast<unsigned>(input.mode))) + frame(input.canonical_row));
+}
 struct ReceiptNode {
     std::string prefix;
     EventId id{};
     std::array<std::string, 16> children{};
+    std::string commitment{}; // Empty for historical V1 leaves and all branches.
 };
 std::string receipt_node_bytes(const ReceiptNode& node) {
-    auto bytes = std::string("KNETSENTRY-RECEIPT-NODE-1\n");
+    auto bytes = std::string(node.commitment.empty() ? "KNETSENTRY-RECEIPT-NODE-1\n" : "KNETSENTRY-RECEIPT-NODE-2\n");
     require(node.prefix.size() <= 64 && std::ranges::all_of(node.prefix, [](char c) { return receipt_digits.find(c) != receipt_digits.npos; }));
     if (node.id != 0) {
         require(node.prefix.size() == 64 && node.id <= static_cast<EventId>(generation_max) * volume_stride);
-        return bytes + "L\n" + node.prefix + '\n' + std::to_string(node.id) + '\n';
+        require(node.commitment.empty() || is_hex(node.commitment, 64));
+        return bytes + "L\n" + node.prefix + '\n' + std::to_string(node.id) + '\n' +
+            (node.commitment.empty() ? std::string{} : node.commitment + '\n');
     }
-    require(node.prefix.size() < 64);
+    require(node.prefix.size() < 64 && node.commitment.empty());
     bytes += "B\n" + node.prefix + '\n';
     unsigned occupied{};
     for (const auto& child : node.children) {
@@ -1478,11 +1488,15 @@ ReceiptNode receipt_node_read(const Location& loc, const std::string& hash, std:
     const auto bytes = read_file(loc, hash.c_str(), receipt_node_cap);
     require(digest(bytes) == hash);
     std::string_view input(bytes);
-    require(take(input) == "KNETSENTRY-RECEIPT-NODE-1");
+    const auto version = take(input);
+    require(version == "KNETSENTRY-RECEIPT-NODE-1" || version == "KNETSENTRY-RECEIPT-NODE-2");
     const auto kind = take(input);
     ReceiptNode node; node.prefix = take(input);
     require(node.prefix.starts_with(parent_prefix));
-    if (kind == "L") { node.id = number(take(input)); require(node.id != 0); }
+    if (kind == "L") {
+        node.id = number(take(input)); require(node.id != 0);
+        if (version == "KNETSENTRY-RECEIPT-NODE-2") { node.commitment = take(input); require(is_hex(node.commitment, 64)); }
+    }
     else {
         require(kind == "B");
         for (auto& child : node.children) { child = take(input); if (child == "-") child.clear(); else require(is_hex(child, 64)); }
@@ -1508,37 +1522,37 @@ std::size_t receipt_digit(char c) {
     const auto n = receipt_digits.find(c); require(n < receipt_digits.size()); return n;
 }
 std::string receipt_insert(const Location& loc, const std::string& root, const std::string& key, EventId id,
-    bool persist, std::string_view parent_prefix = {}) {
+    const std::string& commitment, bool persist, std::string_view parent_prefix = {}) {
     require(is_hex(key, 64) && id != 0);
-    if (root == "-") return receipt_node_write(loc, ReceiptNode{key, id}, persist);
+    if (root == "-") return receipt_node_write(loc, ReceiptNode{key, id, {}, commitment}, persist);
     auto node = receipt_node_read(loc, root, parent_prefix);
     const auto common = static_cast<std::size_t>(std::mismatch(node.prefix.begin(), node.prefix.end(), key.begin()).first - node.prefix.begin());
     if (common < node.prefix.size()) {
         ReceiptNode branch; branch.prefix = key.substr(0, common);
         branch.children.at(receipt_digit(node.prefix.at(common))) = root;
-        branch.children.at(receipt_digit(key.at(common))) = receipt_node_write(loc, ReceiptNode{key, id}, persist);
+        branch.children.at(receipt_digit(key.at(common))) = receipt_node_write(loc, ReceiptNode{key, id, {}, commitment}, persist);
         return receipt_node_write(loc, branch, persist);
     }
     // A duplicate key (including a hash collision) cannot be silently replaced.
     require(node.id == 0 && common < key.size(), StoreStatus::IntegrityFailure);
     auto& child = node.children.at(receipt_digit(key.at(common)));
-    child = receipt_insert(loc, child.empty() ? "-" : child, key, id, persist, key.substr(0, common + 1));
+    child = receipt_insert(loc, child.empty() ? "-" : child, key, id, commitment, persist, key.substr(0, common + 1));
     return receipt_node_write(loc, node, persist);
 }
-EventId receipt_lookup(const Location& loc, std::string root, const std::string& key) {
+ReceiptNode receipt_lookup(const Location& loc, std::string root, const std::string& key) {
     require(is_hex(key, 64));
     std::string prefix;
     while (root != "-") {
         const auto node = receipt_node_read(loc, root, prefix);
-        if (!key.starts_with(node.prefix)) return 0;
-        if (node.id != 0) return node.id;
+        if (!key.starts_with(node.prefix)) return {};
+        if (node.id != 0) return node;
         const auto n = node.prefix.size();
         prefix = key.substr(0, n + 1);
         const auto& child = node.children.at(receipt_digit(key.at(n)));
-        if (child.empty()) return 0;
+        if (child.empty()) return {};
         root = child;
     }
-    return 0;
+    return {};
 }
 // Streaming validation is used after a known lookup fault and on reopen.
 // Each child must extend its parent's prefix, bounding recursive depth.
@@ -2387,15 +2401,27 @@ struct VolumeEventStore::Impl {
     } catch (const std::runtime_error&) { throw Failure{StoreStatus::Unavailable}; }
     struct ReceiptPrefix { std::string root{"-"}; std::uint64_t count{}; };
     [[nodiscard]] ReceiptPrefix extend_receipts(const Lease& owner, std::size_t n, const std::string& seal,
-        ReceiptPrefix prefix, bool persist) const {
+        ReceiptPrefix prefix, bool persist, const std::string& candidate_root = {}) const {
         if (!history) throw Failure{StoreStatus::IntegrityFailure};
         require(!seal.empty() && !prefix.root.empty());
         auto raw = owner->impl_->load();
         const auto ids = owner->impl_->read_index(*raw);
         require(ids.size() == raw->committed && owner->impl_->seal_value(*raw) == seal);
         for (const auto& record : raw->records) {
-            const auto key = receipt_key({record.binding, record.unit, record.canonical_row, record.mode, record.received_ms});
-            prefix.root = receipt_insert(*history, prefix.root, key, global_id(n, record.id), persist);
+            const RawInput input{record.binding, record.unit, record.canonical_row, record.mode, record.received_ms};
+            const auto key = receipt_key(input);
+            auto commitment = receipt_commitment(input);
+            // Interrupted publications from the prior format remain recoverable.
+            // Reconstruct from verified raw and compare the complete root; never
+            // trust a candidate's supplied fingerprint as the source of truth.
+            if (!persist) {
+                require(!candidate_root.empty());
+                const auto leaf = receipt_lookup(*history, candidate_root, key);
+                require(leaf.id == global_id(n, record.id));
+                if (leaf.commitment.empty()) commitment.clear();
+                else require(leaf.commitment == commitment);
+            }
+            prefix.root = receipt_insert(*history, prefix.root, key, global_id(n, record.id), commitment, persist);
         }
         prefix.count += raw->committed;
         require(prefix.count <= static_cast<std::uint64_t>(n + 1) * volume_stride);
@@ -2413,7 +2439,7 @@ struct VolumeEventStore::Impl {
             if (!history) throw Failure{StoreStatus::IntegrityFailure};
             EventId found_id{};
             const auto key = receipt_key(input);
-            try { found_id = receipt_lookup(*history, prefix.receipt_root, key); }
+            try { found_id = receipt_lookup(*history, prefix.receipt_root, key).id; }
             catch (const Failure&) { receipt_fault = true; throw; }
             if (found_id == 0) return result;
             require(result.status == StoreStatus::NotFound && (found_id - 1) / volume_stride < active);
@@ -2669,7 +2695,7 @@ struct VolumeEventStore::Impl {
                     const auto owner = lease(n);
                     require(owner->impl_->seal() == next.at(n).seal);
                     if (!next.at(n).receipt_root.empty()) {
-                        const auto verified = extend_receipts(owner, n, next.at(n).seal, prefix, false);
+                        const auto verified = extend_receipts(owner, n, next.at(n).seal, prefix, false, next.at(n).receipt_root);
                         require(verified.root == next.at(n).receipt_root && verified.count == next.at(n).receipt_count);
                     }
                 }
@@ -2735,7 +2761,7 @@ struct VolumeEventStore::Impl {
                 require(pending.ids.empty(), StoreStatus::IndexPending);
                 if (expected.seal.empty() && !next.at(n).seal.empty()) expected.seal = store->impl_->seal();
                 if (expected.receipt_root.empty() && !next.at(n).receipt_root.empty()) {
-                    const auto verified = extend_receipts(store, n, expected.seal, prefix, false);
+                    const auto verified = extend_receipts(store, n, expected.seal, prefix, false, next.at(n).receipt_root);
                     expected.receipt_root = verified.root; expected.receipt_count = verified.count;
                 }
                 require(expected == next.at(n));
@@ -3316,6 +3342,29 @@ ReadResult<GenerationRetentionAssessment> VolumeEventStore::assess_retention_age
     owner->impl_->index_location->verify();
     impl_->verify();
     return {StoreStatus::Ok, std::move(result)};
+} catch (const Failure& e) { return {e.status, std::nullopt}; }
+  catch (const std::runtime_error&) { return {StoreStatus::Unavailable, std::nullopt}; }
+ReadResult<SealedReceiptProof> VolumeEventStore::inspect_sealed_receipt(const RawInput& input) const try {
+    require(input.received_ms != 0 && input.received_ms <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()),
+        StoreStatus::Invalid);
+    const auto key = receipt_key(input);
+    impl_->verify();
+    require(!impl_->raw_pool.empty() && !impl_->pending_manifest && !impl_->receipt_fault &&
+        !impl_->sealed_audit_fault && !impl_->handoff, StoreStatus::Unavailable);
+    if (impl_->entries.size() <= 1) return {};
+    const auto prefix = impl_->entries.at(impl_->entries.size() - 2);
+    require(!prefix.receipt_root.empty(), StoreStatus::Unavailable);
+    if (!impl_->history) throw Failure{StoreStatus::IntegrityFailure};
+    ReceiptNode leaf;
+    try { leaf = receipt_lookup(*impl_->history, prefix.receipt_root, key); }
+    catch (const Failure&) { impl_->receipt_fault = true; throw; }
+    impl_->verify();
+    if (leaf.id == 0) return {};
+    require((leaf.id - 1) / volume_stride < impl_->entries.size() - 1);
+    // Legacy V1 leaves cannot establish content equality without raw evidence.
+    require(!leaf.commitment.empty(), StoreStatus::Unavailable);
+    const bool matches = leaf.commitment == receipt_commitment(input);
+    return {StoreStatus::Ok, SealedReceiptProof{leaf.id, matches}};
 } catch (const Failure& e) { return {e.status, std::nullopt}; }
   catch (const std::runtime_error&) { return {StoreStatus::Unavailable, std::nullopt}; }
 ReadResult<RawEvidence> VolumeEventStore::raw(EventId id) const try {
