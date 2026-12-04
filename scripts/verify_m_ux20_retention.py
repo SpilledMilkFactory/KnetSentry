@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Chris Sutton
 # SPDX-License-Identifier: MIT
-"""UX20-A source registration; actual sealed-pair qualification is separate."""
+"""UX20-A/B.1 source registration; actual sealed-pair qualification is separate."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -14,7 +14,7 @@ for path, markers in {
     if not all(marker in (ROOT / path).read_text() for marker in markers):
         raise ValueError('UX20-A missing registration: ' + path)
 source = (ROOT / 'src/agent/split_event_store.cpp').read_text()
-body = source.split('VolumeEventStore::assess_retention_age(', 1)[1].split('VolumeEventStore::raw(', 1)[0]
+body = source.split('VolumeEventStore::assess_retention_age(', 1)[1].split('VolumeEventStore::inspect_sealed_receipt(', 1)[0]
 for marker in ('impl_->verify()', 'impl_->open_bound(entry)', 'owner->impl_->load()', 'owner->impl_->read_index(*raw)',
                'owner->impl_->seal_value(*raw) == entry.seal', 'record.received_ms <= now_ms',
                'now_ms - result.newest_received_ms', 'ages.raw_age_ms != 0', 'ages.index_age_ms != 0',
@@ -27,3 +27,22 @@ for forbidden in ('unlink', 'publish(', 'commit(', 'recover_locations(', 'load(t
 if 'policy.retention_ms == 0' not in source:
     raise ValueError('UX20-A production retention must remain disabled')
 print('UX20-A sealed generation retention age assessment source contract: PASS (runtime separate)')
+
+proof = source.split('VolumeEventStore::inspect_sealed_receipt(', 1)[1].split('VolumeEventStore::raw(', 1)[0]
+for marker in ('impl_->verify()', 'receipt_lookup(*impl_->history, prefix.receipt_root, key)',
+               '!leaf.commitment.empty()', 'receipt_commitment(input)', '!impl_->pending_manifest',
+               '!impl_->sealed_audit_fault', '!impl_->receipt_fault', '!impl_->handoff'):
+    if marker not in proof:
+        raise ValueError('UX20-B.1 missing comparison boundary: ' + marker)
+for forbidden in ('unlink', 'publish(', 'commit(', 'append(', 'lease(', 'open_bound(', 'Durability::Durable'):
+    if forbidden in proof:
+        raise ValueError('UX20-B.1 proof must not authorize writes or ACKs: ' + forbidden)
+for marker in ('KNETSENTRY-RECEIPT-NODE-1', 'KNETSENTRY-RECEIPT-NODE-2', 'KNETSENTRY-RECEIPT-COMMITMENT-1',
+               'leaf.commitment == commitment', 'verified.root == next.at(n).receipt_root'):
+    if marker not in source:
+        raise ValueError('UX20-B.1 missing encoding/recovery boundary: ' + marker)
+for marker in ('UX20-B.1 sealed receipt commitment and read-only comparison: PASS',
+               'UX20-B.1 legacy pending and mixed receipt formats: PASS', 'UX20-B.1 direct sealed receipt commitment: PASS'):
+    if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
+        raise ValueError('UX20-B.1 missing regression marker: ' + marker)
+print('UX20-B.1 versioned sealed receipt commitment source contract: PASS (runtime separate)')

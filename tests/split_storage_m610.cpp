@@ -941,6 +941,9 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
         require(assessment.status == StoreStatus::Ok && assessment.value && assessment.value->pair == first.pair &&
             assessment.value->records == 1 && assessment.value->raw_age_elapsed && !assessment.value->index_age_elapsed,
             "UX20-A direct sealed generation age assessment");
+        const auto row = wire("direct-volume-a"); const std::string binding(96, 'a');
+        const auto proof = owner.inspect_sealed_receipt({binding, "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 500});
+        require(proof.value && proof.value->id == 1 && proof.value->matches, "direct sealed receipt proof");
     }
     // Missing active native index: reconstruct onto the direct index parent.
     const auto index_saved = index.at(1) + "-original";
@@ -986,6 +989,7 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
     require(refused, "direct catalog cannot downgrade to native mode");
     std::cout << "UX19 configured direct parent and generation authority, rollover, projection recovery and restart: PASS\n";
     std::cout << "UX20-A direct sealed generation retention age and substitution refusal: PASS\n";
+    std::cout << "UX20-B.1 direct sealed receipt commitment: PASS\n";
 }
 void configured_direct_volume_remount(const std::string& state, const std::vector<std::string>& raw,
     const std::vector<std::string>& index, bool detached) {
@@ -1089,14 +1093,32 @@ void retention_age_contract() {
             !owner.assess_retention_age(2, 300, {1, 1}).value, "retention invalid clock and ordinals");
         require(owner.search({}).events.size() == 2 && owner.raw(1).value &&
             append(owner, a, 200).status == StoreStatus::ExactRetry, "retention no evidence or receipt changes");
+        const std::string binding(96, 'a');
+        const RawInput retry_input{binding, "ssh.service", a, knetsentry::agent::JournalMode::Authentication, 999};
+        const auto proof = owner.inspect_sealed_receipt(retry_input);
+        require(proof.value && proof.value->id == 1 && proof.value->matches, "receipt proof ignores retry receiver time");
+        const std::string changed = std::string(32, 'a') + std::string(64, 'b');
+        auto conflict = retry_input; conflict.binding = changed;
+        const auto mismatch = owner.inspect_sealed_receipt(conflict);
+        require(mismatch.value && mismatch.value->id == 1 && !mismatch.value->matches, "same endpoint/cursor changed binding conflicts");
+        auto altered = a; altered.replace(altered.find("1795000000123456"), 16, "1795000000123457");
+        conflict = retry_input; conflict.canonical_row = altered;
+        const auto content = owner.inspect_sealed_receipt(conflict);
+        require(content.value && !content.value->matches, "changed valid canonical row conflicts");
+        auto invalid = retry_input; invalid.received_ms = 0;
+        require(owner.inspect_sealed_receipt(invalid).status == StoreStatus::Invalid, "invalid receiver time refused");
         const auto file = original.raw_path + "/event-1.raw", saved = first.root + "/saved-raw";
         require(rename(file.c_str(), saved.c_str()) == 0, "retention remove verified record");
         require(!owner.assess_retention_age(0, 300, {1, 1}).value && !fs::exists(file),
             "retention missing raw refused without repair");
+        const auto detached_proof = owner.inspect_sealed_receipt(retry_input);
+        require(detached_proof.value && detached_proof.value->id == 1 && detached_proof.value->matches && !fs::exists(file),
+            "historical comparison independent of raw bytes, not admission");
         require(rename(saved.c_str(), file.c_str()) == 0, "retention restore verified record");
         require(owner.assess_retention_age(0, 300, {1, 1}).value.has_value(), "retention restored evidence");
         require(owner.set_handoff(VolumeHandoff{1, 1}) == StoreStatus::Ok &&
             !owner.assess_retention_age(0, 300, {1, 1}).value, "retention queued handoff refused");
+        require(!owner.inspect_sealed_receipt(retry_input).value, "receipt proof queued handoff refusal");
         require(owner.set_handoff(std::nullopt) == StoreStatus::Ok, "retention clear handoff");
     }
     {
@@ -1105,8 +1127,12 @@ void retention_age_contract() {
         require(result.value && result.value->manifest == manifest_id && result.value->pair == original.pair &&
             result.value->raw_age_elapsed && result.value->index_age_elapsed && owner.search({}).events.size() == 2,
             "retention assessment survives restart without changing history");
+        const std::string binding(96, 'a');
+        const auto proof = owner.inspect_sealed_receipt({binding, "ssh.service", a, knetsentry::agent::JournalMode::Authentication, 1000});
+        require(proof.value && proof.value->id == 1 && proof.value->matches, "committed proof survives restart");
     }
     std::cout << "UX20-A sealed generation retention age assessment and refusal: PASS\n";
+    std::cout << "UX20-B.1 sealed receipt commitment and read-only comparison: PASS\n";
 }
 void configured_volume_contract() {
     Fixture first; Fixture spare;
@@ -1483,6 +1509,9 @@ void native_filesystem_matrix(const std::string& root, std::string_view filesyst
     require(assessment.status == StoreStatus::Ok && assessment.value && assessment.value->records == 1 &&
         assessment.value->raw_age_elapsed && !assessment.value->index_age_elapsed,
         "UX20-A actual native sealed generation assessment");
+    const auto receipt_row = wire("ux19-first");
+    const auto proof = owner.inspect_sealed_receipt(input(receipt_row));
+    require(proof.value && proof.value->id == 1 && proof.value->matches, "actual native sealed receipt proof");
     std::cout << "UX20-A actual native " << filesystem << " age assessment: PASS\n";
     std::cout << "UX19 native " << filesystem << (reopen ? " remount, historical retry and return handoff" :
         " durable raw/index publication and independent cross-filesystem handoffs") << ": PASS\n";
@@ -2281,6 +2310,7 @@ void persistent_receipt_index_contract() {
         require(child != "-", "receipt leaf path");
         const auto leaf_path = objects + child, leaf = read(leaf_path);
         fs::remove(leaf_path);
+        require(!owner.inspect_sealed_receipt(input(a)).value, "missing commitment refuses comparison");
         require(owner.append(input(a)).durability == Durability::None, "missing referenced receipt leaf refuses retry");
         require(owner.append(input(d)).durability == Durability::None, "known receipt fault blocks unrelated admission");
         write(leaf_path, leaf);
@@ -2327,6 +2357,47 @@ void persistent_receipt_index_contract() {
             owner.append(input(a)).id == 1 && owner.append(input(b)).id == bid && owner.search({}).revision == revision,
             "receipt-only linked migration preserves revision, history and IDs");
     }
+    // Reconstruct the exact V1 encoding of a single-leaf pending publication.
+    {
+        Fixture legacy, next;
+        const auto dir = legacy.root + "/legacy-receipts", mf = dir + "/volumes.v1", hist = dir + "/transition-history/";
+        require(mkdir(dir.c_str(), 0700) == 0, "legacy proof state");
+        const std::vector<std::string> rp{legacy.raw(), next.raw()}, ip{legacy.index(), next.index()};
+        {
+            VolumeEventStore owner(dir, rp, ip, true, {}, 0, true);
+            require(owner.append(input(a)).id == 1 && owner.index(1).durability == Durability::Durable, "legacy receipt seed");
+            fail_manifest_rename = true;
+            require(owner.rotate_slots(1, 1) == StoreStatus::IoError && !fail_manifest_rename, "legacy pending publication fixture");
+        }
+        auto pending = lines(read(mf + ".pending"));
+        auto cat = lines(read(hist + pending.at(6)));
+        auto gen = lines(read(hist + cat.at(3)));
+        auto leaf = lines(read(hist + gen.at(10)));
+        require(leaf.at(0) == "KNETSENTRY-RECEIPT-NODE-2" && leaf.size() == 5, "V2 leaf shape");
+        leaf[0] = "KNETSENTRY-RECEIPT-NODE-1"; leaf.resize(4);
+        const auto legacy_leaf = join(leaf); gen[10] = checksum(legacy_leaf); write(hist + gen[10], legacy_leaf);
+        const auto legacy_gen = join(gen); cat[3] = checksum(legacy_gen); write(hist + cat[3], legacy_gen);
+        const auto legacy_cat = join(cat); pending[6] = checksum(legacy_cat); write(hist + pending[6], legacy_cat);
+        pending.erase(pending.begin()); const auto body = join(pending); write(mf + ".pending", checksum(body) + '\n' + body);
+        {
+            VolumeEventStore owner(dir, rp, ip, false, {}, 0, true);
+            require(!fs::exists(mf + ".pending") && owner.append(input(a)).id == 1 &&
+                owner.inspect_sealed_receipt(input(a)).status == StoreStatus::Unavailable, "V1 pending recovery, no unsupported proof");
+            const auto id = owner.append(input(b)).id;
+            require(id == StoragePolicy::record_ceiling + 1 && owner.index(id).durability == Durability::Durable &&
+                owner.rotate_slots(0, 0) == StoreStatus::Ok, "mixed legacy and new trie");
+            const auto proof = owner.inspect_sealed_receipt(input(b));
+            require(proof.value && proof.value->id == id && proof.value->matches && owner.append(input(a)).id == 1,
+                "mixed leaf compatibility");
+        }
+        {
+            VolumeEventStore owner(dir, rp, ip, false, {}, 0, true);
+            const auto proof = owner.inspect_sealed_receipt(input(b));
+            require(proof.value && proof.value->matches && owner.inspect_sealed_receipt(input(a)).status == StoreStatus::Unavailable,
+                "mixed trie restart");
+        }
+    }
+    std::cout << "UX20-B.1 legacy pending and mixed receipt formats: PASS\n";
     std::cout << "UX18-G.3 persistent receipt trie, targeted retry, migration and cursor revision: PASS\n";
 }
 void generation_child_stream_contract() {
@@ -2457,6 +2528,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--ux19-direct-object-selftest") {
             Fixture fixture; direct_object_contract(fixture.raw(), true); direct_authority_contract(); return 0;
         }
+        if (argc == 2 && std::string_view(argv[1]) == "--ux20-receipt-proof") { persistent_receipt_index_contract(); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--ux20-retention-age") { retention_age_contract(); return 0; }
         require(argc == 1, "unknown test mode");
         require(inode_capacity_possible(BTRFS_SUPER_MAGIC, 0, 0, 0) &&

@@ -116,6 +116,12 @@ struct GenerationRetentionAssessment {
     std::uint64_t oldest_received_ms{}, newest_received_ms{};
     bool raw_age_elapsed{}, index_age_elapsed{};
 };
+// A catalog-bound receipt comparison only. Never an ACK, admission result,
+// proof of current media availability, or authorization to expire evidence.
+struct SealedReceiptProof {
+    EventId id{};
+    bool matches{};
+};
 class VolumeEventStore final : public SplitStoreOwner {
 public:
     // New manifest explicitly adopts a verified existing pair. Existing opens
@@ -148,6 +154,8 @@ public:
     // The result is not a persistent plan, hold check, or global history audit.
     [[nodiscard]] ReadResult<GenerationRetentionAssessment> assess_retention_age(
         std::size_t ordinal, std::uint64_t now_ms, RetentionAgePolicy ages) const;
+    // Inspect only the sealed historical prefix; V1 leaves are unavailable.
+    [[nodiscard]] ReadResult<SealedReceiptProof> inspect_sealed_receipt(const RawInput& input) const;
     [[nodiscard]] std::optional<VolumeHandoff> handoff() const;
     [[nodiscard]] StoreStatus set_handoff(std::optional<VolumeHandoff> request);
     [[nodiscard]] std::vector<VolumeTransition> transitions(std::size_t after, std::size_t limit) const;

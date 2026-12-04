@@ -7,7 +7,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current work in progress: UX20-A verified sealed-generation retention age assessment (candidate); UX19 local-drive scope closeout accepted. Network filesystem storage remains deferred; UX20 targets native and qualified direct local storage only. M10 remains deferred.**
+**Current work in progress: UX20-B.1 durable sealed receipt content commitments (candidate); UX20-A accepted; UX19 local-drive scope closeout accepted. Network filesystem storage remains deferred; UX20 targets native and qualified direct local storage only. M10 remains deferred.**
 
 Network storage is not supported for evidence selection, preview or writing. The scoped NFSv4 authority and network capability fixtures are removed from active code and qualification, not declared passed. The previous NFSv4.1 attempt mounted two clients, passed forward publication and record locking, but failed reverse visibility with EREMOTEIO (121); root-squash, scoped authority and restart qualification were not reached. NFSv4.2, NFSv3, SMB/CIFS and configured network integration remain unqualified. No kernel or server change is required for local-drive development. Local native/direct driver verification and LAN monitoring are unchanged. Historical UX19.3 entries below describe earlier revisions only. The deferral revision has completed target acceptance and hosted checks; see the final closeout record below.
 
@@ -498,3 +498,7 @@ contracts. No future issue is marked accepted by this roadmap.
 ### UX19 local-drive acceptance and UX20-A
 
 Target closeout corrective acceptance finished 2026-12-04 UTC: 286 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED, 682 distinct CTest/preset executions, guarded installed manager refresh and live systemd passed. Maintainer reports nine successful hosted checks on `153ffb5`, GUI review and PR #282 merge. UX20-A adds a read-only sealed generation age assessment; no automatic retention, deletion or persistent format change. See [UX20](development/UI_REFINEMENT_UX20.md). Target qualification pending.
+
+### UX20-A acceptance and UX20-B.1
+
+Target UX20-A acceptance completed 2026-12-04 UTC: 287 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 682 distinct CTest/preset executions; installed manager equality and live systemd passed. Maintainer reports all nine hosted checks on `2077320`, manual GUI review and merge. UX20-B.1 introduces versioned catalog-bound sealed receipt commitments and read-only content comparison, preserving legacy receipt reads and interrupted manifest recovery. Existing V1 leaves require later backfill; protected references and expiry authority remain open. No automatic retention or production ACK changes. See [UX20](development/UI_REFINEMENT_UX20.md). Target candidate qualification pending.
