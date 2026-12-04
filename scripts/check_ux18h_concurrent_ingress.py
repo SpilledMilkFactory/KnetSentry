@@ -25,17 +25,151 @@ from live_device_fixture import ENV, require, ip, isolated, configure, await_byt
 from ux19_direct_operational_fixture import (
     DRIVERS, DIRECT_ROLES, bounded_file, direct_references, hex_string,
     mounted_direct_storage, preview_and_desktop, reference_selftest, sha,
+    LIVE_REPLACEMENT_ATTEMPTS,
 )
 
 TOTAL = 160
 ENDPOINTS = ('11' + '0' * 30, '12' + '0' * 30)
 REQUEST = 'KSIPC/1 EVENTS 0123456789abcdef A - - - 0 0 -\n'
 STATUS = 'KSIPC/1 VOLUMES 0123456789abcdef\n'
-QUERY = ('import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(5); '
-         's.connect(sys.argv[1]); b=bytes.fromhex(sys.argv[2]); '
-         's.sendall(len(b).to_bytes(4,"big")+b); f=s.makefile("rb"); '
-         'h=f.read(4); assert len(h)==4; n=int.from_bytes(h,"big"); '
-         'assert 0<n<=4096; p=f.read(n); assert len(p)==n; sys.stdout.buffer.write(p)')
+# The quota seal may synchronously verify and publish an entire generation on
+# real media. Only that read-only observation gets a larger per-call budget.
+IPC_SECONDS = 5.0
+QUOTA_IPC_SECONDS = 20.0
+QUERY = """import socket, sys, time
+stage = 'setup'
+try:
+    budget = float(sys.argv[3])
+    if not 0 < budget <= 20:
+        raise ValueError('invalid IPC budget')
+    deadline = time.monotonic() + budget
+    with socket.socket(socket.AF_UNIX) as s:
+        def remaining():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError('IPC deadline elapsed')
+            s.settimeout(left)
+        def exact(n):
+            data = bytearray()
+            while len(data) < n:
+                remaining()
+                chunk = s.recv(n - len(data))
+                if not chunk:
+                    raise EOFError('short IPC frame')
+                data.extend(chunk)
+            return bytes(data)
+        stage = 'connect'
+        remaining()
+        s.connect(sys.argv[1])
+        stage = 'send'
+        b = bytes.fromhex(sys.argv[2])
+        remaining()
+        s.sendall(len(b).to_bytes(4, 'big') + b)
+        stage = 'response header'
+        n = int.from_bytes(exact(4), 'big')
+        if not 0 < n <= 4096:
+            raise ValueError('invalid IPC frame length')
+        stage = 'response body'
+        p = exact(n)
+        sys.stdout.buffer.write(p)
+except (OSError, EOFError, ValueError) as error:
+    print(f'{stage}: {type(error).__name__}: {error}', file=sys.stderr)
+    sys.exit(1)
+"""
+
+
+def fixture_exchange(path, command, ordinary, timeout=IPC_SECONDS):
+    require(0 < timeout <= QUOTA_IPC_SECONDS, 'IPC timeout bound')
+    require(timeout <= IPC_SECONDS or command == STATUS, 'extended IPC wait is read-only VOLUMES only')
+    started = time.monotonic()
+    try:
+        result = subprocess.run(['/usr/bin/python3', '-I', '-c', QUERY, str(path),
+                                 command.encode('ascii').hex(), str(timeout)],
+                                **ordinary, capture_output=True, timeout=timeout + 2)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f'manager IPC {command.split()[1]} subprocess deadline ({timeout:.3f}s)') from error
+    elapsed = time.monotonic() - started
+    if result.returncode != 0:
+        detail = result.stderr.decode('utf-8', errors='replace').strip()[:512]
+        raise RuntimeError(f'manager IPC {command.split()[1]} exit={result.returncode} '
+                           f'elapsed={elapsed:.3f}s budget={timeout:.3f}s: {detail or "no diagnostic"}')
+    if elapsed > IPC_SECONDS:
+        print(f'UX18-H slow IPC observation: {command.split()[1]} elapsed={elapsed:.3f}s '
+              f'budget={timeout:.3f}s (not a production latency guarantee)', flush=True)
+    return result.stdout.decode('ascii').splitlines()
+
+
+def volume_status(lines):
+    require(len(lines) == 1, 'manager VOLUMES reply line count')
+    fields = lines[0].split()
+    require(len(fields) == 6 and fields[:3] == STATUS.split() and
+            fields[3] in ('OK', 'PENDING', 'DEGRADED', 'REFUSED') and
+            all(v.isascii() and v.isdecimal() and len(v) <= 3 and
+                str(int(v)) == v and int(v) < 128 for v in fields[4:]),
+            'manager VOLUMES reply shape')
+    return fields[3:]
+
+
+def ipc_selftest():
+    # Actual ordinary-user Unix socket and subprocess, no manager or mounts.
+    import socket
+    import threading
+
+    def trial(reply, pause, timeout, failure=None):
+        with tempfile.TemporaryDirectory(prefix='ks-ux20-ipc-', dir='/var/tmp') as root:
+            path = Path(root)/'socket'
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(str(path)); server.listen(1); server.settimeout(3)
+                errors = []
+
+                def serve():
+                    try:
+                        with server.accept()[0] as conn:
+                            conn.settimeout(2)
+                            with conn.makefile('rb') as stream:
+                                n = int.from_bytes(stream.read(4), 'big')
+                                require(n == len(STATUS) and stream.read(n) == STATUS.encode('ascii'),
+                                        'IPC selftest request')
+                            time.sleep(pause)
+                            if reply:
+                                conn.sendall(reply)
+                    except BaseException as error:
+                        errors.append(error)
+
+                worker = threading.Thread(target=serve)
+                worker.start()
+                try:
+                    try:
+                        result = fixture_exchange(path, STATUS, {}, timeout)
+                    except RuntimeError as error:
+                        require(failure is not None and failure in str(error), 'unexpected IPC selftest failure')
+                    else:
+                        require(failure is None and volume_status(result) == ['OK', '0', '0'],
+                                'unexpected IPC selftest success')
+                finally:
+                    worker.join(4)
+                    require(not worker.is_alive() and not errors, 'IPC selftest server failure')
+
+    body = b'KSIPC/1 VOLUMES 0123456789abcdef OK 0 0\n'
+    trial(len(body).to_bytes(4, 'big') + body, 0.3, 2)
+    trial(b'', 0.3, 0.1, 'response header: TimeoutError')
+    trial(b'\x00\x00', 0, 2, 'response header: EOFError')
+    trial((4097).to_bytes(4, 'big'), 0, 2, 'invalid IPC frame length')
+    trial((10).to_bytes(4, 'big') + b'x', 0, 2, 'response body: EOFError')
+    for lines in ([], ['KSIPC/1 VOLUMES wrong OK 0 0'], ['KSIPC/1 VOLUMES 0123456789abcdef OK 128 0']):
+        try:
+            volume_status(lines)
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError('malformed VOLUMES reply accepted')
+    try:
+        fixture_exchange(Path('/nonexistent'), 'KSIPC/1 ROTATE 0123456789abcdef 0 0\n', {}, QUOTA_IPC_SECONDS)
+    except RuntimeError as error:
+        require('read-only VOLUMES only' in str(error), 'mutation wait guard')
+    else:
+        raise RuntimeError('extended mutation wait accepted')
+    print('UX20-E bounded rollover IPC observation and transport diagnostics selftest: PASS (local sockets, no manager or mounts)', flush=True)
 
 
 def audit_events(base):
@@ -46,13 +180,13 @@ def audit_events(base):
             for line in path.read_bytes().splitlines(keepends=True) if line.endswith(b'\n')]
 
 
-def catalog_records(state, paths=None, driver=None, direct_roles=DIRECT_ROLES, *, allow_bootstrap=False):
+def catalog_records(state, paths=None, driver=None, direct_roles=DIRECT_ROLES, *, allow_bootstrap=False, live=False):
     """Normalize the bound V3 bootstrap and V5 paged generation inventory.
 
     V3 is allowed only for live receipt counting before the first transition.
     Rendered handoff and final reconciliation still require a paged V5 catalog.
     """
-    manifest = bounded_file(state/'volumes.v1', 256 * 1024)
+    manifest = bounded_file(state/'volumes.v1', 256 * 1024, live_replace=live)
     checksum, body = manifest.split(b'\n', 1)
     require(hashlib.sha256(body).hexdigest().encode() == checksum and body.endswith(b'\n'), 'manifest digest')
     lines = body.decode('ascii').split('\n')[:-1]
@@ -289,28 +423,139 @@ def bootstrap_catalog_selftest():
     print('UX19 bound V3 bootstrap and strict V5 catalog verifier: PASS', flush=True)
 
 
-def role_references(state, record, raw_role, driver, *, complete=False):
+def role_references(state, record, raw_role, driver, *, complete=False, live=False):
+    require(not (complete and live), 'UX19 final role verification must remain strict')
     directory = Path(record[4 if raw_role else 5])
     binding = record[7 if raw_role else 8]
     if driver and binding.startswith('d:'):
-        return direct_references(state, directory, binding, driver, raw_role, complete=complete)
+        return direct_references(state, directory, binding, driver, raw_role, complete=complete, live=live)
     if raw_role:
         if complete or not driver:
             events = {path.name: path for path in directory.glob('event-*.raw')}
         else:
             # A native record can be physically prepared before its head is
             # committed. Count only committed IDs in the direct-mode workload.
-            count = int(bounded_file(directory/'head', 80).split(b'\n', 1)[0])
-            require(0 <= count <= 128, 'UX19 native committed raw count')
+            head = bounded_file(directory/'head', 80, live_replace=live).decode('ascii').split('\n')
+            require(len(head) == 2 and head[0].isascii() and head[0].isdecimal() and
+                    len(head[0]) <= 3 and str(int(head[0])) == head[0] and
+                    0 <= int(head[0]) <= 128 and hex_string(head[1], 64), 'UX19 native committed raw head shape')
+            count = int(head[0])
             events = {f'event-{n}.raw': directory/f'event-{n}.raw' for n in range(1, count+1)}
         return events | {'head': directory/'head', 'store.id': directory/'store.id'}
     return {'projection.sqlite3': directory/'projection.sqlite3'}
 
 
-def committed_raw_files(state, paths, driver, *, allow_bootstrap=False):
-    return [path for record in catalog_records(state, paths, driver, allow_bootstrap=allow_bootstrap)
-            for key, path in role_references(state, record, True, driver).items()
+def committed_raw_files(state, paths, driver, *, allow_bootstrap=False, live=False):
+    records = catalog_records(state, paths, driver, allow_bootstrap=allow_bootstrap, live=live)
+    return [path for ordinal, record in enumerate(records)
+            for key, path in role_references(state, record, True, driver,
+                                             live=live and ordinal + 1 == len(records)).items()
             if key.startswith('event-') and key.endswith('.raw')]
+
+
+def live_authority_selftest():
+    """Force real rename-over-open races without a manager, mounts or timing luck."""
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory(prefix='ks-ux20-live-read-', dir='/var/tmp') as root_name:
+        root = Path(root_name)
+        original_open = os.open
+        original_fstat = os.fstat
+        head = root/'head'
+        candidate = root/'next'
+        record = ['KNETSENTRY-GENERATION-1', '0', '1', '0', str(root), str(root),
+                  'a'*32, 'b'*64, 'c'*64]
+
+        def publish(path, data):
+            path.write_bytes(data); path.chmod(0o600)
+
+        def force_replacement(path, action, *, repeat=False, invalid=False, remove=False, after_read=False):
+            calls = 0
+            opened_fd = None
+            stats = 0
+
+            def replace(fd):
+                nonlocal calls
+                calls += 1
+                if remove:
+                    path.unlink()
+                else:
+                    publish(candidate, b'2\n'+b'c'*64)
+                    if invalid: candidate.chmod(0o644)
+                    os.replace(candidate, path)
+                require(original_fstat(fd).st_nlink == 0, 'UX20-E real rename-over-open reproduction')
+
+            def opened(name, flags, *args, **kwargs):
+                nonlocal opened_fd, stats
+                fd = original_open(name, flags, *args, **kwargs)
+                if name == path.name and (repeat or calls == 0):
+                    if after_read:
+                        opened_fd = fd; stats = 0
+                    else:
+                        replace(fd)
+                return fd
+
+            def inspected(fd):
+                nonlocal stats, opened_fd
+                if fd == opened_fd:
+                    stats += 1
+                    if stats == 2:
+                        replace(fd); opened_fd = None
+                return original_fstat(fd)
+
+            with patch('os.open', side_effect=opened), patch('os.fstat', side_effect=inspected):
+                result = action()
+            return result, calls
+
+        def refused(action, expected):
+            try:
+                action()
+            except (RuntimeError, OSError, ValueError) as error:
+                require((isinstance(error, OSError) and error.errno == expected) if isinstance(expected, int)
+                        else expected in str(error), f'UX20-E unexpected refusal: {error}')
+                return
+            raise RuntimeError('UX20-E invalid live authority accepted')
+
+        for name in ('head', 'volumes.v1', 'direct.v1'):
+            path = root/name
+            publish(path, b'1\n'+b'b'*64)
+            refused(lambda: force_replacement(path, lambda: bounded_file(path, 80)), 'nlink=0')
+            publish(path, b'1\n'+b'b'*64)
+            data, calls = force_replacement(path, lambda: bounded_file(path, 80, live_replace=True))
+            require(data == b'2\n'+b'c'*64 and calls == 1, 'UX20-E verified successor read')
+        publish(head, b'1\n'+b'b'*64)
+        data, calls = force_replacement(head, lambda: bounded_file(head, 80, live_replace=True), after_read=True)
+        require(data == b'2\n'+b'c'*64 and calls == 1, 'UX20-E verified replacement after read')
+        publish(head, b'1\n'+b'b'*64)
+        refs, calls = force_replacement(head, lambda: role_references(root, record, True, 'vfat', live=True))
+        require('event-2.raw' in refs and 'event-3.raw' not in refs and calls == 1,
+                'UX20-E live native head committed count')
+        refused(lambda: force_replacement(head, lambda: bounded_file(head, 80, live_replace=True), repeat=True),
+                'replacement budget exhausted')
+        refused(lambda: force_replacement(head, lambda: bounded_file(head, 80, live_replace=True), invalid=True),
+                'unverified authority replacement')
+        head.chmod(0o600)
+        refused(lambda: force_replacement(head, lambda: bounded_file(head, 80, live_replace=True), remove=True),
+                f'errno={errno.ENOENT}')
+        publish(head, b'1\n'+b'b'*64)
+        alias = root/'alias'; os.link(head, alias)
+        refused(lambda: bounded_file(head, 80, live_replace=True), 'nlink=2'); alias.unlink()
+        head.chmod(0o644)
+        refused(lambda: bounded_file(head, 80, live_replace=True), 'invalid fixture evidence object')
+        publish(head, b'')
+        refused(lambda: bounded_file(head, 80, live_replace=True), 'size=0')
+        publish(head, b'0'*81)
+        refused(lambda: bounded_file(head, 80, live_replace=True), 'size=81')
+        publish(head, b'01\n'+b'b'*64)
+        refused(lambda: role_references(root, record, True, 'vfat', live=True), 'head shape')
+        publish(head, b'1\n'+b'G'*64)
+        refused(lambda: role_references(root, record, True, 'vfat', live=True), 'head shape')
+        head.unlink(); head.symlink_to(root/'direct.v1')
+        refused(lambda: bounded_file(head, 80, live_replace=True), errno.ELOOP)
+        refused(lambda: bounded_file(root/'immutable', 80, live_replace=True), 'mutable authority name')
+        refused(lambda: role_references(root, record, True, 'vfat', complete=True, live=True), 'must remain strict')
+        require(LIVE_REPLACEMENT_ATTEMPTS == 8, 'UX20-E bounded reopen inventory')
+    print('UX20-E live authority atomic replacement and strict final read selftest: PASS', flush=True)
 
 
 def projection_rows(path):
@@ -461,6 +706,8 @@ def main():
         require(not any((args.manager, args.binary, args.direct_filesystem, args.desktop, args.seed)), 'standalone verifier selftest')
         reference_selftest()
         bootstrap_catalog_selftest()
+        ipc_selftest()
+        live_authority_selftest()
         with tempfile.TemporaryDirectory(prefix='ks-ux19-sqlite-', dir='/var/tmp') as root:
             path = Path(root)/'projection.sqlite3'
             with closing(sqlite3.connect(':memory:')) as db:
@@ -608,14 +855,11 @@ def main():
                     until(lambda: b'"event":"manager_ready"' in os.pread(output.fileno(), 65536, 0), 25, 'manager readiness')
                     sample()
 
-                def exchange(command):
-                    result = subprocess.run(['/usr/bin/python3', '-I', '-c', QUERY, str(base/'ipc/manager.sock'), command.encode('ascii').hex()],
-                                            **ordinary, capture_output=True, timeout=8)
-                    require(result.returncode == 0, 'manager IPC')
-                    return result.stdout.decode('ascii').splitlines()
+                def exchange(command, timeout=IPC_SECONDS):
+                    return fixture_exchange(base/'ipc/manager.sock', command, ordinary, timeout)
 
-                def status():
-                    return exchange(STATUS)[0].split()[3:]
+                def status(timeout=IPC_SECONDS):
+                    return volume_status(exchange(STATUS, timeout))
 
                 bootstrap_allowed = True
 
@@ -623,7 +867,7 @@ def main():
                     if not driver:
                         return list(paths['raw0'].rglob('event-*.raw')) + list(paths['raw1'].rglob('event-*.raw'))
                     state = base/'manifest'
-                    return committed_raw_files(state, paths, driver, allow_bootstrap=bootstrap_allowed)
+                    return committed_raw_files(state, paths, driver, allow_bootstrap=bootstrap_allowed, live=True)
 
                 def raw_count():
                     return len(raw_files())
@@ -733,7 +977,19 @@ def main():
                             for path, digest in direct_projection_original), 'UX19 original direct projection preserved after reconstruction')
                 marker('continue-load')
                 phase = 'sustained ingress and automatic quota rollover'
-                until(lambda: status() == ['OK', '0', '0'], 400, 'automatic raw quota rollover preserves index role')
+                # Retain the original 400-second phase deadline; a slow
+                # read-only observation is not a second execution of a test,
+                # nor permission to retry a failed request or replay a mutation.
+                quota_deadline = time.monotonic() + 400
+                while True:
+                    remaining = quota_deadline - time.monotonic()
+                    require(proc.poll() is None and remaining > 0, 'automatic raw quota rollover preserves index role')
+                    observed = status(min(QUOTA_IPC_SECONDS, remaining))
+                    require(time.monotonic() < quota_deadline, 'automatic raw quota rollover phase deadline')
+                    if observed == ['OK', '0', '0']:
+                        break
+                    sample()
+                    time.sleep(0.05)
                 require(raw_count() < TOTAL and not all((base/f'complete{i}').exists() for i in (1, 2)), 'raw capacity overlap prerequisite')
                 phase = 'actual raw filesystem capacity pressure during delivery'
                 with pressure('raw0'):

@@ -581,6 +581,14 @@ int main(int argc, char *argv[]) {
                 &control, &knetsentry::desktop::DaemonControl::requestPrimary);
             storagePreview.setVolumeState(true, false, -1, -1, {});
             control.setStoragePools(storagePreview.savedPool(true), storagePreview.savedPool(false));
+            control.configureRetention(storagePreview.retentionPolicyArgument());
+            storagePreview.setRetentionEditable(control.canStart());
+            QObject::connect(&control, &knetsentry::desktop::DaemonControl::changed, &storagePreview, [&] {
+                storagePreview.setRetentionEditable(control.canStart());
+            });
+            QObject::connect(&storagePreview, &knetsentry::desktop::StoragePreviewModel::retentionChanged, &control, [&] {
+                control.configureRetention(storagePreview.retentionPolicyArgument());
+            });
         } else control.setStorageSelection(storagePreview.savedRaw(), storagePreview.savedIndex());
         const auto updateSelection = [&control, &storagePreview] {
             if (!storagePreview.busy()) {

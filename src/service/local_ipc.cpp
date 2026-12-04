@@ -275,11 +275,13 @@ bool LocalIpcServer::enable_split_index(storage::SplitStoreOwner& store) noexcep
     return true;
 }
 
-bool LocalIpcServer::enable_volume_control(storage::VolumeEventStore& store) noexcept {
-    if (listen_fd_ >= 0 || volume_store_ || split_index_ != &store || split_events_ != &store) return false;
+bool LocalIpcServer::enable_volume_control(storage::VolumeEventStore& store, storage::OperationalRetentionPolicy retention) noexcept {
+    if (listen_fd_ >= 0 || volume_store_ || split_index_ != &store || split_events_ != &store ||
+        !storage::valid_retention_policy(retention)) return false;
     try {
         if (const auto intent = store.handoff()) pending_rotation_ = PendingRotation{intent->raw, intent->index, std::nullopt};
         volume_store_ = &store;
+        retention_policy_ = retention; retention_status_ = retention.enabled() ? 1U : 0U;
         split_degraded_ = store.capacity().status != storage::StoreStatus::Ok;
         return true;
     } catch (...) { return false; }
@@ -341,6 +343,35 @@ bool LocalIpcServer::process_split(AuditLog& audit) noexcept {
             if (cleared != StoreStatus::Ok && cleared != StoreStatus::ExactRetry) return false;
             pending_rotation_.reset();
             return true;
+        }
+        // Retention shares the manager's serialized owner. No catch-up bursts,
+        // no stale decisions, no deletion in an unavailable recovery cycle.
+        if (volume_store_ && retention_policy_.enabled() && recovery == StoreStatus::Ok &&
+            !pending_rotation_ && std::chrono::steady_clock::now() >= next_retention_) {
+            const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            bool authorized = false, audit_failed = false;
+            const auto result = volume_store_->maintain_retention(retention_cursor_,
+                now > 0 ? static_cast<std::uint64_t>(now) : 0U, retention_policy_, [&] {
+                    authorized = audit.record(AuditEvent::RetentionAuthorized);
+                    audit_failed = !authorized;
+                    return authorized;
+                });
+            next_retention_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            if (audit_failed) return false;
+            if (result.status != StoreStatus::Ok) {
+                if ((authorized || retention_status_ != 5U) && !audit.record(AuditEvent::RetentionRefused)) return false;
+                retention_status_ = 5U;
+                static_cast<void>(volume_store_->active());
+            } else if (result.reclaimed != 0) {
+                retention_status_ = 3U;
+                if (!audit.record(AuditEvent::RetentionReclaimed)) return false;
+                return true;
+            } else if (result.rotated) {
+                retention_status_ = 4U;
+                if (!audit.record(AuditEvent::RetentionSealed) || !audit.record(AuditEvent::StorageRotated)) return false;
+                return true;
+            } else retention_status_ = 2U;
         }
         // A single-pair store retains its backlog when reserve is unavailable.
         // The volume owner may rebuild on a different device; throttle capacity retries.
@@ -503,7 +534,7 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
     }
     std::array<char, max_event_request> request{};
     if (size > max_frame_size) {
-        // Extended frames are exclusively EVENTS, and only on an opted-in server.
+        // Extended frames are restricted to EVENTS and PROTECT, and only on an opted-in server.
         // Old lifecycle-only servers keep the original immediate 64-byte rejection.
         if (!event_store_ && !split_events_) { report(HealthError::Rejected, AuditEvent::RequestRejected); return; }
     }
@@ -586,6 +617,78 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
         } catch (...) { report(HealthError::Sampling, AuditEvent::SamplingFailed); }
         return;
     }
+    constexpr std::string_view protection_prefix = "KSIPC/1 PROTECT ";
+    if (payload.starts_with(protection_prefix)) {
+        try {
+            // Same-UID/GID operator only, never an agent or network request.
+            // Read or compare-and-set one existing sealed generation. Bind
+            // mutation to manifest identity as well as protection revision.
+            auto body = payload.substr(protection_prefix.size());
+            if (!volume_store_ || !audit.persistent() || !body.ends_with('\n') ||
+                !authorize_local_peer(peer.uid, peer.gid, ::geteuid(), ::getegid(), IpcAction::Storage)) {
+                report(HealthError::Rejected, AuditEvent::RequestRejected); return;
+            }
+            body.remove_suffix(1);
+            std::array<std::string_view, 6> fields{};
+            for (std::size_t n = 0; n < fields.size(); ++n) {
+                const auto end = body.find(' ');
+                if ((end == body.npos) != (n + 1 == fields.size())) {
+                    report(HealthError::Rejected, AuditEvent::RequestRejected); return;
+                }
+                fields[n] = body.substr(0, end);
+                if (end != body.npos) body.remove_prefix(end + 1);
+            }
+            const auto numeric = [](std::string_view text, auto& value) {
+                if (text.empty() || (text.size() > 1 && text.front() == '0')) return false;
+                const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+                return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size();
+            };
+            const auto hex = [](std::string_view text, std::size_t expected_length) {
+                if (text.size() != expected_length) return false;
+                for (const auto c : text) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+                return true;
+            };
+            const auto id = fields[0], manifest = fields[1], reference = fields[3];
+            std::size_t ordinal{};
+            std::uint64_t expected{};
+            unsigned roles{};
+            const bool read = manifest == "-" && fields[4] == "-" && fields[5] == "-";
+            if (!hex_id(id) || !numeric(fields[2], ordinal) || (reference != "-" && !hex(reference, 64)) ||
+                (!read && (!hex(manifest, 32) || !numeric(fields[4], expected) || !numeric(fields[5], roles) || roles > 3U))) {
+                report(HealthError::Rejected, AuditEvent::RequestRejected); return;
+            }
+            const auto respond = [&](const std::string& tail) {
+                return send_frame(client, std::string(protection_prefix) + std::string(id) + tail + '\n', 256);
+            };
+            const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            if (now <= 0) { static_cast<void>(respond(" REFUSED")); return; }
+            const auto time = static_cast<std::uint64_t>(now);
+            if (!read) {
+                if (manifest != volume_store_->manifest_id() || !volume_store_->assess_retention_age(ordinal, time, {}).value) { static_cast<void>(respond(" REFUSED")); return; }
+                if (!audit.record(AuditEvent::RetentionHoldAuthorized, actor)) return;
+                const auto result = reference == "-" ? volume_store_->set_generation_holds(ordinal, expected, (roles & 1U) != 0, (roles & 2U) != 0) :
+                    volume_store_->set_protected_reference(ordinal, expected, reference, roles);
+                if (result != storage::StoreStatus::Ok) {
+                    if (!audit.record(AuditEvent::RetentionRefused, actor)) return;
+                    static_cast<void>(respond(" REFUSED")); return;
+                }
+                if (!audit.record(AuditEvent::RetentionHoldChanged, actor)) return;
+            } else if (!audit.record(AuditEvent::StorageStatusAuthorized, actor)) return;
+            const auto assessment = volume_store_->assess_retention_age(ordinal, time, {});
+            if (!assessment.value) { static_cast<void>(respond(" REFUSED")); return; }
+            const auto& a = *assessment.value;
+            unsigned mask{};
+            const auto revision = reference == "-" ? a.holds.revision : a.protection.revision;
+            if (reference == "-") mask = (a.holds.raw ? 1U : 0U) | (a.holds.index ? 2U : 0U);
+            else for (const auto& ref : a.protection.references) if (ref.id == reference) mask = ref.roles;
+            const auto effective = (a.raw_protected ? 1U : 0U) | (a.index_protected ? 2U : 0U);
+            if (!respond(" OK " + a.manifest + " " + std::to_string(ordinal) + " " + std::to_string(revision) +
+                    " " + std::to_string(mask) + " " + std::to_string(effective) + " " + std::to_string(a.reclamation.expired)))
+                report(HealthError::Transport, AuditEvent::TransportFailed);
+        } catch (...) { report(HealthError::Sampling, AuditEvent::SamplingFailed); }
+        return;
+    }
     constexpr std::string_view journal_prefix = "KSIPC/1 VOLUMELOG ";
     if (payload.starts_with(journal_prefix)) {
         try {
@@ -613,8 +716,10 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
             auto response = std::string(journal_prefix) + std::string(id) + " " + code + " " +
                 std::to_string(active.raw_slot) + " " + std::to_string(active.index_slot) + " " +
                 std::to_string(count) + " " + std::to_string(after + page.size());
-            if (page.empty()) response += " - -\n";
-            else response += " " + std::to_string(page.front().raw) + " " + std::to_string(page.front().index) + "\n";
+            if (page.empty()) response += " - -";
+            else response += " " + std::to_string(page.front().raw) + " " + std::to_string(page.front().index);
+            if (retention_policy_.enabled()) response += " " + std::to_string(retention_status_);
+            response += '\n';
             if (!send_frame(client, response, 128)) report(HealthError::Transport, AuditEvent::TransportFailed);
         } catch (...) { report(HealthError::Sampling, AuditEvent::SamplingFailed); }
         return;

@@ -49,7 +49,8 @@ using knetsentry::service::AuditLog;
                       std::string_view approval_path = {}, std::string_view expected_raw = {},
                       std::string_view expected_index = {}, std::string_view personal_raw = {},
                       std::string_view personal_index = {}, std::string_view volume_state = {}, bool volume_init = false,
-                      std::vector<std::string> raw_next = {}, std::vector<std::string> index_next = {}) {
+                      std::vector<std::string> raw_next = {}, std::vector<std::string> index_next = {},
+                      knetsentry::storage::OperationalRetentionPolicy retention = {}) {
     // A management service must never accidentally inherit root authority.
     if (geteuid() == 0) {
         std::cerr << "knetsentryd: root execution prohibited\n";
@@ -57,7 +58,7 @@ using knetsentry::service::AuditLog;
     }
     const bool personal_storage = !personal_raw.empty() || !personal_index.empty();
     const bool volumes = !volume_state.empty();
-    if ((!volumes && (volume_init || !raw_next.empty() || !index_next.empty())) ||
+    if ((!volumes && (volume_init || !raw_next.empty() || !index_next.empty() || retention.revision != 0)) ||
         (volumes && (!personal_storage || !index_pending))) return 2;
     const bool split_requested = personal_storage || !approval_path.empty();
     if (personal_storage && (personal_raw.empty() || personal_index.empty() || !approval_path.empty() ||
@@ -326,7 +327,7 @@ using knetsentry::service::AuditLog;
     if (operational && !ipc.enable_operational()) return fail(1);
     if (split_store && (!ipc.set_split_event_store(*split_store) ||
         (index_pending && !ipc.enable_split_index(*split_store)))) return fail(1);
-    if (volume_store && !ipc.enable_volume_control(*volume_store)) return fail(1);
+    if (volume_store && !ipc.enable_volume_control(*volume_store, retention)) return fail(1);
     if (!event_dir.empty()) {
         try {
             using namespace knetsentry::storage;
@@ -429,6 +430,7 @@ int main(int argc, char* argv[]) {
                      "--expected-storage-raw PATH --expected-storage-index PATH: require matching KSA2 approval.\n"
                      "Personal storage: --storage-raw PATH --storage-index PATH with separate IPC and audit. Creates an empty pair or reopens an existing pair as the current user.\n"
                      "Volume storage: --storage-volume-state ABS_DIR with personal storage and --index-pending yes; --storage-volume-init yes only for first initialization. Repeat --storage-raw-next PATH or --storage-index-next PATH for additional slots (use - for empty).\n"
+                     "Volume retention: --retention-policy REV:RAW_DAYS:INDEX_DAYS:RAW_PRESSURE_DAYS:INDEX_PRESSURE_DAYS:FREE_PERCENT (explicit opt-in, zero disables trigger).\n"
                      "Run options may be combined once each; audit requires a fresh private directory.\n"
                      "Foreground-only, unprivileged lifecycle foundation.\n"
                      "Explicit pending indexing requires existing event store, IPC and audit; incompatible with alert scope unless --operational yes is explicitly approved.\n"
@@ -473,6 +475,7 @@ int main(int argc, char* argv[]) {
     }
     std::string_view approval_path, expected_raw, expected_index, personal_raw, personal_index, volume_state;
     bool volume_init = false;
+    std::optional<knetsentry::storage::OperationalRetentionPolicy> retention;
     std::vector<std::string> raw_next, index_next;
     std::string_view config_path;
     std::string_view ipc_dir;
@@ -485,7 +488,7 @@ int main(int argc, char* argv[]) {
     std::string_view device_profile, device_evidence;
     std::string_view schedule_dir;
     bool operational = false;
-    if (argc <= 553 && argc % 2 == 1) {
+    if (argc <= 555 && argc % 2 == 1) {
         bool valid = true;
         for (int i = 1; i < argc; i += 2) {
             const std::string_view option(argv[i]);
@@ -495,6 +498,10 @@ int main(int argc, char* argv[]) {
             else if (option == "--storage-raw" && personal_raw.empty()) { personal_raw = value; }
             else if (option == "--storage-index" && personal_index.empty()) { personal_index = value; }
             else if (option == "--storage-volume-state" && volume_state.empty()) { volume_state = value; }
+            else if (option == "--retention-policy" && !retention) {
+                retention = knetsentry::storage::decode_retention_policy(value);
+                if (!retention || retention->revision == 0) { valid = false; break; }
+            }
             else if (option == "--storage-volume-init" && !volume_init && value == "yes") { volume_init = true; }
             else if (option == "--storage-raw-next" && raw_next.size() < 127) { raw_next.emplace_back(value == "-" ? std::string_view{} : value); }
             else if (option == "--storage-index-next" && index_next.size() < 127) { index_next.emplace_back(value == "-" ? std::string_view{} : value); }
@@ -515,7 +522,7 @@ int main(int argc, char* argv[]) {
             else if (option == "--schedule-dir" && schedule_dir.empty()) { schedule_dir = value; }
             else { valid = false; break; }
         }
-        if (valid) { return run(config_path, ipc_dir, audit_dir, enrollment_dir, event_dir, alert_dir, alert_access, index_pending, ingress_profile, device_profile, device_evidence, schedule_dir, operational, approval_path, expected_raw, expected_index, personal_raw, personal_index, volume_state, volume_init, std::move(raw_next), std::move(index_next)); }
+        if (valid) { return run(config_path, ipc_dir, audit_dir, enrollment_dir, event_dir, alert_dir, alert_access, index_pending, ingress_profile, device_profile, device_evidence, schedule_dir, operational, approval_path, expected_raw, expected_index, personal_raw, personal_index, volume_state, volume_init, std::move(raw_next), std::move(index_next), retention.value_or(knetsentry::storage::OperationalRetentionPolicy{})); }
     }
     std::cerr << "knetsentryd: unsupported argument (see --help)\n";
     return 2;

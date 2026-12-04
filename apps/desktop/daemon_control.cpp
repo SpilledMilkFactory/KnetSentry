@@ -158,6 +158,9 @@ void DaemonControl::configureIngress(const QString& profile, const QString& regi
 void DaemonControl::configureVolumeStorage() {
     if (!external_ && phase_ == Phase::Idle) volume_mode_ = true;
 }
+void DaemonControl::configureRetention(const QString& policy) {
+    if (!external_ && volume_mode_ && canStart()) retention_policy_ = policy;
+}
 void DaemonControl::setStoragePools(QStringList raw, QStringList index) {
     // Empty trailing UI slots have no effect on the running writer.
     while (raw.size() > 1 && raw.constLast().isEmpty()) raw.removeLast();
@@ -230,6 +233,16 @@ void DaemonControl::advanceVolumes() {
             volume_status_ = tr("Storage switch refused by manager.");
         } else {
             volume_status_ = volume_rotation_ ? tr("Storage primary confirmed by manager.") : tr("Active storage verified by manager.");
+        }
+    }
+    if (result && result->cursor >= 0 && !retention_policy_.isEmpty()) {
+        switch (result->retention_status) {
+        case 1: volume_status_ += tr(" Retention: waiting for first qualified scan."); break;
+        case 2: volume_status_ += tr(" Retention: last scan completed; no eligible evidence reclaimed."); break;
+        case 3: volume_status_ += tr(" Retention: evidence reclamation completed."); break;
+        case 4: volume_status_ += tr(" Retention: aged active generation sealed."); break;
+        case 5: volume_status_ += tr(" Retention: last operation refused; no new success asserted."); break;
+        default: volume_status_ += tr(" Retention status unavailable."); break;
         }
     }
     const bool drain = result && active_raw_ >= 0 && (volume_rotation_ || (result->cursor >= 0 && result->cursor < result->total));
@@ -347,6 +360,7 @@ void DaemonControl::startManager() {
                 phase_ = Phase::Failed; Q_EMIT changed(); return;
             }
             volumeArguments << QStringLiteral("--storage-volume-state") << statePath;
+            if (!retention_policy_.isEmpty()) volumeArguments << QStringLiteral("--retention-policy") << retention_policy_;
             if (created) volumeArguments << QStringLiteral("--storage-volume-init") << QStringLiteral("yes");
             for (qsizetype n = 1; n < raw_pool_.size(); ++n)
                 volumeArguments << QStringLiteral("--storage-raw-next") << (raw_pool_.at(n).isEmpty() ? QStringLiteral("-") : raw_pool_.at(n));

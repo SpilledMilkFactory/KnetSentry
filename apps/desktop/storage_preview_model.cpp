@@ -9,6 +9,7 @@
 #include <QStandardPaths>
 #include <QCoreApplication>
 #include <QLocale>
+#include <limits>
 
 namespace knetsentry::desktop {
 namespace {
@@ -34,6 +35,7 @@ StoragePreviewModel::StoragePreviewModel(bool persistent, bool nativePicker, QOb
             restore(0, saved->raw, saved->raw_overflow);
             restore(1, saved->index, saved->index_overflow);
             preferred_ = {saved->raw_primary, saved->index_primary};
+            retention_policy_ = saved->retention;
         }
     }
     volume_notice_timer_.setSingleShot(true);
@@ -428,6 +430,7 @@ bool StoragePreviewModel::browseNative(bool rawRole) {
 }
 bool StoragePreviewModel::persist(SlotRef ref, const QString& path) {
     StorageLocations value;
+    value.retention = retention_policy_;
     const auto encode = [&](std::size_t role, std::string& primary, std::vector<std::string>& overflow) {
         for (std::size_t i = 0; i < slots_[role].size(); ++i) {
             const auto saved = (ref.role == role && ref.number == i ? path : slots_[role][i].saved).toStdString();
@@ -450,6 +453,44 @@ bool StoragePreviewModel::persist(SlotRef ref, const QString& path) {
     slot(ref).saved = path;
     saveStatus_.clear();
     return true;
+}
+QString StoragePreviewModel::retentionPolicyArgument() const {
+    return retention_policy_.enabled() ? QString::fromStdString(storage::encode_retention_policy(retention_policy_)) : QString{};
+}
+void StoragePreviewModel::setRetentionEditable(bool enabled) {
+    if (retention_editable_ == enabled) return;
+    retention_editable_ = enabled; Q_EMIT changed();
+}
+bool StoragePreviewModel::saveRetentionPolicy(int raw, int index, int rawPressure, int indexPressure, int freePercent, bool confirmed) {
+    const auto refuse = [this](const QString& reason) {
+        retention_notice_ = reason; Q_EMIT retentionChanged(); return false;
+    };
+    if (!retentionEditable() || !confirmed || raw < 0 || index < 0 || rawPressure < 0 || indexPressure < 0 || freePercent < 0 ||
+        retention_policy_.revision == std::numeric_limits<std::uint64_t>::max())
+        return refuse(tr("Stop the owned manager and explicitly confirm the policy before saving."));
+    const storage::OperationalRetentionPolicy next{retention_policy_.revision + 1,
+        static_cast<std::uint64_t>(raw), static_cast<std::uint64_t>(index), static_cast<std::uint64_t>(rawPressure),
+        static_cast<std::uint64_t>(indexPressure), static_cast<std::uint64_t>(freePercent)};
+    if (!storage::valid_retention_policy(next))
+        return refuse(tr("Invalid policy: pressure needs a free-space threshold and an age floor no greater than the normal age."));
+    StorageLocations value;
+    const auto encode = [&](std::size_t role, std::string& primary, std::vector<std::string>& overflow) {
+        for (std::size_t n = 0; n < slots_[role].size(); ++n) {
+            const auto path = slots_[role][n].saved.toStdString();
+            if (n == 0) primary = path; else overflow.push_back(path);
+        }
+    };
+    encode(0, value.raw, value.raw_overflow); encode(1, value.index, value.index_overflow);
+    value.raw_primary = preferred_[0]; value.index_primary = preferred_[1]; value.retention = next;
+    if (!QDir().mkpath(configRoot_) || !save_locations(QFile::encodeName(configRoot_).constData(), value)) {
+        // A failed directory sync can leave publication uncertain. Disable
+        // automatic retention for this session rather than launch with stale policy.
+        retention_policy_ = {next.revision, 0, 0, 0, 0, 0};
+        return refuse(tr("Policy save failed or is uncertain. Retention disabled for this desktop session; verify and save again before starting."));
+    }
+    retention_policy_ = next;
+    retention_notice_ = tr("Retention policy saved. Applies on the next owned-manager start.");
+    Q_EMIT retentionChanged(); return true;
 }
 QString StoragePreviewModel::localDirectory(const QUrl& url) const {
     // Do not coerce remote URLs or file URLs with an authority into local paths.

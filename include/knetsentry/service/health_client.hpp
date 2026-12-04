@@ -32,6 +32,7 @@ struct VolumeStatus {
     std::int64_t total{-1}, cursor{-1};
     int event_raw{-1}, event_index{-1};
     bool degraded{};
+    unsigned retention_status{};
 };
 [[nodiscard]] std::optional<VolumeStatus> decode_volume_status(std::string_view payload,
     std::string_view id, bool rotation) noexcept;

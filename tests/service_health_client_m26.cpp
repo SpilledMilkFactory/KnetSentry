@@ -84,6 +84,11 @@ int main(int argc, char* argv[]) {
     if (!wide || wide->cursor != 4097 || wide->total != 4098 || !high || high->cursor != INT64_MAX ||
         decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 9223372036854775808 9223372036854775808 - -\n", id, -1) ||
         decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 4098 04097 1 0\n", id, 4096)) return 1;
+    const auto retention = decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 2 2 - - 3\n", id, -1);
+    if (!retention || retention->retention_status != 3 || baseline->retention_status != 0 ||
+        decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 2 2 - - 6\n", id, -1) ||
+        decode_volume_log("KSIPC/1 VOLUMELOG 0123456789abcdef OK 1 1 2 2 - - 3 extra\n", id, -1)) return 1;
+    std::cout << "UX20-E retention status decoder: PASS\n";
     std::cout << "UX18-G wide transition cursor and overflow refusal: PASS\n";
     std::cout << "UX18-F degraded volume status and journal decoder: PASS\n";
     std::cout << "UX18-E ordered volume journal decoder: PASS\n";

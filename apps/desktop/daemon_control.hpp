@@ -34,6 +34,7 @@ public:
     // C++ only: ordinary same-user storage; no privileged approval.
     void configureStorage(const QString& auditRoot);
     void configureVolumeStorage();
+    void configureRetention(const QString& policy);
     void configureIngress(const QString& profile, const QString& registry);
     void setStoragePools(QStringList raw, QStringList index);
     void requestPrimary(bool raw, int slot);
@@ -75,7 +76,7 @@ private:
     int active_raw_{-1}, active_index_{-1}, last_raw_{-1}, last_index_{-1};
     std::int64_t volume_cursor_{-1};
     QStringList raw_pool_, index_pool_;
-    QString volume_status_;
+    QString volume_status_, retention_policy_;
     service::HealthClient volume_client_;
     QTimer volume_poll_, volume_exchange_;
     QTimer transition_;

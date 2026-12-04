@@ -37,38 +37,91 @@ def hex_string(value, length):
     return len(value) == length and all(c in '0123456789abcdef' for c in value)
 
 
-def bounded_file(path, cap):
-    # All callers use fixture-local paths; refuse links and nonregular objects.
+LIVE_REPLACEMENT_ATTEMPTS = 8
+LIVE_REPLACEMENT_NAMES = ('head', 'volumes.v1', 'direct.v1')
+
+
+class ObservedReplacement(RuntimeError):
+    """A pinned, formerly named inode was replaced during live observation."""
+
+
+def bounded_file(path, cap, *, live_replace=False):
+    # Only explicitly selected mutable authority names may be reopened after
+    # a proven replacement. Immutable objects and final reconciliation stay strict.
     require(path.is_absolute() and '..' not in path.parts, 'UX19 canonical fixture file path')
+    require(not live_replace or path.name in LIVE_REPLACEMENT_NAMES,
+            'UX19 live replacement requires a mutable authority name')
     directory = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         for part in path.parts[1:-1]:
             child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
             os.close(directory); directory = child
-        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
+        for attempt in range(LIVE_REPLACEMENT_ATTEMPTS if live_replace else 1):
+            try:
+                return _bounded_file_once(path, cap, live_replace, directory)
+            except ObservedReplacement as error:
+                if attempt + 1 == LIVE_REPLACEMENT_ATTEMPTS:
+                    raise RuntimeError(f'UX19 live authority replacement budget exhausted: {path.name}') from error
+                print(f'UX20-E observed live authority replacement: {path.name} attempt={attempt+1}', flush=True)
+        raise AssertionError('unreachable bounded read')
     finally:
         os.close(directory)
+
+
+def _bounded_file_once(path, cap, live_replace, directory):
+    def valid_shape(st):
+        return (stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o600 and
+                0 < st.st_size <= cap)
+
+    def diagnostic(st):
+        return (f'{path.name} mode={st.st_mode:o} nlink={st.st_nlink} size={st.st_size} '
+                f'cap={cap} dev={st.st_dev} inode={st.st_ino} uid={st.st_uid}')
+
+    def identity(st):
+        return st.st_dev, st.st_ino, st.st_uid, st.st_mode, st.st_size, st.st_mtime_ns
+
+    fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
     try:
+        def verify(st):
+            require(valid_shape(st), f'UX19 invalid fixture evidence object: {diagnostic(st)}')
+            if live_replace and st.st_nlink == 0:
+                # A genuine atomic replacement leaves the opened inode
+                # unlinked and a different private, single-link successor
+                # at the same name in the pinned parent directory. Never
+                # accept the old bytes or retry unrelated validation errors.
+                try:
+                    successor = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+                except OSError as error:
+                    raise RuntimeError(f'UX19 authority successor lookup failed: {diagnostic(st)}; errno={error.errno}') from error
+                require(valid_shape(successor) and successor.st_nlink == 1 and
+                        successor.st_dev == st.st_dev and successor.st_uid == st.st_uid and
+                        successor.st_ino != st.st_ino,
+                        f'UX19 unverified authority replacement: {diagnostic(st)}; successor {diagnostic(successor)}')
+                raise ObservedReplacement(diagnostic(st))
+            require(st.st_nlink == 1, f'UX19 invalid fixture evidence object: {diagnostic(st)}')
+
         before = os.fstat(fd)
-        require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1 and
-                stat.S_IMODE(before.st_mode) == 0o600 and 0 < before.st_size <= cap,
-                'UX19 invalid fixture evidence object')
+        verify(before)
         with os.fdopen(os.dup(fd), 'rb') as stream:
             data = stream.read(cap + 1)
-        require(len(data) == before.st_size, 'UX19 fixture object size changed')
+        after = os.fstat(fd)
+        require(identity(before) == identity(after) and len(data) == before.st_size,
+                f'UX19 fixture object changed during read: {diagnostic(after)}')
+        verify(after)
         return data
     finally:
         os.close(fd)
 
 
-def direct_references(state, media, binding, driver, raw_role, *, complete=False):
+def direct_references(state, media, binding, driver, raw_role, *, complete=False, live=False):
     """Read only the authoritative committed map, never glob immutable objects."""
     require(driver in DRIVERS and binding.startswith('d:') and hex_string(binding[2:], 64),
             'UX19 expected direct catalog binding')
     authority = state/'direct-authorities'/sha(('KNETSENTRY-DIRECT-GENERATION-1\n'+str(media)).encode('ascii'))
     if complete:
         require({p.name for p in authority.iterdir()} == {'direct.v1'}, 'UX19 unresolved direct authority')
-    data = bounded_file(authority/'direct.v1', 64 * 1024)
+    require(not (complete and live), 'UX19 final authority verification must remain strict')
+    data = bounded_file(authority/'direct.v1', 64 * 1024, live_replace=live)
     checksum, body = data.split(b'\n', 1)
     require(checksum == sha(body).encode('ascii') and body.endswith(b'\n'), 'UX19 direct authority checksum')
     lines = body.decode('ascii').split('\n')[:-1]

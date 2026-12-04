@@ -3,6 +3,7 @@
 #pragma once
 #include "storage_preview.hpp"
 #include <knetsentry/desktop/workspace_preferences.hpp>
+#include <knetsentry/storage/retention_policy.hpp>
 #include <string>
 #include <charconv>
 #include <vector>
@@ -13,19 +14,21 @@ struct StorageLocations {
     std::string raw, index;
     std::vector<std::string> raw_overflow{}, index_overflow{};
     std::size_t raw_primary{0}, index_primary{0};
+    storage::OperationalRetentionPolicy retention{};
     bool operator==(const StorageLocations&) const = default;
 };
 inline constexpr auto locations_file = "locations.v1";
 inline constexpr auto locations_directory = "knetsentry-storage";
 // Bound memory, parsing work and widget creation; indices are never renumbered.
 inline constexpr std::size_t storage_slot_limit = 128;
-inline constexpr std::size_t locations_limit = 2 * storage_slot_limit * 4096 + 64;
+inline constexpr std::size_t locations_limit = 2 * storage_slot_limit * 4096 + 160;
 inline bool valid_locations(std::string_view raw, std::string_view index) {
     return (raw.empty() || storage_preview::valid_path(raw)) &&
         (index.empty() || storage_preview::valid_path(index)) &&
         (raw.empty() || index.empty() || storage_preview::independent(raw, index));
 }
 inline bool valid_locations(const StorageLocations& value) {
+    if (!storage::valid_retention_policy(value.retention)) return false;
     if (value.raw_overflow.size() >= storage_slot_limit || value.index_overflow.size() >= storage_slot_limit) { return false; }
     if (value.raw_primary > value.raw_overflow.size() || value.index_primary > value.index_overflow.size()) { return false; }
     if ((value.raw_primary != 0 && value.raw_overflow[value.raw_primary - 1].empty()) ||
@@ -56,7 +59,8 @@ inline std::optional<StorageLocations> decode_locations(std::string_view bytes) 
         if (!valid_locations(raw, index)) { return std::nullopt; }
         return StorageLocations{std::string(raw), std::string(index)};
     }
-    if (!bytes.starts_with("KSP2\n")) { return std::nullopt; }
+    const bool with_retention = bytes.starts_with("KSP3\n");
+    if (!with_retention && !bytes.starts_with("KSP2\n")) { return std::nullopt; }
     bytes.remove_prefix(5);
     const auto line = [&bytes]() -> std::optional<std::string_view> {
         const auto end = bytes.find('\n');
@@ -87,16 +91,22 @@ inline std::optional<StorageLocations> decode_locations(std::string_view bytes) 
         const auto parsed = std::from_chars(field->data(), field->data() + field->size(), value);
         return parsed.ec == std::errc{} && parsed.ptr == field->data() + field->size() && value < storage_slot_limit;
     };
-    if (!read_primary(result.raw_primary) || !read_primary(result.index_primary) ||
-        !bytes.empty() || !valid_locations(result)) { return std::nullopt; }
+    if (!read_primary(result.raw_primary) || !read_primary(result.index_primary)) { return std::nullopt; }
+    if (with_retention) {
+        const auto field = line();
+        const auto retention = field ? storage::decode_retention_policy(*field) : std::nullopt;
+        if (!retention || retention->revision == 0) return std::nullopt;
+        result.retention = *retention;
+    }
+    if (!bytes.empty() || !valid_locations(result)) { return std::nullopt; }
     return result;
 }
 inline std::string encode_locations(const StorageLocations& value) {
     if (!valid_locations(value)) { return {}; }
-    if (value.raw_overflow.empty() && value.index_overflow.empty()) {
+    if (value.retention.revision == 0 && value.raw_overflow.empty() && value.index_overflow.empty()) {
         return "KSP1\n" + value.raw + '\n' + value.index + '\n';
     }
-    std::string bytes = "KSP2\n";
+    std::string bytes = value.retention.revision != 0 ? "KSP3\n" : "KSP2\n";
     const auto append = [&bytes](const std::string& primary, const std::vector<std::string>& overflow) {
         bytes += std::to_string(overflow.size() + 1) + '\n' + primary + '\n';
         for (const auto& path : overflow) { bytes += path + '\n'; }
@@ -104,6 +114,7 @@ inline std::string encode_locations(const StorageLocations& value) {
     append(value.raw, value.raw_overflow);
     append(value.index, value.index_overflow);
     bytes += std::to_string(value.raw_primary) + '\n' + std::to_string(value.index_primary) + '\n';
+    if (value.retention.revision != 0) bytes += storage::encode_retention_policy(value.retention) + '\n';
     return bytes;
 }
 inline int open_locations_directory(const char* root, bool create) noexcept {

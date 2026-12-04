@@ -44,7 +44,8 @@ public:
     [[nodiscard]] bool enable_operational() noexcept;
     [[nodiscard]] bool enable_pending_index(storage::EventStore& store) noexcept;
     [[nodiscard]] bool enable_split_index(storage::SplitStoreOwner& store) noexcept;
-    [[nodiscard]] bool enable_volume_control(storage::VolumeEventStore& store) noexcept;
+    [[nodiscard]] bool enable_volume_control(storage::VolumeEventStore& store,
+        storage::OperationalRetentionPolicy retention = {}) noexcept;
     [[nodiscard]] bool set_alert_scope(detection::SchedulePolicy policy, std::string_view directory, bool writable);
     [[nodiscard]] bool enable_stored_detection(std::string_view schedule, std::string_view events, std::string_view audit);
     // SIGINT/SIGTERM must be blocked by the calling thread before this call.
@@ -79,6 +80,11 @@ private:
     bool split_degraded_{}, split_degraded_audited_{};
     std::optional<std::chrono::steady_clock::time_point> split_retry_;
     storage::VolumeEventStore* volume_store_{};
+    storage::OperationalRetentionPolicy retention_policy_{};
+    std::size_t retention_cursor_{};
+    std::chrono::steady_clock::time_point next_retention_{};
+    unsigned retention_status_{}; // 0 disabled, 1 waiting, 2 scanned, 3 reclaimed, 4 sealed, 5 refused
+
     struct PendingRotation {
         std::optional<std::size_t> raw, index;
         std::optional<AuditActor> actor;

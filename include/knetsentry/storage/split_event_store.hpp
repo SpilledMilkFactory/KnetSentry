@@ -3,7 +3,9 @@
 #pragma once
 #include <knetsentry/storage/event_store.hpp>
 #include <knetsentry/storage/direct_object_store.hpp>
+#include <knetsentry/storage/retention_policy.hpp>
 #include <array>
+#include <functional>
 #include <memory>
 
 namespace knetsentry::storage {
@@ -177,6 +179,12 @@ struct SealedIndexPage {
     std::string manifest, pair, seal;
     std::size_t ordinal{};
 };
+// One scheduled operation; no implicit catch-up or unrestricted history scan.
+struct RetentionCycleResult {
+    StoreStatus status{StoreStatus::Unavailable};
+    unsigned reclaimed{};
+    bool rotated{};
+};
 class VolumeEventStore final : public SplitStoreOwner {
 public:
     // New manifest explicitly adopts a verified existing pair. Existing opens
@@ -205,6 +213,11 @@ public:
     // A nonzero next_pending identifies a verified active-generation row only.
     [[nodiscard]] ReadResult<SplitCapacity> maintain_capacity(StoreStatus& recovery, EventId& next_pending);
     [[nodiscard]] VolumeGeneration active() const;
+    // The serialized manager supplies a trusted policy/time and a durable audit
+    // gate. Cursor advances across history; no raw/index deletion without UX20-D.
+    [[nodiscard]] RetentionCycleResult maintain_retention(std::size_t& cursor,
+        std::uint64_t now_ms, const OperationalRetentionPolicy& policy,
+        const std::function<bool()>& authorize);
     // Verify one sealed configured generation without recovery or deletion.
     // The result is not a persistent plan, hold check, or global history audit.
     [[nodiscard]] ReadResult<GenerationRetentionAssessment> assess_retention_age(

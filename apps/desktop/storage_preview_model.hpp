@@ -12,6 +12,7 @@
 #include <QtQmlIntegration/qqmlintegration.h>
 #include "storage_preview.hpp"
 #include <array>
+#include <knetsentry/storage/retention_policy.hpp>
 
 namespace knetsentry::desktop {
 class StoragePreviewModel : public QObject {
@@ -28,6 +29,13 @@ class StoragePreviewModel : public QObject {
     Q_PROPERTY(bool volumeReady READ volumeReady NOTIFY changed FINAL)
     Q_PROPERTY(QString volumeStatus READ volumeStatus NOTIFY changed FINAL)
     Q_PROPERTY(QString volumeNotice READ volumeNotice NOTIFY capacityChanged FINAL)
+    Q_PROPERTY(bool retentionEditable READ retentionEditable NOTIFY changed FINAL)
+    Q_PROPERTY(int rawRetentionDays READ rawRetentionDays NOTIFY retentionChanged FINAL)
+    Q_PROPERTY(int indexRetentionDays READ indexRetentionDays NOTIFY retentionChanged FINAL)
+    Q_PROPERTY(int rawPressureDays READ rawPressureDays NOTIFY retentionChanged FINAL)
+    Q_PROPERTY(int indexPressureDays READ indexPressureDays NOTIFY retentionChanged FINAL)
+    Q_PROPERTY(int retentionFreePercent READ retentionFreePercent NOTIFY retentionChanged FINAL)
+    Q_PROPERTY(QString retentionNotice READ retentionNotice NOTIFY retentionChanged FINAL)
     Q_PROPERTY(bool busy READ busy NOTIFY changed FINAL)
     Q_PROPERTY(QString status READ status NOTIFY changed FINAL)
     Q_PROPERTY(int rawState READ rawState NOTIFY changed FINAL)
@@ -71,6 +79,16 @@ public:
     void setVolumeState(bool mode, bool ready, int raw, int index, const QString& status);
     [[nodiscard]] int preferredRawSlot() const { return volume_mode_ ? active_raw_ : static_cast<int>(preferred_[0]); }
     [[nodiscard]] int preferredIndexSlot() const { return volume_mode_ ? active_index_ : static_cast<int>(preferred_[1]); }
+    [[nodiscard]] bool retentionEditable() const noexcept { return retention_editable_ && volume_mode_ && !busy() && !configRoot_.isEmpty(); }
+    [[nodiscard]] int rawRetentionDays() const noexcept { return static_cast<int>(retention_policy_.raw_days); }
+    [[nodiscard]] int indexRetentionDays() const noexcept { return static_cast<int>(retention_policy_.index_days); }
+    [[nodiscard]] int rawPressureDays() const noexcept { return static_cast<int>(retention_policy_.raw_pressure_days); }
+    [[nodiscard]] int indexPressureDays() const noexcept { return static_cast<int>(retention_policy_.index_pressure_days); }
+    [[nodiscard]] int retentionFreePercent() const noexcept { return static_cast<int>(retention_policy_.free_percent); }
+    [[nodiscard]] QString retentionNotice() const { return retention_notice_; }
+    [[nodiscard]] QString retentionPolicyArgument() const;
+    void setRetentionEditable(bool enabled);
+    Q_INVOKABLE bool saveRetentionPolicy(int raw, int index, int rawPressure, int indexPressure, int freePercent, bool confirmed);
     Q_INVOKABLE void preferSelectedSlot(bool rawRole);
     Q_INVOKABLE void selectSlot(bool rawRole, int number);
     Q_INVOKABLE void addSlot(bool rawRole);
@@ -83,10 +101,14 @@ public:
 Q_SIGNALS:
     void changed();
     void capacityChanged();
+    void retentionChanged();
     void primaryRequested(bool raw, int slot);
     // Fixed role, slot number and state only; never a filesystem path or evidence.
     void storageNotice(bool rawRole, int number, int pressure);
 private:
+    storage::OperationalRetentionPolicy retention_policy_{};
+    QString retention_notice_;
+    bool retention_editable_{};
     bool volume_mode_{false}, volume_ready_{false};
     int active_raw_{-1}, active_index_{-1};
     QString volume_status_, volume_notice_;
