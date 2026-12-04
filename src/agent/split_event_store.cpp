@@ -656,6 +656,104 @@ std::array<std::uint64_t, 7> projection(const RawEvidence& raw) {
         static_cast<std::uint64_t>(event->activity_id), static_cast<std::uint64_t>(event->mapping)};
 }
 constexpr char index_name[] = "projection.sqlite3";
+constexpr char snapshot_name[] = "retention-index.v1";
+constexpr std::size_t snapshot_cap = 128 * 1024;
+struct IndexedRow { EventSummary summary; std::string binding_hash; };
+std::vector<EventId> decode_index(std::string bytes, const std::string& pair, const RawSet& raw);
+std::string index_binding_hash(std::string_view binding) {
+    return digest("KNETSENTRY-INDEX-BINDING-1\n" + std::string(binding));
+}
+std::string snapshot_bytes(const RawSet& raw, const std::string& pair, const std::string& seal,
+    std::string_view index_bytes) {
+    require(raw.committed == raw.records.size() && !raw.head_pending && is_hex(seal, 64));
+    require(decode_index(std::string(index_bytes), pair, raw).size() == raw.committed);
+    auto bytes = "KNETSENTRY-SEALED-INDEX-1\n" + pair + '\n' + seal + '\n' +
+        digest(index_bytes) + '\n' + std::to_string(raw.committed) + '\n';
+    const auto add = [&](std::uint64_t n) { bytes += std::to_string(n) + '\n'; };
+    for (const auto& record : raw.records) {
+        const auto normalized = agent::normalize_event(record.canonical_row, record.binding, record.unit, record.mode);
+        require(normalized.has_value());
+        const auto row = summarize_event(record, *normalized);
+        add(row.id); add(row.time_ms); add(row.received_ms);
+        add(static_cast<unsigned>(row.class_uid)); add(static_cast<unsigned>(row.activity_id));
+        add(static_cast<unsigned>(row.status_id)); add(static_cast<unsigned>(row.mapping));
+        add(static_cast<unsigned>(row.category)); add(static_cast<unsigned>(row.severity));
+        add(static_cast<unsigned>(row.source_mode)); add(row.audit_type);
+        bytes += row.source_unit + '\n' + index_binding_hash(record.binding) + '\n';
+    }
+    require(bytes.size() <= snapshot_cap, StoreStatus::Capacity);
+    return bytes;
+}
+std::vector<IndexedRow> decode_snapshot(std::string_view bytes, const std::string& pair,
+    const std::string& seal, std::string_view index_bytes, std::size_t limit) {
+    require(take(bytes) == "KNETSENTRY-SEALED-INDEX-1" && take(bytes) == pair && take(bytes) == seal &&
+        take(bytes) == digest(index_bytes));
+    const auto count = number(take(bytes)); require(count <= limit);
+    std::vector<IndexedRow> rows;
+    for (EventId id = 1; id <= count; ++id) {
+        EventSummary row; row.id = number(take(bytes)); require(row.id == id);
+        row.time_ms = number(take(bytes)); row.received_ms = number(take(bytes));
+        require(row.received_ms != 0 && row.received_ms <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()));
+        const auto enum_value = [&] { const auto n = number(take(bytes)); require(n <= 3002); return n; };
+        row.class_uid = static_cast<agent::OcsfClass>(enum_value());
+        row.activity_id = static_cast<agent::OcsfActivity>(enum_value());
+        row.status_id = static_cast<agent::OcsfStatus>(enum_value());
+        row.mapping = static_cast<agent::MappingResult>(enum_value());
+        row.category = static_cast<agent::OcsfCategory>(enum_value());
+        row.severity = static_cast<agent::OcsfSeverity>(enum_value());
+        row.source_mode = static_cast<agent::JournalMode>(enum_value());
+        row.audit_type = number(take(bytes)); row.source_unit = take(bytes);
+        const auto binding_hash = take(bytes);
+        SearchQuery shape; shape.class_uid = row.class_uid; shape.activity = row.activity_id;
+        shape.status_id = row.status_id; shape.mapping = row.mapping; shape.category = row.category;
+        shape.severity = row.severity; shape.source_mode = row.source_mode; shape.source_unit = row.source_unit;
+        require(valid_search_query(shape) && is_hex(binding_hash, 64) && !row.source_unit.empty());
+        rows.push_back({std::move(row), binding_hash});
+    }
+    require(bytes.empty()); return rows;
+}
+bool snapshot_matches(const SearchQuery& q, const IndexedRow& row, const std::string& binding_hash) {
+    const auto& e = row.summary;
+    return (q.descending ? (q.after == 0 || e.id < q.after) : e.id > q.after) &&
+        e.time_ms >= q.from_ms && e.time_ms <= q.through_ms &&
+        (binding_hash.empty() || row.binding_hash == binding_hash) &&
+        (q.source_unit.empty() || q.source_unit == e.source_unit) &&
+        (!q.source_mode || *q.source_mode == e.source_mode) && (!q.category || *q.category == e.category) &&
+        (!q.severity || *q.severity == e.severity) && (!q.activity || *q.activity == e.activity_id) &&
+        (!q.mapping || *q.mapping == e.mapping) && (!q.class_uid || *q.class_uid == e.class_uid) &&
+        (!q.status_id || *q.status_id == e.status_id);
+}
+SearchPage snapshot_search(const std::vector<IndexedRow>& rows, const SearchQuery& query,
+    std::uint64_t revision) {
+    SearchPage page; page.revision = revision;
+    if (query.revision && *query.revision != revision) { page.status = StoreStatus::Stale; return page; }
+    page.status = StoreStatus::Ok;
+    const auto binding_hash = query.binding.empty() ? std::string{} : index_binding_hash(query.binding);
+    for (std::size_t k = 0; k < rows.size(); ++k) {
+        const auto& row = rows.at(query.descending ? rows.size() - 1 - k : k);
+        if (!snapshot_matches(query, row, binding_hash)) continue;
+        if (page.events.size() == query.limit) { page.more = true; break; }
+        page.events.push_back(row.summary);
+    }
+    return page;
+}
+bool snapshot_shape(const DirectObjectReference& ref, bool direct) {
+    if (ref.name.empty()) return ref.sha256.empty() && ref.bytes == 0;
+    return is_hex(ref.sha256, 64) && ref.bytes > 0 && ref.bytes <= snapshot_cap &&
+        (direct ? ref.name.starts_with("ks-object-") && is_hex(std::string_view(ref.name).substr(10), 32) : ref.name == snapshot_name);
+}
+std::string read_snapshot(const Location& loc, const DirectObjectReference& ref) {
+    require(!ref.name.empty() && snapshot_shape(ref, loc.direct()));
+    std::string bytes;
+    if (loc.direct()) {
+        auto result = loc.authority().read_index_snapshot(ref);
+        require(result.status == StoreStatus::Ok && result.value.has_value(), result.status);
+        bytes = std::move(*result.value);
+    } else bytes = read_file(loc, ref.name.c_str(), snapshot_cap);
+    require(bytes.size() == ref.bytes && digest(bytes) == ref.sha256);
+    loc.verify(); return bytes;
+}
+
 std::size_t index_cap(const StoragePolicy& policy) { return policy.database_page_limit * StoragePolicy::page_bytes; }
 void save_index(const Location& loc, const StoragePolicy& policy, std::uint64_t reserve,
     const std::string& pair, const RawSet& raw, const std::vector<EventId>& ids, bool replace) {
@@ -699,8 +797,10 @@ std::vector<EventId> decode_index(std::string bytes, const std::string& pair, co
 void apply_index(RawSet& raw, const std::vector<EventId>& ids) {
     for (const auto id : ids) require(raw.reference.index(id).status == StoreStatus::Ok);
 }
-std::vector<EventId> load_index(const Location& loc, const StoragePolicy& policy, const std::string& pair, RawSet& raw, bool generation_children = false) {
-    require(names(loc, generation_children) == std::vector<std::string>{index_name});
+std::vector<EventId> load_index(const Location& loc, const StoragePolicy& policy, const std::string& pair, RawSet& raw, bool generation_children = false, bool sealed = false) {
+    auto files = names(loc, generation_children);
+    if (sealed && !loc.direct()) std::erase(files, snapshot_name);
+    require(files == std::vector<std::string>{index_name});
     auto ids = decode_index(read_file(loc, index_name, index_cap(policy)), pair, raw);
     apply_index(raw, ids);
     loc.verify(); return ids;
@@ -1004,6 +1104,24 @@ StoreStatus DirectObjectAuthority::synchronize(std::string_view logical) const t
     require(fsync(head.get()) == 0 && fsync(impl_->control.fd()) == 0, StoreStatus::IoError);
     impl_->verify_control(); impl_->verify_media(impl_->state); return StoreStatus::Ok;
 } catch (const Failure& e) { return e.status; }
+ReadResult<DirectObjectReference> DirectObjectAuthority::prepare_index_snapshot(std::string_view data) try {
+    require(!impl_->state.atomic_raw_role && !data.empty() && data.size() <= snapshot_cap, StoreStatus::Invalid);
+    impl_->verify_control(); impl_->verify_media(impl_->state);
+    auto result = impl_->media.prepare(data);
+    impl_->verify_control(); impl_->verify_media(impl_->state); return result;
+} catch (const Failure& e) { return {e.status, std::nullopt}; }
+ReadResult<std::string> DirectObjectAuthority::read_index_snapshot(const DirectObjectReference& ref) const try {
+    require(!impl_->state.atomic_raw_role && snapshot_shape(ref, true), StoreStatus::Invalid);
+    impl_->verify_control(); impl_->verify_media(impl_->state);
+    auto result = impl_->media.read(ref);
+    impl_->verify_control(); return result;
+} catch (const Failure& e) { return {e.status, std::nullopt}; }
+StoreStatus DirectObjectAuthority::synchronize_index_snapshot(const DirectObjectReference& ref) const try {
+    require(!impl_->state.atomic_raw_role && snapshot_shape(ref, true), StoreStatus::Invalid);
+    impl_->verify_control(); impl_->verify_media(impl_->state);
+    const auto result = impl_->media.synchronize(ref);
+    impl_->verify_control(); return result;
+} catch (const Failure& e) { return e.status; }
 ReadResult<std::uint64_t> DirectObjectAuthority::put_raw(std::string_view record,
     std::string_view data, std::string_view head, std::uint64_t expected_revision) try {
     require(direct_record_name(record) && !data.empty() && data.size() <= 4096 && !head.empty() && head.size() <= 80, StoreStatus::Invalid);
@@ -1072,6 +1190,8 @@ struct SplitEventStore::Impl {
             !(c.raw.device == c.index.device && c.raw.inode == c.index.inode) &&
             !c.raw.path.starts_with(c.index.path + '/') && !c.index.path.starts_with(c.raw.path + '/'), StoreStatus::Invalid);
         require(c.expected_seal.empty() || (mode == SplitOpenMode::Existing && is_hex(c.expected_seal, 64)), StoreStatus::Invalid);
+        require(snapshot_shape(c.index_snapshot, index_location->direct()) &&
+            (c.index_snapshot.name.empty() || !c.expected_seal.empty()), StoreStatus::Invalid);
         if (mode == SplitOpenMode::OpenOrCreate) {
             require(c.expected_pair.empty(), StoreStatus::Invalid);
             mode = names(raw_location).empty() && names(*index_location).empty()
@@ -1143,11 +1263,18 @@ struct SplitEventStore::Impl {
             finish_pending(*index_location, "projection.sqlite3.pending", index_name, previous, candidate, cap);
             apply_index(raw, ids);
         } else {
-            ids = load_index(*index_location, config.policy, pair, raw, config.index_generation_children);
+            ids = load_index(*index_location, config.policy, pair, raw, config.index_generation_children, !config.expected_seal.empty());
         }
         require(std::includes(ids.begin(), ids.end(), observed_index.begin(), observed_index.end()));
         if (!config.expected_seal.empty()) {
             require(seal_value(raw) == config.expected_seal && ids.size() == raw.committed);
+            const bool orphan = !index_location->direct() && std::ranges::find(files, snapshot_name) != files.end();
+            if (!config.index_snapshot.name.empty() || orphan) {
+                const auto expected = snapshot_bytes(raw, pair, config.expected_seal,
+                    read_file(*index_location, index_name, index_cap(config.policy)));
+                if (!config.index_snapshot.name.empty()) require(read_snapshot(*index_location, config.index_snapshot) == expected);
+                else require(read_file(*index_location, snapshot_name, snapshot_cap) == expected);
+            }
         }
         observed_index = ids; return ids;
     }
@@ -1569,7 +1696,7 @@ void receipt_audit(const Location& loc, const std::string& root, std::uint64_t& 
         if (!node.children[n].empty()) receipt_audit(loc, node.children[n], remaining, max_id, node.prefix + receipt_digits[n]);
     }
 }
-constexpr std::size_t generation_record_cap = 13600;
+constexpr std::size_t generation_record_cap = 13800;
 // Stale decisions remain visible but cannot become current again after a
 // protection revision changes. Cancellation preserves the decision revision.
 bool expiration_shape(const VolumeGeneration& e) {
@@ -1618,7 +1745,9 @@ std::string generation_bytes(const VolumeGeneration& e, std::size_t ordinal) {
         previous_reference = ref.id;
     }
     require(expiration_shape(e) && (e.expiration.revision == 0 || !e.receipt_root.empty()));
-    auto bytes = std::string(e.expiration.revision != 0 ? "KNETSENTRY-GENERATION-7\n" :
+    const bool v8 = !e.index_snapshot.name.empty();
+    require(snapshot_shape(e.index_snapshot, e.index_binding.starts_with("d:")) && (!v8 || !e.receipt_root.empty()));
+    auto bytes = std::string(v8 ? "KNETSENTRY-GENERATION-8\n" : e.expiration.revision != 0 ? "KNETSENTRY-GENERATION-7\n" :
         e.protection.revision != 0 ? "KNETSENTRY-GENERATION-6\n" :
         e.holds.revision != 0 ? "KNETSENTRY-GENERATION-5\n" :
         !e.commitment_root.empty() ? "KNETSENTRY-GENERATION-4\n" :
@@ -1628,22 +1757,23 @@ std::string generation_bytes(const VolumeGeneration& e, std::size_t ordinal) {
         (bound ? e.raw_binding : "-") + '\n' + (bound ? e.index_binding : "-") + '\n';
     if (!e.seal.empty()) bytes += e.seal + '\n';
     if (!e.receipt_root.empty()) bytes += e.receipt_root + '\n' + std::to_string(e.receipt_count) + '\n';
-    if (e.holds.revision != 0 || e.protection.revision != 0 || e.expiration.revision != 0) {
+    if (e.holds.revision != 0 || e.protection.revision != 0 || e.expiration.revision != 0 || v8) {
         bytes += (e.commitment_root.empty() ? "none" : e.commitment_root) + '\n';
         bytes += std::to_string(e.holds.revision) + '\n';
         bytes += std::to_string(static_cast<unsigned>(e.holds.raw) + 2U * static_cast<unsigned>(e.holds.index)) + '\n';
     } else if (!e.commitment_root.empty()) bytes += e.commitment_root + '\n';
-    if (e.protection.revision != 0 || e.expiration.revision != 0) {
+    if (e.protection.revision != 0 || e.expiration.revision != 0 || v8) {
         bytes += std::to_string(e.protection.revision) + '\n' + std::to_string(e.protection.references.size()) + '\n';
         for (const auto& ref : e.protection.references) bytes += ref.id + '\n' + std::to_string(ref.roles) + '\n';
     }
-    if (e.expiration.revision != 0) {
+    if (e.expiration.revision != 0 || v8) {
         const auto& a = e.expiration;
         bytes += std::to_string(a.revision) + '\n' + std::to_string(a.roles) + '\n' +
             std::to_string(a.assessed_ms) + '\n' + std::to_string(a.raw_age_ms) + '\n' +
             std::to_string(a.index_age_ms) + '\n' + std::to_string(a.hold_revision) + '\n' +
             std::to_string(a.reference_revision) + '\n' + std::to_string(a.policy_revision) + '\n';
     }
+    if (v8) bytes += e.index_snapshot.name + '\n' + e.index_snapshot.sha256 + '\n' + std::to_string(e.index_snapshot.bytes) + '\n';
     require(bytes.size() <= generation_record_cap);
     return bytes;
 }
@@ -1681,7 +1811,8 @@ VolumeGeneration generation_read(const Location& loc, const std::string& hash, s
     require(digest(bytes) == hash);
     std::string_view v(bytes);
     const auto version = take(v);
-    const bool v7 = version == "KNETSENTRY-GENERATION-7";
+    const bool v8 = version == "KNETSENTRY-GENERATION-8";
+    const bool v7 = version == "KNETSENTRY-GENERATION-7" || v8;
     const bool references = version == "KNETSENTRY-GENERATION-6" || v7;
     require((version == "KNETSENTRY-GENERATION-1" || version == "KNETSENTRY-GENERATION-2" || version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4" || version == "KNETSENTRY-GENERATION-5" || references) && number(take(v)) == ordinal);
     const auto raw = number(take(v)), index = number(take(v));
@@ -1717,10 +1848,16 @@ VolumeGeneration generation_read(const Location& loc, const std::string& hash, s
         auto& a = e.expiration;
         a.revision = number(take(v));
         const auto roles = number(take(v));
-        require(a.revision != 0 && roles <= 3);
+        require((a.revision != 0 || (v8 && roles == 0)) && roles <= 3);
         a.roles = static_cast<unsigned>(roles);
         a.assessed_ms = number(take(v)); a.raw_age_ms = number(take(v)); a.index_age_ms = number(take(v));
         a.hold_revision = number(take(v)); a.reference_revision = number(take(v)); a.policy_revision = number(take(v));
+    }
+    if (v8) {
+        e.index_snapshot.name = take(v); e.index_snapshot.sha256 = take(v);
+        const auto size = number(take(v)); require(size > 0 && size <= snapshot_cap);
+        e.index_snapshot.bytes = static_cast<std::size_t>(size);
+        require(!e.index_snapshot.name.empty());
     }
     require(v.empty() && generation_bytes(e, ordinal) == bytes);
     return e;
@@ -2475,7 +2612,7 @@ struct VolumeEventStore::Impl {
         if (!raw_pool.empty() && !e.raw_binding.empty()) require(parent_ready(raw_pool[e.raw_slot]) &&
             parent_ready(index_pool[e.index_slot]), StoreStatus::Unavailable);
         c.head_reserve = !raw_pool.empty() && c.raw_authority.empty();
-        c.expected_seal = e.seal;
+        c.expected_seal = e.seal; c.index_snapshot = e.index_snapshot;
         c.raw_generation_children = !raw_pool.empty() && e.raw_path == raw_pool[e.raw_slot];
         c.index_generation_children = !index_pool.empty() && e.index_path == index_pool[e.index_slot];
         return c;
@@ -2587,6 +2724,23 @@ struct VolumeEventStore::Impl {
             require(expiration_matches(e, a.assessed_ms, {a.raw_age_ms, a.index_age_ms, a.policy_revision}, newest), StoreStatus::Invalid);
         }
         owner->impl_->raw_location.verify(); owner->impl_->index_location->verify();
+    }
+    [[nodiscard]] std::vector<IndexedRow> verified_snapshot(std::size_t n, const VolumeGeneration& e) const {
+        require(n + 1 < entries.size() && !e.index_snapshot.name.empty() && !e.seal.empty() &&
+            !e.receipt_root.empty() && parent_ready(index_pool.at(e.index_slot)), StoreStatus::Unavailable);
+        const auto approval = inspect_role(e.index_path, e.index_binding);
+        const Location loc(approval, existing_authority(e.index_path, e.index_binding), false, false, true,
+            direct_pin(e.index_binding) ? e.index_binding : std::string{});
+        require(role_binding(loc, approval) == e.index_binding, StoreStatus::Unavailable);
+        auto files = names(loc, e.index_path == index_pool.at(e.index_slot));
+        if (!loc.direct()) require(std::erase(files, snapshot_name) == 1);
+        require(files == std::vector<std::string>{index_name});
+        const auto rows = decode_snapshot(read_snapshot(loc, e.index_snapshot), e.pair, e.seal,
+            read_file(loc, index_name, index_cap(policy)), policy.record_limit);
+        const auto prior = n == 0 ? std::uint64_t{} : entries.at(n - 1).receipt_count;
+        require(e.receipt_count >= prior && e.receipt_count - prior == rows.size());
+        loc.verify(); require(parent_ready(index_pool.at(e.index_slot)), StoreStatus::Unavailable);
+        return rows;
     }
     // All legacy pairs without a committed index keep the original scan path.
     // A modern cumulative root covers every historical generation before the active one.
@@ -2969,20 +3123,52 @@ struct VolumeEventStore::Impl {
                 expiration_update = true;
             }
         }
-        const bool metadata_only = next == entries || migration || sealing || backfill || hold_update || reference_update || expiration_update;
+        bool snapshot_update = false;
+        if (!migration && !sealing && !backfill && !hold_update && !reference_update && !expiration_update &&
+            next.size() == entries.size() && next_catalog.count != 0) {
+            std::optional<std::size_t> changed;
+            bool compatible = true;
+            for (std::size_t n = 0; n < entries.size(); ++n) {
+                auto expected = entries.at(n);
+                const auto candidate_entry = next.at(n);
+                if (expected == candidate_entry) continue;
+                if (changed || n + 1 == entries.size() || !expected.index_snapshot.name.empty() ||
+                    candidate_entry.index_snapshot.name.empty()) { compatible = false; break; }
+                expected.index_snapshot = candidate_entry.index_snapshot;
+                if (expected != candidate_entry) { compatible = false; break; }
+                changed = n;
+            }
+            if (compatible && changed) {
+                require(next_handoff == handoff && !handoff && next_pins == pool_pins &&
+                    history_extends(next_journal, next_transitions, true));
+                require(!receipt_fault && !sealed_audit_fault, StoreStatus::Unavailable);
+                const auto entry = next.at(*changed);
+                const auto owner = open_bound(entry);
+                require(static_cast<bool>(owner), StoreStatus::Unavailable);
+                verify_backfill(*owner, *changed, entry);
+                const auto& loc = *owner->impl_->index_location;
+                if (loc.direct()) {
+                    const auto status = loc.authority().synchronize_index_snapshot(entry.index_snapshot);
+                    require(status == StoreStatus::Ok, status);
+                } else synchronize_file(loc, snapshot_name);
+                owner->impl_->raw_location.verify(); loc.verify();
+                snapshot_update = true;
+            }
+        }
+        const bool metadata_only = next == entries || migration || sealing || backfill || hold_update || reference_update || expiration_update || snapshot_update;
         const bool legacy_extension = !metadata_only && history_count() == 0 && next_journal.count == 0 && next_transitions.empty() &&
             committed.substr(65).starts_with("KNETSENTRY-VOLUMES-V1\n") && candidate.substr(65).starts_with("KNETSENTRY-VOLUMES-V1\n");
         require(legacy_extension || history_extends(next_journal, next_transitions, metadata_only));
         const bool pin_update = next_pins != pool_pins;
         if (pin_update && !migration) require(metadata_only && next_handoff == handoff &&
             next_pins == configured_pins(pool_pins));
-        require(!metadata_only || migration || sealing || backfill || hold_update || reference_update || expiration_update || pin_update || next_handoff != handoff);
+        require(!metadata_only || migration || sealing || backfill || hold_update || reference_update || expiration_update || snapshot_update || pin_update || next_handoff != handoff);
         require(metadata_only || (next_handoff == handoff && !pin_update));
         const bool relocation = !metadata_only && next.size() == entries.size() &&
             entries.prefix_equal(next, entries.size() - 1);
         if (metadata_only) {
             poisoned = true;
-            if (migration || sealing || backfill || hold_update || reference_update || expiration_update) entries = next;
+            if (migration || sealing || backfill || hold_update || reference_update || expiration_update || snapshot_update) entries = next;
             pool_pins = next_pins;
             // Only the durable handoff intent, verified bindings, seals, backfill or holds changed; no evidence pair changed.
         } else if (relocation) {
@@ -3788,6 +3974,58 @@ ReadResult<SealedReceiptProof> VolumeEventStore::inspect_sealed_receipt(const Ra
     return {StoreStatus::Ok, SealedReceiptProof{leaf.id, matches}};
 } catch (const Failure& e) { return {e.status, std::nullopt}; }
   catch (const std::runtime_error&) { return {StoreStatus::Unavailable, std::nullopt}; }
+StoreStatus VolumeEventStore::prepare_sealed_index(std::size_t ordinal) try {
+    impl_->verify();
+    require(!impl_->raw_pool.empty() && impl_->catalog.count == impl_->entries.size() &&
+        !impl_->pending_manifest && !impl_->receipt_fault && !impl_->sealed_audit_fault && !impl_->handoff,
+        StoreStatus::Unavailable);
+    require(ordinal < impl_->entries.size() - 1, StoreStatus::Invalid);
+    auto entry = impl_->entries.at(ordinal);
+    require(!entry.seal.empty() && !entry.receipt_root.empty(), StoreStatus::Unavailable);
+    const auto owner = impl_->open_bound(entry);
+    require(static_cast<bool>(owner), StoreStatus::Unavailable);
+    auto raw = owner->impl_->load();
+    require(owner->impl_->read_index(*raw).size() == raw->committed && owner->impl_->seal_value(*raw) == entry.seal);
+    impl_->verify_backfill(*owner, ordinal, entry);
+    if (!entry.index_snapshot.name.empty()) { impl_->verify(); return StoreStatus::Ok; }
+    const auto& loc = *owner->impl_->index_location;
+    const auto bytes = snapshot_bytes(*raw, entry.pair, entry.seal, read_file(loc, index_name, index_cap(impl_->policy)));
+    if (loc.direct()) {
+        loc.space(impl_->reserve, bytes.size());
+        const auto result = loc.authority().prepare_index_snapshot(bytes);
+        require(result.status == StoreStatus::Ok && result.value.has_value(), result.status);
+        entry.index_snapshot = *result.value;
+        const auto synced = loc.authority().synchronize_index_snapshot(entry.index_snapshot);
+        require(synced == StoreStatus::Ok, synced);
+    } else {
+        const auto files = names(loc, owner->impl_->config.index_generation_children);
+        if (std::ranges::find(files, snapshot_name) == files.end()) publish(loc, snapshot_name, bytes, impl_->reserve);
+        entry.index_snapshot = {snapshot_name, digest(bytes), bytes.size()};
+        synchronize_file(loc, snapshot_name);
+    }
+    require(read_snapshot(loc, entry.index_snapshot) == bytes);
+    owner->impl_->raw_location.verify(); loc.verify(); impl_->verify();
+    auto updated = impl_->entries;
+    updated.set(ordinal, std::move(entry));
+    impl_->verify(); impl_->poisoned = true; impl_->entries = std::move(updated); impl_->commit(true);
+    return StoreStatus::Ok;
+} catch (const Failure& e) { return e.status; }
+  catch (const std::runtime_error&) { return StoreStatus::Unavailable; }
+ReadResult<SealedIndexPage> VolumeEventStore::search_sealed_index(std::size_t ordinal, const SearchQuery& query) const try {
+    impl_->verify();
+    require(valid_search_query(query), StoreStatus::Invalid);
+    require(!impl_->raw_pool.empty() && !impl_->pending_manifest && !impl_->receipt_fault &&
+        !impl_->sealed_audit_fault && !impl_->handoff, StoreStatus::Unavailable);
+    require(ordinal < impl_->entries.size() - 1, StoreStatus::Invalid);
+    const auto entry = impl_->entries.at(ordinal);
+    auto rows = impl_->verified_snapshot(ordinal, entry);
+    SealedIndexPage result; result.manifest = impl_->id; result.pair = entry.pair; result.seal = entry.seal; result.ordinal = ordinal;
+    for (auto& row : rows) row.summary.id = global_id(ordinal, row.summary.id);
+    result.page = snapshot_search(rows, query, static_cast<std::uint64_t>(ordinal) + 1);
+    if (result.page.status != StoreStatus::Ok) return {result.page.status, std::nullopt};
+    impl_->verify(); return {StoreStatus::Ok, std::move(result)};
+} catch (const Failure& e) { return {e.status, std::nullopt}; }
+  catch (const std::runtime_error&) { return {StoreStatus::Unavailable, std::nullopt}; }
 ReadResult<RawEvidence> VolumeEventStore::raw(EventId id) const try {
     impl_->require_ready();
     if (id == 0 || (id - 1) / volume_stride >= impl_->entries.size()) return {};
@@ -3819,7 +4057,11 @@ SearchPage VolumeEventStore::search(const SearchQuery& query) const try {
             if (n == cursor_generation) local.after = (query.after - 1) % volume_stride + 1;
         }
         local.limit = std::max(std::size_t{1}, query.limit - result.events.size());
-        const auto page = raw->reference.search(local);
+        const auto entry = impl_->entries.at(n);
+        const auto page = entry.index_snapshot.name.empty() ? raw->reference.search(local) :
+            snapshot_search(decode_snapshot(read_snapshot(*store->impl_->index_location, entry.index_snapshot),
+                entry.pair, entry.seal, read_file(*store->impl_->index_location, index_name, index_cap(impl_->policy)),
+                impl_->policy.record_limit), local, local_revision);
         require(page.status == StoreStatus::Ok, page.status);
         for (auto event : page.events) {
             event.id = global_id(n, event.id);

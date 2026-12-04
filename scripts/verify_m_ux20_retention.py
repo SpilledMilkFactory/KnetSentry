@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Chris Sutton
 # SPDX-License-Identifier: MIT
-"""UX20-A/B source registration; actual sealed-pair qualification is separate."""
+"""UX20-A/B/C source registration; actual sealed-pair qualification is separate."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,7 +28,7 @@ if 'policy.retention_ms == 0' not in source:
     raise ValueError('UX20-A production retention must remain disabled')
 print('UX20-A sealed generation retention age assessment source contract: PASS (runtime separate)')
 
-proof = source.split('VolumeEventStore::inspect_sealed_receipt(', 1)[1].split('VolumeEventStore::raw(', 1)[0]
+proof = source.split('VolumeEventStore::inspect_sealed_receipt(', 1)[1].split('VolumeEventStore::prepare_sealed_index(', 1)[0]
 for marker in ('impl_->verify()', 'receipt_lookup(*impl_->history, prefix.receipt_root, key)',
                '!leaf.commitment.empty()', 'receipt_commitment(input)', '!impl_->pending_manifest',
                '!impl_->sealed_audit_fault', '!impl_->receipt_fault', '!impl_->handoff'):
@@ -121,3 +121,25 @@ for marker in ('UX20-B.3 durable expiration authority and stale decision refusal
     if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
         raise ValueError('UX20-B.3 missing runtime marker: ' + marker)
 print('UX20-B.3 versioned expiration decision source contract: PASS (runtime separate)')
+
+prepare = source.split('VolumeEventStore::prepare_sealed_index(', 1)[1].split('VolumeEventStore::search_sealed_index(', 1)[0]
+reader = source.split('VolumeEventStore::search_sealed_index(', 1)[1].split('VolumeEventStore::raw(', 1)[0]
+for marker in ('impl_->open_bound(entry)', 'owner->impl_->seal_value(*raw) == entry.seal', 'impl_->verify_backfill',
+               'snapshot_bytes', 'prepare_index_snapshot', 'synchronize_index_snapshot', 'impl_->commit(true)'):
+    if marker not in prepare:
+        raise ValueError('UX20-C missing publication boundary: ' + marker)
+for marker in ('impl_->verify()', 'impl_->verified_snapshot', 'snapshot_search', 'global_id',
+               '!impl_->pending_manifest', '!impl_->receipt_fault', '!impl_->sealed_audit_fault', '!impl_->handoff'):
+    if marker not in reader:
+        raise ValueError('UX20-C missing independent read boundary: ' + marker)
+for forbidden in ('open_bound(', 'load(', 'publish(', 'commit(', 'unlink', 'Durability::Durable'):
+    if forbidden in reader:
+        raise ValueError('UX20-C independent reader must not depend on raw or mutate authority: ' + forbidden)
+for marker in ('KNETSENTRY-SEALED-INDEX-1', 'KNETSENTRY-GENERATION-8', 'index_snapshot', 'verified_snapshot'):
+    if marker not in source:
+        raise ValueError('UX20-C missing snapshot authority: ' + marker)
+for marker in ('UX20-C independent sealed index and receipt proof, recovery and corruption refusal: PASS',
+               'UX20-C direct independent index and restart: PASS'):
+    if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
+        raise ValueError('UX20-C missing runtime marker: ' + marker)
+print('UX20-C independently verified sealed index source contract: PASS (runtime separate)')

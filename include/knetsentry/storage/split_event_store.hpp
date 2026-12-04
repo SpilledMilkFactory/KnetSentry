@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <knetsentry/storage/event_store.hpp>
+#include <knetsentry/storage/direct_object_store.hpp>
 #include <array>
 #include <memory>
 
@@ -33,6 +34,7 @@ struct SplitStorageConfig {
     // bind the immutable media marker before reopening a generation.
     std::string raw_authority{}, index_authority{};
     std::string raw_media_binding{}, index_media_binding{};
+    DirectObjectReference index_snapshot{}; // Catalog-bound independent index, not an expiry marker.
 };
 // Same-user storage uses private child directories for new pairs and reopens
 // existing direct-layout pairs without migration. No external approval record.
@@ -125,6 +127,7 @@ struct VolumeGeneration {
     GenerationHoldState holds{};
     ProtectedReferenceState protection{};
     ExpirationAuthority expiration{};
+    DirectObjectReference index_snapshot{};
     bool operator==(const VolumeGeneration&) const = default;
 };
 struct VolumeHandoff {
@@ -157,6 +160,13 @@ struct GenerationRetentionAssessment {
 struct SealedReceiptProof {
     EventId id{};
     bool matches{};
+};
+// Independent index proof scoped to one manifest and generation. No raw
+// availability assertion; only durable reclamation state can establish expiry.
+struct SealedIndexPage {
+    SearchPage page;
+    std::string manifest, pair, seal;
+    std::size_t ordinal{};
 };
 class VolumeEventStore final : public SplitStoreOwner {
 public:
@@ -206,6 +216,12 @@ public:
         std::uint64_t expected_revision, std::uint64_t expected_hold_revision,
         std::uint64_t expected_reference_revision, unsigned roles,
         std::uint64_t now_ms, RetentionAgePolicy ages);
+    // Explicit idempotent migration of a verified historical index.
+    [[nodiscard]] StoreStatus prepare_sealed_index(std::size_t ordinal);
+    // Index-only query scoped to this manifest and ordinal, with global IDs.
+    // Never proves raw availability or expiry and never authorizes an ACK.
+    [[nodiscard]] ReadResult<SealedIndexPage> search_sealed_index(std::size_t ordinal,
+        const SearchQuery& query) const;
     // Inspect only the sealed historical prefix; unmigrated V1 leaves are unavailable.
     [[nodiscard]] ReadResult<SealedReceiptProof> inspect_sealed_receipt(const RawInput& input) const;
     [[nodiscard]] std::optional<VolumeHandoff> handoff() const;

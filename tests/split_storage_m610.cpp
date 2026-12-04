@@ -949,6 +949,10 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
         require(owner.set_protected_reference(0, 0, std::string(64, 'a'), 1) == StoreStatus::Ok, "direct reference");
         require(owner.set_expiration_authority(0, 0, 1, 1, 1, 200, {100, 100, 1}) == StoreStatus::Invalid &&
             owner.set_expiration_authority(0, 0, 1, 1, 2, 200, {100, 100, 1}) == StoreStatus::Ok, "direct independent expiry decision");
+        require(owner.prepare_sealed_index(0) == StoreStatus::Ok, "direct independent index migration");
+        const auto independent = owner.search_sealed_index(0, {});
+        require(independent.value && independent.value->page.events.size() == 1 &&
+            independent.value->page.events.front().id == 1, "direct independent index query");
     }
     // Missing active native index: reconstruct onto the direct index parent.
     const auto index_saved = index.at(1) + "-original";
@@ -997,6 +1001,9 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
             append(owner, wire("direct-volume-new")).durability == Durability::None && fs::is_empty(raw.at(0)), "no ACK or writes on direct substitute");
         require(rmdir(raw.at(0).c_str()) == 0 && rename(raw_saved.c_str(), raw.at(0).c_str()) == 0, "restore direct raw parent");
         require(owner.recover_locations() == StoreStatus::Ok && owner.search({}).events.size() == 3, "direct history restored");
+        const auto independent = owner.search_sealed_index(0, {});
+        require(independent.value && independent.value->page.events.size() == 1 &&
+            independent.value->page.events.front().id == 1, "direct independent index survives substitution recovery");
         const auto retry = append(owner, wire("direct-volume-a"));
         require(retry.status == StoreStatus::ExactRetry && retry.id == 1 && retry.durability == Durability::Durable, "restored direct original receipt");
     }
@@ -1011,6 +1018,7 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
     std::cout << "UX20-B.3.1 direct durable role holds and substitution refusal: PASS\n";
     std::cout << "UX20-B.3.2 direct protected reference continuity: PASS\n";
     std::cout << "UX20-B.3 direct expiration authority and substitution refusal: PASS\n";
+    std::cout << "UX20-C direct independent index and restart: PASS\n";
 }
 void configured_direct_volume_remount(const std::string& state, const std::vector<std::string>& raw,
     const std::vector<std::string>& index, bool detached) {
@@ -1024,6 +1032,9 @@ void configured_direct_volume_remount(const std::string& state, const std::vecto
         return;
     }
     require(owner.recover_locations() == StoreStatus::Ok && owner.search({}).events.size() == 3, "direct actual remount history");
+    const auto independent = owner.search_sealed_index(0, {});
+    require(independent.value && independent.value->page.events.size() == 1 && independent.value->page.events.front().id == 1,
+        "direct actual remount independent index");
     const auto retry = append(owner, wire("direct-volume-a"));
     require(retry.id == 1 && retry.status == StoreStatus::ExactRetry && retry.durability == Durability::Durable, "direct actual remount exact receipt");
     const auto next = append(owner, wire("direct-volume-after-remount"));
@@ -1276,6 +1287,121 @@ void retention_age_contract() {
     std::cout << "UX20-B.3 durable expiration authority and stale decision refusal: PASS\n";
     std::cout << "UX20-A sealed generation retention age assessment and refusal: PASS\n";
     std::cout << "UX20-B.1 sealed receipt commitment and read-only comparison: PASS\n";
+}
+void independent_index_contract() {
+    Fixture first, spare;
+    const auto state = first.root + "/index-control", mf = state + "/volumes.v1", hist = state + "/transition-history/";
+    require(mkdir(state.c_str(), 0700) == 0, "index control");
+    const std::vector<std::string> raw{first.raw(), spare.raw()}, index{first.index(), spare.index()};
+    const std::string binding(96, 'a');
+    const auto a = wire("index-proof-a"), b = wire("index-proof-b");
+    const RawInput retry{binding, "ssh.service", a, knetsentry::agent::JournalMode::Authentication, 500};
+    VolumeGeneration original;
+    const auto read = [](const std::string& path) { std::ifstream f(path, std::ios::binary); require(f.good(), "index object read"); std::ostringstream out; out << f.rdbuf(); return out.str(); };
+    const auto write = [](const std::string& path, const std::string& bytes) { std::ofstream f(path, std::ios::binary | std::ios::trunc); f << bytes; require(f.good(), "index object write"); f.close(); require(chmod(path.c_str(), 0600) == 0, "index object mode"); };
+    const auto lines = [](const std::string& bytes) { std::vector<std::string> out; std::istringstream f(bytes); for (std::string line; std::getline(f, line);) out.push_back(line); return out; };
+    const auto join = [](const std::vector<std::string>& rows) { std::string out; for (const auto& row : rows) out += row + '\n'; return out; };
+    const auto checksum = [](const std::string& body) {
+        std::array<unsigned char, 32> sha{}; std::size_t length{};
+        require(EVP_Q_digest(nullptr, "SHA256", nullptr, body.data(), body.size(), sha.data(), &length) == 1 && length == sha.size(), "index checksum");
+        std::string hex; constexpr std::string_view digits = "0123456789abcdef";
+        for (const auto byte : sha) { hex += digits[byte >> 4U]; hex += digits[byte & 15U]; }
+        return hex;
+    };
+    {
+        VolumeEventStore owner(state, raw, index, true, {}, 0, true);
+        original = owner.active();
+        require(owner.prepare_sealed_index(0) != StoreStatus::Ok, "active index migration refused");
+        require(append(owner, a, 200).id == 1 && owner.index(1).durability == Durability::Durable &&
+            append(owner, b, 100).id == 2 && owner.index(2).durability == Durability::Durable, "independent index seed");
+        require(owner.rotate_slots(1, 1) == StoreStatus::Ok && owner.backfill_sealed_receipts(0) == StoreStatus::Ok &&
+            owner.set_expiration_authority(0, 0, 0, 0, 1, 400, {100, 1000, 1}) == StoreStatus::Ok, "sealed expiry decision seed");
+        require(!owner.search_sealed_index(0, {}).value, "uncommitted index proof refused");
+        fail_manifest_rename = true;
+        require(owner.prepare_sealed_index(0) == StoreStatus::IoError && !fail_manifest_rename &&
+            !owner.search_sealed_index(0, {}).value, "uncertain index publication refuses proof");
+    }
+    const auto snapshot = original.index_path + "/retention-index.v1";
+    const auto original_bytes = read(snapshot), good_pending = read(mf + ".pending"), old_manifest = read(mf);
+    {
+        // Internally consistent forged candidate with changed received time.
+        auto bytes = lines(original_bytes); bytes.at(7) = "201";
+        const auto forged = join(bytes); write(snapshot, forged);
+        auto pending = lines(good_pending), cat = lines(read(hist + pending.at(6))), gen = lines(read(hist + cat.at(3)));
+        require(gen.front() == "KNETSENTRY-GENERATION-8", "index snapshot record shape");
+        gen.at(gen.size() - 2) = checksum(forged); gen.back() = std::to_string(forged.size());
+        const auto gen_bytes = join(gen); cat[3] = checksum(gen_bytes); write(hist + cat[3], gen_bytes);
+        const auto cat_bytes = join(cat); pending[6] = checksum(cat_bytes); write(hist + pending[6], cat_bytes);
+        pending.erase(pending.begin()); const auto body = join(pending); write(mf + ".pending", checksum(body) + '\n' + body);
+        bool refused = false;
+        try { VolumeEventStore owner(state, raw, index, false, {}, 0, true); refused = !owner.search_sealed_index(0, {}).value && owner.recover_locations() != StoreStatus::Ok; } catch (const std::runtime_error&) { refused = true; }
+        require(refused && read(mf) == old_manifest && fs::exists(mf + ".pending"), "forged index snapshot recovery refused");
+        write(snapshot, original_bytes); write(mf + ".pending", good_pending);
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(!fs::exists(mf + ".pending"), "valid pending independent index recovered");
+        const auto committed = read(mf);
+        require(owner.prepare_sealed_index(0) == StoreStatus::Ok && read(mf) == committed, "idempotent index preparation");
+        const auto original_page = owner.search({});
+        const auto full = owner.search_sealed_index(0, {});
+        require(full.value && full.value->pair == original.pair && full.value->ordinal == 0 && full.value->page.events.size() == 2 &&
+            original_page.events.size() == 2, "independent summary inventory");
+        const auto& row = original_page.events.front();
+        SearchQuery q; q.binding = binding; q.source_unit = row.source_unit; q.source_mode = row.source_mode;
+        q.class_uid = row.class_uid; q.status_id = row.status_id; q.category = row.category; q.severity = row.severity;
+        q.activity = row.activity_id; q.mapping = row.mapping; q.from_ms = row.time_ms; q.through_ms = row.time_ms; q.limit = 1;
+        const auto first_page = owner.search_sealed_index(0, q);
+        require(first_page.value && first_page.value->page.events.size() == 1 && first_page.value->page.events.front().id == 1 &&
+            first_page.value->page.events.front().received_ms == 200 && first_page.value->page.more, "independent conjunctive filters and cursor");
+        q.after = 1; q.revision = first_page.value->page.revision;
+        const auto second_page = owner.search_sealed_index(0, q);
+        require(second_page.value && second_page.value->page.events.size() == 1 && second_page.value->page.events.front().id == 2 &&
+            !second_page.value->page.more, "independent ascending cursor");
+        q.after = 0; q.descending = true;
+        const auto desc = owner.search_sealed_index(0, q);
+        require(desc.value && desc.value->page.events.front().id == 2, "independent descending query");
+        q.revision = 99; require(owner.search_sealed_index(0, q).status == StoreStatus::Stale, "independent stale cursor");
+        const std::string other(96, 'b'); q.revision.reset(); q.binding = other;
+        const auto filtered = owner.search_sealed_index(0, q);
+        require(filtered.value && filtered.value->page.events.empty(), "binding hash mismatch excluded");
+        const auto raw_file = original.raw_path + "/event-1.raw", saved = first.root + "/saved-index-raw";
+        require(rename(raw_file.c_str(), saved.c_str()) == 0, "temporarily absent raw bytes");
+        const auto absent = owner.search_sealed_index(0, {});
+        const auto receipt = owner.inspect_sealed_receipt(retry);
+        require(absent.value && absent.value->page.events.size() == 2 && receipt.value && receipt.value->matches && receipt.value->id == 1,
+            "independent index and receipt proof with raw bytes absent");
+        require(!owner.raw(1).value && owner.search({}).status != StoreStatus::Ok && owner.append(retry).durability == Durability::None,
+            "ordinary evidence access does not infer authorized expiry or ACK");
+        require(rename(saved.c_str(), raw_file.c_str()) == 0 && owner.recover_locations() == StoreStatus::Ok, "restore raw and recover");
+        write(snapshot, "corrupt"); require(!owner.search_sealed_index(0, {}).value, "corrupt snapshot refused");
+        write(snapshot, original_bytes);
+        const auto sqlite = original.index_path + "/projection.sqlite3", sqlite_bytes = read(sqlite);
+        write(sqlite, "corrupt"); require(!owner.search_sealed_index(0, {}).value, "corrupt original projection refused");
+        write(sqlite, sqlite_bytes);
+        require(owner.recover_locations() == StoreStatus::Ok && owner.search_sealed_index(0, {}).value.has_value(), "restored verified index");
+        require(owner.rotate_slots(0, 0) == StoreStatus::Ok && owner.prepare_sealed_index(1) == StoreStatus::Ok, "empty sealed index");
+        const auto empty = owner.search_sealed_index(1, {});
+        require(empty.value && empty.value->page.events.empty(), "empty index has no synthetic events");
+        const auto audit = "audit-cursor\t1795000000123456\t42\t" + std::string(32, 'c') + '\t' + std::string(32, 'd') + "\taudit\t1305\t9\n";
+        const auto admitted = owner.append({binding, "audit", audit, knetsentry::agent::JournalMode::Audit, 300});
+        require(admitted.id == 257 && owner.index(admitted.id).status == StoreStatus::Ok &&
+            owner.rotate_slots(1, 1) == StoreStatus::Ok && owner.prepare_sealed_index(2) == StoreStatus::Ok, "sealed audit snapshot");
+        SearchQuery audit_query; audit_query.source_unit = "audit"; audit_query.source_mode = knetsentry::agent::JournalMode::Audit;
+        const auto audit_page = owner.search_sealed_index(2, audit_query);
+        require(audit_page.value && audit_page.value->page.events.size() == 1 &&
+            audit_page.value->page.events.front().audit_type == 1305 && audit_page.value->page.events.front().id == 257,
+            "independent audit classification and global identity");
+        require(original_bytes.find(a) == std::string::npos && original_bytes.find(binding) == std::string::npos &&
+            original_bytes.find("index-proof-a") == std::string::npos, "index snapshot excludes original raw and receipt cursor");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        require(owner.search_sealed_index(0, {}).value.has_value() && owner.search_sealed_index(1, {}).value.has_value() &&
+            owner.search_sealed_index(2, {}).value.has_value() && owner.search({}).events.size() == 3 &&
+            owner.append(retry).id == 1, "index snapshot restart continuity");
+    }
+    std::cout << "UX20-C independent sealed index and receipt proof, recovery and corruption refusal: PASS\n";
 }
 void configured_volume_contract() {
     Fixture first; Fixture spare;
@@ -1671,6 +1797,11 @@ void native_filesystem_matrix(const std::string& root, std::string_view filesyst
         require(protected_roles.value && protected_roles.value->raw_protected && protected_roles.value->index_protected &&
             protected_roles.value->protection.revision == 1, "actual native reference survives remount");
     }
+    require(owner.prepare_sealed_index(0) == StoreStatus::Ok, "actual native index migration or verified no-op");
+    const auto independent = owner.search_sealed_index(0, {});
+    require(independent.value && independent.value->page.events.size() == 1 && independent.value->page.events.front().id == 1,
+        "actual native independent index query");
+    std::cout << "UX20-C actual native " << filesystem << " independent index: PASS\n";
     std::cout << "UX20-B.3.1 actual native " << filesystem << " role holds: PASS\n";
     std::cout << "UX20-A actual native " << filesystem << " age assessment: PASS\n";
     std::cout << "UX19 native " << filesystem << (reopen ? " remount, historical retry and return handoff" :
@@ -2856,6 +2987,7 @@ int main(int argc, char** argv) {
             Fixture fixture; direct_object_contract(fixture.raw(), true); direct_authority_contract(); return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--ux20-receipt-proof") { persistent_receipt_index_contract(); return 0; }
+        if (argc == 2 && std::string_view(argv[1]) == "--ux20-index") { independent_index_contract(); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--ux20-retention-age") { retention_age_contract(); return 0; }
         require(argc == 1, "unknown test mode");
         require(inode_capacity_possible(BTRFS_SUPER_MAGIC, 0, 0, 0) &&
@@ -2883,7 +3015,7 @@ int main(int argc, char** argv) {
         std::cout << "M6.10 phase: bounded generation ownership\n";
         bounded_generation_ownership_contract();
         std::cout << "M6.10 phase: generation child stream and receipt index\n";
-        generation_child_stream_contract(); persistent_receipt_index_contract(); retention_age_contract(); return 0;
+        generation_child_stream_contract(); persistent_receipt_index_contract(); retention_age_contract(); independent_index_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }
