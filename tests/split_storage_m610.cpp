@@ -937,6 +937,10 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
         const auto retry = append(owner, wire("direct-volume-a"));
         require(retry.status == StoreStatus::ExactRetry && retry.id == 1 && retry.durability == Durability::Durable, "direct historical exact retry");
         require(owner.search({}).events.size() == 2, "direct historical search");
+        const auto assessment = owner.assess_retention_age(0, 200, {100, 101});
+        require(assessment.status == StoreStatus::Ok && assessment.value && assessment.value->pair == first.pair &&
+            assessment.value->records == 1 && assessment.value->raw_age_elapsed && !assessment.value->index_age_elapsed,
+            "UX20-A direct sealed generation age assessment");
     }
     // Missing active native index: reconstruct onto the direct index parent.
     const auto index_saved = index.at(1) + "-original";
@@ -955,6 +959,7 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
         fail_manifest_rename = true;
         require(owner.rotate_slots(1, 0) == StoreStatus::IoError && !fail_manifest_rename, "interrupted direct catalog publication");
         require(append(owner, wire("direct-volume-noack")).durability == Durability::None, "uncertain catalog blocks admission");
+        require(!owner.assess_retention_age(0, 200, {1, 1}).value, "UX20-A uncertain catalog retention refusal");
     }
     {
         VolumeEventStore owner(state, raw, index, false, policy, 0, overlay, overlay ? direct : std::vector<std::string>{}, !overlay);
@@ -967,6 +972,7 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
     {
         VolumeEventStore owner(state, raw, index, false, policy, 0, overlay, {}, true);
         require(owner.recover_locations() == StoreStatus::Unavailable && owner.search({}).status == StoreStatus::Unavailable, "direct history substitution refusal");
+        require(!owner.assess_retention_age(0, 200, {1, 1}).value, "UX20-A direct substitute retention refusal");
         require(append(owner, wire("direct-volume-a")).durability == Durability::None &&
             append(owner, wire("direct-volume-new")).durability == Durability::None && fs::is_empty(raw.at(0)), "no ACK or writes on direct substitute");
         require(rmdir(raw.at(0).c_str()) == 0 && rename(raw_saved.c_str(), raw.at(0).c_str()) == 0, "restore direct raw parent");
@@ -979,6 +985,7 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
     catch (const std::runtime_error&) { refused = true; }
     require(refused, "direct catalog cannot downgrade to native mode");
     std::cout << "UX19 configured direct parent and generation authority, rollover, projection recovery and restart: PASS\n";
+    std::cout << "UX20-A direct sealed generation retention age and substitution refusal: PASS\n";
 }
 void configured_direct_volume_remount(const std::string& state, const std::vector<std::string>& raw,
     const std::vector<std::string>& index, bool detached) {
@@ -1042,6 +1049,64 @@ void configured_direct_volume_selftest() {
     require(direct_volume_fixture_parents == nullptr && !fail_manifest_rename,
         "direct volume fixture normal scope reset");
     std::cout << "UX19 configured direct fixture scoped classification lifetime: PASS\n";
+}
+void retention_age_contract() {
+    Fixture first, spare;
+    const auto state = first.root + "/retention-control";
+    require(mkdir(state.c_str(), 0700) == 0, "retention state");
+    const std::vector<std::string> raw{first.raw(), spare.raw()}, index{first.index(), spare.index()};
+    const auto a = wire("retention-later"), b = wire("retention-earlier");
+    VolumeGeneration original;
+    std::string manifest_id;
+    {
+        VolumeEventStore owner(state, raw, index, true, {}, 0, true);
+        original = owner.active(); manifest_id = owner.manifest_id();
+        require(owner.assess_retention_age(0, 300, {100, 200}).status == StoreStatus::Invalid,
+            "retention active refused");
+        require(append(owner, a, 200).id == 1 && append(owner, b, 100).id == 2 &&
+            owner.index(1).durability == Durability::Durable && owner.index(2).durability == Durability::Durable,
+            "retention nonmonotonic receiver timestamps");
+        require(owner.rotate_slots(1, 1) == StoreStatus::Ok, "retention seal publication");
+        require(owner.rotate_slots(0, 0) == StoreStatus::Ok, "retention empty generation seal");
+        const auto empty = owner.assess_retention_age(1, 300, {1, 1});
+        require(empty.status == StoreStatus::Ok && empty.value && empty.value->records == 0 &&
+            !empty.value->raw_age_elapsed && !empty.value->index_age_elapsed, "retention empty not elapsed");
+        const auto result = owner.assess_retention_age(0, 300, {100, 101});
+        require(result.status == StoreStatus::Ok && result.value && result.value->ordinal == 0 &&
+            result.value->manifest == manifest_id && result.value->pair == original.pair &&
+            result.value->seal.size() == 64 && result.value->records == 2 &&
+            result.value->oldest_received_ms == 100 && result.value->newest_received_ms == 200 &&
+            result.value->raw_age_elapsed && !result.value->index_age_elapsed, "retention independent age boundary");
+        const auto disabled = owner.assess_retention_age(0, 300, {0, 100});
+        require(disabled.value && !disabled.value->raw_age_elapsed && disabled.value->index_age_elapsed,
+            "retention zero disables role");
+        const auto too_young = owner.assess_retention_age(0, 200, {300, 300});
+        require(too_young.value && !too_young.value->raw_age_elapsed && !too_young.value->index_age_elapsed,
+            "retention age subtraction safe");
+        require(!owner.assess_retention_age(0, 199, {1, 1}).value &&
+            !owner.assess_retention_age(0, 0, {1, 1}).value &&
+            owner.assess_retention_age(3, 300, {1, 1}).status == StoreStatus::NotFound &&
+            !owner.assess_retention_age(2, 300, {1, 1}).value, "retention invalid clock and ordinals");
+        require(owner.search({}).events.size() == 2 && owner.raw(1).value &&
+            append(owner, a, 200).status == StoreStatus::ExactRetry, "retention no evidence or receipt changes");
+        const auto file = original.raw_path + "/event-1.raw", saved = first.root + "/saved-raw";
+        require(rename(file.c_str(), saved.c_str()) == 0, "retention remove verified record");
+        require(!owner.assess_retention_age(0, 300, {1, 1}).value && !fs::exists(file),
+            "retention missing raw refused without repair");
+        require(rename(saved.c_str(), file.c_str()) == 0, "retention restore verified record");
+        require(owner.assess_retention_age(0, 300, {1, 1}).value.has_value(), "retention restored evidence");
+        require(owner.set_handoff(VolumeHandoff{1, 1}) == StoreStatus::Ok &&
+            !owner.assess_retention_age(0, 300, {1, 1}).value, "retention queued handoff refused");
+        require(owner.set_handoff(std::nullopt) == StoreStatus::Ok, "retention clear handoff");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        const auto result = owner.assess_retention_age(0, 300, {100, 100});
+        require(result.value && result.value->manifest == manifest_id && result.value->pair == original.pair &&
+            result.value->raw_age_elapsed && result.value->index_age_elapsed && owner.search({}).events.size() == 2,
+            "retention assessment survives restart without changing history");
+    }
+    std::cout << "UX20-A sealed generation retention age assessment and refusal: PASS\n";
 }
 void configured_volume_contract() {
     Fixture first; Fixture spare;
@@ -1367,6 +1432,7 @@ void native_filesystem_matrix(const std::string& root, std::string_view filesyst
             owner.search({}).status == StoreStatus::Unavailable &&
             owner.append(input(old)).durability == Durability::None &&
             owner.append(input(fresh)).durability == Durability::None, "UX19 detached historical media refusal");
+        require(!owner.assess_retention_age(0, 200, {1, 1}).value, "UX20-A detached native assessment refusal");
         std::cout << "UX19 native " << filesystem << " detached historical media refusal: PASS\n";
         return;
     }
@@ -1413,6 +1479,11 @@ void native_filesystem_matrix(const std::string& root, std::string_view filesyst
         require(all.status == StoreStatus::Ok && all.events.size() == 4 && all.events.back().id == 3 * stride + 1 &&
             owner.raw(1).value.has_value(), "UX19 retained evidence and new admission");
     }
+    const auto assessment = owner.assess_retention_age(0, 200, {100, 101});
+    require(assessment.status == StoreStatus::Ok && assessment.value && assessment.value->records == 1 &&
+        assessment.value->raw_age_elapsed && !assessment.value->index_age_elapsed,
+        "UX20-A actual native sealed generation assessment");
+    std::cout << "UX20-A actual native " << filesystem << " age assessment: PASS\n";
     std::cout << "UX19 native " << filesystem << (reopen ? " remount, historical retry and return handoff" :
         " durable raw/index publication and independent cross-filesystem handoffs") << ": PASS\n";
 }
@@ -2386,6 +2457,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--ux19-direct-object-selftest") {
             Fixture fixture; direct_object_contract(fixture.raw(), true); direct_authority_contract(); return 0;
         }
+        if (argc == 2 && std::string_view(argv[1]) == "--ux20-retention-age") { retention_age_contract(); return 0; }
         require(argc == 1, "unknown test mode");
         require(inode_capacity_possible(BTRFS_SUPER_MAGIC, 0, 0, 0) &&
             !inode_capacity_possible(BTRFS_SUPER_MAGIC, 100, 0, 0) &&
@@ -2412,7 +2484,7 @@ int main(int argc, char** argv) {
         std::cout << "M6.10 phase: bounded generation ownership\n";
         bounded_generation_ownership_contract();
         std::cout << "M6.10 phase: generation child stream and receipt index\n";
-        generation_child_stream_contract(); persistent_receipt_index_contract(); return 0;
+        generation_child_stream_contract(); persistent_receipt_index_contract(); retention_age_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

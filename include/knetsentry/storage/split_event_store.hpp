@@ -104,6 +104,18 @@ struct VolumeTransition {
     std::size_t raw{}, index{};
     bool operator==(const VolumeTransition&) const = default;
 };
+// UX20-A: observation only, never an authorization to reclaim evidence.
+// Zero ages disable the corresponding assessment; received time is trusted
+// receiver time, not event-source time. Ordinals are zero-based.
+struct RetentionAgePolicy {
+    std::uint64_t raw_age_ms{}, index_age_ms{};
+};
+struct GenerationRetentionAssessment {
+    std::size_t ordinal{}, records{};
+    std::string manifest, pair, seal;
+    std::uint64_t oldest_received_ms{}, newest_received_ms{};
+    bool raw_age_elapsed{}, index_age_elapsed{};
+};
 class VolumeEventStore final : public SplitStoreOwner {
 public:
     // New manifest explicitly adopts a verified existing pair. Existing opens
@@ -132,6 +144,10 @@ public:
     // A nonzero next_pending identifies a verified active-generation row only.
     [[nodiscard]] ReadResult<SplitCapacity> maintain_capacity(StoreStatus& recovery, EventId& next_pending);
     [[nodiscard]] VolumeGeneration active() const;
+    // Verify one sealed configured generation without recovery or deletion.
+    // The result is not a persistent plan, hold check, or global history audit.
+    [[nodiscard]] ReadResult<GenerationRetentionAssessment> assess_retention_age(
+        std::size_t ordinal, std::uint64_t now_ms, RetentionAgePolicy ages) const;
     [[nodiscard]] std::optional<VolumeHandoff> handoff() const;
     [[nodiscard]] StoreStatus set_handoff(std::optional<VolumeHandoff> request);
     [[nodiscard]] std::vector<VolumeTransition> transitions(std::size_t after, std::size_t limit) const;

@@ -3282,6 +3282,42 @@ IndexResult VolumeEventStore::index(EventId id) try {
     return result;
 } catch (const Failure& e) { return {e.status, Durability::None}; }
   catch (const std::runtime_error&) { return {StoreStatus::Unavailable, Durability::None}; }
+ReadResult<GenerationRetentionAssessment> VolumeEventStore::assess_retention_age(
+    std::size_t ordinal, std::uint64_t now_ms, RetentionAgePolicy ages) const try {
+    require(now_ms != 0 && now_ms <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()),
+        StoreStatus::Invalid);
+    impl_->verify();
+    require(!impl_->raw_pool.empty() && !impl_->pending_manifest && !impl_->receipt_fault &&
+        !impl_->sealed_audit_fault && !impl_->handoff, StoreStatus::Unavailable);
+    require(ordinal < impl_->entries.size(), StoreStatus::NotFound);
+    require(ordinal != impl_->entries.size() - 1, StoreStatus::Invalid);
+    const auto entry = impl_->entries.at(ordinal);
+    require(!entry.seal.empty() && !entry.receipt_root.empty() && !entry.raw_binding.empty() &&
+        !entry.index_binding.empty(), StoreStatus::Unavailable);
+    // Always reopen a sealed owner: no recovery-capable active/legacy lease.
+    const auto owner = impl_->open_bound(entry);
+    if (!owner) throw Failure{StoreStatus::Unavailable};
+    auto raw = owner->impl_->load();
+    const auto ids = owner->impl_->read_index(*raw);
+    require(ids.size() == raw->committed && owner->impl_->seal_value(*raw) == entry.seal);
+    GenerationRetentionAssessment result{ordinal, raw->committed, impl_->id, entry.pair, entry.seal};
+    if (!raw->records.empty()) {
+        result.oldest_received_ms = now_ms;
+        for (const auto& record : raw->records) {
+            require(record.received_ms <= now_ms, StoreStatus::Invalid);
+            result.oldest_received_ms = std::min(result.oldest_received_ms, record.received_ms);
+            result.newest_received_ms = std::max(result.newest_received_ms, record.received_ms);
+        }
+        const auto elapsed = now_ms - result.newest_received_ms;
+        result.raw_age_elapsed = ages.raw_age_ms != 0 && elapsed >= ages.raw_age_ms;
+        result.index_age_elapsed = ages.index_age_ms != 0 && elapsed >= ages.index_age_ms;
+    }
+    owner->impl_->raw_location.verify();
+    owner->impl_->index_location->verify();
+    impl_->verify();
+    return {StoreStatus::Ok, std::move(result)};
+} catch (const Failure& e) { return {e.status, std::nullopt}; }
+  catch (const std::runtime_error&) { return {StoreStatus::Unavailable, std::nullopt}; }
 ReadResult<RawEvidence> VolumeEventStore::raw(EventId id) const try {
     impl_->require_ready();
     if (id == 0 || (id - 1) / volume_stride >= impl_->entries.size()) return {};
