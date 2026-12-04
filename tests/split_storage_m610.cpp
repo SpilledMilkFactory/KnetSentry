@@ -48,6 +48,7 @@ long direct_fixture_magic{OVERLAYFS_SUPER_MAGIC};
 using DirectVolumeFixtureParents = std::array<std::string, 2>;
 const DirectVolumeFixtureParents* direct_volume_fixture_parents{};
 bool fail_manifest_rename{};
+unsigned reclamation_unlinks_until_failure{}, manifest_renames_until_failure{};
 bool report_exhausted_ntfs3_inodes{};
 bool fail_directory_stream{};
 unsigned directory_stream_calls{};
@@ -71,13 +72,20 @@ extern "C" int __wrap_fsync(int fd) {
 }
 extern "C" int __real_renameat(int olddir, const char* oldname, int newdir, const char* newname);
 extern "C" int __wrap_renameat(int olddir, const char* oldname, int newdir, const char* newname) {
-    if (fail_next_rename || (fail_manifest_rename && std::strcmp(newname, "volumes.v1") == 0)) {
+    if (fail_next_rename || (std::strcmp(newname, "volumes.v1") == 0 &&
+        (fail_manifest_rename || (manifest_renames_until_failure != 0 && --manifest_renames_until_failure == 0)))) {
         fail_manifest_rename = false;
         fail_next_rename = false;
         errno = ENOSPC;
         return -1;
     }
     return __real_renameat(olddir, oldname, newdir, newname);
+}
+extern "C" int __real_unlinkat(int fd, const char* name, int flags);
+extern "C" int __wrap_unlinkat(int fd, const char* name, int flags) {
+    const std::string_view file(name);
+    if (reclamation_unlinks_until_failure != 0 && (file.starts_with("ks-object-") || file.starts_with("event-") || file == "head" || file == "store.id" || file == "projection.sqlite3" || file == "retention-index.v1") && --reclamation_unlinks_until_failure == 0) { errno = EIO; return -1; }
+    return __real_unlinkat(fd, name, flags);
 }
 extern "C" int __real_fstatvfs(int fd, struct statvfs* value);
 extern "C" int __wrap_fstatvfs(int fd, struct statvfs* value) {
@@ -1040,6 +1048,15 @@ void configured_direct_volume_remount(const std::string& state, const std::vecto
     const auto next = append(owner, wire("direct-volume-after-remount"));
     require(next.id == 3 * StoragePolicy::record_ceiling + 1 && next.durability == Durability::Durable &&
         owner.index(next.id).durability == Durability::Durable && owner.search({}).events.size() == 4, "direct actual remount new receipt");
+    require(owner.set_protected_reference(0, 1, std::string(64, 'a'), 0) == StoreStatus::Ok &&
+        owner.set_generation_holds(0, 2, false, false) == StoreStatus::Ok &&
+        owner.set_expiration_authority(0, 1, 3, 2, 3, 200, {100, 100, 1}) == StoreStatus::Ok, "actual direct reclamation authority");
+    require(owner.reclaim_generation(0, 2, 1, 200, {100, 100, 1}) == StoreStatus::Ok &&
+        owner.search({}).events.size() == 4 && !owner.raw(1).value &&
+        append(owner, wire("direct-volume-a")).durability == Durability::Durable, "actual direct raw reclamation");
+    require(owner.reclaim_generation(0, 2, 2, 200, {100, 100, 1}) == StoreStatus::Ok &&
+        owner.search({}).events.size() == 3, "actual direct index reclamation");
+    std::cout << "UX20-D actual direct reclamation: PASS\n";
     std::cout << "UX19 configured direct actual media remount and receipt continuity: PASS\n";
 }
 class DirectVolumeFixtureScope final {
@@ -1085,6 +1102,78 @@ void configured_direct_volume_selftest() {
     require(direct_volume_fixture_parents == nullptr && !fail_manifest_rename,
         "direct volume fixture normal scope reset");
     std::cout << "UX19 configured direct fixture scoped classification lifetime: PASS\n";
+}
+void reclamation_contract(bool direct) {
+    Fixture first, spare;
+    const auto state = first.root + "/reclamation-control";
+    require(mkdir(state.c_str(), 0700) == 0, "reclamation state");
+    const std::vector<std::string> raw{first.raw(), spare.raw()}, indexed{first.index(), spare.index()};
+    std::unique_ptr<DirectVolumeFixtureScope> scope;
+    if (direct) scope = std::make_unique<DirectVolumeFixtureScope>(first);
+    const auto open = [&](bool create) {
+        return std::make_unique<VolumeEventStore>(state, raw, indexed, create, StoragePolicy{}, 0, true,
+            direct ? std::vector<std::string>{raw.front(), indexed.front()} : std::vector<std::string>{});
+    };
+    const auto a = wire("reclaim-a"), b = wire("reclaim-b");
+    const RetentionAgePolicy ages{100, 100, 1};
+    const unsigned role = direct ? 2U : 1U, other = 3U ^ role;
+    VolumeGeneration original;
+    {
+        auto owner = open(true); original = owner->active();
+        require(append(*owner, a).id == 1 && append(*owner, b).id == 2 &&
+            owner->index(1).durability == Durability::Durable && owner->index(2).durability == Durability::Durable, "reclaim seed");
+        require(owner->reclaim_generation(0, 0, role, 200, ages) != StoreStatus::Ok, "active reclaim refused");
+        require(owner->rotate_slots(1, 1) == StoreStatus::Ok && owner->backfill_sealed_receipts(0) == StoreStatus::Ok &&
+            owner->prepare_sealed_index(0) == StoreStatus::Ok && owner->set_expiration_authority(0, 0, 0, 0, 3, 200, ages) == StoreStatus::Ok, "reclaim authority");
+        require(owner->reclaim_generation(0, 0, role, 200, ages) != StoreStatus::Ok &&
+            owner->reclaim_generation(0, 1, role, 200, {100, 100, 2}) != StoreStatus::Ok &&
+            owner->reclaim_generation(0, 1, role, 199, ages) != StoreStatus::Ok, "stale reclaim refused");
+        require(owner->set_generation_holds(0, 0, true, true) == StoreStatus::Ok &&
+            owner->reclaim_generation(0, 1, role, 200, ages) != StoreStatus::Ok &&
+            owner->set_generation_holds(0, 1, false, false) == StoreStatus::Ok &&
+            owner->reclaim_generation(0, 1, role, 200, ages) != StoreStatus::Ok &&
+            owner->set_expiration_authority(0, 1, 2, 0, 3, 200, ages) == StoreStatus::Ok, "protection change invalidates reclaim");
+        fail_manifest_rename = true;
+        require(owner->reclaim_generation(0, 2, role, 200, ages) != StoreStatus::Ok && !fail_manifest_rename, "intent publication interrupted");
+    }
+    {
+        auto owner = open(false);
+        const auto foreign = (direct ? original.index_path : original.raw_path) + "/unrelated-file";
+        { std::ofstream file(foreign); file << "not evidence"; }
+        require(chmod(foreign.c_str(), 0600) == 0, "foreign file mode");
+        require(owner->recover_locations() != StoreStatus::Ok && fs::exists(foreign), "unlisted file refusal without deletion");
+        require(unlink(foreign.c_str()) == 0, "restore exact inventory");
+        reclamation_unlinks_until_failure = 2;
+        const auto interrupted = owner->recover_locations();
+        require(interrupted != StoreStatus::Ok && reclamation_unlinks_until_failure == 0, "partial unlink interruption");
+        require(owner->search({}).status != StoreStatus::Ok && append(*owner, a).durability != Durability::Durable, "pending blocks normal operation");
+    }
+    {
+        auto owner = open(false);
+        require(owner->recover_locations() == StoreStatus::Ok, "resume reclamation");
+        const auto age = owner->assess_retention_age(0, 200, ages);
+        require(age.value && age.value->reclamation.expired == role && age.value->reclamation.pending == 0, "completed expiry state");
+        require(owner->search({}).status == StoreStatus::Ok && owner->search({}).events.size() == (direct ? 0U : 2U), "retained search");
+        require(static_cast<bool>(owner->raw(1).value) == direct, "retained raw availability");
+        const auto retry = append(*owner, a, 500);
+        require(retry.id == 1 && retry.status == StoreStatus::ExactRetry && retry.durability == Durability::Durable, "expired exact retry");
+        auto changed = a; changed.replace(changed.find("1795000000123456"), 16, "1795000000123457");
+        require(append(*owner, changed).durability != Durability::Durable, "expired conflict");
+        manifest_renames_until_failure = 2;
+        require(owner->reclaim_generation(0, 2, other, 200, ages) != StoreStatus::Ok && manifest_renames_until_failure == 0,
+            "second role completion interrupted");
+    }
+    {
+        auto owner = open(false);
+        require(owner->recover_locations() == StoreStatus::Ok && owner->search({}).status == StoreStatus::Ok &&
+            owner->search({}).events.empty() && !owner->raw(1).value, "both roles expired restart");
+        const auto retry = append(*owner, a);
+        require(retry.id == 1 && retry.durability == Durability::Durable, "both expired receipt continuity");
+        const auto next = append(*owner, wire("reclaim-new"));
+        require(next.durability == Durability::Durable && owner->index(next.id).durability == Durability::Durable &&
+            owner->search({}).events.size() == 1, "new admission after reclaim");
+    }
+    std::cout << (direct ? "UX20-D direct reclamation and restart: PASS\n" : "UX20-D native reclamation and restart: PASS\n");
 }
 void retention_age_contract() {
     Fixture first, spare;
@@ -1801,6 +1890,17 @@ void native_filesystem_matrix(const std::string& root, std::string_view filesyst
     const auto independent = owner.search_sealed_index(0, {});
     require(independent.value && independent.value->page.events.size() == 1 && independent.value->page.events.front().id == 1,
         "actual native independent index query");
+    if (reopen) {
+        require(owner.set_protected_reference(0, 1, std::string(64, 'a'), 0) == StoreStatus::Ok &&
+            owner.set_generation_holds(0, 2, false, false) == StoreStatus::Ok &&
+            owner.set_expiration_authority(0, 1, 3, 2, 3, 200, {100, 100, 1}) == StoreStatus::Ok, "actual native reclamation authority");
+        require(owner.reclaim_generation(0, 2, 1, 200, {100, 100, 1}) == StoreStatus::Ok &&
+            owner.search({}).events.size() == 4 && !owner.raw(1).value &&
+            append(owner, receipt_row).durability == Durability::Durable, "actual native raw reclamation");
+        require(owner.reclaim_generation(0, 2, 2, 200, {100, 100, 1}) == StoreStatus::Ok &&
+            owner.search({}).events.size() == 3, "actual native index reclamation");
+        std::cout << "UX20-D actual native " << filesystem << " reclamation: PASS\n";
+    }
     std::cout << "UX20-C actual native " << filesystem << " independent index: PASS\n";
     std::cout << "UX20-B.3.1 actual native " << filesystem << " role holds: PASS\n";
     std::cout << "UX20-A actual native " << filesystem << " age assessment: PASS\n";
@@ -2988,6 +3088,7 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string_view(argv[1]) == "--ux20-receipt-proof") { persistent_receipt_index_contract(); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--ux20-index") { independent_index_contract(); return 0; }
+        if (argc == 2 && std::string_view(argv[1]) == "--ux20-reclaim") { reclamation_contract(false); reclamation_contract(true); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--ux20-retention-age") { retention_age_contract(); return 0; }
         require(argc == 1, "unknown test mode");
         require(inode_capacity_possible(BTRFS_SUPER_MAGIC, 0, 0, 0) &&
@@ -3015,7 +3116,7 @@ int main(int argc, char** argv) {
         std::cout << "M6.10 phase: bounded generation ownership\n";
         bounded_generation_ownership_contract();
         std::cout << "M6.10 phase: generation child stream and receipt index\n";
-        generation_child_stream_contract(); persistent_receipt_index_contract(); retention_age_contract(); independent_index_contract(); return 0;
+        generation_child_stream_contract(); persistent_receipt_index_contract(); retention_age_contract(); independent_index_contract(); reclamation_contract(false); reclamation_contract(true); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

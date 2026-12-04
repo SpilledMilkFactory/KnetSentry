@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Chris Sutton
 # SPDX-License-Identifier: MIT
-"""UX20-A/B/C source registration; actual sealed-pair qualification is separate."""
+"""UX20-A/B/C/D source registration; actual sealed-pair qualification is separate."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -143,3 +143,17 @@ for marker in ('UX20-C independent sealed index and receipt proof, recovery and 
     if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
         raise ValueError('UX20-C missing runtime marker: ' + marker)
 print('UX20-C independently verified sealed index source contract: PASS (runtime separate)')
+
+reclaim = source.split('VolumeEventStore::reclaim_generation(', 1)[1].split('VolumeEventStore::circular_order(', 1)[0]
+for marker in ('expiration_matches', 'derive_reclamation', 'commit(true)', 'finish_reclamation'):
+    if marker not in reclaim:
+        raise ValueError('UX20-D missing intent boundary: ' + marker)
+if reclaim.index('commit(true)') > reclaim.index('finish_reclamation'):
+    raise ValueError('UX20-D durable intent must precede reclamation')
+for marker in ('KNETSENTRY-GENERATION-9', 'KNETSENTRY-RECLAIM-1', 'verify_retired_receipts', 'physical_inventory', 'RESOLVE_NO_XDEV', 'read_plan', 'execute_plan', 'reclaiming.reset()'):
+    if marker not in source:
+        raise ValueError('UX20-D missing reclamation boundary: ' + marker)
+for marker in ('UX20-D native reclamation and restart: PASS', 'UX20-D direct reclamation and restart: PASS'):
+    if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
+        raise ValueError('UX20-D missing regression marker: ' + marker)
+print('UX20-D durable intent and descriptor-relative reclamation source contract: PASS (runtime separate)')

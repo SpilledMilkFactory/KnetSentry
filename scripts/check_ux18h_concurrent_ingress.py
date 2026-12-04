@@ -98,18 +98,19 @@ def catalog_records(state, paths=None, driver=None, direct_roles=DIRECT_ROLES, *
 
     for ordinal, record in enumerate(records):
         lengths = {'KNETSENTRY-GENERATION-1': 9, 'KNETSENTRY-GENERATION-2': 10, 'KNETSENTRY-GENERATION-3': 12, 'KNETSENTRY-GENERATION-4': 13, 'KNETSENTRY-GENERATION-5': 15}
-        v8 = bool(record) and record[0] == 'KNETSENTRY-GENERATION-8'
+        v9 = bool(record) and record[0] == 'KNETSENTRY-GENERATION-9'
+        v8 = v9 or (bool(record) and record[0] == 'KNETSENTRY-GENERATION-8')
         v7 = v8 or (bool(record) and record[0] == 'KNETSENTRY-GENERATION-7')
-        references = bool(record) and record[0] in ('KNETSENTRY-GENERATION-6', 'KNETSENTRY-GENERATION-7', 'KNETSENTRY-GENERATION-8')
-        require(bool(record) and (len(record) == lengths.get(record[0]) or (references and (28 <= len(record) <= 156 if v8 else 25 <= len(record) <= 153 if v7 else 17 <= len(record) <= 145))) and record[1] == str(ordinal) and
+        references = bool(record) and record[0] in ('KNETSENTRY-GENERATION-6', 'KNETSENTRY-GENERATION-7', 'KNETSENTRY-GENERATION-8', 'KNETSENTRY-GENERATION-9')
+        require(bool(record) and (len(record) == lengths.get(record[0]) or (references and (34 <= len(record) <= 162 if v9 else 28 <= len(record) <= 156 if v8 else 25 <= len(record) <= 153 if v7 else 17 <= len(record) <= 145))) and record[1] == str(ordinal) and
                 hex_string(record[6], 32) and binding(record[7]) and binding(record[8]), 'generation record')
-        if record[0] in ('KNETSENTRY-GENERATION-4', 'KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6', 'KNETSENTRY-GENERATION-7', 'KNETSENTRY-GENERATION-8'):
+        if record[0] in ('KNETSENTRY-GENERATION-4', 'KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6', 'KNETSENTRY-GENERATION-7', 'KNETSENTRY-GENERATION-8', 'KNETSENTRY-GENERATION-9'):
             require(ordinal + 1 < len(records) and hex_string(record[9], 64) and
                     (record[10] == '-' or hex_string(record[10], 64)) and
                     record[11].isascii() and record[11].isdecimal() and len(record[11]) <= 20 and
                     (record[12] == '-' or hex_string(record[12], 64) or
-                     (record[0] in ('KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6', 'KNETSENTRY-GENERATION-7', 'KNETSENTRY-GENERATION-8') and record[12] == 'none')), 'generation-local commitment root shape')
-        if record[0] in ('KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6', 'KNETSENTRY-GENERATION-7', 'KNETSENTRY-GENERATION-8'):
+                     (record[0] in ('KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6', 'KNETSENTRY-GENERATION-7', 'KNETSENTRY-GENERATION-8', 'KNETSENTRY-GENERATION-9') and record[12] == 'none')), 'generation-local commitment root shape')
+        if record[0] in ('KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6', 'KNETSENTRY-GENERATION-7', 'KNETSENTRY-GENERATION-8', 'KNETSENTRY-GENERATION-9'):
             require(record[13].isascii() and record[13].isdecimal() and len(record[13]) <= 20 and
                     (0 < int(record[13]) < 2**64 or (references and record[13] == '0' and record[14] == '0')) and str(int(record[13])) == record[13] and
                     record[14] in ('0', '1', '2', '3'), 'generation hold revision and mask')
@@ -118,7 +119,7 @@ def catalog_records(state, paths=None, driver=None, direct_roles=DIRECT_ROLES, *
                     (0 < int(record[15]) < 2**64 or (v7 and record[15] == '0' and record[16] == '0')) and str(int(record[15])) == record[15] and
                     record[16].isascii() and record[16].isdecimal() and len(record[16]) <= 2 and
                     0 <= int(record[16]) <= 64 and str(int(record[16])) == record[16] and
-                    len(record) == 17 + 2 * int(record[16]) + (8 if v7 else 0) + (3 if v8 else 0), 'reference revision and count')
+                    len(record) == 17 + 2 * int(record[16]) + (8 if v7 else 0) + (3 if v8 else 0) + (6 if v9 else 0), 'reference revision and count')
             ref_end = 17 + 2 * int(record[16])
             ids = record[17:ref_end:2]
             require(ids == sorted(set(ids)) and all(hex_string(value, 64) for value in ids) and
@@ -137,11 +138,31 @@ def catalog_records(state, paths=None, driver=None, direct_roles=DIRECT_ROLES, *
                         (not roles & 1 or 0 < raw_age <= assessed) and (not roles & 2 or 0 < index_age <= assessed),
                         'expiration policy and protection binding')
         if v8:
-            name, digest, size = record[-3:]
+            name, digest, size = record[-9:-6] if v9 else record[-3:]
             require((name.startswith('ks-object-') and hex_string(name[10:], 32) if record[8].startswith('d:')
                      else name == 'retention-index.v1') and hex_string(digest, 64) and
                     size.isascii() and size.isdecimal() and len(size) <= 6 and
                     0 < int(size) <= 131072 and str(int(size)) == size, 'sealed index reference')
+        if v9:
+            pending, expired, raw_plan, index_plan, oldest, newest = record[-6:]
+            require(pending in ('0', '1', '2', '3') and expired in ('0', '1', '2', '3'), 'reclamation masks')
+            pending, expired = int(pending), int(expired)
+            removed = pending | expired
+            require(removed and not pending & expired and hex_string(record[12], 64) and
+                    (hex_string(raw_plan, 64) if removed & 1 else raw_plan == '-') and
+                    (hex_string(index_plan, 64) if removed & 2 else index_plan == '-') and
+                    all(value.isascii() and value.isdecimal() and len(value) <= 19 and str(int(value)) == value for value in (oldest, newest)) and
+                    0 < int(oldest) <= int(newest) < 2**63, 'reclamation plan and age shape')
+            protected = int(record[14])
+            for mask in record[18:ref_end:2]:
+                protected |= int(mask)
+            require(not removed & protected, 'reclamation protection overlap')
+            if pending:
+                require(pending & roles == pending and hold_revision == int(record[13]) and ref_revision == int(record[15]) and
+                        int(record[16]) < 64 and assessed >= int(newest) and
+                        (not roles & 1 or assessed - int(newest) >= raw_age) and
+                        (not roles & 2 or assessed - int(newest) >= index_age) and not roles & protected,
+                        'reclamation pending decision binding')
         raw, indexed = Path(record[4]), Path(record[5])
         require(all(path.is_absolute() and '..' not in path.parts and str(path) == text
                     for path, text in ((raw, record[4]), (indexed, record[5]))), 'canonical generation path')
@@ -257,6 +278,11 @@ def bootstrap_catalog_selftest():
             invalid = snapshot.copy(); invalid[offset] = value; hold_manifest(invalid); refused(read)
         initial_snapshot = snapshot[:21] + ['0']*8 + snapshot[-3:]
         hold_manifest(initial_snapshot); require(read() == [initial_snapshot, active], 'UX20 snapshot without decision')
+        retired = ['KNETSENTRY-GENERATION-9', *snapshot[1:], '0', '1', 'f'*64, '-', '100', '100']
+        retired[14] = '0'; retired[18] = '2'; retired[20] = '2'
+        hold_manifest(retired); require(read() == [retired, active], 'UX20 reclamation completed record')
+        for offset, value in ((-6, '1'), (-5, '4'), (-4, '-'), (-3, 'a'*64), (-2, '0'), (-1, '99')):
+            invalid = retired.copy(); invalid[offset] = value; hold_manifest(invalid); refused(read)
         bad = paged.copy(); bad[5] = store(['KNETSENTRY-GENERATION-CATALOG-1', '0', '0', store(hold)])
         write(bad); refused(read)
         write(paged); (history/record).write_bytes(b'corrupt record'); refused(read)
