@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: MIT
 """UX20-A/B/C/D/E source registration; actual sealed-pair qualification is separate."""
 from pathlib import Path
+import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 for path, markers in {
@@ -194,3 +196,9 @@ for path, markers in {
     if not all(marker in (ROOT / path).read_text() for marker in markers):
         raise ValueError('UX20-E missing registration: ' + path)
 print('UX20-E operational policy, protection and scheduling source contract: PASS (runtime separate)')
+
+# Execute the unprivileged control-flow/argv regression before expensive builds
+# (the runner also executes this verifier in the normal structural inventory).
+# This deliberately does not substitute for the real mounted manager fixture.
+subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'scripts/check_ux18f_storage_recovery.py'),
+                '--preflight-selftest'], check=True, timeout=15)

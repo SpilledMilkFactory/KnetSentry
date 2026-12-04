@@ -74,9 +74,9 @@ def prepare_audit_access(root, manager, ordinary, uid, gid):
     # Images remain root-owned mode 0600 and private leaves remain mode 0700.
     os.chown(root, 0, gid)
     root.chmod(0o750)
+    # Both audit-only probes must use exactly the same configuration.
+    # Retention belongs only to the configured-volume manager startup.
     with tempfile.TemporaryFile() as output:
-        if retention is not None:
-            command += ['--retention-policy', retention]
         proc = subprocess.Popen(command, **ordinary, stdout=output, stderr=output)
         try:
             wait_ready(proc, output, 'audit access preflight')
@@ -95,11 +95,112 @@ def prepare_audit_access(root, manager, ordinary, uid, gid):
     print('UX18-F.2 actual manager audit ancestor refusal and readable private fixture startup: PASS', flush=True)
 
 
+def configured_manager_command(root, manager, stage, retention=None):
+    def path(name):
+        return str(root / name / 'store')
+
+    command = [manager, '--storage-raw', path('raw0'), '--storage-index', path('index0'),
+               '--storage-raw-next', path('raw1'), '--storage-index-next', path('index1'),
+               '--storage-volume-state', str(root/'state'), '--ipc-dir', str(root/'ipc'),
+               '--audit-dir', str(root/f'audit{stage}'), '--index-pending', 'yes']
+    if stage == 0:
+        command += ['--storage-volume-init', 'yes']
+    if retention is not None:
+        command += ['--retention-policy', retention]
+    return command
+
+
+def preflight_selftest():
+    # Exercise the actual preflight helper without starting a manager, changing
+    # ownership, mounting images or requiring sudo. The executable fixture below
+    # remains mandatory: these doubles only test Python control flow and argv.
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+
+    uid, gid = 1234, 1235
+    ordinary = dict(env={'PATH': '/usr/sbin:/usr/bin', 'LC_ALL': 'C'},
+                    user=uid, group=gid, extra_groups=[], umask=0o077)
+    manager = '/synthetic/knetsentryd'
+    with tempfile.TemporaryDirectory(prefix='ks-ux20e-preflight-') as directory:
+        root = Path(directory)
+        probe = root / 'audit-probe'
+        expected = [manager, '--audit-dir', str(probe)]
+        process = Mock()
+        process.poll.return_value = None
+        seen = []
+
+        def reject(command, **kwargs):
+            require(command == expected and root.stat().st_mode & 0o777 == 0o711,
+                    'audit-only refusal arguments or ancestor mode changed')
+            require(all(kwargs[key] == value for key, value in ordinary.items()), 'audit caller changed')
+            require(kwargs['stderr'] is kwargs['stdout'] and kwargs['timeout'] == 10, 'audit refusal bounds')
+            seen.append('refused')
+            kwargs['stdout'].write(b'audit unavailable or incomplete')
+            kwargs['stdout'].flush()
+            return SimpleNamespace(returncode=6)
+
+        def launch(command, **kwargs):
+            require(seen == ['refused'] and command == expected and root.stat().st_mode & 0o777 == 0o750,
+                    'audit-only positive probe must match refusal argv')
+            require(all(kwargs[key] == value for key, value in ordinary.items()), 'audit caller changed')
+            require(kwargs['stderr'] is kwargs['stdout'], 'audit startup diagnostics')
+            seen.append('started')
+            kwargs['stdout'].write(b'{"event":"manager_ready"}\n')
+            kwargs['stdout'].flush()
+            return process
+
+        def stopped(timeout):
+            require(timeout == 10 and seen == ['refused', 'started'], 'audit shutdown order')
+            process.send_signal.assert_called_once_with(signal.SIGTERM)
+            process.poll.return_value = 0
+            events = ('manager_starting', 'configuration_default', 'manager_ready',
+                      'manager_stopping', 'manager_stopped')
+            (probe / 'service-audit.jsonl').write_text(''.join(json.dumps(dict(
+                event=event, service_uid=uid, service_gid=gid)) + '\n' for event in events))
+            seen.append('stopped')
+            return 0
+
+        process.wait.side_effect = stopped
+        with (patch.object(os, 'chown') as chown,
+              patch.object(subprocess, 'run', side_effect=reject),
+              patch.object(subprocess, 'Popen', side_effect=launch),
+              redirect_stdout(StringIO()) as captured):
+            prepare_audit_access(root, manager, ordinary, uid, gid)
+            require('UX18-F.2 actual manager audit ancestor refusal' in captured.getvalue(),
+                    'audit helper did not complete')
+            require(chown.call_count == 2, 'audit ownership transitions')
+            chown.assert_any_call(probe, uid, gid)
+            chown.assert_any_call(root, 0, gid)
+        require(seen == ['refused', 'started', 'stopped'] and not probe.exists(), 'audit probe cleanup')
+        process.kill.assert_not_called()
+        initial = configured_manager_command(root, manager, 0)
+        restart = configured_manager_command(root, manager, 1)
+        policy = '1:1:0:0:0:0'
+        enabled = configured_manager_command(root, manager, 2, policy)
+        require('--storage-volume-init' in initial and '--storage-volume-init' not in restart and
+                '--storage-volume-init' not in enabled, 'configured initialization boundary')
+        require('--retention-policy' not in initial and '--retention-policy' not in restart and
+                enabled[-2:] == ['--retention-policy', policy] and enabled.count('--retention-policy') == 1 and
+                enabled[enabled.index('--storage-volume-state') + 1] == str(root/'state') and
+                enabled[enabled.index('--index-pending') + 1] == 'yes', 'explicit configured retention boundary')
+    print('UX20-E audit preflight and configured retention argv selftest: PASS (mocked, no mounts)', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--manager', type=Path, required=True)
-    parser.add_argument('--seed', type=Path, required=True)
+    parser.add_argument('--manager', type=Path)
+    parser.add_argument('--seed', type=Path)
+    parser.add_argument('--preflight-selftest', action='store_true')
     args = parser.parse_args()
+    if args.preflight_selftest:
+        if args.manager is not None or args.seed is not None:
+            parser.error('--preflight-selftest cannot be combined with executable paths')
+        preflight_selftest()
+        return
+    if args.manager is None or args.seed is None:
+        parser.error('--manager and --seed are required for the mounted fixture')
     manager, seed = (str(p.resolve(strict=True)) for p in (args.manager, args.seed))
     uid, gid = int(os.environ.get('SUDO_UID', '0')), int(os.environ.get('SUDO_GID', '0'))
     require(os.geteuid() == 0 and uid > 0 and gid > 0 and pwd.getpwuid(uid).pw_gid == gid,
@@ -172,14 +273,7 @@ def main():
         nonlocal proc
         output.seek(0)
         output.truncate()
-        command = [manager, '--storage-raw', str(path('raw0')), '--storage-index', str(path('index0')),
-                   '--storage-raw-next', str(path('raw1')), '--storage-index-next', str(path('index1')),
-                   '--storage-volume-state', str(root/'state'), '--ipc-dir', str(root/'ipc'),
-                   '--audit-dir', str(root/f'audit{stage}'), '--index-pending', 'yes']
-        if stage == 0:
-            command += ['--storage-volume-init', 'yes']
-        if retention is not None:
-            command += ['--retention-policy', retention]
+        command = configured_manager_command(root, manager, stage, retention)
         proc = subprocess.Popen(command, **ordinary, stdout=output, stderr=output)
         wait_ready(proc, output, f'volume manager startup {stage}')
 
