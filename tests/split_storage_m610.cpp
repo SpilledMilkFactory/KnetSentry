@@ -945,6 +945,8 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
         const auto proof = owner.inspect_sealed_receipt({binding, "ssh.service", row, knetsentry::agent::JournalMode::Authentication, 500});
         require(proof.value && proof.value->id == 1 && proof.value->matches, "direct sealed receipt proof");
         require(owner.backfill_sealed_receipts(0) == StoreStatus::Ok, "direct verified backfill");
+        require(owner.set_generation_holds(0, 0, true, false) == StoreStatus::Ok, "direct raw hold");
+        require(owner.set_protected_reference(0, 0, std::string(64, 'a'), 1) == StoreStatus::Ok, "direct reference");
     }
     // Missing active native index: reconstruct onto the direct index parent.
     const auto index_saved = index.at(1) + "-original";
@@ -969,6 +971,12 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
         VolumeEventStore owner(state, raw, index, false, policy, 0, overlay, overlay ? direct : std::vector<std::string>{}, !overlay);
         require(owner.recover_locations() == StoreStatus::Ok && owner.active().raw_slot == 1 && owner.active().index_slot == 0, "recover direct catalog extension");
         require(owner.search({}).events.size() == 3 && owner.transition_count() == 5, "direct catalog history after reopen");
+        const auto held = owner.assess_retention_age(0, 200, {1, 1});
+        require(held.value && held.value->holds == GenerationHoldState{1, true, false}, "direct hold survives rollover and recovery");
+        require(owner.set_generation_holds(0, 1, false, true) == StoreStatus::Ok, "direct independent index hold");
+        const auto protected_roles = owner.assess_retention_age(0, 200, {1, 1});
+        require(protected_roles.value && protected_roles.value->raw_protected && protected_roles.value->index_protected &&
+            protected_roles.value->protection.revision == 1, "direct reference survives handoff and explicit hold release");
     }
     // Detach a historical direct parent and present a private substitute.
     const auto raw_saved = raw.at(0) + "-original";
@@ -978,6 +986,8 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
         require(owner.recover_locations() == StoreStatus::Unavailable && owner.search({}).status == StoreStatus::Unavailable, "direct history substitution refusal");
         require(!owner.assess_retention_age(0, 200, {1, 1}).value, "UX20-A direct substitute retention refusal");
         require(owner.backfill_sealed_receipts(0) == StoreStatus::Unavailable, "direct substitute backfill refusal");
+        require(owner.set_generation_holds(0, 2, false, false) == StoreStatus::Unavailable, "direct substitute hold release refused");
+        require(owner.set_protected_reference(0, 1, std::string(64, 'a'), 0) == StoreStatus::Unavailable, "direct substitute reference release refused");
         require(append(owner, wire("direct-volume-a")).durability == Durability::None &&
             append(owner, wire("direct-volume-new")).durability == Durability::None && fs::is_empty(raw.at(0)), "no ACK or writes on direct substitute");
         require(rmdir(raw.at(0).c_str()) == 0 && rename(raw_saved.c_str(), raw.at(0).c_str()) == 0, "restore direct raw parent");
@@ -993,6 +1003,8 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
     std::cout << "UX20-A direct sealed generation retention age and substitution refusal: PASS\n";
     std::cout << "UX20-B.1 direct sealed receipt commitment: PASS\n";
     std::cout << "UX20-B.2 direct generation commitment backfill: PASS\n";
+    std::cout << "UX20-B.3.1 direct durable role holds and substitution refusal: PASS\n";
+    std::cout << "UX20-B.3.2 direct protected reference continuity: PASS\n";
 }
 void configured_direct_volume_remount(const std::string& state, const std::vector<std::string>& raw,
     const std::vector<std::string>& index, bool detached) {
@@ -1121,6 +1133,9 @@ void retention_age_contract() {
             "historical comparison independent of raw bytes, not admission");
         require(rename(saved.c_str(), file.c_str()) == 0, "retention restore verified record");
         require(owner.assess_retention_age(0, 300, {1, 1}).value.has_value(), "retention restored evidence");
+        require(owner.set_generation_holds(2, 0, true, true) == StoreStatus::Invalid, "active hold refused");
+        require(owner.set_generation_holds(0, 0, true, false) == StoreStatus::Ok, "hold before backfill");
+        require(owner.set_generation_holds(0, 0, false, false) == StoreStatus::Stale, "stale hold release refused");
         require(owner.backfill_sealed_receipts(0) == StoreStatus::Ok && owner.backfill_sealed_receipts(1) == StoreStatus::Ok,
             "multi-record and empty generation commitment backfill");
         require(owner.inspect_sealed_receipt(retry_input).value && owner.inspect_sealed_receipt(retry_input).value->matches,
@@ -1132,7 +1147,16 @@ void retention_age_contract() {
         require(owner.set_handoff(VolumeHandoff{1, 1}) == StoreStatus::Ok &&
             !owner.assess_retention_age(0, 300, {1, 1}).value, "retention queued handoff refused");
         require(!owner.inspect_sealed_receipt(retry_input).value, "receipt proof queued handoff refusal");
+        require(owner.set_generation_holds(0, 1, false, false) == StoreStatus::Unavailable, "queued handoff hold release refused");
         require(owner.set_handoff(std::nullopt) == StoreStatus::Ok, "retention clear handoff");
+        const auto held = owner.assess_retention_age(0, 300, {1, 1});
+        require(held.value && held.value->holds == GenerationHoldState{1, true, false} &&
+            held.value->raw_age_elapsed && held.value->index_age_elapsed, "hold survives backfill; age remains observation");
+        require(owner.set_generation_holds(0, 1, true, false) == StoreStatus::Ok, "idempotent hold");
+        fail_manifest_rename = true;
+        require(owner.set_generation_holds(0, 1, true, true) == StoreStatus::IoError && !fail_manifest_rename &&
+            !owner.assess_retention_age(0, 300, {1, 1}).value && owner.set_generation_holds(0, 1, false, false) == StoreStatus::Unavailable,
+            "uncertain hold publication blocks further assessment and hold changes");
     }
     {
         VolumeEventStore owner(state, raw, index, false, {}, 0, true);
@@ -1143,7 +1167,61 @@ void retention_age_contract() {
         const std::string binding(96, 'a');
         const auto proof = owner.inspect_sealed_receipt({binding, "ssh.service", a, knetsentry::agent::JournalMode::Authentication, 1000});
         require(proof.value && proof.value->id == 1 && proof.value->matches, "committed proof survives restart");
+        require(result.value->holds == GenerationHoldState{2, true, true}, "interrupted hold recovery");
+        require(owner.set_generation_holds(0, 1, false, false) == StoreStatus::Stale &&
+            owner.set_generation_holds(0, 2, false, true) == StoreStatus::Ok &&
+            owner.set_generation_holds(0, 3, false, false) == StoreStatus::Ok, "explicit independent releases");
+        require(owner.set_generation_holds(0, 4, false, false) == StoreStatus::Ok &&
+            owner.assess_retention_age(0, 300, {1, 1}).value->holds == GenerationHoldState{4, false, false}, "released hold revision retained");
+        require(owner.set_generation_holds(0, 0, true, true) == StoreStatus::Stale && owner.raw(1).value &&
+            owner.search({}).events.size() == 2 && append(owner, a).status == StoreStatus::ExactRetry, "release does not expire evidence or receipts");
     }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        const auto released = owner.assess_retention_age(0, 300, {1, 1});
+        require(released.value && released.value->holds == GenerationHoldState{4, false, false}, "released hold survives restart");
+        const std::string ref_a(64, 'a'), ref_b(64, 'b');
+        require(owner.set_protected_reference(2, 0, ref_a, 1) == StoreStatus::Invalid &&
+            owner.set_protected_reference(0, 0, "invalid", 1) == StoreStatus::Invalid &&
+            owner.set_protected_reference(0, 0, ref_a, 4) == StoreStatus::Invalid, "invalid reference refusal");
+        require(owner.set_protected_reference(0, 0, ref_a, 3) == StoreStatus::Ok &&
+            owner.set_protected_reference(0, 1, ref_b, 1) == StoreStatus::Ok &&
+            owner.set_protected_reference(0, 1, ref_a, 0) == StoreStatus::Stale, "independent references and stale release");
+        require(owner.set_protected_reference(0, 2, ref_a, 0) == StoreStatus::Ok, "release one reference");
+        const auto protected_roles = owner.assess_retention_age(0, 300, {1, 1});
+        require(protected_roles.value && protected_roles.value->raw_protected && !protected_roles.value->index_protected &&
+            protected_roles.value->protection.references == std::vector<ProtectedReference>{{ref_b, 1}}, "other reference still protects raw");
+        require(owner.set_protected_reference(0, 3, ref_b, 1) == StoreStatus::Ok, "reference no-op");
+        fail_manifest_rename = true;
+        require(owner.set_protected_reference(0, 3, ref_b, 0) == StoreStatus::IoError && !fail_manifest_rename,
+            "interrupted final reference release");
+    }
+    {
+        VolumeEventStore owner(state, raw, index, false, {}, 0, true);
+        const auto released = owner.assess_retention_age(0, 300, {1, 1});
+        require(released.value && released.value->protection.revision == 4 && released.value->protection.references.empty() &&
+            !released.value->raw_protected && !released.value->index_protected && owner.raw(1).value && owner.search({}).events.size() == 2,
+            "reference release recovery preserves evidence and revision");
+        // A separate verified empty generation exercises the actual bound,
+        // without adding evidence or touching the preceding generation.
+        const std::string digits = "0123456789abcdef";
+        for (std::size_t n = 0; n < generation_reference_limit; ++n) {
+            std::string ref(64, '0'); ref[62] = digits.at(n / 16); ref[63] = digits.at(n % 16);
+            require(owner.set_protected_reference(1, n, ref, 1) == StoreStatus::Ok, "fill reference bound");
+        }
+        const auto full = owner.assess_retention_age(1, 300, {1, 1});
+        require(full.value && full.value->protection.references.size() == generation_reference_limit &&
+            owner.set_protected_reference(1, generation_reference_limit, std::string(64, 'f'), 2) == StoreStatus::Capacity,
+            "full reference inventory refuses without eviction");
+        const auto after = owner.assess_retention_age(1, 300, {1, 1});
+        require(after.value && after.value->protection == full.value->protection && after.value->raw_protected &&
+            !after.value->index_protected, "capacity refusal preserves every reference");
+        require(owner.set_protected_reference(1, generation_reference_limit, std::string(64, '0'), 0) == StoreStatus::Ok &&
+            owner.set_protected_reference(1, generation_reference_limit + 1, std::string(64, 'f'), 2) == StoreStatus::Ok,
+            "release permits explicit new reference");
+    }
+    std::cout << "UX20-B.3.1 durable role holds, stale release and interrupted recovery: PASS\n";
+    std::cout << "UX20-B.3.2 independent references and interrupted release: PASS\n";
     std::cout << "UX20-A sealed generation retention age assessment and refusal: PASS\n";
     std::cout << "UX20-B.1 sealed receipt commitment and read-only comparison: PASS\n";
 }
@@ -1472,6 +1550,7 @@ void native_filesystem_matrix(const std::string& root, std::string_view filesyst
             owner.append(input(old)).durability == Durability::None &&
             owner.append(input(fresh)).durability == Durability::None, "UX19 detached historical media refusal");
         require(!owner.assess_retention_age(0, 200, {1, 1}).value, "UX20-A detached native assessment refusal");
+        require(owner.set_generation_holds(0, 1, false, false) == StoreStatus::Unavailable, "detached native hold release refusal");
         std::cout << "UX19 native " << filesystem << " detached historical media refusal: PASS\n";
         return;
     }
@@ -1526,6 +1605,18 @@ void native_filesystem_matrix(const std::string& root, std::string_view filesyst
     const auto proof = owner.inspect_sealed_receipt(input(receipt_row));
     require(proof.value && proof.value->id == 1 && proof.value->matches, "actual native sealed receipt proof");
     require(owner.backfill_sealed_receipts(0) == StoreStatus::Ok, "actual native verified backfill");
+    if (!reopen) {
+        require(owner.set_generation_holds(0, 0, true, false) == StoreStatus::Ok, "actual native raw hold");
+        require(owner.set_protected_reference(0, 0, std::string(64, 'a'), 1) == StoreStatus::Ok, "actual native reference");
+    }
+    else {
+        require(assessment.value->holds == GenerationHoldState{1, true, false}, "actual native durable hold after remount");
+        require(owner.set_generation_holds(0, 1, false, true) == StoreStatus::Ok, "actual native role hold change");
+        const auto protected_roles = owner.assess_retention_age(0, 200, {1, 1});
+        require(protected_roles.value && protected_roles.value->raw_protected && protected_roles.value->index_protected &&
+            protected_roles.value->protection.revision == 1, "actual native reference survives remount");
+    }
+    std::cout << "UX20-B.3.1 actual native " << filesystem << " role holds: PASS\n";
     std::cout << "UX20-A actual native " << filesystem << " age assessment: PASS\n";
     std::cout << "UX19 native " << filesystem << (reopen ? " remount, historical retry and return handoff" :
         " durable raw/index publication and independent cross-filesystem handoffs") << ": PASS\n";
@@ -2469,8 +2560,82 @@ void persistent_receipt_index_contract() {
             require(owner.recover_locations() == StoreStatus::Ok && owner.inspect_sealed_receipt(input(a)).value,
                 "verified recovery clears backfill fault");
         }
+        {
+            VolumeEventStore owner(dir, rp, ip, false, {}, 0, true);
+            fail_manifest_rename = true;
+            require(owner.set_generation_holds(0, 0, true, false) == StoreStatus::IoError && !fail_manifest_rename,
+                "interrupted hold candidate");
+        }
+        const auto hold_pending = read(mf + ".pending"), hold_prior = read(mf);
+        const auto forge_hold = [&](std::size_t field, const std::string& replacement) {
+            auto proposal = lines(hold_pending);
+            auto hold_page = lines(read(hist + proposal.at(6)));
+            auto record = lines(read(hist + hold_page.at(3)));
+            require(record.at(0) == "KNETSENTRY-GENERATION-5" && record.size() == 15, "hold candidate shape");
+            record.at(field) = replacement;
+            const auto hold_body = join(record); hold_page[3] = checksum(hold_body); write(hist + hold_page[3], hold_body);
+            const auto hold_page_body = join(hold_page); proposal[6] = checksum(hold_page_body); write(hist + proposal[6], hold_page_body);
+            proposal.erase(proposal.begin()); const auto proposed_body = join(proposal);
+            write(mf + ".pending", checksum(proposed_body) + '\n' + proposed_body);
+            bool refused = false;
+            try { VolumeEventStore owner(dir, rp, ip, false, {}, 0, true); }
+            catch (const std::runtime_error&) { refused = true; }
+            require(refused && read(mf) == hold_prior && fs::exists(mf + ".pending"), "forged hold candidate refused");
+        };
+        forge_hold(13, "2"); // A revision jump is not a valid transition.
+        forge_hold(14, "4"); // Unknown role bits.
+        forge_hold(9, std::string(64, 'e')); // Unrelated immutable seal change.
+        write(mf + ".pending", hold_pending);
+        {
+            VolumeEventStore owner(dir, rp, ip, false, {}, 0, true);
+            const auto held = owner.assess_retention_age(0, 200, {1, 1});
+            require(held.value && held.value->holds == GenerationHoldState{1, true, false} &&
+                owner.search({}).events.size() == 2 && !fs::exists(mf + ".pending"), "valid hold candidate recovers");
+            const auto held_manifest = read(mf);
+            require(owner.set_generation_holds(0, 1, true, false) == StoreStatus::Ok && read(mf) == held_manifest,
+                "idempotent hold does not republish");
+            fail_manifest_rename = true;
+            require(owner.set_generation_holds(0, 1, false, false) == StoreStatus::IoError && !fail_manifest_rename,
+                "interrupted explicit hold release");
+        }
+        {
+            VolumeEventStore owner(dir, rp, ip, false, {}, 0, true);
+            const auto released = owner.assess_retention_age(0, 200, {1, 1});
+            require(released.value && released.value->holds == GenerationHoldState{2, false, false} &&
+                owner.search({}).events.size() == 2 && owner.append(input(a)).id == 1, "interrupted release recovers without expiry");
+            fail_manifest_rename = true;
+            require(owner.set_protected_reference(0, 0, std::string(64, 'a'), 1) == StoreStatus::IoError && !fail_manifest_rename,
+                "interrupted protected reference placement");
+        }
+        const auto reference_pending = read(mf + ".pending"), reference_prior = read(mf);
+        const auto forge_reference = [&](bool two_keys) {
+            auto proposal = lines(reference_pending);
+            auto ref_page = lines(read(hist + proposal.at(6)));
+            auto record = lines(read(hist + ref_page.at(3)));
+            require(record.at(0) == "KNETSENTRY-GENERATION-6" && record.size() == 19, "reference candidate shape");
+            if (two_keys) { record[16] = "2"; record.push_back(std::string(64, 'b')); record.push_back("2"); }
+            else record[15] = "2";
+            const auto ref_body = join(record); ref_page[3] = checksum(ref_body); write(hist + ref_page[3], ref_body);
+            const auto ref_page_body = join(ref_page); proposal[6] = checksum(ref_page_body); write(hist + proposal[6], ref_page_body);
+            proposal.erase(proposal.begin()); const auto proposed_body = join(proposal);
+            write(mf + ".pending", checksum(proposed_body) + '\n' + proposed_body);
+            bool refused = false;
+            try { VolumeEventStore owner(dir, rp, ip, false, {}, 0, true); }
+            catch (const std::runtime_error&) { refused = true; }
+            require(refused && read(mf) == reference_prior && fs::exists(mf + ".pending"), "forged reference candidate refused");
+        };
+        forge_reference(true); forge_reference(false);
+        write(mf + ".pending", reference_pending);
+        {
+            VolumeEventStore owner(dir, rp, ip, false, {}, 0, true);
+            const auto protection = owner.assess_retention_age(0, 200, {1, 1});
+            require(protection.value && protection.value->raw_protected && !protection.value->index_protected &&
+                protection.value->protection.revision == 1 && !fs::exists(mf + ".pending"), "valid reference placement recovered");
+        }
     }
+    std::cout << "UX20-B.3.2 forged reference transition refusal: PASS\n";
     std::cout << "UX20-B.2 verified legacy receipt backfill and interrupted recovery: PASS\n";
+    std::cout << "UX20-B.3.1 forged hold transition refusal: PASS\n";
     std::cout << "UX20-B.1 legacy pending and mixed receipt formats: PASS\n";
     std::cout << "UX18-G.3 persistent receipt trie, targeted retry, migration and cursor revision: PASS\n";
 }

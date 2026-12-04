@@ -87,6 +87,24 @@ struct VolumeTarget {
     std::size_t raw_slot{}, index_slot{};
     std::string raw_parent, index_parent;
 };
+// Generation-wide role holds. A zero revision is the implicit legacy state.
+struct GenerationHoldState {
+    std::uint64_t revision{};
+    bool raw{}, index{};
+    bool operator==(const GenerationHoldState&) const = default;
+};
+// Opaque trusted-owner reference identifiers; not credentials or endpoint inputs.
+struct ProtectedReference {
+    std::string id;
+    unsigned roles{}; // 1 raw, 2 index, 3 both.
+    bool operator==(const ProtectedReference&) const = default;
+};
+struct ProtectedReferenceState {
+    std::uint64_t revision{};
+    std::vector<ProtectedReference> references{};
+    bool operator==(const ProtectedReferenceState&) const = default;
+};
+inline constexpr std::size_t generation_reference_limit = 64;
 struct VolumeGeneration {
     std::size_t raw_slot{}, index_slot{};
     std::string raw_path, index_path, pair;
@@ -95,6 +113,8 @@ struct VolumeGeneration {
     std::string receipt_root{}; // Cumulative sealed receipt trie; "-" denotes a verified empty prefix.
     std::uint64_t receipt_count{}; // Cumulative number of sealed raw records represented by receipt_root.
     std::string commitment_root{}; // Verified per-generation V2 receipt backfill; "-" is empty.
+    GenerationHoldState holds{};
+    ProtectedReferenceState protection{};
     bool operator==(const VolumeGeneration&) const = default;
 };
 struct VolumeHandoff {
@@ -116,6 +136,9 @@ struct GenerationRetentionAssessment {
     std::string manifest, pair, seal;
     std::uint64_t oldest_received_ms{}, newest_received_ms{};
     bool raw_age_elapsed{}, index_age_elapsed{};
+    GenerationHoldState holds{}; // Age observations do not override these holds.
+    ProtectedReferenceState protection{};
+    bool raw_protected{}, index_protected{}; // Union of explicit holds and references.
 };
 // A catalog-bound receipt comparison only. Never an ACK, admission result,
 // proof of current media availability, or authorization to expire evidence.
@@ -157,6 +180,14 @@ public:
         std::size_t ordinal, std::uint64_t now_ms, RetentionAgePolicy ages) const;
     // Serialized explicit migration of one sealed generation; no expiry or ACK.
     [[nodiscard]] StoreStatus backfill_sealed_receipts(std::size_t ordinal);
+    // Explicit trusted-owner compare-and-set of generation-wide protection.
+    // No expiry or removal authority; no endpoint or IPC access.
+    [[nodiscard]] StoreStatus set_generation_holds(std::size_t ordinal,
+        std::uint64_t expected_revision, bool raw, bool index);
+    // One trusted-owner reference update, revision checked. Zero roles removes
+    // only that reference. Capacity refusal never evicts protection. No expiry.
+    [[nodiscard]] StoreStatus set_protected_reference(std::size_t ordinal,
+        std::uint64_t expected_revision, std::string_view reference, unsigned roles);
     // Inspect only the sealed historical prefix; unmigrated V1 leaves are unavailable.
     [[nodiscard]] ReadResult<SealedReceiptProof> inspect_sealed_receipt(const RawInput& input) const;
     [[nodiscard]] std::optional<VolumeHandoff> handoff() const;
