@@ -13,7 +13,7 @@ def main():
             'history_page_cap = 2200', 'history_append', 'history_import', 'history_audit',
             'history_extends', 'digest(bytes) == hash', 'number(take(input)) == offset',
             'KNETSENTRY-VOLUMES-V5', 'KNETSENTRY-GENERATION-CATALOG-1', 'KNETSENTRY-GENERATION-1',
-            'catalog_put', 'catalog_at', 'generation_record_cap = 13400', 'sync_catalog()',
+            'catalog_put', 'catalog_at', 'generation_record_cap = 13600', 'sync_catalog()',
             'catalog.count == entries.size()', 'return catalog_at(*loc_, ref_, n)', 'entries.inline_count() == 0',
             'legacy_transition_limit = 4096', 'impl_->append_transition', 'history_count() == history_max',
             'KNETSENTRY-GENERATION-2', 'KNETSENTRY-SEALED-PAIR-1', 'release_sealed()', 'Lease lease(',
