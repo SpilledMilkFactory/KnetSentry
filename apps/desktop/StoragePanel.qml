@@ -498,6 +498,61 @@ ColumnLayout {
         }
     }
     Controls.Label {
+        visible: panel.storageModel.volumeMode
+        text: qsTr("Evidence retention")
+        font.pixelSize: Math.round(18 * panel.textScale)
+        font.weight: Font.DemiBold
+        Accessible.role: Accessible.Heading
+        Layout.fillWidth: true
+        wrapMode: Text.WordWrap
+    }
+    Controls.Label {
+        visible: panel.storageModel.volumeMode
+        text: qsTr("Automatic reclamation is off by default. Zero disables a trigger. A pressure age is the minimum age eligible for deletion when that evidence drive reaches the free-space threshold. Holds and protected references are never overridden. Deletion is irreversible. Stop the owned manager before changing policy; a committed deletion intent must still finish during recovery.")
+        Layout.fillWidth: true
+        wrapMode: Text.WordWrap
+    }
+    GridLayout {
+        visible: panel.storageModel.volumeMode
+        enabled: panel.storageModel.retentionEditable
+        Layout.fillWidth: true
+        columns: 2
+        Controls.Label { text: qsTr("Raw retention (days)"); Layout.fillWidth: true; wrapMode: Text.WordWrap }
+        Controls.SpinBox { id: rawAge; objectName: "retentionRawAge"; from: 0; to: 36500; editable: true; value: panel.storageModel.rawRetentionDays; Accessible.name: qsTr("Raw retention days") }
+        Controls.Label { text: qsTr("Indexed retention (days)"); Layout.fillWidth: true; wrapMode: Text.WordWrap }
+        Controls.SpinBox { id: indexAge; objectName: "retentionIndexAge"; from: 0; to: 36500; editable: true; value: panel.storageModel.indexRetentionDays; Accessible.name: qsTr("Indexed retention days") }
+        Controls.Label { text: qsTr("Raw minimum age under pressure (days)"); Layout.fillWidth: true; wrapMode: Text.WordWrap }
+        Controls.SpinBox { id: rawPressure; from: 0; to: 36500; editable: true; value: panel.storageModel.rawPressureDays; Accessible.name: qsTr("Raw pressure age days") }
+        Controls.Label { text: qsTr("Indexed minimum age under pressure (days)"); Layout.fillWidth: true; wrapMode: Text.WordWrap }
+        Controls.SpinBox { id: indexPressure; from: 0; to: 36500; editable: true; value: panel.storageModel.indexPressureDays; Accessible.name: qsTr("Indexed pressure age days") }
+        Controls.Label { text: qsTr("Free-space threshold (%)"); Layout.fillWidth: true; wrapMode: Text.WordWrap }
+        Controls.SpinBox { id: freePercent; from: 0; to: 99; editable: true; value: panel.storageModel.retentionFreePercent; Accessible.name: qsTr("Free space pressure percentage") }
+        Controls.CheckBox {
+            id: confirmRetention
+            Layout.columnSpan: 2
+            Layout.fillWidth: true
+            text: qsTr("I authorize the selected retention policy on the next manager start.")
+        }
+        Controls.Button {
+            objectName: "retentionApply"
+            Layout.columnSpan: 2
+            enabled: confirmRetention.checked
+            text: qsTr("Save retention policy")
+            onClicked: {
+                panel.storageModel.saveRetentionPolicy(rawAge.value, indexAge.value, rawPressure.value,
+                        indexPressure.value, freePercent.value, confirmRetention.checked)
+                confirmRetention.checked = false
+            }
+        }
+    }
+    Controls.Label {
+        visible: panel.storageModel.volumeMode && panel.storageModel.retentionNotice.length > 0
+        Layout.fillWidth: true
+        text: panel.storageModel.retentionNotice
+        wrapMode: Text.WordWrap
+        textFormat: Text.PlainText
+    }
+    Controls.Label {
         text: panel.storageModel.volumeStatus
         visible: text.length > 0
         Layout.fillWidth: true

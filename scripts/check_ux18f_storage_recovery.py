@@ -75,6 +75,8 @@ def prepare_audit_access(root, manager, ordinary, uid, gid):
     os.chown(root, 0, gid)
     root.chmod(0o750)
     with tempfile.TemporaryFile() as output:
+        if retention is not None:
+            command += ['--retention-policy', retention]
         proc = subprocess.Popen(command, **ordinary, stdout=output, stderr=output)
         try:
             wait_ready(proc, output, 'audit access preflight')
@@ -166,7 +168,7 @@ def main():
             require(proc.wait(timeout=10) == 0, 'graceful shutdown')
             proc = None
 
-    def start(stage):
+    def start(stage, retention=None):
         nonlocal proc
         output.seek(0)
         output.truncate()
@@ -176,6 +178,8 @@ def main():
                    '--audit-dir', str(root/f'audit{stage}'), '--index-pending', 'yes']
         if stage == 0:
             command += ['--storage-volume-init', 'yes']
+        if retention is not None:
+            command += ['--retention-policy', retention]
         proc = subprocess.Popen(command, **ordinary, stdout=output, stderr=output)
         wait_ready(proc, output, f'volume manager startup {stage}')
 
@@ -260,8 +264,40 @@ def main():
         mount('raw1', 'rw')
         status(['OK', '1', '0'])
         query('OK')
-        phase = 'final shutdown and audit verification'
+        phase = 'UX20-E operator protection and scheduled expiry'
+        remount('raw0', 'rw')
+        status(['OK', '1', '0'])
+        prefix = 'KSIPC/1 PROTECT 0123456789abcdef '
+        reference = 'a' * 64
+
+        def protection(ref='-', manifest='-', revision='-', roles='-'):
+            return exchange(f'{prefix}{manifest} 0 {ref} {revision} {roles}\n')[0].split()[3:]
+
+        before = protection(reference)
+        require(len(before) == 7 and before[0] == 'OK' and before[2:] == ['0', '0', '0', '0', '0'],
+                'unprotected original generation')
+        manifest = before[1]
+        require(protection(reference, manifest, '0', '1')[3:] == ['1', '1', '1', '0'], 'reference placement')
+        require(protection(reference, manifest, '0', '0') == ['REFUSED'], 'stale release refusal')
         stop()
+        (root/'audit2').mkdir(mode=0o700)
+        os.chown(root/'audit2', uid, gid)
+        start(2, '1:1:0:0:0:0')
+        query('OK')
+        require(protection(reference)[3:] == ['1', '1', '1', '0'], 'durable reference before scheduled expiry')
+        require(protection(reference, manifest, '1', '0')[3:] == ['2', '0', '0', '0'], 'explicit reference release')
+        deadline = time.monotonic() + 45
+        while protection(reference)[-1] != '1':
+            require(proc.poll() is None and time.monotonic() < deadline, 'scheduled raw expiry deadline')
+            time.sleep(0.25)
+        query('OK')
+        stop()
+        retention_records = [json.loads(line)['event'] for line in (root/'audit2'/'service-audit.jsonl').read_text().splitlines()]
+        require('retention_authorized' in retention_records and 'retention_reclaimed' in retention_records and
+                'retention_hold_changed' in retention_records, 'scheduled retention and protection audit')
+        print('UX20-E actual manager protected reference, scheduled expiry and historical IPC: PASS')
+        phase = 'final shutdown and audit verification'
+
         records = [json.loads(line)['event'] for stage in (0, 1)
                    for line in (root/f'audit{stage}'/'service-audit.jsonl').read_text().splitlines()]
         require('storage_unavailable' in records and 'storage_recovered' in records and

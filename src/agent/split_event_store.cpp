@@ -4630,6 +4630,94 @@ StoreStatus VolumeEventStore::reclaim_generation(std::size_t ordinal, std::uint6
     return StoreStatus::Ok;
 } catch (const Failure& e) { return e.status; }
   catch (const std::runtime_error&) { return StoreStatus::Unavailable; }
+RetentionCycleResult VolumeEventStore::maintain_retention(std::size_t& cursor,
+    std::uint64_t now_ms, const OperationalRetentionPolicy& policy, const std::function<bool()>& authorize) try {
+    require(valid_retention_policy(policy), StoreStatus::Invalid);
+    if (!policy.enabled()) return {StoreStatus::Ok};
+    require(now_ms != 0 && now_ms <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()), StoreStatus::Invalid);
+    impl_->verify();
+    require(!impl_->raw_pool.empty() && !impl_->reclaiming && !impl_->pending_manifest &&
+        !impl_->receipt_fault && !impl_->sealed_audit_fault && !impl_->handoff, StoreStatus::Unavailable);
+    const auto count = impl_->entries.size();
+    require(count != 0, StoreStatus::Unavailable);
+    if (cursor >= count) cursor = 0;
+    const auto ordinal = cursor++;
+    const auto entry = impl_->entries.at(ordinal);
+    // Measure the actual bound role's mount, never a different drive's pressure.
+    const auto under_pressure = [&](const Location& loc) {
+        loc.verify(); struct statvfs fs{};
+        require(fstatvfs(loc.fd(), &fs) == 0 && fs.f_blocks != 0 && fs.f_frsize != 0 &&
+            fs.f_bavail <= fs.f_blocks && (fs.f_flag & ST_RDONLY) == 0, StoreStatus::Unavailable);
+        const auto threshold = (fs.f_blocks / 100) * policy.free_percent +
+            ((fs.f_blocks % 100) * policy.free_percent) / 100;
+        loc.verify(); return fs.f_bavail <= threshold;
+    };
+    const auto days = [](std::uint64_t normal, std::uint64_t floor, bool pressure) {
+        return pressure && floor != 0 && (normal == 0 || floor < normal) ? floor : normal;
+    };
+    const auto ages_for = [&](const VolumeGeneration& e) {
+        auto raw = policy.raw_days, index = policy.index_days;
+        if (policy.raw_pressure_days != 0 && (e.reclamation.expired & 1U) == 0) {
+            const auto loc = impl_->retention_location(e, true, false);
+            raw = days(raw, policy.raw_pressure_days, under_pressure(*loc));
+        }
+        if (policy.index_pressure_days != 0 && (e.reclamation.expired & 2U) == 0) {
+            const auto loc = impl_->retention_location(e, false, false);
+            index = days(index, policy.index_pressure_days, under_pressure(*loc));
+        }
+        return RetentionAgePolicy{raw * retention_day_ms, index * retention_day_ms, policy.revision};
+    };
+    if (ordinal == count - 1) {
+        // A low-rate source may never fill a generation. Seal an aged nonempty
+        // active pair only after all pending rows are projected. No active unlink.
+        const auto& owner = impl_->required_active_owner();
+        const auto raw = owner.impl_->load();
+        if (raw->records.empty() || raw->head_pending || raw->committed != raw->records.size() ||
+            owner.impl_->read_index(*raw).size() != raw->committed) return {StoreStatus::Ok};
+        std::uint64_t newest{};
+        for (const auto& record : raw->records) newest = std::max(newest, record.received_ms);
+        require(newest != 0 && newest <= now_ms, StoreStatus::Invalid);
+        const auto rdays = days(policy.raw_days, policy.raw_pressure_days,
+            policy.raw_pressure_days != 0 && under_pressure(owner.impl_->raw_location));
+        const auto idays = days(policy.index_days, policy.index_pressure_days,
+            policy.index_pressure_days != 0 && under_pressure(*owner.impl_->index_location));
+        const auto elapsed = now_ms - newest;
+        if ((rdays == 0 || elapsed < rdays * retention_day_ms) &&
+            (idays == 0 || elapsed < idays * retention_day_ms)) return {StoreStatus::Ok};
+        if (!authorize || !authorize()) return {StoreStatus::IoError};
+        const auto status = rotate({entry.raw_slot, entry.index_slot,
+            impl_->raw_pool.at(entry.raw_slot), impl_->index_pool.at(entry.index_slot)});
+        cursor = 0;
+        return {status, 0, status == StoreStatus::Ok};
+    }
+    if (entry.reclamation.expired == 3 || entry.protection.references.size() >= generation_reference_limit) return {StoreStatus::Ok};
+    const auto ages = ages_for(entry);
+    const auto assessment = assess_retention_age(ordinal, now_ms, ages);
+    if (!assessment.value) return {assessment.status};
+    const auto& a = *assessment.value;
+    const unsigned roles = (a.raw_age_elapsed && !a.raw_protected ? 1U : 0U) |
+        (a.index_age_elapsed && !a.index_protected ? 2U : 0U);
+    if (roles == 0 || a.records == 0) return {StoreStatus::Ok};
+    // A previously persisted decision is never reused by the scheduler, even
+    // after restart or policy reversion. All current protection is rechecked.
+    if (a.expiration.assessed_ms > now_ms) return {StoreStatus::Stale};
+    if (!authorize || !authorize()) return {StoreStatus::IoError};
+    auto status = backfill_sealed_receipts(ordinal);
+    if (status != StoreStatus::Ok) return {status};
+    status = prepare_sealed_index(ordinal);
+    if (status != StoreStatus::Ok) return {status};
+    const auto latest = impl_->entries.at(ordinal);
+    const auto fresh = ages_for(latest);
+    if (fresh.raw_age_ms != ages.raw_age_ms || fresh.index_age_ms != ages.index_age_ms) return {StoreStatus::Stale};
+    status = set_expiration_authority(ordinal, a.expiration.revision, a.holds.revision,
+        a.protection.revision, roles, now_ms, ages);
+    if (status != StoreStatus::Ok) return {status};
+    const auto final_ages = ages_for(impl_->entries.at(ordinal));
+    if (final_ages.raw_age_ms != ages.raw_age_ms || final_ages.index_age_ms != ages.index_age_ms) return {StoreStatus::Stale};
+    status = reclaim_generation(ordinal, a.expiration.revision + 1, roles, now_ms, ages);
+    return {status, status == StoreStatus::Ok ? roles : 0U, false};
+} catch (const Failure& e) { return {e.status}; }
+  catch (const std::runtime_error&) { return {StoreStatus::Unavailable}; }
 std::vector<std::size_t> VolumeEventStore::circular_order(std::size_t active, std::size_t count) {
     if (count == 0 || count > 128 || active >= count) return {};
     std::vector<std::size_t> result;

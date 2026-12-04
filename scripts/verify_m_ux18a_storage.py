@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def main():
     checks = {
-        'apps/manager/main.cpp': ('--storage-volume-state', '--storage-volume-init', 'ipc.enable_volume_control(*volume_store)', 'volume storage unavailable (no fallback)', 'std::filesystem::canonical(paths[i]'),
+        'apps/manager/main.cpp': ('--storage-volume-state', '--storage-volume-init', 'ipc.enable_volume_control(*volume_store, retention)', 'volume storage unavailable (no fallback)', 'std::filesystem::canonical(paths[i]'),
         'src/agent/split_event_store.cpp': ('VolumeEventStore::rotate_slots', 'append_with_overflow(input, impl_->raw_pool', 'next.size() == entries.size() + 1', 'capacity.value->usage.records == 0', 'renameat(state.fd(), "volumes.v1.pending"'),
         'src/service/local_ipc.cpp': ('IpcAction::Storage', 'volume_store_->rotate_slots(raw, index)', 'AuditEvent::StorageRotationAuthorized', 'AuditEvent::StorageRotated', 'KSIPC/1 VOLUMES ', 'KSIPC/1 ROTATE '),
         'src/service/manager_ingress.cpp': ('dynamic_cast<storage::VolumeEventStore*>', 'AuditEvent::StorageRotated', 'AuditEvent::IngressReceiptCommitted'),

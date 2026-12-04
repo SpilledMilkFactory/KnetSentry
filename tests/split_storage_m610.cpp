@@ -44,6 +44,8 @@ bool emulate_ntfs3{};
 using DirectoryIdentity = std::pair<dev_t, ino_t>;
 std::array<std::optional<DirectoryIdentity>, 2> direct_fixture_directories{};
 long direct_fixture_magic{OVERLAYFS_SUPER_MAGIC};
+std::array<std::optional<DirectoryIdentity>, 2> pressure_fixture_directories{};
+std::array<unsigned, 2> pressure_fixture_percent{1, 80};
 // Non-owning test hook; only a live scoped fixture may install its paths.
 using DirectVolumeFixtureParents = std::array<std::string, 2>;
 const DirectVolumeFixtureParents* direct_volume_fixture_parents{};
@@ -92,6 +94,17 @@ extern "C" int __wrap_fstatvfs(int fd, struct statvfs* value) {
     const auto result = __real_fstatvfs(fd, value);
     if (result == 0 && report_zero_fragment_size) value->f_frsize = 0;
     if (result == 0 && restrict_available_blocks && value->f_bavail > 1) value->f_bavail = 1;
+    if (result == 0 && (pressure_fixture_directories[0] || pressure_fixture_directories[1])) {
+        struct stat st{};
+        if (fstat(fd, &st) == 0) {
+            for (std::size_t n = 0; n < pressure_fixture_directories.size(); ++n) {
+                if (pressure_fixture_directories[n] == DirectoryIdentity{st.st_dev, st.st_ino}) {
+                    value->f_blocks = 100000000;
+                    value->f_bavail = 1000000 * pressure_fixture_percent[n];
+                }
+            }
+        }
+    }
     // Match the NTFS3 kernel statfs convention instead of retaining the
     // development filesystem's positive inode counters.
     if (result == 0 && emulate_ntfs3) {
@@ -1057,6 +1070,10 @@ void configured_direct_volume_remount(const std::string& state, const std::vecto
     require(owner.reclaim_generation(0, 2, 2, 200, {100, 100, 1}) == StoreStatus::Ok &&
         owner.search({}).events.size() == 3, "actual direct index reclamation");
     std::cout << "UX20-D actual direct reclamation: PASS\n";
+    std::size_t retention_cursor = 1;
+    const auto scheduled = owner.maintain_retention(retention_cursor, retention_day_ms + 100, {2, 1, 2, 0, 0, 0}, [] { return true; });
+    require(scheduled.status == StoreStatus::Ok && scheduled.reclaimed == 1 && owner.search({}).events.size() == 3, "actual direct scheduled retention");
+    std::cout << "UX20-E actual direct scheduled retention: PASS\n";
     std::cout << "UX19 configured direct actual media remount and receipt continuity: PASS\n";
 }
 class DirectVolumeFixtureScope final {
@@ -1251,6 +1268,89 @@ void reclamation_contract(bool direct) {
             owner->search({}).events.size() == 1, "new admission after reclaim");
     }
     std::cout << (direct ? "UX20-D direct reclamation and restart: PASS\n" : "UX20-D native reclamation and restart: PASS\n");
+}
+void operational_retention_contract(bool direct) {
+    Fixture first, spare;
+    const auto state = first.root + "/retention-control";
+    require(mkdir(state.c_str(), 0700) == 0, "operational retention state");
+    const std::vector<std::string> raw{first.raw(), spare.raw()}, indexed{first.index(), spare.index()};
+    std::unique_ptr<DirectVolumeFixtureScope> scope;
+    if (direct) scope = std::make_unique<DirectVolumeFixtureScope>(first);
+    const auto open = [&](bool create) {
+        return std::make_unique<VolumeEventStore>(state, raw, indexed, create, StoragePolicy{}, 0, true,
+            direct ? std::vector<std::string>{raw.front(), indexed.front()} : std::vector<std::string>{});
+    };
+    const auto row = wire("scheduled-retention");
+    const auto now = retention_day_ms + 100;
+    const OperationalRetentionPolicy policy{1, 1, 2, 0, 0, 0};
+    require(decode_retention_policy(encode_retention_policy(policy)) == policy &&
+        !decode_retention_policy("0:1:0:0:0:0") && !decode_retention_policy("1:01:0:0:0:0") &&
+        !decode_retention_policy("1:1:0:2:0:10") && !decode_retention_policy("1:0:0:1:0:0"), "retention policy domain");
+    std::size_t cursor{}; unsigned authorized{};
+    const auto permit = [&] { ++authorized; return true; };
+    {
+        auto owner = open(true);
+        require(append(*owner, row).id == 1 && owner->index(1).durability == Durability::Durable, "retention seed");
+        require(owner->maintain_retention(cursor, now, {}, permit).status == StoreStatus::Ok && authorized == 0, "disabled retention");
+        require(owner->maintain_retention(cursor, now - 1, policy, permit).status == StoreStatus::Ok && authorized == 0, "young active preserved");
+        require(owner->maintain_retention(cursor, now, policy, [] { return false; }).status == StoreStatus::IoError && owner->raw(1).value.has_value(), "audit refusal prevents rotation");
+        const auto sealed = owner->maintain_retention(cursor, now, policy, permit);
+        require(sealed.status == StoreStatus::Ok && sealed.rotated && authorized == 1, "seal aged active generation");
+        require(owner->set_generation_holds(0, 0, true, false) == StoreStatus::Ok &&
+            owner->set_protected_reference(0, 0, std::string(64, 'a'), 1) == StoreStatus::Ok, "scheduled protection");
+        cursor = 0;
+        require(owner->maintain_retention(cursor, now, policy, permit).reclaimed == 0 && owner->raw(1).value.has_value() && authorized == 1, "hold and reference respected");
+        require(owner->set_generation_holds(0, 1, false, false) == StoreStatus::Ok, "release explicit hold");
+        cursor = 0;
+        require(owner->maintain_retention(cursor, now, policy, permit).reclaimed == 0 && owner->raw(1).value.has_value(), "independent reference respected");
+        require(owner->set_protected_reference(0, 1, std::string(64, 'a'), 0) == StoreStatus::Ok, "release reference");
+        cursor = 0;
+        require(owner->maintain_retention(cursor, now, policy, [] { return false; }).status == StoreStatus::IoError && owner->raw(1).value.has_value(), "audit gate protects evidence");
+        cursor = 0;
+        const auto expired = owner->maintain_retention(cursor, now, policy, permit);
+        require(expired.status == StoreStatus::Ok && expired.reclaimed == 1 && !owner->raw(1).value && owner->search({}).events.size() == 1, "scheduled raw-only expiry");
+        require(append(*owner, row).id == 1 && append(*owner, row).durability == Durability::Durable, "scheduled exact retry");
+    }
+    {
+        auto owner = open(false); cursor = 0;
+        const auto remaining = owner->maintain_retention(cursor, now + retention_day_ms, policy, permit);
+        require(remaining.status == StoreStatus::Ok && remaining.reclaimed == 2 && owner->search({}).events.empty(), "scheduled index expiry after restart");
+        require(append(*owner, row).id == 1 && append(*owner, row).durability == Durability::Durable, "expired exact retry");
+    }
+    std::cout << (direct ? "UX20-E direct scheduled retention and protection: PASS\n" : "UX20-E native scheduled retention and protection: PASS\n");
+}
+void operational_pressure_contract() {
+    Fixture first, spare;
+    const auto state = first.root + "/pressure-control";
+    require(mkdir(state.c_str(), 0700) == 0, "pressure state");
+    VolumeEventStore owner(state, {first.raw(), spare.raw()}, {first.index(), spare.index()}, true, StoragePolicy{}, 0, true);
+    const auto row = wire("pressure-retention");
+    require(append(owner, row).id == 1 && owner.index(1).durability == Durability::Durable, "pressure seed");
+    const auto generation = owner.active();
+    const auto identity = [](const std::string& path) {
+        struct stat st{};
+        require(stat(path.c_str(), &st) == 0, "pressure fixture identity");
+        return DirectoryIdentity{st.st_dev, st.st_ino};
+    };
+    require(owner.rotate({1, 1, spare.raw(), spare.index()}) == StoreStatus::Ok, "pressure seal");
+    struct ResetPressure { ~ResetPressure() { pressure_fixture_directories = {}; pressure_fixture_percent = {1, 80}; } } reset;
+    pressure_fixture_directories = {identity(generation.raw_path), identity(generation.index_path)};
+    const OperationalRetentionPolicy policy{1, 3, 3, 1, 1, 10};
+    std::size_t cursor{};
+    unsigned authorized{};
+    const auto permit = [&] { ++authorized; return true; };
+    const auto now = retention_day_ms + 100;
+    require(owner.maintain_retention(cursor, now - 1, policy, permit).status == StoreStatus::Ok && authorized == 0, "pressure floor respected");
+    cursor = 0;
+    const auto raw = owner.maintain_retention(cursor, now, policy, permit);
+    require(raw.status == StoreStatus::Ok && raw.reclaimed == 1 && !owner.raw(1).value && owner.search({}).events.size() == 1, "pressure is role-local");
+    cursor = 0;
+    require(owner.maintain_retention(cursor, now, policy, permit).reclaimed == 0 && authorized == 1, "healthy index retained");
+    pressure_fixture_percent[1] = 1;
+    cursor = 0;
+    const auto index = owner.maintain_retention(cursor, now, policy, permit);
+    require(index.status == StoreStatus::Ok && index.reclaimed == 2 && owner.search({}).events.empty() && append(owner, row).id == 1, "index pressure expiry and receipt");
+    std::cout << "UX20-E role-local pressure floor and independent expiry: PASS\n";
 }
 void retention_age_contract() {
     Fixture first, spare;
@@ -1977,6 +2077,10 @@ void native_filesystem_matrix(const std::string& root, std::string_view filesyst
         require(owner.reclaim_generation(0, 2, 2, 200, {100, 100, 1}) == StoreStatus::Ok &&
             owner.search({}).events.size() == 3, "actual native index reclamation");
         std::cout << "UX20-D actual native " << filesystem << " reclamation: PASS\n";
+        std::size_t retention_cursor = 1;
+        const auto scheduled = owner.maintain_retention(retention_cursor, retention_day_ms + 100, {2, 1, 2, 0, 0, 0}, [] { return true; });
+        require(scheduled.status == StoreStatus::Ok && scheduled.reclaimed == 1 && owner.search({}).events.size() == 3, "actual native scheduled retention");
+        std::cout << "UX20-E actual native scheduled retention: PASS\n";
     }
     std::cout << "UX20-C actual native " << filesystem << " independent index: PASS\n";
     std::cout << "UX20-B.3.1 actual native " << filesystem << " role holds: PASS\n";
@@ -3166,6 +3270,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--ux20-receipt-proof") { persistent_receipt_index_contract(); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--ux20-index") { independent_index_contract(); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--ux20-reclaim") { reclamation_contract(false); reclamation_contract(true); return 0; }
+        if (argc == 2 && std::string_view(argv[1]) == "--ux20-operational-retention") { operational_retention_contract(false); operational_retention_contract(true); operational_pressure_contract(); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--ux20-retention-age") { retention_age_contract(); return 0; }
         require(argc == 1, "unknown test mode");
         require(inode_capacity_possible(BTRFS_SUPER_MAGIC, 0, 0, 0) &&
@@ -3193,7 +3298,7 @@ int main(int argc, char** argv) {
         std::cout << "M6.10 phase: bounded generation ownership\n";
         bounded_generation_ownership_contract();
         std::cout << "M6.10 phase: generation child stream and receipt index\n";
-        generation_child_stream_contract(); persistent_receipt_index_contract(); retention_age_contract(); independent_index_contract(); reclamation_contract(false); reclamation_contract(true); return 0;
+        generation_child_stream_contract(); persistent_receipt_index_contract(); retention_age_contract(); independent_index_contract(); reclamation_contract(false); reclamation_contract(true); operational_retention_contract(false); operational_retention_contract(true); operational_pressure_contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << "M6.10: " << e.what() << '\n'; return 1; }
 }

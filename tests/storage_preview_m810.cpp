@@ -192,6 +192,14 @@ int main() try {
     check(save_locations(temporary, pool) && load_locations(temporary) == pool);
     check(encode_locations(pool) == "KSP2\n4\n/raw\n/raw2\n\n/raw4\n2\n/index\n/index2\n0\n0\n");
     check(decode_locations(encode_locations(pool)) == pool);
+    auto policy_locations = pool;
+    policy_locations.retention = {1, 30, 365, 7, 30, 10};
+    check(save_locations(temporary, policy_locations) && load_locations(temporary) == policy_locations);
+    check(encode_locations(policy_locations).starts_with("KSP3\n") && decode_locations(encode_locations(policy_locations)) == policy_locations);
+    policy_locations.retention.raw_pressure_days = 31;
+    check(!save_locations(temporary, policy_locations));
+    check(load_locations(temporary)->retention.raw_days == 30);
+    std::cout << "UX20-E private retention policy persistence and refusal: PASS\n";
     auto preferred = pool;
     preferred.raw_primary = 3;
     preferred.index_primary = 1;

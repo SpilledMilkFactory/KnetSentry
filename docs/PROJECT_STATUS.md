@@ -7,7 +7,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current work in progress: UX20-D corrective crash-safe local evidence reclamation candidate; UX20-A, B.1, B.2, B.3 and C accepted; UX19 local-drive scope closeout accepted. Network filesystem storage remains deferred; UX20 targets native and qualified direct local storage only. M10 remains deferred.**
+**Current work in progress: UX20-E operational local evidence retention candidate; UX20-A, B.1, B.2, B.3, C and D accepted; UX19 local-drive scope closeout accepted. Network filesystem storage remains deferred; UX20 targets native and qualified direct local storage only. M10 remains deferred.**
 
 Network storage is not supported for evidence selection, preview or writing. The scoped NFSv4 authority and network capability fixtures are removed from active code and qualification, not declared passed. The previous NFSv4.1 attempt mounted two clients, passed forward publication and record locking, but failed reverse visibility with EREMOTEIO (121); root-squash, scoped authority and restart qualification were not reached. NFSv4.2, NFSv3, SMB/CIFS and configured network integration remain unqualified. No kernel or server change is required for local-drive development. Local native/direct driver verification and LAN monitoring are unchanged. Historical UX19.3 entries below describe earlier revisions only. The deferral revision has completed target acceptance and hosted checks; see the final closeout record below.
 
@@ -533,3 +533,8 @@ Target UX20-C acceptance completed 2026-12-04T16:53:20Z: 287 PASS, 0 FAIL, 0 SKI
 ### UX20-D corrective candidate
 
 Initial target run stopped in `linux-analysis` with seven enum-cast and one private-structure padding analyzer diagnostics (6 PASS, 1 FAIL, 2 SKIPPED, 0 BLOCKED). The correction validates named enum values before producing typed summaries, reorders private owner members while retaining control-lock lifetime, and checks malformed retained-index domains after authorized raw expiry. Focused GCC 14.2 strict compilation and reclamation/index/age regressions passed; complete target acceptance remains mandatory. No change to V9 persistence, deletion authorization, network deferral or the UX20-E/F roadmap. See [UX20](development/UI_REFINEMENT_UX20.md).
+
+
+### UX20-D acceptance and UX20-E operational retention candidate
+
+Target UX20-D corrective acceptance completed 2026-12-04T18:19:46Z: 287 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED, 682 distinct CTest/preset executions, 46m56s; installed manager equality and live systemd passed. Maintainer reports nine hosted checks on `a09f6b6`, GUI verification and merge of PR #289. UX20-E adds opt-in independent age and role-local capacity pressure policies, private KSP3 persistence, stopped-manager Settings, audited serialized scheduling and revision-checked same-user protection IPC. Focused GCC 14.2 native/direct and simulated role pressure, policy persistence and status decoding passed. Full Ubuntu target, mounted-driver and GUI qualification remain required. Metadata growth, protection bounds and proactive pressure limits are documented in [UX20](development/UI_REFINEMENT_UX20.md). UX20-F remains sustained operational qualification; network storage stays deferred.

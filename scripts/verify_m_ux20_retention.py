@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Chris Sutton
 # SPDX-License-Identifier: MIT
-"""UX20-A/B/C/D source registration; actual sealed-pair qualification is separate."""
+"""UX20-A/B/C/D/E source registration; actual sealed-pair qualification is separate."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,7 +25,7 @@ for forbidden in ('unlink', 'publish(', 'commit(', 'recover_locations(', 'load(t
     if forbidden in body:
         raise ValueError('UX20-A assessment must not mutate evidence: ' + forbidden)
 if 'policy.retention_ms == 0' not in source:
-    raise ValueError('UX20-A production retention must remain disabled')
+    raise ValueError('UX20-A single-store retention must remain disabled')
 print('UX20-A sealed generation retention age assessment source contract: PASS (runtime separate)')
 
 proof = source.split('VolumeEventStore::inspect_sealed_receipt(', 1)[1].split('VolumeEventStore::prepare_sealed_index(', 1)[0]
@@ -173,3 +173,24 @@ if 'static_cast<agent::' in enum_decoder or 'enum_value' in enum_decoder or 'J::
 if 'UX20-D retained index enum domain refusal: PASS' not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
     raise ValueError('UX20-D missing malformed enum regression')
 print('UX20-D exact retained-index enum domain source contract: PASS (runtime separate)')
+
+# The operational scheduler is an explicit policy, not the single-store timer.
+maintenance = source.split('VolumeEventStore::maintain_retention(', 1)[1].split('VolumeEventStore::circular_order(', 1)[0]
+for marker in ('valid_retention_policy(policy)', 'if (!policy.enabled())', 'loc.verify()', 'fstatvfs(loc.fd()',
+               'a.raw_age_elapsed && !a.raw_protected', 'a.index_age_elapsed && !a.index_protected',
+               'authorize()', 'backfill_sealed_receipts', 'prepare_sealed_index', 'set_expiration_authority', 'reclaim_generation'):
+    if marker not in maintenance:
+        raise ValueError('UX20-E missing scheduling boundary: ' + marker)
+if not maintenance.index('authorize()') < maintenance.index('set_expiration_authority') < maintenance.index('reclaim_generation'):
+    raise ValueError('UX20-E authorization order')
+for path, markers in {
+    'apps/manager/main.cpp': ('--retention-policy', 'decode_retention_policy'),
+    'apps/desktop/storage_locations.hpp': ('KSP3', 'valid_retention_policy'),
+    'apps/desktop/StoragePanel.qml': ('retentionEditable', 'confirmRetention.checked', 'saveRetentionPolicy'),
+    'src/service/local_ipc.cpp': ('RetentionAuthorized', 'RetentionReclaimed', 'KSIPC/1 PROTECT ', 'RetentionHoldAuthorized', 'authorize_local_peer'),
+    'tests/split_storage_m610.cpp': ('UX20-E native scheduled retention and protection: PASS', 'UX20-E direct scheduled retention and protection: PASS', 'UX20-E role-local pressure floor and independent expiry: PASS'),
+    'scripts/check_ux18f_storage_recovery.py': ('UX20-E actual manager protected reference, scheduled expiry and historical IPC: PASS',),
+}.items():
+    if not all(marker in (ROOT / path).read_text() for marker in markers):
+        raise ValueError('UX20-E missing registration: ' + path)
+print('UX20-E operational policy, protection and scheduling source contract: PASS (runtime separate)')

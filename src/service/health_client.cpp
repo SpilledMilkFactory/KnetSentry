@@ -115,11 +115,19 @@ std::optional<VolumeStatus> decode_volume_log(std::string_view payload, std::str
         !payload.starts_with(prefix) || !payload.ends_with('\n')) return {};
     payload.remove_prefix(prefix.size()); payload.remove_suffix(1);
     std::array<std::string_view, 8> fields{};
+    unsigned retention_status{};
     for (std::size_t n = 0; n < fields.size(); ++n) {
         const auto end = payload.find(' ');
-        if ((n + 1 == fields.size()) != (end == payload.npos)) return {};
+        if (n + 1 != fields.size() && end == payload.npos) return {};
         fields[n] = payload.substr(0, end);
-        if (end != payload.npos) payload.remove_prefix(end + 1);
+        if (end != payload.npos) {
+            payload.remove_prefix(end + 1);
+            if (n + 1 == fields.size()) {
+                std::uint64_t status{};
+                if (!number(payload, status) || status == 0 || status > 5) return {};
+                retention_status = static_cast<unsigned>(status);
+            }
+        }
     }
     if (fields[0] != id || (fields[1] != "OK" && fields[1] != "PENDING" && fields[1] != "REFUSED" && fields[1] != "DEGRADED")) return {};
     std::uint64_t raw{}, index{}, total{}, cursor{}, event_raw{}, event_index{};
@@ -128,6 +136,7 @@ std::optional<VolumeStatus> decode_volume_log(std::string_view payload, std::str
     VolumeStatus status{static_cast<int>(raw), static_cast<int>(index), fields[1] == "OK", fields[1] == "PENDING",
         static_cast<std::int64_t>(total), static_cast<std::int64_t>(cursor)};
     status.degraded = fields[1] == "DEGRADED";
+    status.retention_status = retention_status;
     if (after < 0 || static_cast<std::uint64_t>(after) == total) {
         if (cursor != total || fields[6] != "-" || fields[7] != "-") return {};
     } else {
