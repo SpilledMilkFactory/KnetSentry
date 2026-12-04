@@ -68,6 +68,9 @@ std::vector<Mount> read_mounts() {
 }
 } // namespace
 Mount select_mount(const std::vector<Mount>& mounts, const std::string& path) {
+    const auto eligible_stack = [](std::string_view name) {
+        return knetsentry::storage::allowed_storage_filesystem(name);
+    };
     require(valid_path(path, true));
     const Mount* found = nullptr;
     std::vector<const Mount*> deepest;
@@ -83,15 +86,14 @@ Mount select_mount(const std::vector<Mount>& mounts, const std::string& path) {
     if (deepest.size() == 1) {
         found = deepest.front();
     } else {
-        // Only resolve a single, explicitly stacked native mount over autofs.
-        // Arbitrary overmounts, competing leaves and remote stacks stay refused.
+        // Only resolve a single, explicitly stacked eligible mount over autofs.
         if (deepest.size() != 2) throw std::runtime_error("storage preview unavailable");
         const auto* first = deepest.front();
         const auto* second = deepest.back();
         if (first->filesystem == "autofs" && second->parent_id == first->id &&
-            knetsentry::storage::allowed_storage_filesystem(second->filesystem)) found = second;
+            eligible_stack(second->filesystem)) found = second;
         else if (second->filesystem == "autofs" && first->parent_id == second->id &&
-            knetsentry::storage::allowed_storage_filesystem(first->filesystem)) found = first;
+            eligible_stack(first->filesystem)) found = first;
     }
     if (!found || !supported(found->filesystem)) throw std::runtime_error("storage preview unavailable");
     // A mounted native descendant can be inspected, but an unresolved autofs
@@ -110,7 +112,7 @@ Mount select_mount(const std::vector<Mount>& mounts, const std::string& path) {
     for (const auto& mount : mounts) {
         if (mount.id == found->id || !below(mount.path, found->path)) continue;
         if (mount.filesystem == "autofs") {
-            require(knetsentry::storage::allowed_storage_filesystem(found->filesystem) && ancestor(mount.id));
+            require(eligible_stack(found->filesystem) && ancestor(mount.id));
         } else {
             require(mount.path != found->path && (knetsentry::storage::allowed_storage_filesystem(mount.filesystem) ||
                 mount.filesystem == "tmpfs" || (mount.path == "/" && mount.filesystem == "overlay")));
@@ -191,9 +193,7 @@ bool supported(std::string_view filesystem) {
     // Preview eligibility only. Never extend the production writer policy here.
     return knetsentry::storage::allowed_storage_filesystem(filesystem) ||
         filesystem == "ntfs" || filesystem == "ntfs3" || filesystem == "fuseblk" ||
-        filesystem == "vfat" || filesystem == "msdos" || filesystem == "exfat" ||
-        filesystem == "nfs" || filesystem == "nfs4" || filesystem == "cifs" ||
-        filesystem == "smb3" || filesystem == "smbfs";
+        filesystem == "vfat" || filesystem == "msdos" || filesystem == "exfat";
 }
 bool matches_filesystem(std::string_view name, long type) {
     // The original NTFS and NTFS3 magic values differ; Linux 7.0 can also
@@ -209,10 +209,7 @@ bool matches_filesystem(std::string_view name, long type) {
         (name == "ntfs3" && type == ntfs3_magic) ||
         (name == "fuseblk" && type == FUSE_SUPER_MAGIC) ||
         ((name == "vfat" || name == "msdos") && type == MSDOS_SUPER_MAGIC) ||
-        (name == "exfat" && type == EXFAT_SUPER_MAGIC) ||
-        ((name == "nfs" || name == "nfs4") && type == NFS_SUPER_MAGIC) ||
-        ((name == "cifs" || name == "smb3") && (type == CIFS_SUPER_MAGIC || type == SMB2_SUPER_MAGIC)) ||
-        (name == "smbfs" && type == SMB_SUPER_MAGIC);
+        (name == "exfat" && type == EXFAT_SUPER_MAGIC);
 }
 bool direct_writer_candidate(std::string_view name, long type, bool private_owner, bool block_source) {
     return private_owner && ((name == "vfat" && type == MSDOS_SUPER_MAGIC) ||
@@ -241,7 +238,7 @@ std::vector<Mount> parse_mounts(std::string_view data) {
         // Keep unsupported mounts in the table to detect nested mount boundaries.
         const auto decoded = decode(path);
         require(!decoded.empty() && decoded.front() == '/');
-        result.push_back({number, parent_number, decoded, filesystem, source});
+        result.push_back({number, parent_number, decoded, filesystem, source, options, super});
     }
     return result;
 }
@@ -280,7 +277,7 @@ std::vector<std::string> children(const std::string& path) {
         if ((entry->d_type != DT_DIR && entry->d_type != DT_UNKNOWN) || name == "." || name == "..") { continue; }
         const auto child = (path == "/" ? path : path + '/') + std::string(name);
         if (!valid_path(child) || std::ranges::any_of(mounts, [&](const Mount& mount) { return mount.path == child; })) { continue; }
-        // Some network/removable filesystems do not supply d_type. Inspect
+        // Some removable filesystems do not supply d_type. Inspect
         // metadata only, without following links or activating automounts.
         if (entry->d_type == DT_UNKNOWN) {
             struct stat child_stat{};

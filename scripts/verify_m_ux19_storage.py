@@ -154,3 +154,29 @@ if not all(marker in operational for marker in (
 )):
     raise ValueError('UX19 direct operational bootstrap catalog missing contract')
 print('UX19 direct operational bootstrap catalog source contract: PASS (runtime separate)')
+
+
+# Network storage is intentionally out of scope; negative boundaries stay active.
+for name, markers in {
+    'src/agent/direct_object_store.cpp': ('fs.f_type != NFS_SUPER_MAGIC', 'fs.f_type != CIFS_SUPER_MAGIC',
+        'fs.f_type != SMB2_SUPER_MAGIC', 'fs.f_type != SMB_SUPER_MAGIC'),
+    'apps/desktop/storage_preview.cpp': ('!supported(found->filesystem)', 'const Selected selected(path)'),
+    'tests/storage_preview_m810.cpp': ('UX19 deferred network filesystem selection and writer refusal: PASS',
+        '!preview::direct_writer_candidate(entry.name, entry.magic, true, true)'),
+}.items():
+    if not all(marker in (ROOT/name).read_text(encoding='utf-8') for marker in markers):
+        raise ValueError(f'UX19 network storage refusal missing contract: {name}')
+for name, tokens in {
+    'include/knetsentry/storage/direct_object_store.hpp': ('NfsQualification', 'NetworkOwnerClaim'),
+    'src/agent/direct_object_store.cpp': ('nfs_profile', 'remote_claim'),
+    'src/agent/split_event_store.cpp': ('NfsQualification',),
+    'apps/desktop/storage_preview.cpp': ('network-profile', 'network_mount_profile'),
+    'tests/split_storage_m610.cpp': ('--ux19-nfs-', 'network_owner_claim_contract'),
+}.items():
+    if any(token in (ROOT/name).read_text(encoding='utf-8') for token in tokens):
+        raise ValueError(f'UX19 deferred network entry point remains active: {name}')
+for name in ('scripts/check_ux19_nfs.py', 'scripts/ux19_network_capability.py',
+             'include/knetsentry/storage/network_mount_policy.hpp'):
+    if (ROOT/name).exists():
+        raise ValueError(f'UX19 deferred experimental source remains active: {name}')
+print('UX19 local-only storage and deferred network refusal source contract: PASS (runtime separate)')

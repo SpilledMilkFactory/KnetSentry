@@ -81,7 +81,7 @@ def run():
         longest = max(len(mount) for mount, _ in matching)
         selected = [kind for mount, kind in matching if len(mount) == longest]
         writer = ('ext4', 'xfs', 'btrfs', 'f2fs')
-        allowed = writer + ('ntfs', 'ntfs3', 'fuseblk', 'vfat', 'msdos', 'exfat', 'nfs', 'nfs4', 'cifs', 'smb3', 'smbfs')
+        allowed = writer + ('ntfs', 'ntfs3', 'fuseblk', 'vfat', 'msdos', 'exfat')
         expected = len(selected) == 1 and selected[0] in allowed and all(
             kind in writer or kind == 'tmpfs' or (mount == '/' and kind == 'overlay')
             for mount, kind in matching if len(mount) < longest)

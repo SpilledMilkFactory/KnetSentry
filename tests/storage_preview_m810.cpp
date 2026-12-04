@@ -48,14 +48,15 @@ int main() try {
         "14 11 0:8 / /tmp rw - tmpfs tmpfs rw\n");
     check(mounts.size() == 4 && mounts.at(1).path == "/media/my disk" && mounts.at(1).id == 12);
     check(preview::supported(mounts.at(0).filesystem) && preview::supported(mounts.at(1).filesystem));
-    check(preview::supported(mounts.at(2).filesystem) && !preview::supported(mounts.at(3).filesystem));
-    check(preview::select_mount(mounts, "/media/my disk/network/share") == mounts.at(2));
+    check(!preview::supported(mounts.at(2).filesystem) && !preview::supported(mounts.at(3).filesystem));
+    bool remote_refused = false;
+    try { static_cast<void>(preview::select_mount(mounts, "/media/my disk/network/share")); }
+    catch (const std::runtime_error&) { remote_refused = true; }
+    check(remote_refused);
     struct FilesystemCase { std::string_view name; long magic; };
     const FilesystemCase expanded[] = {
         {"ntfs", 0x5346544eL}, {"ntfs3", 0x7366746eL}, {"fuseblk", FUSE_SUPER_MAGIC},
-        {"vfat", MSDOS_SUPER_MAGIC}, {"msdos", MSDOS_SUPER_MAGIC}, {"exfat", EXFAT_SUPER_MAGIC},
-        {"nfs", NFS_SUPER_MAGIC}, {"nfs4", NFS_SUPER_MAGIC}, {"cifs", CIFS_SUPER_MAGIC},
-        {"cifs", SMB2_SUPER_MAGIC}, {"smb3", SMB2_SUPER_MAGIC}, {"smbfs", SMB_SUPER_MAGIC}
+        {"vfat", MSDOS_SUPER_MAGIC}, {"msdos", MSDOS_SUPER_MAGIC}, {"exfat", EXFAT_SUPER_MAGIC}
     };
     for (const auto& entry : expanded) {
         check(preview::supported(entry.name) && preview::matches_filesystem(entry.name, entry.magic));
@@ -100,8 +101,7 @@ int main() try {
         "28 21 0:12 / /stack rw - autofs systemd rw\n"
         "29 28 0:13 / /stack rw - nfs4 host:/share rw\n");
     check(preview::select_mount(removable, "/run/media/user/USB/raw") == removable.at(2));
-    check(preview::select_mount(removable, "/remote/index") == removable.at(5));
-    for (const auto* path : {"/run/raw", "/auto", "/auto/share/raw", "/remote/nested/raw", "/stack/raw"}) {
+    for (const auto* path : {"/run/raw", "/auto", "/auto/share/raw", "/remote/index", "/remote/nested/raw", "/stack/raw"}) {
         bool refused = false;
         try { static_cast<void>(preview::select_mount(removable, path)); }
         catch (const std::runtime_error&) { refused = true; }
@@ -137,6 +137,17 @@ int main() try {
     expired.pop_back();
     check(refuses(expired, "/stack/index"));
     std::cout << "UX19 mounted native automount topology and unresolved/ambiguous refusal: PASS\n";
+    const FilesystemCase remote[] = {
+        {"nfs", NFS_SUPER_MAGIC}, {"nfs4", NFS_SUPER_MAGIC}, {"cifs", CIFS_SUPER_MAGIC},
+        {"cifs", SMB2_SUPER_MAGIC}, {"smb3", SMB2_SUPER_MAGIC}, {"smbfs", SMB_SUPER_MAGIC}
+    };
+    for (const auto& entry : remote) {
+        check(!preview::supported(entry.name) && !preview::matches_filesystem(entry.name, entry.magic));
+        check(!preview::direct_writer_candidate(entry.name, entry.magic, true, true));
+        check(!knetsentry::storage::allowed_storage_filesystem(entry.name));
+        check(!knetsentry::storage::allowed_storage_filesystem(entry.magic));
+    }
+    std::cout << "UX19 deferred network filesystem selection and writer refusal: PASS\n";
     check(!preview::supported("overlay") && !preview::supported("autofs"));
     check(knetsentry::storage::allowed_storage_filesystem(BTRFS_SUPER_MAGIC) &&
         knetsentry::storage::allowed_storage_filesystem(F2FS_SUPER_MAGIC) &&

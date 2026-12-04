@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 #include <knetsentry/storage/direct_object_store.hpp>
 #include <knetsentry/agent/journal.hpp>
+#include <linux/magic.h>
+#include <sys/statfs.h>
 #include <openssl/evp.h>
 #include <linux/openat2.h>
 #include <sys/file.h>
@@ -48,6 +50,7 @@ struct Identity {
     bool operator==(const Identity&) const = default;
 };
 Identity identity(int fd, bool dir) {
+    if (fd < 0) throw Failure{StoreStatus::Unavailable};
     struct stat st{}; struct statx sx{};
     require(fstat(fd, &st) == 0 && st.st_uid == geteuid() &&
         (dir ? S_ISDIR(st.st_mode) && (st.st_mode & 07777) == 0700 :
@@ -84,13 +87,21 @@ bool valid(const DirectObjectReference& ref) {
     return ref.name.starts_with(prefix) && hex_string(std::string_view(ref.name).substr(prefix.size()), 32) &&
         hex_string(ref.sha256, 64) && ref.bytes > 0 && ref.bytes <= DirectObjectDirectory::object_cap;
 }
+// Use the kernel descriptor's mount ID, never a path-prefix or user-supplied
+// server name. Re-read bounded metadata at each qualification verification.
 } // namespace
 struct DirectObjectDirectory::Impl {
     std::string path;
     Fd fd;
     Identity pin;
-    explicit Impl(const std::string& value, std::optional<DirectMountIdentity> expected) : path(value), fd(directory(path)), pin(identity(fd.get(), true)) {
+    explicit Impl(const std::string& value, std::optional<DirectMountIdentity> expected)
+        : path(value), fd(directory(path)), pin(identity(fd.get(), true)) {
         require(!expected || (pin.device == expected->device && pin.inode == expected->inode && pin.mount == expected->mount), StoreStatus::Unavailable);
+        struct statfs fs{};
+        require(fstatfs(fd.get(), &fs) == 0, StoreStatus::Unavailable);
+        // Network evidence ownership is deferred; retain explicit refusal.
+        require(fs.f_type != NFS_SUPER_MAGIC && fs.f_type != CIFS_SUPER_MAGIC &&
+            fs.f_type != SMB2_SUPER_MAGIC && fs.f_type != SMB_SUPER_MAGIC, StoreStatus::Unavailable);
         require(flock(fd.get(), LOCK_EX | LOCK_NB) == 0, StoreStatus::Unavailable);
         verify();
     }
@@ -127,8 +138,8 @@ DirectObjectDirectory::~DirectObjectDirectory() = default;
 ReadResult<DirectObjectReference> DirectObjectDirectory::prepare(std::string_view data) try {
     require(!data.empty() && data.size() <= object_cap, StoreStatus::Invalid);
     impl_->verify(); struct statvfs space{};
-    require(fstatvfs(impl_->fd.get(), &space) == 0 && space.f_frsize > 0 &&
-        (space.f_flag & ST_RDONLY) == 0, StoreStatus::Unavailable);
+    if (fstatvfs(impl_->fd.get(), &space) != 0 || space.f_frsize == 0 || (space.f_flag & ST_RDONLY) != 0)
+        throw Failure{StoreStatus::Unavailable};
     const auto blocks = data.size() / space.f_frsize + (data.size() % space.f_frsize != 0 ? 1U : 0U);
     require(space.f_bavail >= blocks, StoreStatus::Capacity);
     DirectObjectReference ref{object_name(), hash(data), data.size()};
@@ -157,7 +168,8 @@ ReadResult<std::string> DirectObjectDirectory::read(const DirectObjectReference&
 } catch (const Failure& e) { return {e.status, std::nullopt}; }
 StoreStatus DirectObjectDirectory::synchronize(const DirectObjectReference& reference) const try {
     static_cast<void>(impl_->load(reference));
-    const Fd file(safe_open(impl_->fd.get(), reference.name.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC, 0, true));
+    const Fd file(safe_open(impl_->fd.get(), reference.name.c_str(),
+        O_RDONLY | O_NONBLOCK | O_CLOEXEC, 0, true));
     const auto before = impl_->file_identity(file.get());
     require(fsync(file.get()) == 0 && fsync(impl_->fd.get()) == 0, StoreStatus::IoError);
     const Fd current(safe_open(impl_->fd.get(), reference.name.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC, 0, true));

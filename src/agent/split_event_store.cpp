@@ -953,7 +953,8 @@ struct DirectObjectAuthority::Impl {
     }
 };
 DirectObjectAuthority::DirectObjectAuthority(const std::string& state_path, const std::string& media_path,
-    bool initialize, bool overlay, bool atomic_raw_role, bool recover_pending, std::optional<DirectMountIdentity> expected, std::string expected_binding) try : impl_(std::make_unique<Impl>(state_path, media_path, initialize, overlay, atomic_raw_role, recover_pending, expected, expected_binding)) {}
+    bool initialize, bool overlay, bool atomic_raw_role, bool recover_pending, std::optional<DirectMountIdentity> expected, std::string expected_binding) try
+    : impl_(std::make_unique<Impl>(state_path, media_path, initialize, overlay, atomic_raw_role, recover_pending, expected, expected_binding)) {}
 catch (const Failure& e) { throw std::runtime_error(std::string("direct object authority rejected: ") + activation_status(e.status)); }
 DirectObjectAuthority::~DirectObjectAuthority() = default;
 std::uint64_t DirectObjectAuthority::revision() const { return impl_->state.revision; }
