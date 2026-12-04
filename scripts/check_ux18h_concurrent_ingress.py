@@ -97,9 +97,14 @@ def catalog_records(state, paths=None, driver=None, direct_roles=DIRECT_ROLES, *
         records = [obj(digest) for digest in page[3:]]
 
     for ordinal, record in enumerate(records):
-        lengths = {'KNETSENTRY-GENERATION-1': 9, 'KNETSENTRY-GENERATION-2': 10, 'KNETSENTRY-GENERATION-3': 12}
+        lengths = {'KNETSENTRY-GENERATION-1': 9, 'KNETSENTRY-GENERATION-2': 10, 'KNETSENTRY-GENERATION-3': 12, 'KNETSENTRY-GENERATION-4': 13}
         require(bool(record) and len(record) == lengths.get(record[0]) and record[1] == str(ordinal) and
                 hex_string(record[6], 32) and binding(record[7]) and binding(record[8]), 'generation record')
+        if record[0] == 'KNETSENTRY-GENERATION-4':
+            require(ordinal + 1 < len(records) and hex_string(record[9], 64) and
+                    (record[10] == '-' or hex_string(record[10], 64)) and
+                    record[11].isascii() and record[11].isdecimal() and len(record[11]) <= 20 and
+                    (record[12] == '-' or hex_string(record[12], 64)), 'generation-local commitment root shape')
         raw, indexed = Path(record[4]), Path(record[5])
         require(all(path.is_absolute() and '..' not in path.parts and str(path) == text
                     for path, text in ((raw, record[4]), (indexed, record[5]))), 'canonical generation path')

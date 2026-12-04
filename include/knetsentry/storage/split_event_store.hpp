@@ -94,6 +94,7 @@ struct VolumeGeneration {
     std::string seal{}; // Complete raw head and fully verified projection, bound to both directories.
     std::string receipt_root{}; // Cumulative sealed receipt trie; "-" denotes a verified empty prefix.
     std::uint64_t receipt_count{}; // Cumulative number of sealed raw records represented by receipt_root.
+    std::string commitment_root{}; // Verified per-generation V2 receipt backfill; "-" is empty.
     bool operator==(const VolumeGeneration&) const = default;
 };
 struct VolumeHandoff {
@@ -154,7 +155,9 @@ public:
     // The result is not a persistent plan, hold check, or global history audit.
     [[nodiscard]] ReadResult<GenerationRetentionAssessment> assess_retention_age(
         std::size_t ordinal, std::uint64_t now_ms, RetentionAgePolicy ages) const;
-    // Inspect only the sealed historical prefix; V1 leaves are unavailable.
+    // Serialized explicit migration of one sealed generation; no expiry or ACK.
+    [[nodiscard]] StoreStatus backfill_sealed_receipts(std::size_t ordinal);
+    // Inspect only the sealed historical prefix; unmigrated V1 leaves are unavailable.
     [[nodiscard]] ReadResult<SealedReceiptProof> inspect_sealed_receipt(const RawInput& input) const;
     [[nodiscard]] std::optional<VolumeHandoff> handoff() const;
     [[nodiscard]] StoreStatus set_handoff(std::optional<VolumeHandoff> request);
