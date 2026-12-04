@@ -52,6 +52,11 @@ public:
     [[nodiscard]] ReadResult<std::string> read(std::string_view logical) const;
     [[nodiscard]] ReadResult<std::vector<std::string>> keys() const;
     [[nodiscard]] StoreStatus synchronize(std::string_view logical) const;
+    // Catalog-selected auxiliary immutable index objects. Preparation does not
+    // mutate direct authority; only the volume catalog commits the reference.
+    [[nodiscard]] ReadResult<DirectObjectReference> prepare_index_snapshot(std::string_view data);
+    [[nodiscard]] ReadResult<std::string> read_index_snapshot(const DirectObjectReference& reference) const;
+    [[nodiscard]] StoreStatus synchronize_index_snapshot(const DirectObjectReference& reference) const;
     // Atomically commit a new raw record and its replacement head in one
     // native authority revision. No media rename or partial receipt commit.
     [[nodiscard]] ReadResult<std::uint64_t> put_raw(std::string_view record,
