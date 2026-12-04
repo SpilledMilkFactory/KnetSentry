@@ -1569,7 +1569,7 @@ void receipt_audit(const Location& loc, const std::string& root, std::uint64_t& 
         if (!node.children[n].empty()) receipt_audit(loc, node.children[n], remaining, max_id, node.prefix + receipt_digits[n]);
     }
 }
-constexpr std::size_t generation_record_cap = 8800;
+constexpr std::size_t generation_record_cap = 13400;
 std::string generation_bytes(const VolumeGeneration& e, std::size_t ordinal) {
     const bool bound = !e.raw_binding.empty();
     require(e.raw_slot < 128 && e.index_slot < 128 && is_hex(e.pair, 32) &&
@@ -1582,7 +1582,15 @@ std::string generation_bytes(const VolumeGeneration& e, std::size_t ordinal) {
     require(e.commitment_root.empty() || (!e.receipt_root.empty() &&
         (e.commitment_root == "-" || is_hex(e.commitment_root, 64))));
     require(e.holds.revision == 0 ? !e.holds.raw && !e.holds.index : !e.receipt_root.empty());
-    auto bytes = std::string(e.holds.revision != 0 ? "KNETSENTRY-GENERATION-5\n" :
+    require(e.protection.revision == 0 ? e.protection.references.empty() : !e.receipt_root.empty());
+    require(e.protection.references.size() <= generation_reference_limit);
+    std::string_view previous_reference;
+    for (const auto& ref : e.protection.references) {
+        require(is_hex(ref.id, 64) && ref.id > previous_reference && ref.roles >= 1 && ref.roles <= 3);
+        previous_reference = ref.id;
+    }
+    auto bytes = std::string(e.protection.revision != 0 ? "KNETSENTRY-GENERATION-6\n" :
+        e.holds.revision != 0 ? "KNETSENTRY-GENERATION-5\n" :
         !e.commitment_root.empty() ? "KNETSENTRY-GENERATION-4\n" :
         !e.receipt_root.empty() ? "KNETSENTRY-GENERATION-3\n" : e.seal.empty() ? "KNETSENTRY-GENERATION-1\n" : "KNETSENTRY-GENERATION-2\n") + std::to_string(ordinal) + '\n' +
         std::to_string(e.raw_slot) + '\n' + std::to_string(e.index_slot) + '\n' +
@@ -1590,13 +1598,30 @@ std::string generation_bytes(const VolumeGeneration& e, std::size_t ordinal) {
         (bound ? e.raw_binding : "-") + '\n' + (bound ? e.index_binding : "-") + '\n';
     if (!e.seal.empty()) bytes += e.seal + '\n';
     if (!e.receipt_root.empty()) bytes += e.receipt_root + '\n' + std::to_string(e.receipt_count) + '\n';
-    if (e.holds.revision != 0) {
+    if (e.holds.revision != 0 || e.protection.revision != 0) {
         bytes += (e.commitment_root.empty() ? "none" : e.commitment_root) + '\n';
         bytes += std::to_string(e.holds.revision) + '\n';
         bytes += std::to_string(static_cast<unsigned>(e.holds.raw) + 2U * static_cast<unsigned>(e.holds.index)) + '\n';
     } else if (!e.commitment_root.empty()) bytes += e.commitment_root + '\n';
+    if (e.protection.revision != 0) {
+        bytes += std::to_string(e.protection.revision) + '\n' + std::to_string(e.protection.references.size()) + '\n';
+        for (const auto& ref : e.protection.references) bytes += ref.id + '\n' + std::to_string(ref.roles) + '\n';
+    }
     require(bytes.size() <= generation_record_cap);
     return bytes;
+}
+// Exactly one reference may be added, removed or have its roles changed.
+bool single_reference_change(const ProtectedReferenceState& prior, const ProtectedReferenceState& proposed) {
+    if (prior.revision == std::numeric_limits<std::uint64_t>::max() || proposed.revision != prior.revision + 1) return false;
+    auto a = prior.references.begin(), b = proposed.references.begin();
+    unsigned changes = 0;
+    while (a != prior.references.end() || b != proposed.references.end()) {
+        if (a == prior.references.end() || (b != proposed.references.end() && b->id < a->id)) { ++b; ++changes; }
+        else if (b == proposed.references.end() || a->id < b->id) { ++a; ++changes; }
+        else { if (a->roles != b->roles) ++changes; ++a; ++b; }
+        if (changes > 1) return false;
+    }
+    return changes == 1;
 }
 std::string generation_write(const Location& loc, const VolumeGeneration& e, std::size_t ordinal) {
     const auto bytes = generation_bytes(e, ordinal);
@@ -1619,24 +1644,35 @@ VolumeGeneration generation_read(const Location& loc, const std::string& hash, s
     require(digest(bytes) == hash);
     std::string_view v(bytes);
     const auto version = take(v);
-    require((version == "KNETSENTRY-GENERATION-1" || version == "KNETSENTRY-GENERATION-2" || version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4" || version == "KNETSENTRY-GENERATION-5") && number(take(v)) == ordinal);
+    require((version == "KNETSENTRY-GENERATION-1" || version == "KNETSENTRY-GENERATION-2" || version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4" || version == "KNETSENTRY-GENERATION-5" || version == "KNETSENTRY-GENERATION-6") && number(take(v)) == ordinal);
     const auto raw = number(take(v)), index = number(take(v));
     require(raw < 128 && index < 128);
     VolumeGeneration e{static_cast<std::size_t>(raw), static_cast<std::size_t>(index), take(v), take(v), take(v)};
     e.raw_binding = take(v); e.index_binding = take(v);
     if (e.raw_binding == "-" && e.index_binding == "-") { e.raw_binding.clear(); e.index_binding.clear(); }
     if (version != "KNETSENTRY-GENERATION-1") { e.seal = take(v); require(is_hex(e.seal, 64)); }
-    if (version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4" || version == "KNETSENTRY-GENERATION-5") { e.receipt_root = take(v); e.receipt_count = number(take(v)); require(!e.receipt_root.empty()); }
+    if (version == "KNETSENTRY-GENERATION-3" || version == "KNETSENTRY-GENERATION-4" || version == "KNETSENTRY-GENERATION-5" || version == "KNETSENTRY-GENERATION-6") { e.receipt_root = take(v); e.receipt_count = number(take(v)); require(!e.receipt_root.empty()); }
     if (version == "KNETSENTRY-GENERATION-4") { e.commitment_root = take(v); require(!e.commitment_root.empty()); }
-    if (version == "KNETSENTRY-GENERATION-5") {
+    if (version == "KNETSENTRY-GENERATION-5" || version == "KNETSENTRY-GENERATION-6") {
         e.commitment_root = take(v);
         if (e.commitment_root == "none") e.commitment_root.clear();
         else require(!e.commitment_root.empty());
         e.holds.revision = number(take(v));
         const auto mask = number(take(v));
-        require(e.holds.revision != 0 && mask <= 3);
+        require((version == "KNETSENTRY-GENERATION-6" || e.holds.revision != 0) && mask <= 3);
         e.holds.raw = (mask & 1U) != 0;
         e.holds.index = (mask & 2U) != 0;
+    }
+    if (version == "KNETSENTRY-GENERATION-6") {
+        e.protection.revision = number(take(v));
+        const auto count = number(take(v));
+        require(e.protection.revision != 0 && count <= generation_reference_limit);
+        for (std::uint64_t n = 0; n < count; ++n) {
+            const auto id = take(v);
+            const auto roles = number(take(v));
+            require(roles >= 1 && roles <= 3);
+            e.protection.references.push_back({id, static_cast<unsigned>(roles)});
+        }
     }
     require(v.empty() && generation_bytes(e, ordinal) == bytes);
     return e;
@@ -2820,20 +2856,43 @@ struct VolumeEventStore::Impl {
                 hold_update = true;
             }
         }
-        const bool metadata_only = next == entries || migration || sealing || backfill || hold_update;
+        bool reference_update = false;
+        if (!migration && !sealing && !backfill && !hold_update && next.size() == entries.size() && next_catalog.count != 0) {
+            std::optional<std::size_t> changed;
+            bool compatible = true;
+            for (std::size_t n = 0; n < entries.size(); ++n) {
+                auto expected = entries.at(n);
+                const auto candidate_entry = next.at(n);
+                if (expected == candidate_entry) continue;
+                if (changed || n + 1 == entries.size() || !single_reference_change(expected.protection, candidate_entry.protection)) {
+                    compatible = false; break;
+                }
+                expected.protection = candidate_entry.protection;
+                if (expected != candidate_entry) { compatible = false; break; }
+                changed = n;
+            }
+            if (compatible && changed) {
+                require(next_handoff == handoff && !handoff && next_pins == pool_pins &&
+                    history_extends(next_journal, next_transitions, true));
+                require(!receipt_fault && !sealed_audit_fault, StoreStatus::Unavailable);
+                verify_hold_target(*changed, entries.at(*changed));
+                reference_update = true;
+            }
+        }
+        const bool metadata_only = next == entries || migration || sealing || backfill || hold_update || reference_update;
         const bool legacy_extension = !metadata_only && history_count() == 0 && next_journal.count == 0 && next_transitions.empty() &&
             committed.substr(65).starts_with("KNETSENTRY-VOLUMES-V1\n") && candidate.substr(65).starts_with("KNETSENTRY-VOLUMES-V1\n");
         require(legacy_extension || history_extends(next_journal, next_transitions, metadata_only));
         const bool pin_update = next_pins != pool_pins;
         if (pin_update && !migration) require(metadata_only && next_handoff == handoff &&
             next_pins == configured_pins(pool_pins));
-        require(!metadata_only || migration || sealing || backfill || hold_update || pin_update || next_handoff != handoff);
+        require(!metadata_only || migration || sealing || backfill || hold_update || reference_update || pin_update || next_handoff != handoff);
         require(metadata_only || (next_handoff == handoff && !pin_update));
         const bool relocation = !metadata_only && next.size() == entries.size() &&
             entries.prefix_equal(next, entries.size() - 1);
         if (metadata_only) {
             poisoned = true;
-            if (migration || sealing || backfill || hold_update) entries = next;
+            if (migration || sealing || backfill || hold_update || reference_update) entries = next;
             pool_pins = next_pins;
             // Only the durable handoff intent, verified bindings, seals, backfill or holds changed; no evidence pair changed.
         } else if (relocation) {
@@ -3446,6 +3505,13 @@ ReadResult<GenerationRetentionAssessment> VolumeEventStore::assess_retention_age
     require(ids.size() == raw->committed && owner->impl_->seal_value(*raw) == entry.seal);
     GenerationRetentionAssessment result{ordinal, raw->committed, impl_->id, entry.pair, entry.seal};
     result.holds = entry.holds;
+    result.protection = entry.protection;
+    result.raw_protected = entry.holds.raw;
+    result.index_protected = entry.holds.index;
+    for (const auto& ref : entry.protection.references) {
+        result.raw_protected = result.raw_protected || (ref.roles & 1U) != 0;
+        result.index_protected = result.index_protected || (ref.roles & 2U) != 0;
+    }
     if (!raw->records.empty()) {
         result.oldest_received_ms = now_ms;
         for (const auto& record : raw->records) {
@@ -3508,6 +3574,44 @@ StoreStatus VolumeEventStore::set_generation_holds(std::size_t ordinal,
     if (entry.holds.raw == raw && entry.holds.index == index) return StoreStatus::Ok;
     require(entry.holds.revision != std::numeric_limits<std::uint64_t>::max(), StoreStatus::Exhausted);
     entry.holds = {entry.holds.revision + 1, raw, index};
+    auto updated = impl_->entries;
+    updated.set(ordinal, std::move(entry));
+    impl_->verify();
+    impl_->poisoned = true;
+    impl_->entries = std::move(updated);
+    impl_->commit(true);
+    return StoreStatus::Ok;
+} catch (const Failure& e) {
+    if (e.status == StoreStatus::IntegrityFailure) {
+        impl_->sealed_audit_fault = true; impl_->scrub_next = 0; impl_->scrub_failed = false;
+    }
+    return e.status;
+} catch (const std::runtime_error&) { return StoreStatus::Unavailable; }
+StoreStatus VolumeEventStore::set_protected_reference(std::size_t ordinal,
+    std::uint64_t expected_revision, std::string_view reference, unsigned roles) try {
+    require(is_hex(reference, 64) && roles <= 3, StoreStatus::Invalid);
+    impl_->verify();
+    require(!impl_->raw_pool.empty() && impl_->catalog.count == impl_->entries.size() &&
+        !impl_->pending_manifest && !impl_->receipt_fault && !impl_->sealed_audit_fault && !impl_->handoff,
+        StoreStatus::Unavailable);
+    require(ordinal < impl_->entries.size() - 1, StoreStatus::Invalid);
+    auto entry = impl_->entries.at(ordinal);
+    require(entry.protection.revision == expected_revision, StoreStatus::Stale);
+    impl_->verify_hold_target(ordinal, entry);
+    impl_->verify();
+    auto& refs = entry.protection.references;
+    const auto it = std::lower_bound(refs.begin(), refs.end(), reference,
+        [](const ProtectedReference& item, std::string_view id) { return item.id < id; });
+    const bool exists = it != refs.end() && it->id == reference;
+    if ((exists && it->roles == roles) || (!exists && roles == 0)) return StoreStatus::Ok;
+    require(entry.protection.revision != std::numeric_limits<std::uint64_t>::max(), StoreStatus::Exhausted);
+    if (roles == 0) refs.erase(it);
+    else if (exists) it->roles = roles;
+    else {
+        require(refs.size() < generation_reference_limit, StoreStatus::Capacity);
+        refs.insert(it, {std::string(reference), roles});
+    }
+    ++entry.protection.revision;
     auto updated = impl_->entries;
     updated.set(ordinal, std::move(entry));
     impl_->verify();

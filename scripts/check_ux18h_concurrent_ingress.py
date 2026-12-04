@@ -98,18 +98,27 @@ def catalog_records(state, paths=None, driver=None, direct_roles=DIRECT_ROLES, *
 
     for ordinal, record in enumerate(records):
         lengths = {'KNETSENTRY-GENERATION-1': 9, 'KNETSENTRY-GENERATION-2': 10, 'KNETSENTRY-GENERATION-3': 12, 'KNETSENTRY-GENERATION-4': 13, 'KNETSENTRY-GENERATION-5': 15}
-        require(bool(record) and len(record) == lengths.get(record[0]) and record[1] == str(ordinal) and
+        require(bool(record) and (len(record) == lengths.get(record[0]) or (record[0] == 'KNETSENTRY-GENERATION-6' and 17 <= len(record) <= 145)) and record[1] == str(ordinal) and
                 hex_string(record[6], 32) and binding(record[7]) and binding(record[8]), 'generation record')
-        if record[0] in ('KNETSENTRY-GENERATION-4', 'KNETSENTRY-GENERATION-5'):
+        if record[0] in ('KNETSENTRY-GENERATION-4', 'KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6'):
             require(ordinal + 1 < len(records) and hex_string(record[9], 64) and
                     (record[10] == '-' or hex_string(record[10], 64)) and
                     record[11].isascii() and record[11].isdecimal() and len(record[11]) <= 20 and
                     (record[12] == '-' or hex_string(record[12], 64) or
-                     (record[0] == 'KNETSENTRY-GENERATION-5' and record[12] == 'none')), 'generation-local commitment root shape')
-        if record[0] == 'KNETSENTRY-GENERATION-5':
+                     (record[0] in ('KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6') and record[12] == 'none')), 'generation-local commitment root shape')
+        if record[0] in ('KNETSENTRY-GENERATION-5', 'KNETSENTRY-GENERATION-6'):
             require(record[13].isascii() and record[13].isdecimal() and len(record[13]) <= 20 and
-                    0 < int(record[13]) < 2**64 and str(int(record[13])) == record[13] and
+                    (0 < int(record[13]) < 2**64 or (record[0] == 'KNETSENTRY-GENERATION-6' and record[13] == '0' and record[14] == '0')) and str(int(record[13])) == record[13] and
                     record[14] in ('0', '1', '2', '3'), 'generation hold revision and mask')
+        if record[0] == 'KNETSENTRY-GENERATION-6':
+            require(record[15].isascii() and record[15].isdecimal() and len(record[15]) <= 20 and
+                    0 < int(record[15]) < 2**64 and str(int(record[15])) == record[15] and
+                    record[16].isascii() and record[16].isdecimal() and len(record[16]) <= 2 and
+                    0 <= int(record[16]) <= 64 and str(int(record[16])) == record[16] and
+                    len(record) == 17 + 2 * int(record[16]), 'reference revision and count')
+            ids = record[17::2]
+            require(ids == sorted(set(ids)) and all(hex_string(value, 64) for value in ids) and
+                    all(mask in ('1', '2', '3') for mask in record[18::2]), 'canonical reference entries')
         raw, indexed = Path(record[4]), Path(record[5])
         require(all(path.is_absolute() and '..' not in path.parts and str(path) == text
                     for path, text in ((raw, record[4]), (indexed, record[5]))), 'canonical generation path')
@@ -207,6 +216,10 @@ def bootstrap_catalog_selftest():
         hold_manifest(hold); require(read() == [hold, active], 'UX20 generation hold record')
         for offset, value in ((13, '0'), (13, '01'), (13, str(2**64)), (14, '4'), (14, '03'), (12, 'invalid')):
             invalid = hold.copy(); invalid[offset] = value; hold_manifest(invalid); refused(read)
+        refs = ['KNETSENTRY-GENERATION-6', *hold[1:], '2', '2', 'a'*64, '1', 'b'*64, '3']
+        hold_manifest(refs); require(read() == [refs, active], 'UX20 protected reference record')
+        for offset, value in ((15, '0'), (16, '3'), (17, 'b'*64), (18, '0'), (19, 'A'*64)):
+            invalid = refs.copy(); invalid[offset] = value; hold_manifest(invalid); refused(read)
         bad = paged.copy(); bad[5] = store(['KNETSENTRY-GENERATION-CATALOG-1', '0', '0', store(hold)])
         write(bad); refused(read)
         write(paged); (history/record).write_bytes(b'corrupt record'); refused(read)

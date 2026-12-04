@@ -7,7 +7,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 **Accepted baseline: LIVE6D.6 unified operational integration (scoped; merged). Positive physical agent delivery and final LIVE6 sign-off remain outstanding.**
 
-**Current work in progress: UX20-B.3.1 durable generation role holds (candidate); UX20-A, UX20-B.1 and UX20-B.2 accepted; UX19 local-drive scope closeout accepted. Network filesystem storage remains deferred; UX20 targets native and qualified direct local storage only. M10 remains deferred.**
+**Current work in progress: UX20-B.3.2 protected reference foundation (candidate); UX20-A, UX20-B.1, UX20-B.2 and UX20-B.3.1 accepted; UX19 local-drive scope closeout accepted. Network filesystem storage remains deferred; UX20 targets native and qualified direct local storage only. M10 remains deferred.**
 
 Network storage is not supported for evidence selection, preview or writing. The scoped NFSv4 authority and network capability fixtures are removed from active code and qualification, not declared passed. The previous NFSv4.1 attempt mounted two clients, passed forward publication and record locking, but failed reverse visibility with EREMOTEIO (121); root-squash, scoped authority and restart qualification were not reached. NFSv4.2, NFSv3, SMB/CIFS and configured network integration remain unqualified. No kernel or server change is required for local-drive development. Local native/direct driver verification and LAN monitoring are unchanged. Historical UX19.3 entries below describe earlier revisions only. The deferral revision has completed target acceptance and hosted checks; see the final closeout record below.
 
@@ -511,3 +511,7 @@ Target UX20-B.1 acceptance completed 2026-12-04 UTC: 287 PASS, 0 FAIL, 0 SKIPPED
 ### UX20-B.2 acceptance and UX20-B.3.1
 
 Target UX20-B.2 acceptance completed 2026-12-04T05:57:34Z: 287 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 682 distinct CTest/preset executions; installed manager refresh/equality and live systemd passed. Maintainer reports nine hosted checks on `ab1e2a3`, GUI review and merge of PR #285. UX20-B.3.1 adds catalog-bound, independent raw/index generation hold flags with a shared compare-and-set revision, verified interrupted publication and no deletion or production ACK changes. Protected reference integration and per-role expiry authorization remain active follow-up. See [UX20](development/UI_REFINEMENT_UX20.md). Target candidate qualification pending.
+
+### UX20-B.3.1 acceptance and UX20-B.3.2 protected reference candidate
+
+Target acceptance completed 2026-12-04T07:01:55Z: 287 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED, all 682 distinct CTest/preset executions; installed manager equality and live systemd passed. Maintainer reports nine hosted checks on `b7d3845`, GUI review and merge of PR #286. UX20-B.3.2 adds a bounded catalog-bound V6 independent protected reference state, revision-checked mutation and verified interrupted recovery. Durable expiry authorization and operational case integration remain outstanding; no evidence deletion or ACK changes. See [UX20](development/UI_REFINEMENT_UX20.md). Target candidate qualification pending.

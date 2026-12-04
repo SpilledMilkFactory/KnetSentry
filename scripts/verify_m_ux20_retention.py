@@ -64,7 +64,7 @@ for marker in ('UX20-B.2 verified legacy receipt backfill and interrupted recove
 print('UX20-B.2 generation-local verified receipt backfill source contract: PASS (runtime separate)')
 
 
-holds = source.split('VolumeEventStore::set_generation_holds(', 1)[1].split('VolumeEventStore::inspect_sealed_receipt(', 1)[0]
+holds = source.split('VolumeEventStore::set_generation_holds(', 1)[1].split('VolumeEventStore::set_protected_reference(', 1)[0]
 for marker in ('impl_->verify()', '!impl_->pending_manifest', '!impl_->receipt_fault', '!impl_->sealed_audit_fault',
                '!impl_->handoff', 'ordinal < impl_->entries.size() - 1', 'entry.holds.revision == expected_revision',
                'impl_->verify_hold_target(ordinal, entry)', 'StoreStatus::Exhausted', 'updated.set(ordinal', 'impl_->commit(true)'):
@@ -84,3 +84,18 @@ for marker in ('UX20-B.3.1 durable role holds, stale release and interrupted rec
     if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
         raise ValueError('UX20-B.3.1 missing runtime marker: ' + marker)
 print('UX20-B.3.1 versioned generation role hold source contract: PASS (runtime separate)')
+
+references = source.split('VolumeEventStore::set_protected_reference(', 1)[1].split('VolumeEventStore::inspect_sealed_receipt(', 1)[0]
+for marker in ('entry.protection.revision == expected_revision', 'impl_->verify_hold_target(ordinal, entry)',
+               'refs.size() < generation_reference_limit', 'impl_->commit(true)', '!impl_->pending_manifest',
+               '!impl_->receipt_fault', '!impl_->sealed_audit_fault', '!impl_->handoff'):
+    if marker not in references:
+        raise ValueError('UX20-B.3.2 missing reference boundary: ' + marker)
+for marker in ('KNETSENTRY-GENERATION-6', 'single_reference_change(expected.protection, candidate_entry.protection)',
+               'expected.protection = candidate_entry.protection', 'result.raw_protected', 'result.index_protected'):
+    if marker not in source:
+        raise ValueError('UX20-B.3.2 missing reference authority: ' + marker)
+for forbidden in ('unlink', 'append(', 'Durability::Durable', 'recover_locations('):
+    if forbidden in references:
+        raise ValueError('UX20-B.3.2 reference operation must not reclaim or ACK: ' + forbidden)
+print('UX20-B.3.2 bounded protected reference source contract: PASS (runtime separate)')
