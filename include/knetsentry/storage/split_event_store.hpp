@@ -116,6 +116,13 @@ struct ExpirationAuthority {
     std::uint64_t assessed_ms{}, raw_age_ms{}, index_age_ms{}, hold_revision{}, reference_revision{}, policy_revision{};
     bool operator==(const ExpirationAuthority&) const = default;
 };
+// Committed deletion inventory digests and monotonic availability state.
+struct ReclamationState {
+    unsigned pending{}, expired{};
+    std::string raw_plan{}, index_plan{};
+    std::uint64_t oldest_ms{}, newest_ms{};
+    bool operator==(const ReclamationState&) const = default;
+};
 struct VolumeGeneration {
     std::size_t raw_slot{}, index_slot{};
     std::string raw_path, index_path, pair;
@@ -128,6 +135,7 @@ struct VolumeGeneration {
     ProtectedReferenceState protection{};
     ExpirationAuthority expiration{};
     DirectObjectReference index_snapshot{};
+    ReclamationState reclamation{};
     bool operator==(const VolumeGeneration&) const = default;
 };
 struct VolumeHandoff {
@@ -153,6 +161,7 @@ struct GenerationRetentionAssessment {
     ProtectedReferenceState protection{};
     bool raw_protected{}, index_protected{}; // Union of explicit holds and references.
     ExpirationAuthority expiration{};
+    ReclamationState reclamation{};
     unsigned current_expiration_roles{}; // Verified decision only, never permission to unlink.
 };
 // A catalog-bound receipt comparison only. Never an ACK, admission result,
@@ -216,6 +225,10 @@ public:
         std::uint64_t expected_revision, std::uint64_t expected_hold_revision,
         std::uint64_t expected_reference_revision, unsigned roles,
         std::uint64_t now_ms, RetentionAgePolicy ages);
+    // Explicit serialized local reclamation. Revalidate the committed decision
+    // against the current trusted policy before durable intent and unlink.
+    [[nodiscard]] StoreStatus reclaim_generation(std::size_t ordinal,
+        std::uint64_t expected_revision, unsigned roles, std::uint64_t now_ms, RetentionAgePolicy ages);
     // Explicit idempotent migration of a verified historical index.
     [[nodiscard]] StoreStatus prepare_sealed_index(std::size_t ordinal);
     // Index-only query scoped to this manifest and ordinal, with global IDs.

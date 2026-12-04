@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Chris Sutton
 # SPDX-License-Identifier: MIT
-"""UX20-A/B/C source registration; actual sealed-pair qualification is separate."""
+"""UX20-A/B/C/D source registration; actual sealed-pair qualification is separate."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -143,3 +143,33 @@ for marker in ('UX20-C independent sealed index and receipt proof, recovery and 
     if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
         raise ValueError('UX20-C missing runtime marker: ' + marker)
 print('UX20-C independently verified sealed index source contract: PASS (runtime separate)')
+
+reclaim = source.split('VolumeEventStore::reclaim_generation(', 1)[1].split('VolumeEventStore::circular_order(', 1)[0]
+for marker in ('expiration_matches', 'derive_reclamation', 'commit(true)', 'finish_reclamation'):
+    if marker not in reclaim:
+        raise ValueError('UX20-D missing intent boundary: ' + marker)
+if reclaim.index('commit(true)') > reclaim.index('finish_reclamation'):
+    raise ValueError('UX20-D durable intent must precede reclamation')
+for marker in ('KNETSENTRY-GENERATION-9', 'KNETSENTRY-RECLAIM-1', 'verify_retired_receipts', 'physical_inventory', 'RESOLVE_NO_XDEV', 'read_plan', 'execute_plan', 'reclaiming.reset()'):
+    if marker not in source:
+        raise ValueError('UX20-D missing reclamation boundary: ' + marker)
+for marker in ('UX20-D native reclamation and restart: PASS', 'UX20-D direct reclamation and restart: PASS'):
+    if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
+        raise ValueError('UX20-D missing regression marker: ' + marker)
+print('UX20-D durable intent and descriptor-relative reclamation source contract: PASS (runtime separate)')
+
+# The retained-index decoder must validate exact wire domains before returning
+# typed values, never cast arbitrary integers into an enum and validate later.
+enum_decoder = source.split('Enum snapshot_enum(', 1)[1].split('bool snapshot_matches(', 1)[0]
+for marker in ('value == static_cast<std::uint64_t>(allowed)', 'return allowed', 'throw Failure{StoreStatus::IntegrityFailure}',
+               'C::Base, C::Authentication', 'A::Unknown, A::Logon, A::Logoff',
+               'S::Unknown, S::Success, S::Failure', 'M::Classified, M::MetadataOnly, M::AuditTypeUnmapped, M::Redacted, M::Unclassified',
+               'G::Unknown, G::IdentityAndAccessManagement', 'V::Unknown, V::Informational, V::Low, V::Medium, V::High, V::Critical, V::Fatal, V::Other',
+               'J::Metadata, J::Authentication, J::Audit'):
+    if marker not in enum_decoder:
+        raise ValueError('UX20-D missing exact enum domain: ' + marker)
+if 'static_cast<agent::' in enum_decoder or 'enum_value' in enum_decoder or 'J::Unsupported' in enum_decoder:
+    raise ValueError('UX20-D unsafe retained index enum conversion')
+if 'UX20-D retained index enum domain refusal: PASS' not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
+    raise ValueError('UX20-D missing malformed enum regression')
+print('UX20-D exact retained-index enum domain source contract: PASS (runtime separate)')
