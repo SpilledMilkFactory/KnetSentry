@@ -1212,13 +1212,17 @@ void live8_network_contract() {
     const knetsentry::core::live_lan::Binding binding{"eth0", 7, 0xc0a8010aU, 0xffffff00U};
     const auto packet = std::string("KSNET/1 P 100 7 3232235796 3232235806 17 41001 443 80 3 0\n");
     const auto row = a::encode_network_evidence(1, binding, packet);
-    const auto second = a::encode_network_evidence(2, binding, packet);
-    require(!row.empty() && !second.empty(), "LIVE8 wire");
+    const auto second = a::encode_network_evidence(2, binding, packet, true);
+    const auto arp = a::encode_network_evidence(3, binding, "KSNET/1 A 100 7 3232235796 3232235806 2199023255559 0 1 1\n", true);
+    const auto discovery = a::encode_network_evidence(4, binding, "KSNET/1 D 100 7 3232235796 443 1\n");
+    const auto ipv6 = a::encode_network_evidence(5, binding, "KSNET/1 V 100 7 4244635648 0 0 20 4244635648 0 0 30 17 41007 443 60 3 0\n", true, "fd00::/64");
+    require(ipv6.starts_with("KSNE/7 "), "LIVE9 IPv6 wire");
+    require(!row.empty() && !second.empty() && !arp.empty() && arp.starts_with("KSNE/4 ") && discovery.starts_with("KSNE/5 "), "LIVE8 wire");
     const auto push = [&](SplitStoreOwner& owner, std::string_view bytes, std::uint64_t now = 100) {
         return owner.append({std::string(96, 'a'), a::network_source, bytes, a::JournalMode::NetworkObservation, now});
     };
     const auto open = [&](bool create) { return std::make_unique<VolumeEventStore>(state, raw, indexed, create, StoragePolicy{}, 0, true); };
-    EventId id{}, second_id{};
+    EventId id{}, second_id{}, arp_id{}, discovery_id{}, ipv6_id{};
     SearchQuery query; query.source_mode = a::JournalMode::NetworkObservation; query.source_unit = a::network_source;
     {
         auto owner = open(true);
@@ -1228,9 +1232,21 @@ void live8_network_contract() {
         require(push(*owner, row, 101).id == id && push(*owner, row, 101).status == StoreStatus::ExactRetry, "LIVE8 exact retry");
         auto changed = packet; changed.replace(changed.find("41001"), 5, "41002");
         require(push(*owner, a::encode_network_evidence(1, binding, changed)).durability != Durability::Durable, "LIVE8 sequence conflict");
+        require(push(*owner, a::encode_network_evidence(1, binding, packet, true)).durability != Durability::Durable,
+            "LIVE9 conflicting mirror provenance");
         second_id = push(*owner, second).id;
         require(second_id > id && owner->index(second_id).durability == Durability::Durable, "LIVE8 repeated packet distinct evidence");
-        require(owner->search(query).events.size() == 2, "LIVE8 active search");
+        arp_id = push(*owner, arp).id;
+        require(arp_id > second_id && owner->index(arp_id).durability == Durability::Durable &&
+            push(*owner, a::encode_network_evidence(3, binding, packet, true)).durability != Durability::Durable,
+            "LIVE9 ARP durable admission and cross-type receipt conflict");
+        discovery_id = push(*owner, discovery).id;
+        require(discovery_id > arp_id && owner->index(discovery_id).durability == Durability::Durable &&
+            push(*owner, a::encode_network_evidence(4, binding, packet)).durability != Durability::Durable,
+            "LIVE9 discovery durable admission and cross-type receipt conflict");
+        ipv6_id = push(*owner, ipv6).id;
+        require(ipv6_id > discovery_id && owner->index(ipv6_id).durability == Durability::Durable, "LIVE9 IPv6 durable admission");
+        require(owner->search(query).events.size() == 5, "LIVE8 active search");
         require(owner->rotate_slots(1, 1) == StoreStatus::Ok && owner->backfill_sealed_receipts(0) == StoreStatus::Ok &&
             owner->prepare_sealed_index(0) == StoreStatus::Ok, "LIVE8 sealed index");
         const RetentionAgePolicy ages{100, 100, 1};
@@ -1245,12 +1261,25 @@ void live8_network_contract() {
     {
         auto owner = open(false);
         const auto page = owner->search(query);
-        require(page.status == StoreStatus::Ok && page.events.size() == 2 && page.events.front().id == id &&
-            page.events.front().network == a::parse_network_evidence(row) && page.events.back().id == second_id &&
-            page.events.back().network == a::parse_network_evidence(second), "LIVE8 independent historical metadata");
-        require(!owner->raw(id).value && push(*owner, row, 500).id == id, "LIVE8 expired receipt proof");
+        require(page.status == StoreStatus::Ok && page.events.size() == 5 && page.events.front().id == id &&
+            page.events.front().network == a::parse_network_evidence(row) && page.events.at(1).id == second_id &&
+            page.events.at(1).network == a::parse_network_evidence(second) && page.events.at(2).id == arp_id &&
+            page.events.at(2).network == a::parse_network_evidence(arp) && page.events.at(3).id == discovery_id &&
+            page.events.at(3).network == a::parse_network_evidence(discovery) && page.events.back().id == ipv6_id &&
+            page.events.back().network == a::parse_network_evidence(ipv6), "LIVE8 independent historical metadata");
+        require(!owner->raw(id).value && push(*owner, row, 500).id == id &&
+            !owner->raw(arp_id).value && push(*owner, arp, 500).id == arp_id &&
+            !owner->raw(discovery_id).value && push(*owner, discovery, 500).id == discovery_id, "LIVE8 expired receipt proof");
     }
     std::cout << "LIVE8 mixed durable evidence, rollover, raw expiry, independent index and receipt continuity: PASS\n";
+    const auto mirror_metadata = a::parse_network_evidence(second);
+    const auto ordinary_metadata = a::parse_network_evidence(row);
+    require(mirror_metadata && mirror_metadata->addressless && ordinary_metadata && !ordinary_metadata->addressless,
+        "LIVE9 mirror provenance round trip");
+    std::cout << "LIVE9 durable addressless provenance and conflicting receipt refusal: PASS\n";
+    std::cout << "LIVE9 ARP durable typed evidence and independent index recovery: PASS\n";
+    std::cout << "LIVE9 discovery durable evidence and independent index recovery: PASS\n";
+    std::cout << "LIVE9 IPv6 durable evidence and independent index recovery: PASS\n";
 }
 void reclamation_contract(bool direct) {
     Fixture first, spare;

@@ -150,6 +150,7 @@ QString DaemonControl::status() const {
 void DaemonControl::configureNetwork(const QString& helper, const QString& scope) {
     network_helper_ = helper; network_scope_ = scope;
 }
+void DaemonControl::configureDiscovery(const QString& scope) { discovery_scope_ = scope; }
 void DaemonControl::configureStorage(const QString& auditRoot) {
     if (external_ || phase_ != Phase::Idle) return;
     audit_root_ = auditRoot;
@@ -295,6 +296,9 @@ void DaemonControl::startManager() {
         (!storage_requested_ || !volume_mode_ || network_helper_.isEmpty() || network_scope_.isEmpty())) {
         phase_ = Phase::Failed; Q_EMIT changed(); return;
     }
+    if (!discovery_scope_.isEmpty() && (!storage_requested_ || !volume_mode_)) {
+        phase_ = Phase::Failed; Q_EMIT changed(); return;
+    }
     storage_child_ = storage_requested_;
     QStringList storageArguments;
     if (storage_child_) {
@@ -404,6 +408,10 @@ void DaemonControl::startManager() {
     if (!network_helper_.isEmpty()) {
         storageArguments << QStringLiteral("--lan-sensor") << network_helper_ << QStringLiteral("--lan-scope") << network_scope_;
         network_helper_.clear(); network_scope_.clear();
+    }
+    if (!discovery_scope_.isEmpty()) {
+        storageArguments << QStringLiteral("--lan-discovery") << discovery_scope_;
+        discovery_scope_.clear();
     }
     child_.setArguments(QStringList{QStringLiteral("--ipc-dir"), directory_->path()} + storageArguments);
     deadline_.start();

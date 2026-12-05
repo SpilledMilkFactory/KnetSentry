@@ -10,6 +10,7 @@ from pathlib import Path
 import pwd
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manager', required=True, type=Path)
     parser.add_argument('--sensor', required=True, type=Path)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--addressless', action='store_true', help='explicit passive mirror-mode qualification')
+    modes.add_argument('--multi', action='store_true', help='explicit addressed and mirror group qualification')
     args = parser.parse_args()
     manager, sensor = args.manager.resolve(strict=True), args.sensor.resolve(strict=True)
     require(os.geteuid() == 0, 'explicit administrator invocation required')
@@ -61,10 +65,30 @@ def main():
         ip('link', 'set', name, 'addrgenmode', 'none')
         ip('link', 'set', name, 'address', mac)
         ip('link', 'set', name, 'up')
-    ip('address', 'add', '192.168.251.10/24', 'dev', LOCAL)
-    isolated({'lo', LOCAL, PEER})
+    if not args.addressless:
+        ip('address', 'add', '192.168.251.10/24', 'dev', LOCAL)
+    second, second_peer = 'kslive9', 'kspeer9'
+    interfaces = {'lo', LOCAL, PEER}
+    if args.multi:
+        ip('link', 'add', second, 'type', 'veth', 'peer', 'name', second_peer)
+        for name, mac in ((second, '02:00:00:00:00:19'), (second_peer, '02:00:00:00:00:09')):
+            ip('link', 'set', name, 'addrgenmode', 'none')
+            ip('link', 'set', name, 'address', mac)
+            ip('link', 'set', name, 'up')
+        interfaces.update((second, second_peer))
+    isolated(interfaces)
+    def memberships(expected):
+        return membership() == expected and (not args.multi or
+            json.loads(ip('-j', '-d', 'link', 'show', 'dev', second))[0]['promiscuity'] == expected)
     index = socket.if_nametoindex(LOCAL)
     scope = f'{LOCAL}:{index}:{int(ipaddress.IPv4Address("192.168.251.10"))}:4294967040'
+    if args.addressless:
+        scope = "mirror:" + scope
+    second_index = socket.if_nametoindex(second) if args.multi else 0
+    if args.multi:
+        scope += f',mirror:{second}:{second_index}:{int(ipaddress.IPv4Address("192.168.250.10"))}:4294967040+fd00:250::/64'
+    expected_ports = {41001, 41002, 41003, 41006, 41007} if args.multi else {41001, 41002}
+    expected_count = len(expected_ports)
     with tempfile.TemporaryDirectory(prefix='ks-live8-', dir='/var/tmp') as work, tempfile.TemporaryDirectory(prefix='ks-live8-', dir='/usr/local') as authority:
         base, installed = Path(work), Path(authority)
         os.chown(base, uid, gid)
@@ -86,7 +110,21 @@ def main():
         query = ('import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(3); '
                  's.connect(sys.argv[1]); b=b"KSIPC/1 EVENTS 0123456789abcdef A 4 - lan-packet 0 0 -\\n"; '
                  's.sendall(len(b).to_bytes(4,"big")+b); f=s.makefile("rb"); '
-                 'n=int.from_bytes(f.read(4),"big"); assert 0<n<=4096; sys.stdout.buffer.write(f.read(n))')
+                 'n=int.from_bytes(f.read(4),"big"); assert 0<n<=16384; sys.stdout.buffer.write(f.read(n))')
+        accounting_query = query.replace('EVENTS 0123456789abcdef A 4 - lan-packet 0 0 -',
+                                         'NETWORK 0123456789abcdef')
+        def accounting():
+            result = subprocess.run(['/usr/bin/python3', '-I', '-c', accounting_query, str(base/'ipc/manager.sock')],
+                                    **credentials, capture_output=True, timeout=5)
+            if result.returncode != 0:
+                return None
+            fields = result.stdout.split()
+            require(len(fields) == 13 and fields[:3] == [b'KSIPC/1', b'NETWORK', b'0123456789abcdef'],
+                    'bad accounting reply')
+            counts = tuple(map(int, fields[4:]))
+            require(counts[1] == sum(counts[2:5]) and counts[6] <= counts[5] and
+                    counts[8] <= counts[7] <= counts[2], 'inconsistent accounting reply')
+            return fields[3], counts
         def fetch():
             result = subprocess.run(['/usr/bin/python3', '-I', '-c', query, str(base/'ipc/manager.sock')],
                                     **credentials, capture_output=True, timeout=5)
@@ -100,10 +138,27 @@ def main():
                 require(len(fields) == 10 and fields[7:9] == [b'4', b'lan-packet'], 'typed metadata missing')
                 wire = bytes.fromhex(fields[9].decode('ascii'))
                 parts = wire.splitlines()
-                require(len(parts) == 2 and parts[0].startswith(b'KSNE/1 '), 'bad envelope')
+                require(len(parts) == 2, 'bad envelope')
                 values = parts[1].split()
+                if args.multi and values[:2] == [b'KSNET/1', b'A']:
+                    require(len(values) == 10 and parts[0].startswith(b'KSNE/4 ') and int(values[3]) == second_index and
+                            int(values[4]) == int(ipaddress.IPv4Address('192.168.250.20')) and
+                            int(values[5]) == int(ipaddress.IPv4Address('192.168.250.30')) and
+                            int(values[6]) == int('020000000009', 16) and values[7:] == [b'0', b'1', b'1'], 'bad ARP metadata')
+                    require(41006 not in observations, 'duplicate ARP observation')
+                    observations[41006] = (int(fields[0]), wire)
+                    continue
+                if args.multi and values[:2] == [b'KSNET/1', b'V']:
+                    require(len(values) == 18 and parts[0].startswith(b'KSNE/7 ') and int(values[3]) == second_index and
+                            values[12:15] == [b'17', b'41007', b'443'], 'bad IPv6 metadata')
+                    require(41007 not in observations, 'duplicate IPv6 observation')
+                    observations[41007] = (int(fields[0]), wire)
+                    continue
                 require(values[:2] == [b'KSNET/1', b'P'] and len(values) == 12, 'bad packet metadata')
                 port = int(values[7])
+                expected_index = second_index if port == 41003 and args.multi else index
+                prefix = b'KSNE/2 ' if args.addressless or (args.multi and port == 41003) else b'KSNE/1 '
+                require(parts[0].startswith(prefix) and int(values[3]) == expected_index, 'bad sensor provenance')
                 require(port not in observations, 'duplicate packet observation')
                 observations[port] = (int(fields[0]), wire)
             return observations
@@ -130,8 +185,8 @@ def main():
         proc = subprocess.Popen(common + ['--audit-dir', str(first_audit), '--storage-volume-init', 'yes',
                                           '--lan-sensor', str(helper), '--lan-scope', scope], **credentials)
         try:
-            wait_for(lambda: membership() == 1 and (base/'ipc/manager.sock').exists(), proc, 'sensor readiness')
-            time.sleep(0.25)
+            wait_for(lambda: memberships(1) and (base/'ipc/manager.sock').exists(), proc, 'sensor readiness')
+            wait_for(lambda: accounting() and accounting()[0] == b'ACTIVE', proc, 'sensor active barrier')
             with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800)) as sender:
                 sender.bind((PEER, 0))
                 for src, dst, port in [('192.168.251.20', '192.168.251.30', 41001),
@@ -139,29 +194,61 @@ def main():
                                        ('198.51.100.7', '203.0.113.5', 41004)]:
                     data = frame(src, dst, '020000000099', port)
                     require(sender.send(data) == len(data), 'fixture send failed')
+            if args.multi:
+                with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800)) as sender:
+                    sender.bind((second_peer, 0))
+                    data = frame('192.168.250.20', '192.168.250.30', '020000000099', 41003, '020000000009')
+                    require(sender.send(data) == len(data), 'second sensor fixture send failed')
+                with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0806)) as sender:
+                    sender.bind((second_peer, 0))
+                    mac = bytes.fromhex('020000000009')
+                    arp = bytes.fromhex('ffffffffffff') + mac + bytes.fromhex('0806') + struct.pack(
+                        '!HHBBH6s4s6s4s', 1, 0x0800, 6, 4, 1, mac, socket.inet_aton('192.168.250.20'),
+                        bytes(6), socket.inet_aton('192.168.250.30')) + b'never retain this padding'
+                    require(sender.send(arp) == len(arp), 'ARP fixture send failed')
+                with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x86dd)) as sender:
+                    sender.bind((second_peer, 0))
+                    udp = struct.pack('!HHHH', 41007, 443, 20, 0) + b'synthetic123'
+                    ipv6 = bytes.fromhex('02000000009902000000000986dd') + struct.pack(
+                        '!IHBB16s16s', 0x60000000, len(udp), 17, 64,
+                        socket.inet_pton(socket.AF_INET6, 'fd00:250::20'), socket.inet_pton(socket.AF_INET6, 'fd00:250::30')) + udp
+                    require(sender.send(ipv6) == len(ipv6), 'IPv6 fixture send failed')
             def observed():
                 result = fetch()
                 if result is not None:
-                    require(set(result) <= {41001, 41002}, 'unrelated packet admitted')
-                    if set(result) == {41001, 41002}:
+                    require(set(result) <= expected_ports, 'unrelated packet admitted')
+                    if set(result) == expected_ports:
                         return result
                 return None
             first = wait_for(observed, proc, 'durable network query')
-            require(first[41001][0] != first[41002][0], 'duplicate evidence ID')
-            ip('link', 'set', LOCAL, 'down')
-            wait_for(lambda: membership() == 0, proc, 'membership withdrawal')
+            require(len({entry[0] for entry in first.values()}) == expected_count, 'duplicate evidence ID')
+            state, counts = wait_for(accounting, proc, 'capture accounting')
+            require(state == b'ACTIVE' and counts[2] == expected_count and counts[7:9] == (expected_count, expected_count),
+                    'manager durable accounting mismatch')
+            # In mirror mode, gaining an address revokes the explicitly
+            # addressless approval without needing to bring the interface down.
+            if args.addressless:
+                ip('address', 'add', '192.168.251.10/24', 'dev', LOCAL)
+            else:
+                ip('link', 'set', LOCAL, 'down')
+            wait_for(lambda: memberships(0), proc, 'membership withdrawal')
             require(fetch() == first, 'withdrawal altered durable evidence')
+            def withdrawn():
+                value = accounting()
+                return value if value and value[0] == b'WITHDRAWN' else None
+            state, after = wait_for(withdrawn, proc, 'withdrawn accounting')
+            require(state == b'WITHDRAWN' and after[7:9] == (expected_count, expected_count), 'withdrawal accounting changed')
         finally:
             stop(proc)
         require(proc.returncode == 0, f'first manager shutdown failed ({proc.returncode})')
-        require(membership() == 0, 'membership leaked on stop')
+        require(membership() == 0 and memberships(0), 'membership leaked on stop')
         first_bytes, first_session, first_events = audit_snapshot(first_audit, credentials)
-        require({'network_observation_authorized', 'network_observation_withdrawn', 'events_authorized'} <= first_events,
+        require({'network_observation_authorized', 'network_observation_withdrawn', 'events_authorized', 'network_accounting_authorized'} <= first_events,
                 'first session audit evidence missing')
         proc = subprocess.Popen(common + ['--audit-dir', str(restart_audit)], **credentials)
         try:
             require(wait_for(lambda: fetch(), proc, 'restart query') == first, 'restart changed historical metadata or IDs')
-            require(membership() == 0, 'unrequested sensor rearm')
+            require(memberships(0), 'unrequested sensor rearm')
         finally:
             stop(proc)
         require(proc.returncode == 0, f'restarted manager shutdown failed ({proc.returncode})')
@@ -170,8 +257,13 @@ def main():
         require('events_authorized' in restart_events and not any(event.startswith('network_observation_')
                 for event in restart_events), 'restart audit indicates unexpected sensor activity')
         require(audit_snapshot(first_audit, credentials)[0] == first_bytes, 'first audit session modified on restart')
-        isolated({'lo', LOCAL, PEER})
+        isolated(interfaces)
     print('LIVE8 actual manager packet admission, historical query, withdrawal and restart: PASS')
+    print('LIVE9 actual audited capture and durable admission accounting: PASS')
+    if args.multi:
+        print('LIVE9 actual coordinated sensor group, distinct provenance and group withdrawal: PASS')
+    if args.addressless:
+        print('LIVE9 actual addressless observation, durable provenance and address-change withdrawal: PASS')
 
 
 if __name__ == '__main__':

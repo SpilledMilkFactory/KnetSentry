@@ -53,8 +53,9 @@ def read_line(process, deadline):
             require(parts[0] == 'KSNET/1' and len(parts) >= 2, 'bad wire prefix')
             require(all(p.isdecimal() and (p == '0' or not p.startswith('0')) for p in parts[2:]), 'bad numeric field')
             nums = tuple(map(int, parts[2:]))
-            if parts[1] == 'B':
-                require(len(nums) == 2 and 0 <= nums[1] <= nums[0] <= 256, 'bad turn')
+            if parts[1] == 'C':
+                require(len(nums) == 6 and 0 <= nums[1] <= nums[0] <= 256 and
+                        sum(nums[1:4]) == nums[0] and 0 <= nums[5] <= nums[4] <= 0xffffffff, 'bad accounting turn')
             else:
                 require(parts[1] == 'P' and len(nums) == 10, 'bad packet row')
             return parts[1], nums
@@ -62,14 +63,14 @@ def read_line(process, deadline):
     raise RuntimeError('LIVE7 sensor response deadline')
 
 
-def frame(source, destination, destination_mac, source_port, source_mac="020000000007"):
+def frame(source, destination, destination_mac, source_port, source_mac="020000000007", protocol=17):
     # Synthetic unicast traffic, never sent outside the private namespace.
     # No real packets, secrets or credentials enter this fixture.
     payload = b'LIVE7 synthetic payload must not cross the wire interface'
     transport = struct.pack('!HHHH', source_port, 443, 8 + len(payload), 0) + payload
     src = socket.inet_aton(source)
     dst = socket.inet_aton(destination)
-    header = struct.pack('!BBHHHBBH4s4s', 0x45, 0, 20 + len(transport), 1, 0, 64, 17, 0, src, dst)
+    header = struct.pack('!BBHHHBBH4s4s', 0x45, 0, 20 + len(transport), 1, 0, 64, protocol, 0, src, dst)
     checksum = sum(struct.unpack('!10H', header))
     while checksum >> 16:
         checksum = (checksum & 0xffff) + (checksum >> 16)
@@ -116,7 +117,7 @@ def main():
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               close_fds=True, bufsize=0)
     try:
-        require(read_line(sensor, time.monotonic() + 8)[0] == 'B', 'initial heartbeat missing')
+        require(read_line(sensor, time.monotonic() + 8)[0] == 'C', 'initial heartbeat missing')
         status = dict(line.split(':', 1) for line in Path(f'/proc/{sensor.pid}/status').read_text().splitlines() if ':' in line)
         require(all(int(status[key].strip(), 16) == 0 for key in ('CapEff', 'CapPrm', 'CapInh', 'CapAmb')),
                 'sensor retained capabilities')
@@ -137,6 +138,12 @@ def main():
                 if scope is not None:
                     expected[port] = (index, int(ipaddress.IPv4Address(source)), int(ipaddress.IPv4Address(destination)),
                                       17, port, 443, len(data) - 14, 3, scope)
+            # Unknown protocol is counted only when its base header passes
+            # the approved-prefix filter; neither case produces a packet row.
+            for src, dst in [('192.168.251.20', '192.168.251.30'),
+                             ('198.51.100.7', '203.0.113.5')]:
+                data = frame(src, dst, '020000000099', 41006, protocol=99)
+                require(sender.send(data) == len(data), 'unsupported synthetic frame send failed')
         # Also verify the new sensor's outgoing tap, independently of the
         # foreign-destination receive class used above.
         with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800)) as sender:
@@ -147,12 +154,18 @@ def main():
                                int(ipaddress.IPv4Address('192.168.251.30')), 17, 41005, 443, len(data) - 14, 4, 0)
         observed = set()
         complete_turns = 0
+        unsupported = 0
+        accepted = 0
+        kernel_packets = 0
         deadline = time.monotonic() + 8
         # Observe additional complete turns after positives; a queued negative
         # must never be published even if it falls in a subsequent turn.
         while True:
             kind, nums = read_line(sensor, deadline)
-            if kind == 'B':
+            if kind == 'C':
+                unsupported += nums[2]
+                accepted += nums[1]
+                kernel_packets += nums[4]
                 if observed == set(expected):
                     complete_turns += 1
                     if complete_turns >= 3:
@@ -162,6 +175,8 @@ def main():
             require(port in expected and nums[0] > 0 and nums[1:] == expected[port], 'unexpected or malformed observation')
             require(port not in observed, 'duplicate synthetic observation')
             observed.add(port)
+        require(unsupported == 1 and accepted == len(expected) and kernel_packets >= len(expected) + 1,
+                'scoped unsupported/kernel accounting mismatch')
         ip('link', 'set', LOCAL, 'down')
         require(sensor.wait(timeout=6) == 4, 'sensor did not withdraw after topology change')
         require(membership() == baseline, 'promiscuous membership not withdrawn')
@@ -171,6 +186,7 @@ def main():
             sensor.kill()
             sensor.wait(timeout=5)
     print('LIVE7 actual isolated foreign-unicast scope, metadata, confinement and membership withdrawal: PASS')
+    print('LIVE9 actual scoped unsupported and kernel capture accounting: PASS')
 
 
 if __name__ == '__main__':

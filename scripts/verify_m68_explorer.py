@@ -16,7 +16,7 @@ def main():
         ('apps/desktop/event_explorer_model.hpp', ('QAbstractListModel', 'QML_UNCREATABLE')),
         ('apps/desktop/SectionPage.qml', ('ListView', 'reuseItems: true', 'eventModel.next()', 'Text.PlainText')),
         ('src/agent/sqlite_event_store.cpp', ('ORDER BY id DESC', 'verify_store(db)', 'StorageOpenMode::ExistingV4')),
-        ('include/knetsentry/service/event_query.hpp', ('event_page_size = 8', 'max_event_request = 256', 'max_event_response = 4096')),
+        ('include/knetsentry/service/event_query.hpp', ('event_page_size = 8', 'max_event_request = 256', 'max_event_response = 16384')),
         ('docs/README.md', ('EVENT_EXPLORER_M68.md',)),
         ('scripts/verify_m12_hardening.py', ('event_explorer_m68.cpp', 'event_explorer_model.cpp', 'knetsentry_event_explorer_test')),
     )

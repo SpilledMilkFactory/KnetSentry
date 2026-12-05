@@ -21,7 +21,8 @@ enum class AuditEvent : std::uint8_t {
     DetectionAuthorized, DetectionCompleted, DetectionPublished, OperationalAuthorized, DeviceQueryAuthorized, StorageActivated,
     StoragePressure, StoragePressureCleared, StorageStatusAuthorized, StorageRotationAuthorized, StorageRotated, StorageUnavailable, StorageRecovered,
     RetentionAuthorized, RetentionReclaimed, RetentionSealed, RetentionRefused, RetentionHoldAuthorized, RetentionHoldChanged,
-    NetworkObservationAuthorized, NetworkObservationWithdrawn, NetworkObservationStopped
+    NetworkObservationAuthorized, NetworkObservationWithdrawn, NetworkObservationStopped, NetworkAccountingAuthorized,
+    DiscoveryAuthorized, DiscoveryCompleted, DiscoveryWithdrawn, DiscoveryStopped, DiscoveryAccountingAuthorized
 };
 
 struct AuditActor final {

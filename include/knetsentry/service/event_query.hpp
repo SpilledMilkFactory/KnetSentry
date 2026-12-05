@@ -10,7 +10,7 @@
 namespace knetsentry::service {
 inline constexpr std::size_t event_page_size = 8;
 inline constexpr std::size_t max_event_request = 256;
-inline constexpr std::size_t max_event_response = 4096;
+inline constexpr std::size_t max_event_response = 16384;
 struct EventQuery {
     std::string source;
     int mode{-1}, outcome{-1}; // -1 = any; mode 0..2 or 4 (network); outcome 0..2.

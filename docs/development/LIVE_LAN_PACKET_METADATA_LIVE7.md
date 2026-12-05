@@ -37,3 +37,7 @@ The existing `knetsentry_live_packet_contract` exercises both host and segment c
 Historical candidate-side: GCC 14.2 strict C++23 compilation/link and focused native contract passed; isolated namespace creation was unavailable in that development sandbox.
 
 Final target acceptance (2026-12-05T03:57:01Z, 46m39s): 289 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 131 structural verifiers, 682 distinct CTest/preset executions and all seven presets. The actual isolated foreign-unicast scope, metadata, confinement and membership withdrawal marker passed. Installed manager binary equality and live systemd passed. The maintainer reports manual GUI review, nine successful hosted checks and merge of PR #292. No physical production LAN or LIVE8 durable admission success is asserted.
+
+## Later LIVE9 compatibility
+
+The accepted LIVE7 historical protocol above is unchanged for archived descriptions. The in-progress [LIVE9](LIVE_NETWORK_VISIBILITY_LIVE9.md) revision replaces the LAN helper turn terminator with `KSNET/1 C` and keeps packet rows unchanged. Deploy matching manager and helper binaries together; legacy LIVE2 remains unchanged. Explicit addressless observation is a separate authorization mode.

@@ -101,8 +101,10 @@ See the authoritative [network contract](../security/NETWORK_SCOPE_REQUIREMENTS.
   authentication, SSH, Linux Audit Framework, and file-integrity event
   collection on approved Ubuntu hosts.
 - Asset inventory derived from available network evidence and/or authorized
-  agent identities; unknown devices may be identified passively but accuracy
-  and full coverage are not presumed.
+  agent identities and separately authorized active local device and service
+  discovery; responsive agentless devices can be inventoried even without
+  prior passive traffic. Inventory and traffic visibility are independently
+  measured; nonresponse does not establish absence.
 
 ### Processing and investigations
 
@@ -126,8 +128,8 @@ See the authoritative [network contract](../security/NETWORK_SCOPE_REQUIREMENTS.
 - Unapproved active scanning, probing, interception, or collection outside the
   network owner's authorized monitoring scope. Passive discovery and inventory
   of local devices within an approved sensor scope are **not excluded**.
-  Future opt-in active local discovery must be separately approved, bounded,
-  and confined to authorized segments.
+  Opt-in active local device and service discovery is a required capability,
+  separately approved, bounded and confined to authorized segments.
 - Cloud hosting, cloud inference, unapproved Internet telemetry upload,
   external account services, arbitrary external queries, or silent background
   feed connections. Approved HTTPS security-intelligence synchronization is

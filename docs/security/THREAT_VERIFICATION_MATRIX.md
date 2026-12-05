@@ -90,7 +90,7 @@ current enrollment, missing/degraded health and retry scheduling. No threat is c
 | `TV-20` | Response disabled by default; false alert never triggers action absent independently approved scope | M11.5 | Authorization negative tests and response audit |
 | `TV-21` | Exports obey authorization, redaction and path handling rules | M11.6 / M11.8 | Sensitive fixture, unauthorized export denial |
 | `TV-22` | OUI/IP-only device cannot be assigned confirmed firmware or CVE applicability | M9.2 / M10.9 | Ambiguous asset/firmware and CVE matching fixtures |
-| `TV-23` | Passive collection never scans; separately enabled local discovery is rate/scope bounded | M3.1 / M9.5 | Packet capture of passive and authorized active tests |
+| `TV-23` | Passive collection never scans; separately enabled local device/service discovery is rate/scope bounded and cancellable; unknown hosts are not enrolled | LIVE9 / LIVE10 | Isolated positive and negative discovery fixtures, packet capture, audit and coverage reconciliation |
 | `TV-24` | Third-party dependency/CI/package inputs are inventoried and verified against accepted provenance | M0.6 / M13.7 / M15.5 | Dependency locks, SBOM, build/release evidence |
 | `TV-25` | Secrets are redacted from logs, traces and diagnostics | M1.6 / M13.1 | Secret marker fixtures and CI artifact inspection |
 | `TV-26` | Disk-full, quota, retention and recovery behavior is bounded and visible | M6.7 / M14.4 | Filesystem capacity/fault tests and recovery logs |

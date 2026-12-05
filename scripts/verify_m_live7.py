@@ -20,9 +20,9 @@ def main():
     test = (ROOT / 'tests/live_packet_contract.cpp').read_text()
     cmake = (ROOT / 'apps/agent/CMakeLists.txt').read_text()
     stages = ('::socket(AF_PACKET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)',
-              'packet::lock_segment_filter(fd, selected, true)', 'PACKET_ADD_MEMBERSHIP',
-              'knetsentry::core::LinuxTopology topology', '::bind(fd', '!drop_capabilities()',
-              '!packet::confine(fd)', 'passive::collect(source, policy', 'passive::valid_event(')
+              'packet::lock_segment_filter(fd, selected, true, true, ipv6_prefix)', 'PACKET_ADD_MEMBERSHIP',
+              '!drop_capabilities()', 'knetsentry::core::LinuxTopology topology', '::bind(fd',
+              '!packet::confine(fd, true)', 'passive::collect(source, policy', 'passive::valid_event(')
     positions = [helper.index(token) for token in stages]
     require(positions == sorted(positions), 'LIVE7 filter/membership/binding/confinement order')
     for token in ('--approved-lan-session', '::getuid() == 0', 'only_raw_capability()',
@@ -32,6 +32,8 @@ def main():
         require(token in helper, 'missing LIVE7 boundary: ' + token)
     for token in ('SOCK_RAW', 'sendto(', 'sendmsg(', 'system(', 'popen('):
         require(token not in helper, 'unexpected sensor capability: ' + token)
+    require(helper.count('::send(') == 1 and '::send(STDIN_FILENO, "R"' in helper and
+            helper.index('::send(') < helper.index('!packet::confine(fd, true)'), 'unexpected barrier transmission')
     require('PACKET_MR_PROMISC' not in old and '--approved-lan-session' not in old,
             'legacy consent expanded')
     require('segment_header_filter' in kernel and 'BPF_ALU | BPF_AND | BPF_K, binding.mask' in kernel and

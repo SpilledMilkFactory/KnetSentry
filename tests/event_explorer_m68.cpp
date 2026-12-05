@@ -106,12 +106,49 @@ void live8_query_contract() {
     EventQuery query; query.source = network_source; query.mode = 4;
     const auto page = fetch(store, query);
     require(page.page.events.size() == 1 && page.page.events.front().network == parse_network_evidence(wire), "LIVE8 typed IPC projection");
+    const auto mirror = encode_network_evidence(2, binding, "KSNET/1 P 100 7 3232235796 3232235806 17 41001 443 80 3 0\n", true);
+    const auto mirror_metadata = parse_network_evidence(mirror);
+    require(mirror_metadata && mirror_metadata->addressless && encode_network_evidence(*mirror_metadata) == mirror,
+        "LIVE9 addressless envelope canonical round trip");
+    require(store.append({std::string(96, 'a'), network_source, mirror, JournalMode::NetworkObservation, 100}).id == 2 &&
+        store.index(2).status == StoreStatus::Ok, "LIVE9 mirror query fixture");
+    const auto mixed = fetch(store, query);
+    require(mixed.page.events.size() == 2 && mixed.page.events.back().network == mirror_metadata &&
+        mixed.page.events.front().network == parse_network_evidence(wire), "LIVE9 mixed provenance IPC");
+    const auto arp = encode_network_evidence(3, binding, "KSNET/1 A 100 7 3232235796 3232235806 2199023255559 0 1 1\n");
+    const auto arp_metadata = parse_network_evidence(arp);
+    require(arp.starts_with("KSNE/3 ") && arp_metadata && encode_network_evidence(*arp_metadata) == arp &&
+        store.append({std::string(96, 'a'), network_source, arp, JournalMode::NetworkObservation, 100}).id == 3 &&
+        store.index(3).status == StoreStatus::Ok, "LIVE9 ARP query fixture");
+    const auto arp_page = fetch(store, query);
+    require(arp_page.page.events.size() == 3 && arp_page.page.events.back().network == arp_metadata,
+        "LIVE9 ARP historical query round trip");
+    const auto discovery = encode_network_evidence(4, binding, "KSNET/1 D 100 7 3232235796 443 2\n");
+    const auto discovery_metadata = parse_network_evidence(discovery);
+    require(discovery.starts_with("KSNE/5 ") && discovery_metadata && encode_network_evidence(*discovery_metadata) == discovery &&
+        store.append({std::string(96, 'a'), network_source, discovery, JournalMode::NetworkObservation, 100}).id == 4 &&
+        store.index(4).status == StoreStatus::Ok, "LIVE9 discovery query fixture");
+    const auto discovery_page = fetch(store, query);
+    require(discovery_page.page.events.size() == 4 && discovery_page.page.events.back().network == discovery_metadata,
+        "LIVE9 discovery historical query round trip");
+    const auto ipv6 = encode_network_evidence(5, binding, "KSNET/1 V 100 7 4244635648 0 0 20 4244635648 0 0 30 17 41007 443 60 3 0\n", true, "fd00::/64");
+    const auto ipv6_metadata = parse_network_evidence(ipv6);
+    require(ipv6.starts_with("KSNE/7 ") && ipv6_metadata && encode_network_evidence(*ipv6_metadata) == ipv6 &&
+        store.append({std::string(96, 'a'), network_source, ipv6, JournalMode::NetworkObservation, 100}).id == 5 &&
+        store.index(5).status == StoreStatus::Ok, "LIVE9 IPv6 query fixture");
+    const auto ipv6_page = fetch(store, query);
+    require(ipv6_page.page.events.size() == 5 && ipv6_page.page.events.back().network == ipv6_metadata,
+        "LIVE9 IPv6 historical query round trip");
     auto response = response_for(store, query);
     const auto end = response.rfind(' ');
     require(end != response.npos && !decode_event_page(response.substr(0, end) + '\n', request_id, query), "LIVE8 missing metadata refusal");
     response[end + 1] = 'z';
     require(!decode_event_page(response, request_id, query), "LIVE8 malformed metadata refusal");
     std::cout << "LIVE8 typed historical event IPC and journal domain refusal: PASS\n";
+    std::cout << "LIVE9 addressless provenance IPC round trip: PASS\n";
+    std::cout << "LIVE9 ARP historical IPC round trip: PASS\n";
+    std::cout << "LIVE9 discovery historical IPC round trip: PASS\n";
+    std::cout << "LIVE9 IPv6 historical IPC round trip: PASS\n";
 }
 EventPage client_page(std::string_view dir, const EventQuery& q) {
     HealthClient client; client.begin_events(dir, request_id, q);

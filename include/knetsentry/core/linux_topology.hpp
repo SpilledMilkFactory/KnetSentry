@@ -3,6 +3,7 @@
 #pragma once
 
 #include "knetsentry/core/network_scope.hpp"
+#include "knetsentry/core/live_lan.hpp"
 
 #include <cstdint>
 #include <string_view>
@@ -36,6 +37,10 @@ public:
     [[nodiscard]] TopologyResult evaluate(const NetworkScopePolicy& policy,
         const NetworkProposal& proposal, std::string_view expected_interface) noexcept;
 
+    // Discovery-specific, explicitly approved private IPv4 binding. Checks
+    // both route views and a current exact source/interface before any socket.
+    [[nodiscard]] bool discovery_on_link(const live_lan::Binding& binding,
+        std::uint32_t destination, std::uint16_t port) noexcept;
 private:
     int watcher_{-1};
     int namespace_fd_{-1};

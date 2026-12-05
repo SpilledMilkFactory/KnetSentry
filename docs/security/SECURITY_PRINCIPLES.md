@@ -45,6 +45,9 @@ privileged local attacker.
   agents and privileged management access still require explicit enrollment.
   Local devices' Internet peer metadata may be recorded when observable.
   No active scanning, probing, or enrollment of unrelated Internet hosts.
+  Separately authorized local device and service discovery is a core
+  capability, bounded to approved segments with audit and cancellation;
+  it does not grant management access or imply complete traffic visibility.
 - Monitor **source coverage and gaps**. Passive sensors on ordinary switched
   or wireless ports are not assumed to see other devices' unicast traffic;
   access-point isolation, encryption, asymmetric routes, and dropped mirror

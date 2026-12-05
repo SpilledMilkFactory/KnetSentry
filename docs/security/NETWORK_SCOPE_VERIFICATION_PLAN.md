@@ -53,7 +53,7 @@ when required hardware is unavailable and report that limitation.
 | `MON-13` | DHCP lease rollover, IPv6 privacy addresses, MAC spoofing/randomization, and NAT ambiguities do not silently merge unrelated assets. | 006,036,042 | M9 |
 | `MON-14` | Flow anomaly tests produce positive and negative results with source evidence and confidence; malicious third-party event content cannot expand monitoring scope. | 006,037,027 | M7/M9 |
 | `MON-15` | Raw packet capture and content retention are disabled by default; packet parsing is bounded; unauthorized capture interfaces are rejected. | 003,041 | M5/M13 |
-| `MON-16` | Active local probing does not occur during passive monitoring; a hypothetical enabled scoped discovery operation is isolated from arbitrary WAN requests and must be separately approved. | 003,035,039 | M3/M9 |
+| `MON-16` | Passive-only monitoring emits no discovery probes. In an isolated approved home-LAN fixture, explicitly enabled discovery identifies responsive agentless hosts and allowed services, including hosts not otherwise visible to the passive collector. Nonresponses, untested targets and unavailable routes remain uncertain. Verify bounded execution, cancellation, independent authorization, refusal of outside-scope or changed routes, no WAN probes and no automatic enrollment. | 003,035,038,039,040 | LIVE9/LIVE10 |
 | `MON-17` | An asset with only OUI or IP evidence cannot be marked as having a confirmed product model, firmware version, or applicable CVE. | 036,042 | M9/M10 |
 
 ## 3. Agent/control-plane network tests

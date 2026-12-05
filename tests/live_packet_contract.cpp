@@ -6,6 +6,7 @@
 #include <csignal>
 #include <iostream>
 #include <limits>
+#include <linux/if_packet.h>
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
@@ -187,6 +188,127 @@ bool consumer_validation() {
         !packet::parse_lan_turn("KSNET/1 B 00 0\n") && !packet::parse_lan_turn("KSNET/1 B 2 +1\n") &&
         !packet::parse_lan_turn("KSNET/1 B 2 1\r\n") && !packet::parse_lan_turn(valid);
 }
+bool accounting_contract() {
+    int pair[2]{};
+    if (::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair) != 0) return false;
+    const bool filter = [&] {
+        if (!packet::lock_segment_filter(pair[1], binding, false, true)) return false;
+        auto bytes = fixture(99);
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 1)) return false;
+        bytes[12] = 203; bytes[13] = 0; bytes[14] = 113;
+        bytes[16] = 198; bytes[17] = 51; bytes[18] = 100;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 0)) return false;
+        bytes = fixture(99);
+        if (!check(pair[0], pair[1], bytes, 30, 0)) return false;
+        bytes[6] = 0x20;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 0)) return false;
+        bytes = fixture(99); bytes[3] = 19;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 0)) return false;
+        bytes = fixture(17);
+        return check(pair[0], pair[1], bytes, bytes.size(), 24);
+    }();
+    const auto exercise = [&](int mode) {
+        const auto pid = ::fork();
+        if (pid == 0) {
+            tpacket_stats stats{};
+            socklen_t size = sizeof(stats);
+            const int fd = mode == 2 ? pair[0] : pair[1];
+            const int level = mode == 3 ? SOL_SOCKET : SOL_PACKET;
+            const int option = mode == 4 ? PACKET_VERSION : PACKET_STATISTICS;
+            // The exact permitted operation reaches the kernel (on AF_UNIX it
+            // returns an error); incorrect authority must terminate the child.
+            if (!packet::confine(pair[1], mode != 1)) ::_exit(2);
+            static_cast<void>(::syscall(SYS_getsockopt, fd, level, option, &stats, &size));
+            static_cast<void>(::syscall(SYS_exit_group, 0));
+            __builtin_unreachable();
+        }
+        int status{};
+        if (pid < 0 || ::waitpid(pid, &status, 0) != pid) return false;
+        return mode == 0 ? WIFEXITED(status) && WEXITSTATUS(status) == 0 :
+            WIFSIGNALED(status) && WTERMSIG(status) == SIGSYS;
+    };
+    bool confined = true;
+    for (int mode = 0; mode < 5; ++mode) confined = exercise(mode) && confined;
+    ::close(pair[0]); ::close(pair[1]);
+    packet::LanLine line{};
+    const packet::LanAccounting counts{12, 7, 2, 3, 100, 25};
+    const auto size = packet::format_lan_accounting(line, counts);
+    if (!filter || !confined || std::string_view(line.data(), size) != "KSNET/1 C 12 7 2 3 100 25\n" ||
+        packet::parse_lan_accounting(std::string_view(line.data(), size)) != counts ||
+        packet::format_lan_accounting(line, {1, 2, 0, 0, 0, 0}) != 0) return false;
+    for (const auto invalid : {"KSNET/1 C 257 0 0 257 1 0\n", "KSNET/1 C 1 0 0 0 1 0\n",
+        "KSNET/1 C 1 1 1 0 1 0\n", "KSNET/1 C 0 0 0 0 1 2\n", "KSNET/1 C 0 0 0 0 4294967296 0\n",
+        "KSNET/1 C 00 0 0 0 0 0\n", "KSNET/1 B 0 0\n"}) {
+        if (packet::parse_lan_accounting(invalid)) return false;
+    }
+    return true;
+}
+bool arp_contract() {
+    int pair[2]{};
+    if (::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair) != 0) return false;
+    auto instructions = packet::arp_header_filter(binding);
+    const sock_fprog program{static_cast<unsigned short>(instructions.size()), instructions.data()};
+    const int lock = 1;
+    const bool result = [&] {
+        if (instructions.empty() || ::setsockopt(pair[1], SOL_SOCKET, SO_ATTACH_FILTER, &program, sizeof(program)) != 0 ||
+            ::setsockopt(pair[1], SOL_SOCKET, SO_LOCK_FILTER, &lock, sizeof(lock)) != 0) return false;
+        Bytes bytes{0, 1, 8, 0, 6, 4, 0, 1, 2, 0, 0, 0, 0, 7, 192, 168, 1, 20,
+            0, 0, 0, 0, 0, 0, 192, 168, 1, 30};
+        for (std::size_t i = 28; i < bytes.size(); ++i) bytes[i] = 0x5a;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 28) || !check(pair[0], pair[1], bytes, 27, 0)) return false;
+        bytes[26] = 2;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 0)) return false;
+        bytes[26] = 1; bytes[16] = 2;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 0)) return false;
+        bytes[14] = bytes[15] = bytes[16] = bytes[17] = 0;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 28)) return false;
+        bytes[7] = 3;
+        return check(pair[0], pair[1], bytes, bytes.size(), 0);
+    }();
+    ::close(pair[0]); ::close(pair[1]);
+    packet::LanLine line{};
+    std::array<std::uint64_t, 8> fields{100, 7, 3232235796, 3232235806, 0x020000000007ULL, 0, 1, 1};
+    const auto parse = [&] { const auto length = packet::format_lan_arp(line, fields);
+        return packet::parse_lan_observation(std::string_view(line.data(), length), binding); };
+    const auto good = parse();
+    if (!result || !good || good->protocol != packet::LanProtocol::Arp || good->arp_operation != 1 ||
+        good->sender_mac != fields[4] || good->target_mac != 0 || good->link != packet::LanLink::Broadcast ||
+        good->scope != packet::LanScope::BothLocal) return false;
+    fields[2] = 0;
+    const auto probe = parse();
+    if (!probe || probe->scope != packet::LanScope::DestinationLocal) return false;
+    fields[6] = 2;
+    if (parse()) return false;
+    fields[2] = 3232235796; fields[5] = 0x020000000017ULL;
+    if (!parse()) return false;
+    fields[4] = 0x010000000007ULL;
+    if (parse()) return false;
+    fields[4] = 0x020000000007ULL; fields[3] = 0xc0a80201U;
+    return !parse();
+}
+bool ipv6_contract() {
+    int pair[2]{};
+    if (::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair) != 0) return false;
+    auto instructions = packet::ipv6_header_filter("fd00::/64");
+    const sock_fprog program{static_cast<unsigned short>(instructions.size()), instructions.data()};
+    const bool result = [&] {
+        if (instructions.empty() || ::setsockopt(pair[1], SOL_SOCKET, SO_ATTACH_FILTER, &program, sizeof(program)) != 0) return false;
+        Bytes bytes{}; bytes[0] = 0x60; bytes[5] = 24; bytes[6] = 17; bytes[7] = 64;
+        bytes[8] = bytes[24] = 0xfd; bytes[23] = 20; bytes[39] = 30;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 44) || !check(pair[0], pair[1], bytes, 63, 0)) return false;
+        bytes[6] = 58;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 40)) return false;
+        bytes[6] = 44;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 1)) return false;
+        bytes[8] = bytes[24] = 0x20;
+        return check(pair[0], pair[1], bytes, bytes.size(), 0);
+    }();
+    ::close(pair[0]); ::close(pair[1]);
+    constexpr std::string_view wire = "KSNET/1 V 100 7 4244635648 0 0 20 4244635648 0 0 30 17 41007 443 60 3 0\n";
+    const auto parsed = packet::parse_lan_ipv6(wire, binding, "fd00::/64");
+    return result && parsed && parsed->ipv6 && parsed->destination_port == 443 &&
+        !packet::parse_lan_ipv6(wire, binding, "fd01::/64") && !packet::parse_lan_observation(wire, binding);
+}
 bool confinement() {
     int pair[2]{};
     if (::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair) != 0) { return false; }
@@ -215,5 +337,19 @@ int main() {
     std::cout << "LIVE7 approved-prefix metadata filter and wire contract: PASS\n";
     if (!consumer_validation()) { return 1; }
     std::cout << "LIVE8 typed packet metadata consumer validation: PASS\n";
+    if (!accounting_contract()) return 1;
+    std::cout << "LIVE9 scoped capture accounting and statistics syscall confinement: PASS\n";
+    if (!arp_contract()) return 1;
+    std::cout << "LIVE9 scoped ARP kernel truncation and typed validation: PASS\n";
+    constexpr std::string_view discovery = "KSNET/1 D 100 7 3232235796 443 1\n";
+    const auto observed = packet::parse_discovery(discovery, binding);
+    if (!observed || observed->protocol != packet::LanProtocol::DiscoveryTcp || observed->discovery_result != 1 ||
+        observed->destination_port != 443 || packet::parse_lan_observation(discovery, binding) ||
+        packet::parse_discovery("KSNET/1 D 100 7 3232235786 443 1\n", binding) ||
+        packet::parse_discovery("KSNET/1 D 100 7 3232236033 443 1\n", binding) ||
+        packet::parse_discovery("KSNET/1 D 100 7 3232235796 443 3\n", binding)) return 1;
+    std::cout << "LIVE9 typed discovery outcome and passive producer refusal: PASS\n";
+    if (!ipv6_contract()) return 1;
+    std::cout << "LIVE9 scoped IPv6 kernel truncation and typed validation: PASS\n";
     return 0;
 }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "knetsentry/service/local_ipc.hpp"
 #include "knetsentry/service/manager_ingress.hpp"
+#include "knetsentry/service/manager_network.hpp"
 #include <iostream>
 
 int main() {
@@ -20,6 +21,30 @@ int main() {
     if (!authorize_local_peer(user, group, user, group, IpcAction::Storage)) { return 9; }
     if (authorize_local_peer(1001, group, user, group, IpcAction::Storage) ||
         authorize_local_peer(user, 1001, user, group, IpcAction::Storage)) { return 10; }
+    if (!authorize_local_peer(user, group, user, group, IpcAction::NetworkAccounting) ||
+        authorize_local_peer(1001, group, user, group, IpcAction::NetworkAccounting) ||
+        authorize_local_peer(user, 1001, user, group, IpcAction::NetworkAccounting)) return 14;
+    using knetsentry::service::parse_network_scopes;
+    const std::string a = "lan0:2:3232235777:4294967040";
+    const std::string b = "mirror:lan1:3:3232236033:4294967040";
+    const auto group_scopes = parse_network_scopes(a + "," + b + "+fd00::/64");
+    if (!group_scopes || group_scopes->size() != 2 || group_scopes->at(0).addressless ||
+        !group_scopes->at(1).addressless || group_scopes->at(1).binding.index != 3 ||
+        group_scopes->at(1).ipv6_prefix != "fd00::/64" || !parse_network_scopes(a)) return 15;
+    for (const auto& invalid : {std::string{}, a + ",", "," + a, a + "," + a,
+        a + "+fd00::1/64", a + "+fd00::/129", a + ",lan1:2:3232236033:4294967040", a + ",lan0:3:3232236033:4294967040",
+        a + "," + b + ",lan2:4:3232236033:4294967040,lan3:5:3232236033:4294967040,lan4:6:3232236033:4294967040"}) {
+        if (parse_network_scopes(invalid)) return 16;
+    }
+    std::cout << "LIVE9 bounded distinct sensor group scope and duplicate refusal: PASS\n";
+    using knetsentry::service::parse_discovery_scope;
+    const auto plan = parse_discovery_scope(a + "@22,80-443,65535");
+    if (!plan || plan->ports.size() != 3 || plan->ports.at(1) != std::pair<std::uint16_t, std::uint16_t>{80, 443}) return 17;
+    for (const auto& invalid : {a, a + "@", a + "@0", a + "@65536", a + "@22,22", a + "@80-22",
+        a + "@1-100,100-200", a + "@22,", a + "@022", b + "@22", a + "@22-22", a + "@22,21"}) {
+        if (parse_discovery_scope(invalid)) return 18;
+    }
+    std::cout << "LIVE9 explicit bounded discovery port plan and scope refusal: PASS\n";
     using knetsentry::service::parse_ingress_policy;
     const std::string head = "KSI3 ksrecv0 192.168.253.10 255.255.255.0 35484 ";
     const std::string first = "192.168.253.20 11000000000000000000000000000000 authentication ssh.service";

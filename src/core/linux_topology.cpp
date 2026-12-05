@@ -237,7 +237,7 @@ Inspection query_route(const Address& destination, std::uint32_t index,
     });
 }
 
-Inspection query_link(std::uint32_t index, std::string_view name) noexcept {
+Inspection query_link(std::uint32_t index, std::string_view name, bool discovery_bridge) noexcept {
     if (index == 0 || index > 0x7fffffffU) {
         return Inspection::Unavailable;
     }
@@ -246,7 +246,7 @@ Inspection query_link(std::uint32_t index, std::string_view name) noexcept {
     link.ifi_index = static_cast<int>(index);
     const Query query{RTM_GETLINK, link};
     return query.exchange(RTM_NEWLINK, [&](Bytes payload) {
-        return topology_detail::approved_link(payload, index, name);
+        return topology_detail::approved_link(payload, index, name, discovery_bridge);
     });
 }
 bool parse_address(std::string_view text, Address& address) noexcept {
@@ -354,12 +354,12 @@ bool direct_route(Bytes payload, const Address& destination, std::uint32_t index
     return true;
 }
 
-bool approved_link(Bytes payload, std::uint32_t index, std::string_view name) noexcept {
+bool approved_link(Bytes payload, std::uint32_t index, std::string_view name, bool discovery_bridge) noexcept {
     if (name.empty() || name.size() >= IFNAMSIZ || name.find('\0') != name.npos) {
         return false;
     }
     ifinfomsg link{};
-    bool have_name = false;
+    bool have_name = false, have_kind = false;
     const bool parsed = attributes(payload, link, [&](unsigned raw_type, Bytes value) {
         // Attribute flags must not conceal a known disallowed link kind.
         const unsigned type = raw_type & static_cast<unsigned>(NLA_TYPE_MASK);
@@ -369,6 +369,27 @@ bool approved_link(Bytes payload, std::uint32_t index, std::string_view name) no
                 return false;
             }
             have_name = true;
+        }
+        // Explicit local discovery may use a Linux bridge, but agent egress
+        // retains the original physical-interface-only policy. Never accept
+        // subordinate, cross-namespace, tunnel or unknown virtual link kinds.
+        if (type == IFLA_LINKINFO && discovery_bridge) {
+            if (have_kind || (raw_type != type && raw_type != (type | NLA_F_NESTED))) return false;
+            while (!value.empty()) {
+                rtattr nested{};
+                if (value.size() < sizeof(nested)) return false;
+                std::memcpy(&nested, value.data(), sizeof(nested));
+                const std::size_t length = nested.rta_len, aligned = (length + 3U) & ~std::size_t{3};
+                if (length < sizeof(nested) || aligned > value.size()) return false;
+                const auto content = value.subspan(sizeof(nested), length - sizeof(nested));
+                if (nested.rta_type == IFLA_INFO_KIND) {
+                    constexpr char bridge[] = "bridge";
+                    if (have_kind || content.size() != sizeof(bridge) || std::memcmp(content.data(), bridge, sizeof(bridge)) != 0) return false;
+                    have_kind = true;
+                } else if ((nested.rta_type & NLA_TYPE_MASK) != IFLA_INFO_DATA) return false;
+                value = value.subspan(aligned);
+            }
+            return have_kind;
         }
         // Conservative initial Ethernet-like profile. No known virtual kind,
         // subordinate/stacked interface, master, or cross-namespace link.
@@ -450,4 +471,18 @@ TopologyResult LinuxTopology::evaluate(const NetworkScopePolicy& policy,
     return {final_state, verified && final_state == TopologyState::Current
         ? policy.evaluate(candidate) : ScopeDecision::DeniedRoute};
 }
+bool LinuxTopology::discovery_on_link(const live_lan::Binding& binding,
+    std::uint32_t destination, std::uint16_t port) noexcept try {
+    if (check_changes() != TopologyState::Current || !live_lan::valid(binding) || port == 0 ||
+        !live_lan::observation_current(binding, false)) return false;
+    const auto network = binding.address & binding.mask;
+    if ((destination & binding.mask) != network || destination == network ||
+        destination == (network | ~binding.mask) || destination == binding.address) return false;
+    Address address{};
+    const bool verified = topology_detail::parse_address(live_lan::address_text(destination), address) &&
+        topology_detail::query_link(binding.index, binding.interface, true) == Inspection::Accepted &&
+        topology_detail::query_route(address, binding.index, port, false) == Inspection::Accepted &&
+        topology_detail::query_route(address, binding.index, port, true) == Inspection::Accepted;
+    return verified && check_changes() == TopologyState::Current;
+} catch (...) { return false; }
 } // namespace knetsentry::core
