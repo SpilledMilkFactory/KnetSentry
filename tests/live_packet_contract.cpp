@@ -89,6 +89,47 @@ bool qualification() {
     ::close(pair[0]); ::close(pair[1]);
     return verify;
 }
+bool segment_qualification() {
+    if (!packet::segment_header_filter({}).empty()) { return false; }
+    int pair[2]{};
+    if (::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair) != 0) { return false; }
+    const auto verify = [&] {
+        if (!packet::lock_segment_filter(pair[1], binding, false) ||
+            packet::lock_segment_filter(pair[1], binding, false)) { return false; }
+        // Neither endpoint is the selected host; both are within the prefix.
+        auto bytes = fixture(17);
+        bytes[15] = 11;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 24)) { return false; }
+        bytes[16] = 203; bytes[17] = 0; bytes[18] = 113; bytes[19] = 5;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 24)) { return false; }
+        bytes[12] = 198; bytes[13] = 51; bytes[14] = 100; bytes[15] = 7;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 0)) { return false; }
+        bytes[16] = 192; bytes[17] = 168; bytes[18] = 1; bytes[19] = 21;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 24)) { return false; }
+        for (const unsigned char protocol : std::array<unsigned char, 4>{6, 17, 1, 99}) {
+            bytes[9] = protocol;
+            const auto expected = protocol == 1 ? 20 : (protocol == 99 ? 0 : 24);
+            if (!check(pair[0], pair[1], bytes, bytes.size(), expected)) { return false; }
+        }
+        bytes[9] = 17;
+        if (!check(pair[0], pair[1], bytes, 30, 0)) { return false; }
+        bytes[6] = 0x20;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 0)) { return false; }
+        bytes[6] = 0; bytes[0] = 0x46;
+        if (!check(pair[0], pair[1], bytes, bytes.size(), 0)) { return false; }
+        bytes[0] = 0x45; bytes[3] = 27;
+        return check(pair[0], pair[1], bytes, bytes.size(), 0);
+    }();
+    ::close(pair[0]); ::close(pair[1]);
+    packet::LanLine line{};
+    const auto size = packet::format_lan_packet(line, {1700000000000ULL, 7, 3232235787, 3232235796,
+        17, 1234, 443, 64, 3, 0});
+    if (!verify || std::string_view(line.data(), size) !=
+        "KSNET/1 P 1700000000000 7 3232235787 3232235796 17 1234 443 64 3 0\n") { return false; }
+    const auto turn = packet::format_lan_turn(line, 256, 4);
+    return std::string_view(line.data(), turn) == "KSNET/1 B 256 4\n" &&
+        packet::format_lan_turn(line, 257, 0) == 0 && packet::format_lan_turn(line, 2, 3) == 0;
+}
 bool confinement() {
     int pair[2]{};
     if (::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair) != 0) { return false; }
@@ -112,7 +153,8 @@ bool confinement() {
 }
 } // namespace
 int main() {
-    if (!serialization() || !qualification() || !confinement()) { return 1; }
+    if (!serialization() || !qualification() || !segment_qualification() || !confinement()) { return 1; }
     std::cout << "LIVE2 kernel filter truncation, scope and locked filter and syscall confinement: PASS\n";
+    std::cout << "LIVE7 approved-prefix metadata filter and wire contract: PASS\n";
     return 0;
 }
