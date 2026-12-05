@@ -21,7 +21,7 @@ struct Address final {
 [[nodiscard]] bool direct_route(Bytes payload, const Address& destination,
     std::uint32_t index, bool fib_match) noexcept;
 [[nodiscard]] bool approved_link(Bytes payload, std::uint32_t index,
-    std::string_view name) noexcept;
+    std::string_view name, bool discovery_bridge = false) noexcept;
 // Optional bounded reply-shape diagnostics for synthetic live tests only.
 // No addresses, attribute payloads or interface names are retained.
 struct RouteAttributeShape final { unsigned type{}; std::size_t size{}; };
@@ -36,6 +36,6 @@ struct RouteReplyShape final {
 // Read-only kernel exchanges; kept internal rather than returning reusable evidence.
 [[nodiscard]] Inspection query_route(const Address& destination, std::uint32_t index,
     std::uint16_t port, bool fib_match, RouteReplyShape* shape = nullptr) noexcept;
-[[nodiscard]] Inspection query_link(std::uint32_t index, std::string_view name) noexcept;
+[[nodiscard]] Inspection query_link(std::uint32_t index, std::string_view name, bool discovery_bridge = false) noexcept;
 [[nodiscard]] bool watcher_quiet(int descriptor) noexcept;
 } // namespace knetsentry::core::topology_detail

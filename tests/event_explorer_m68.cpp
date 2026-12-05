@@ -106,12 +106,67 @@ void live8_query_contract() {
     EventQuery query; query.source = network_source; query.mode = 4;
     const auto page = fetch(store, query);
     require(page.page.events.size() == 1 && page.page.events.front().network == parse_network_evidence(wire), "LIVE8 typed IPC projection");
+    const auto mirror = encode_network_evidence(2, binding, "KSNET/1 P 100 7 3232235796 3232235806 17 41001 443 80 3 0\n", true);
+    const auto mirror_metadata = parse_network_evidence(mirror);
+    require(mirror_metadata && mirror_metadata->addressless && encode_network_evidence(*mirror_metadata) == mirror,
+        "LIVE9 addressless envelope canonical round trip");
+    require(store.append({std::string(96, 'a'), network_source, mirror, JournalMode::NetworkObservation, 100}).id == 2 &&
+        store.index(2).status == StoreStatus::Ok, "LIVE9 mirror query fixture");
+    const auto mixed = fetch(store, query);
+    require(mixed.page.events.size() == 2 && mixed.page.events.back().network == mirror_metadata &&
+        mixed.page.events.front().network == parse_network_evidence(wire), "LIVE9 mixed provenance IPC");
+    const auto arp = encode_network_evidence(3, binding, "KSNET/1 A 100 7 3232235796 3232235806 2199023255559 0 1 1\n");
+    const auto arp_metadata = parse_network_evidence(arp);
+    require(arp.starts_with("KSNE/3 ") && arp_metadata && encode_network_evidence(*arp_metadata) == arp &&
+        store.append({std::string(96, 'a'), network_source, arp, JournalMode::NetworkObservation, 100}).id == 3 &&
+        store.index(3).status == StoreStatus::Ok, "LIVE9 ARP query fixture");
+    const auto arp_page = fetch(store, query);
+    require(arp_page.page.events.size() == 3 && arp_page.page.events.back().network == arp_metadata,
+        "LIVE9 ARP historical query round trip");
+    const auto discovery = encode_network_evidence(4, binding, "KSNET/1 D 100 7 3232235796 443 2\n");
+    const auto discovery_metadata = parse_network_evidence(discovery);
+    require(discovery.starts_with("KSNE/5 ") && discovery_metadata && encode_network_evidence(*discovery_metadata) == discovery &&
+        store.append({std::string(96, 'a'), network_source, discovery, JournalMode::NetworkObservation, 100}).id == 4 &&
+        store.index(4).status == StoreStatus::Ok, "LIVE9 discovery query fixture");
+    const auto discovery_page = fetch(store, query);
+    require(discovery_page.page.events.size() == 4 && discovery_page.page.events.back().network == discovery_metadata,
+        "LIVE9 discovery historical query round trip");
+    const auto ipv6 = encode_network_evidence(5, binding, "KSNET/1 V 100 7 4244635648 0 0 20 4244635648 0 0 30 17 41007 443 60 3 0\n", true, "fd00::/64");
+    const auto ipv6_metadata = parse_network_evidence(ipv6);
+    require(ipv6.starts_with("KSNE/7 ") && ipv6_metadata && encode_network_evidence(*ipv6_metadata) == ipv6 &&
+        store.append({std::string(96, 'a'), network_source, ipv6, JournalMode::NetworkObservation, 100}).id == 5 &&
+        store.index(5).status == StoreStatus::Ok, "LIVE9 IPv6 query fixture");
+    const auto ipv6_page = fetch(store, query);
+    require(ipv6_page.page.events.size() == 5 && ipv6_page.page.events.back().network == ipv6_metadata,
+        "LIVE9 IPv6 historical query round trip");
+    const auto vlan = encode_network_evidence(6, binding, "KSNET/2 V 100 7 4244635648 0 0 20 4244635648 0 0 30 17 41007 443 60 3 0 34984 42\n", true, "fd00::/64");
+    const auto vlan_metadata = parse_network_evidence(vlan);
+    require(vlan_metadata && vlan_metadata->packet.vlan == live_packet::VlanTag{34984, 42} &&
+        encode_network_evidence(*vlan_metadata) == vlan &&
+        store.append({std::string(96, 'a'), network_source, vlan, JournalMode::NetworkObservation, 100}).id == 6 &&
+        store.index(6).status == StoreStatus::Ok, "LIVE9 VLAN query fixture");
+    const auto vlan_page = fetch(store, query);
+    require(vlan_page.page.events.size() == 6 && vlan_page.page.events.back().network == vlan_metadata, "LIVE9 VLAN query round trip");
+    const auto ndp = encode_network_evidence(7, binding, "KSNET/1 N 100 7 4244635648 0 0 20 4278321152 0 1 4278190110 4244635648 0 0 30 135 64 2\n", true, "fd00::/64");
+    const auto service = encode_network_evidence(8, binding, "KSNET/2 E 100 7 4244635648 0 0 10 4244635648 0 0 20 22 1 1\n", false, "fd00::/64");
+    require(!ndp.empty() && !service.empty() && store.append({std::string(96, 'a'), network_source, ndp, JournalMode::NetworkObservation, 100}).id == 7 &&
+        store.append({std::string(96, 'a'), network_source, service, JournalMode::NetworkObservation, 100}).id == 8 &&
+        store.index(7).status == StoreStatus::Ok && store.index(8).status == StoreStatus::Ok, "LIVE9 NDP and IPv6 service fixtures");
+    const auto richer = fetch(store, query);
+    require(richer.page.events.size() == 8 && richer.page.events.at(6).network == parse_network_evidence(ndp) &&
+        richer.page.events.at(7).network == parse_network_evidence(service), "LIVE9 richer historical query");
     auto response = response_for(store, query);
     const auto end = response.rfind(' ');
     require(end != response.npos && !decode_event_page(response.substr(0, end) + '\n', request_id, query), "LIVE8 missing metadata refusal");
     response[end + 1] = 'z';
     require(!decode_event_page(response, request_id, query), "LIVE8 malformed metadata refusal");
     std::cout << "LIVE8 typed historical event IPC and journal domain refusal: PASS\n";
+    std::cout << "LIVE9 addressless provenance IPC round trip: PASS\n";
+    std::cout << "LIVE9 ARP historical IPC round trip: PASS\n";
+    std::cout << "LIVE9 discovery historical IPC round trip: PASS\n";
+    std::cout << "LIVE9 IPv6 historical IPC round trip: PASS\n";
+    std::cout << "LIVE9 VLAN historical IPC round trip: PASS\n";
+    std::cout << "LIVE9 NDP and IPv6 service historical IPC round trip: PASS\n";
 }
 EventPage client_page(std::string_view dir, const EventQuery& q) {
     HealthClient client; client.begin_events(dir, request_id, q);
@@ -121,6 +176,73 @@ EventPage client_page(std::string_view dir, const EventQuery& q) {
     }
     require(client.state() == HealthQueryState::Available && client.events().has_value(), "live client");
     return *client.events();
+}
+// Synthetic persistent typed records, no capture, probing or privileged setup.
+void seed_network_volume(const std::string& base) {
+    const auto raw = base + "/raw", index = base + "/index", manifest = base + "/manifest";
+    for (const auto& path : {raw, index, manifest})
+        require(std::filesystem::is_directory(path) && std::filesystem::is_empty(path), "new empty network fixture roots required");
+    VolumeEventStore store(manifest, {raw}, {index}, true, {}, 1024 * 1024, true);
+    const knetsentry::core::live_lan::Binding binding{"eth0", 7, 0xc0a8010aU, 0xffffff00U};
+    const std::string_view lines[]{
+        "KSNET/1 P 100 7 3232235796 3232235806 17 41001 443 80 3 0\n",
+        "KSNET/1 A 100 7 3232235796 3232235806 2199023255559 0 1 1\n",
+        "KSNET/1 D 100 7 3232235796 443 2\n",
+        "KSNET/1 V 100 7 4244635648 0 0 20 4244635648 0 0 30 17 41007 443 60 3 0\n",
+        "KSNET/2 P 100 7 3232235796 3232235806 17 41008 443 80 3 0 33024 42\n",
+        "KSNET/1 N 100 7 4244635648 0 0 20 4278321152 0 1 4278190110 4244635648 0 0 30 135 64 2\n",
+        "KSNET/2 E 100 7 4244635648 0 0 10 4244635648 0 0 20 22 1 1\n",
+        "KSNET/1 H 100 7 3232235796 2199023255559\n",
+        "KSNET/1 I 100 7 4244635648 0 0 10 4244635648 0 0 20 2199023255559\n"};
+    for (std::uint64_t id = 1; id <= 9; ++id) {
+        const auto kind = static_cast<std::size_t>(id - 1);
+        const auto wire = encode_network_evidence(id, binding, lines[kind], kind == 3 || kind == 4 || kind == 5,
+            kind == 3 || kind == 5 || kind == 6 || kind == 8 ? "fd00::/64" : "");
+        require(!wire.empty(), "typed network fixture wire");
+        const auto receipt = store.append({std::string(96, 'a'), network_source, wire, JournalMode::NetworkObservation, 100});
+        require(receipt.status == StoreStatus::Ok && receipt.id == id && receipt.durability == Durability::Durable &&
+            store.index(id).durability == Durability::Durable, "typed network fixture admission");
+    }
+}
+// Test-only owner with explicit development-overlay support. The manager's
+// production filesystem policy remains unchanged. Exercise its exact IPC
+// server, volume search, audit and native client implementations.
+void serve_network_volume(const std::string& base, std::string_view ipc_dir, std::string_view audit_dir) {
+    require(geteuid() != 0, "network fixture must run as ordinary user");
+    sigset_t signals{};
+    require(sigemptyset(&signals) == 0 && sigaddset(&signals, SIGINT) == 0 &&
+        sigaddset(&signals, SIGTERM) == 0 && sigprocmask(SIG_BLOCK, &signals, nullptr) == 0,
+        "network fixture signal mask");
+    VolumeEventStore store(base + "/manifest", {base + "/raw"}, {base + "/index"}, false, {}, 1024 * 1024, true);
+    AuditLog audit; knetsentry::service::Lifecycle lifecycle; HealthTracker health(false); LocalIpcServer ipc;
+    require(audit.open(audit_dir) && lifecycle.begin_start() && audit.record(AuditEvent::Starting) &&
+        ipc.set_split_event_store(store) && ipc.open(ipc_dir, signals) && lifecycle.mark_ready() &&
+        audit.record(AuditEvent::Ready), "network fixture startup");
+    require(ipc.serve(lifecycle, health, audit) && lifecycle.request_stop() && audit.record(AuditEvent::Stopping) &&
+        lifecycle.complete_stop() && audit.record(AuditEvent::Stopped), "network fixture shutdown");
+}
+void client_network_check(std::string_view dir) {
+    EventQuery q; q.source = network_source; q.mode = 4;
+    const auto first = client_page(dir, q);
+    require(first.page.status == StoreStatus::Ok && first.page.events.size() == 8 && first.page.more,
+        "typed network live first page");
+    for (std::size_t i = 0; i < first.page.events.size(); ++i) {
+        const auto& row = first.page.events.at(i);
+        require(row.id == i + 1 && row.network && row.network->sequence == i + 1 &&
+            row.source_mode == JournalMode::NetworkObservation && row.source_unit == network_source, "typed network live identity");
+    }
+    require(first.page.events.at(4).network->packet.vlan == live_packet::VlanTag{33024, 42} &&
+        first.page.events.at(5).network->packet.protocol == live_packet::LanProtocol::Ndp &&
+        first.page.events.at(6).network->packet.service_signature == live_packet::ServiceSignature::Ssh2 &&
+        first.page.events.at(7).network->packet.protocol == live_packet::LanProtocol::DiscoveryNeighbor, "richer typed network live metadata");
+    q.after = 8; q.revision = first.page.revision; q.session = first.session;
+    const auto next = client_page(dir, q);
+    require(next.page.status == StoreStatus::Ok && next.page.events.size() == 1 && !next.page.more &&
+        next.page.events.front().id == 9 && next.page.events.front().network &&
+        next.page.events.front().network->sequence == 9, "typed network live continuation");
+    q.session = std::string(32, 'f');
+    require(client_page(dir, q).page.status == StoreStatus::Stale, "typed network live stale session refusal");
+    std::cout << "LIVE9 actual typed network IPC transport and native client: PASS\n";
 }
 void client_check(std::string_view dir) {
     EventQuery q; q.descending = true; q.outcome = 2;
@@ -153,6 +275,9 @@ int main(int argc, char** argv) try {
         SqliteEventStore store(argv[2]); populate(store, 128, false);
         std::cout << "M8.9 full-capacity indexed fixture: PASS\n"; return 0;
     }
+    if (argc == 5 && std::string_view(argv[1]) == "--serve-network-volume") { serve_network_volume(argv[2], argv[3], argv[4]); return 0; }
+    if (argc == 3 && std::string_view(argv[1]) == "--seed-network-volume") { seed_network_volume(argv[2]); return 0; }
+    if (argc == 3 && std::string_view(argv[1]) == "--client-network") { client_network_check(argv[2]); return 0; }
     if (argc == 3 && std::string_view(argv[1]) == "--client") { client_check(argv[2]); return 0; }
     require(argc == 1, "arguments");
     MemoryEventStore memory; populate(memory); verify(memory); live8_query_contract();

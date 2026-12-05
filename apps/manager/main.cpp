@@ -52,7 +52,7 @@ using knetsentry::service::AuditLog;
                       std::string_view personal_index = {}, std::string_view volume_state = {}, bool volume_init = false,
                       std::vector<std::string> raw_next = {}, std::vector<std::string> index_next = {},
                       knetsentry::storage::OperationalRetentionPolicy retention = {},
-                      std::string_view network_helper = {}, std::string_view network_scope = {}) {
+                      std::string_view network_helper = {}, std::string_view network_scope = {}, std::string_view discovery_scope = {}) {
     // A management service must never accidentally inherit root authority.
     if (geteuid() == 0) {
         std::cerr << "knetsentryd: root execution prohibited\n";
@@ -64,9 +64,11 @@ using knetsentry::service::AuditLog;
         (volumes && (!personal_storage || !index_pending))) return 2;
     const bool split_requested = personal_storage || !approval_path.empty();
     const bool network_requested = !network_helper.empty() || !network_scope.empty();
-    const auto network_binding = knetsentry::service::parse_network_scope(network_scope);
+    const auto network_binding = knetsentry::service::parse_network_scopes(network_scope);
     if (network_requested && (network_helper.empty() || !network_binding || !split_requested || !index_pending ||
         ipc_dir.empty() || audit_dir.empty())) return 2;
+    const auto discovery_binding = knetsentry::service::parse_discovery_scope(discovery_scope);
+    if (!discovery_scope.empty() && (!discovery_binding || !split_requested || !index_pending || ipc_dir.empty() || audit_dir.empty())) return 2;
     if (personal_storage && (personal_raw.empty() || personal_index.empty() || !approval_path.empty() ||
         !expected_raw.empty() || !expected_index.empty())) return 2;
     if (!event_dir.empty() && (ipc_dir.empty() || audit_dir.empty() || event_dir == ipc_dir || event_dir == audit_dir || event_dir == enrollment_dir)) {
@@ -381,8 +383,9 @@ using knetsentry::service::AuditLog;
         return fail(5);
     }
 
-    if (network_requested && (!split_store || !network.start(network_helper, *network_binding, *split_store, audit) ||
-        !ipc.set_network(network))) return fail(5);
+    if (network_requested && (!split_store || !network.start(network_helper, *network_binding, *split_store, audit))) return fail(5);
+    if (discovery_binding && (!split_store || !network.start_discovery(*discovery_binding, *split_store, audit))) return fail(5);
+    if ((network_requested || discovery_binding) && !ipc.set_network(network)) return fail(5);
 
     // Readiness means lifecycle operation and optional local IPC/store access;
     // explicitly enabled indexing is local only, not monitoring or network authority.
@@ -441,7 +444,8 @@ int main(int argc, char* argv[]) {
                      "--expected-storage-raw PATH --expected-storage-index PATH: require matching KSA2 approval.\n"
                      "Personal storage: --storage-raw PATH --storage-index PATH with separate IPC and audit. Creates an empty pair or reopens an existing pair as the current user.\n"
                      "Volume storage: --storage-volume-state ABS_DIR with personal storage and --index-pending yes; --storage-volume-init yes only for first initialization. Repeat --storage-raw-next PATH or --storage-index-next PATH for additional slots (use - for empty).\n"
-                     "LAN metadata: --lan-sensor ABS_REVIEWED_HELPER --lan-scope IFACE:INDEX:IPV4_NUMERIC:MASK_NUMERIC (session-only, split storage and indexing required).\n"
+                     "LAN discovery: --lan-discovery IFACE:INDEX:IPV4_NUMERIC:MASK_NUMERIC@PORT[,PORT-RANGE...] or append +IPV6_PREFIX before @ and @SOURCE;TARGET[,TARGET...] (or @SOURCE;auto) after the ports. Explicit bounded TCP job, no application writes.\n"
+                     "LAN metadata: --lan-sensor ABS_REVIEWED_HELPER --lan-scope [mirror:]IFACE:INDEX:IPV4_NUMERIC:MASK_NUMERIC[,SCOPE...] (up to four interfaces; session-only, split storage and indexing required).\n"
                      "Volume retention: --retention-policy REV:RAW_DAYS:INDEX_DAYS:RAW_PRESSURE_DAYS:INDEX_PRESSURE_DAYS:FREE_PERCENT (explicit opt-in, zero disables trigger).\n"
                      "Run options may be combined once each; audit requires a fresh private directory.\n"
                      "Foreground-only, unprivileged lifecycle foundation.\n"
@@ -498,7 +502,7 @@ int main(int argc, char* argv[]) {
     bool index_pending = false;
     std::string_view ingress_profile;
     std::string_view device_profile, device_evidence;
-    std::string_view schedule_dir, network_helper, network_scope;
+    std::string_view schedule_dir, network_helper, network_scope, discovery_scope;
     bool operational = false;
     if (argc <= 555 && argc % 2 == 1) {
         bool valid = true;
@@ -534,9 +538,10 @@ int main(int argc, char* argv[]) {
             else if (option == "--schedule-dir" && schedule_dir.empty()) { schedule_dir = value; }
             else if (option == "--lan-sensor" && network_helper.empty()) { network_helper = value; }
             else if (option == "--lan-scope" && network_scope.empty()) { network_scope = value; }
+            else if (option == "--lan-discovery" && discovery_scope.empty()) { discovery_scope = value; }
             else { valid = false; break; }
         }
-        if (valid) { return run(config_path, ipc_dir, audit_dir, enrollment_dir, event_dir, alert_dir, alert_access, index_pending, ingress_profile, device_profile, device_evidence, schedule_dir, operational, approval_path, expected_raw, expected_index, personal_raw, personal_index, volume_state, volume_init, std::move(raw_next), std::move(index_next), retention.value_or(knetsentry::storage::OperationalRetentionPolicy{}), network_helper, network_scope); }
+        if (valid) { return run(config_path, ipc_dir, audit_dir, enrollment_dir, event_dir, alert_dir, alert_access, index_pending, ingress_profile, device_profile, device_evidence, schedule_dir, operational, approval_path, expected_raw, expected_index, personal_raw, personal_index, volume_state, volume_init, std::move(raw_next), std::move(index_next), retention.value_or(knetsentry::storage::OperationalRetentionPolicy{}), network_helper, network_scope, discovery_scope); }
     }
     std::cerr << "knetsentryd: unsupported argument (see --help)\n";
     return 2;

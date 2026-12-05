@@ -3,6 +3,8 @@
 #include "event_explorer_model.hpp"
 #include <QRandomGenerator>
 #include <QVariant>
+#include <array>
+#include <string>
 
 namespace knetsentry::desktop {
 namespace {
@@ -143,12 +145,47 @@ void EventExplorerModel::select(int row) {
         if (e.network) {
             const auto& n = *e.network;
             const auto& p = n.packet;
-            detail_ += QStringLiteral("\nUnauthenticated packet observation\nInterface: %1 (%2)\nSource IPv4: %3:%4\nDestination IPv4: %5:%6\nIP protocol: %7\nIP bytes: %8\nLink/scope: %9")
+            if (p.protocol == agent::live_packet::LanProtocol::DiscoveryNeighbor) {
+                detail_ += QStringLiteral("\nUnauthenticated kernel reachable-neighbor observation (not a confirmed probe response)\nInterface: %1 (%2)\nTarget: %3\nObserved MAC: %4")
+                    .arg(QString::fromStdString(n.approved.interface), decimal(p.interface_index),
+                         QString::fromStdString(p.ipv6 ? core::live_lan::ipv6_text(p.destination6) : core::live_lan::address_text(p.destination)),
+                         QString::number(static_cast<qulonglong>(p.target_mac), 16).rightJustified(12, QLatin1Char('0')));
+            } else if (p.protocol == agent::live_packet::LanProtocol::DiscoveryTcp) {
+                detail_ += QStringLiteral("\nUnauthenticated active TCP discovery observation\nInterface: %1 (%2)\nTarget: %3:%4\nOutcome: %5")
+                    .arg(QString::fromStdString(n.approved.interface), decimal(p.interface_index),
+                         p.ipv6 ? QStringLiteral("[") + QString::fromStdString(core::live_lan::ipv6_text(p.destination6)) + QStringLiteral("]") :
+                             QString::fromStdString(core::live_lan::address_text(p.destination)), decimal(p.destination_port),
+                         p.discovery_result == 1 ? QStringLiteral("connection established") : QStringLiteral("connection refused"));
+                constexpr std::array<std::string_view, 10> signatures{"unknown", "SSH 2.0", "SSH 1.99", "RFB 3.3", "RFB 3.7", "RFB 3.8", "SMTP", "FTP", "POP3", "IMAP"};
+                detail_ += QStringLiteral("\nObserved server greeting signature (unverified): %1").arg(QString::fromStdString(std::string(signatures.at(static_cast<std::size_t>(p.service_signature)))));
+            } else if (p.protocol == agent::live_packet::LanProtocol::Ndp) {
+                detail_ += tr("IPv6 neighbor discovery (unauthenticated): type %1, source %2, destination %3, target %4\n")
+                    .arg(decimal(p.ndp_type), QString::fromStdString(core::live_lan::ipv6_text(p.source6)),
+                         QString::fromStdString(core::live_lan::ipv6_text(p.destination6)), QString::fromStdString(core::live_lan::ipv6_text(p.ndp_target6)));
+            } else if (p.ipv6) {
+                detail_ += QStringLiteral("\nUnauthenticated IPv6 packet observation\nInterface: %1 (%2)\nSource IPv6: [%3]:%4\nDestination IPv6: [%5]:%6\nIP protocol: %7\nIP bytes: %8\nLink/scope: %9")
+                    .arg(QString::fromStdString(n.approved.interface), decimal(p.interface_index),
+                         QString::fromStdString(core::live_lan::ipv6_text(p.source6)), decimal(p.source_port),
+                         QString::fromStdString(core::live_lan::ipv6_text(p.destination6)), decimal(p.destination_port),
+                         decimal(static_cast<std::uint64_t>(p.protocol)), decimal(p.ip_bytes),
+                         decimal(static_cast<std::uint64_t>(p.link)) + QStringLiteral("/") + decimal(static_cast<std::uint64_t>(p.scope)));
+            } else if (p.protocol == agent::live_packet::LanProtocol::Arp) {
+                const auto mac = [](std::uint64_t value) { return QString::number(static_cast<qulonglong>(value), 16).rightJustified(12, QLatin1Char('0')); };
+                detail_ += QStringLiteral("\nUnauthenticated ARP observation\nInterface: %1 (%2)\nSender IPv4: %3\nTarget IPv4: %4\nSender MAC: %5\nTarget MAC: %6\nARP operation: %7")
+                    .arg(QString::fromStdString(n.approved.interface), decimal(p.interface_index),
+                         QString::fromStdString(core::live_lan::address_text(p.source)),
+                         QString::fromStdString(core::live_lan::address_text(p.destination)),
+                         mac(p.sender_mac), mac(p.target_mac), decimal(p.arp_operation));
+            } else detail_ += QStringLiteral("\nUnauthenticated packet observation\nInterface: %1 (%2)\nSource IPv4: %3:%4\nDestination IPv4: %5:%6\nIP protocol: %7\nIP bytes: %8\nLink/scope: %9")
                 .arg(QString::fromStdString(n.approved.interface), decimal(p.interface_index),
                     QString::fromStdString(core::live_lan::address_text(p.source)), decimal(p.source_port),
                     QString::fromStdString(core::live_lan::address_text(p.destination)), decimal(p.destination_port),
                     decimal(static_cast<std::uint64_t>(p.protocol)), decimal(p.ip_bytes),
                     decimal(static_cast<std::uint64_t>(p.link)) + QStringLiteral("/") + decimal(static_cast<std::uint64_t>(p.scope)));
+            if (p.vlan) detail_ += QStringLiteral("\nObserved VLAN: ID %1, priority %2, DEI %3, TPID 0x%4 (not an authorization claim)")
+                .arg(decimal(p.vlan->tci & 0x0fffU), decimal(p.vlan->tci >> 13U), decimal((p.vlan->tci >> 12U) & 1U),
+                    QString::number(p.vlan->tpid, 16));
+            if (n.addressless) detail_ += QStringLiteral("\nObservation interface: explicitly approved addressless interface (mirror/TAP intended)");
         }
     }
     Q_EMIT changed();

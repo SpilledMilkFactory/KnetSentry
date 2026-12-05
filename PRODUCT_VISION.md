@@ -55,7 +55,8 @@ configuration and privacy controls that support this responsibility.
    printers, cameras, doorbells, and IoT appliances—without installing software
    on them. Approve the **network/sensor monitoring scope**, not every passively
    observed device individually; identify devices through available network
-   records with confidence limits. Enroll and authenticate **optional** host
+   records and separately authorized active local device/service discovery,
+   with explicit inventory coverage, traffic visibility and confidence limits. Enroll and authenticate **optional** host
    agents for deeper telemetry; protect sensor transport and evidence provenance.
 4. **Interoperable event processing:** Validate, normalize, store, index, query,
    and retain telemetry using versioned formats; OCSF is the planned schema

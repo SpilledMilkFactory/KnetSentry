@@ -20,7 +20,7 @@ class ManagerNetwork;
 
 // Authorization is separate from SO_PEERCRED channel authentication. The
 // Role matrix: same-UID/GID only; alert acknowledgement also needs explicit server opt-in and persistent audit.
-enum class IpcAction : unsigned char { Status, Administrative, Health, Agents, Events, Alerts, AlertAcknowledge, Storage };
+enum class IpcAction : unsigned char { Status, Administrative, Health, Agents, Events, Alerts, AlertAcknowledge, Storage, NetworkAccounting };
 [[nodiscard]] bool authorize_local_peer(uid_t peer_uid, gid_t peer_gid,
     uid_t service_uid, gid_t service_gid, IpcAction action) noexcept;
 

@@ -6,6 +6,7 @@
 #include "knetsentry/service/agent_roster.hpp"
 #include "knetsentry/service/event_query.hpp"
 #include "knetsentry/service/alert_query.hpp"
+#include "knetsentry/service/ipc_response_limits.hpp"
 
 #include <array>
 #include <chrono>
@@ -78,7 +79,7 @@ private:
     std::size_t request_size_{0};
     std::size_t sent_{0};
     // One extra byte detects oversized/trailing data without allocating.
-    std::array<char, max_roster_response_size + 5> response_{};
+    std::array<char, max_ipc_response_size + 5> response_{};
     std::size_t received_{0};
     std::optional<HealthSnapshot> snapshot_{};
     std::optional<enrollment::Roster> roster_{};

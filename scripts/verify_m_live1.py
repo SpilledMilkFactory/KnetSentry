@@ -23,8 +23,10 @@ def main():
                  '/proc/net/tcp', 'max_neighbors = 128', 'max_rows = 4096', 'private_segment',
                  '!current(binding)', 'peer_in_scope'):
         require(item in native, 'missing acquisition boundary: ' + item)
-    for item in ('socket(', 'connect(', 'sendto(', 'AF_PACKET', 'system(', 'popen('):
+    for item in ('socket(', 'connect(', 'sendto(', 'recvfrom(', 'recvmsg(', 'system(', 'popen('):
         require(item not in native, 'unexpected network acquisition or subprocess: ' + item)
+    require(native.count('AF_PACKET') == 1 and 'entry->ifa_addr->sa_family != AF_PACKET' in native,
+            'AF_PACKET permitted only for read-only interface address classification')
     for item in ('!enabled_ || !ready_ || active()', 'topology_->check_changes()', 'timer_.stop()',
                  'details_.clear()', 'binding_.reset()', 'ms <= 10000'):
         require(item in model, 'missing session or invalidation boundary: ' + item)

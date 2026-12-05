@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "knetsentry/service/local_ipc.hpp"
 #include "knetsentry/service/agent_roster.hpp"
+#include "knetsentry/service/ipc_response_limits.hpp"
 #include <knetsentry/service/manager_ingress.hpp>
 #include <knetsentry/service/manager_network.hpp>
 #include <knetsentry/service/manager_device.hpp>
@@ -121,7 +122,7 @@ constexpr std::string_view agents_prefix = "KSIPC/1 AGENTS ";
 }
 
 [[nodiscard]] bool send_frame(int fd, std::string_view payload, std::size_t limit) noexcept {
-    if (payload.empty() || payload.size() > limit || limit > max_roster_response_size) { return false; }
+    if (payload.empty() || payload.size() > limit || limit > max_ipc_response_size) { return false; }
     const auto len = static_cast<std::uint32_t>(payload.size());
     const std::array<char, 4> header{
         static_cast<char>((len >> 24U) & 0xffU),
@@ -144,7 +145,7 @@ constexpr std::string_view agents_prefix = "KSIPC/1 AGENTS ";
 bool authorize_local_peer(uid_t peer_uid, gid_t peer_gid,
     uid_t service_uid, gid_t service_gid, IpcAction action) noexcept {
     return peer_uid == service_uid && peer_gid == service_gid &&
-        (action == IpcAction::Status || action == IpcAction::Health || action == IpcAction::Agents || action == IpcAction::Events || action == IpcAction::Alerts || action == IpcAction::AlertAcknowledge || action == IpcAction::Storage);
+        (action == IpcAction::Status || action == IpcAction::Health || action == IpcAction::Agents || action == IpcAction::Events || action == IpcAction::Alerts || action == IpcAction::AlertAcknowledge || action == IpcAction::Storage || action == IpcAction::NetworkAccounting);
 }
 
 LocalIpcServer::~LocalIpcServer() noexcept { close_all(); }
@@ -809,6 +810,26 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
         return;
     }
     if (size > max_frame_size) { report(HealthError::Rejected, AuditEvent::RequestRejected); return; }
+    constexpr std::string_view network_prefix = "KSIPC/1 NETWORK ";
+    constexpr std::string_view discovery_prefix = "KSIPC/1 DISCOVERY ";
+    constexpr std::string_view discovery_hosts_prefix = "KSIPC/1 DISCOVERY_HOSTS ";
+    const bool hosts = payload.starts_with(discovery_hosts_prefix);
+    const bool discovery = hosts || payload.starts_with(discovery_prefix);
+    if (payload.starts_with(network_prefix) || discovery) {
+        const auto selected = hosts ? discovery_hosts_prefix : discovery ? discovery_prefix : network_prefix;
+        const auto request_id = payload.substr(selected.size(), 16);
+        if (payload.size() != selected.size() + 17 || payload.back() != '\n' || !hex_id(request_id) ||
+            !network_ || !audit.persistent() ||
+            !authorize_local_peer(peer.uid, peer.gid, ::geteuid(), ::getegid(), IpcAction::NetworkAccounting)) {
+            report(HealthError::Rejected, AuditEvent::RequestRejected); return;
+        }
+        if (!audit.record(discovery ? AuditEvent::DiscoveryAccountingAuthorized : AuditEvent::NetworkAccountingAuthorized, actor)) return;
+        try {
+            if (!send_frame(client, hosts ? network_->discovery_hosts(request_id) : discovery ? network_->discovery_accounting(request_id) : network_->accounting(request_id), 256))
+                report(HealthError::Transport, AuditEvent::TransportFailed);
+        } catch (...) { report(HealthError::Sampling, AuditEvent::SamplingFailed); }
+        return;
+    }
     const bool is_health = payload.starts_with(health_prefix);
     const bool is_agents = payload.starts_with(agents_prefix);
     const auto operation_prefix = is_health ? health_prefix : (is_agents ? agents_prefix : prefix);
@@ -936,8 +957,9 @@ bool LocalIpcServer::serve(const Lifecycle& lifecycle, HealthTracker& health, Au
         if (device_ && !device_->step()) { break; }
         if (network_) {
             const bool was_active = network_->active();
+            const bool discovery_was_active = network_->discovery_active();
             if (!network_->step()) { break; }
-            if (was_active && !network_->active()) health.record(HealthError::Sampling);
+            if ((was_active && !network_->active()) || (discovery_was_active && network_->discovery_withdrawn())) health.record(HealthError::Sampling);
         }
         if ((ready[1].revents & POLLIN) != 0) {
             const int client = ::accept4(listen_fd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);

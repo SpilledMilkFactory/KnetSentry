@@ -174,6 +174,19 @@ void link_tests() {
         attr_value(invalid, static_cast<std::uint16_t>(attribute), std::uint32_t{1});
         check(!detail::approved_link(invalid, 3, "eth0"), "stacked or virtual attachment");
     }
+    auto bridge = good;
+    Buffer kind;
+    constexpr char bridge_name[] = "bridge";
+    attr(kind, IFLA_INFO_KIND, std::as_bytes(std::span{bridge_name}));
+    attr(bridge, IFLA_LINKINFO, kind);
+    check(!detail::approved_link(bridge, 3, "eth0") && detail::approved_link(bridge, 3, "eth0", true),
+          "separate explicit discovery bridge policy");
+    auto tunnel = good;
+    kind.clear();
+    constexpr char tunnel_name[] = "vxlan";
+    attr(kind, IFLA_INFO_KIND, std::as_bytes(std::span{tunnel_name}));
+    attr(tunnel, IFLA_LINKINFO, kind);
+    check(!detail::approved_link(tunnel, 3, "eth0", true), "discovery tunnel refusal");
     auto flagged = good;
     attr_value(flagged, static_cast<std::uint16_t>(IFLA_LINKINFO | NLA_F_NESTED), std::uint32_t{1});
     check(!detail::approved_link(flagged, 3, "eth0"), "flagged virtual link attribute");

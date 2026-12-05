@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <linux/if.h>
 #include <linux/if_arp.h>
+#include <linux/neighbour.h>
 #include <linux/rtnetlink.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -237,7 +238,7 @@ Inspection query_route(const Address& destination, std::uint32_t index,
     });
 }
 
-Inspection query_link(std::uint32_t index, std::string_view name) noexcept {
+Inspection query_link(std::uint32_t index, std::string_view name, bool discovery_bridge) noexcept {
     if (index == 0 || index > 0x7fffffffU) {
         return Inspection::Unavailable;
     }
@@ -246,7 +247,7 @@ Inspection query_link(std::uint32_t index, std::string_view name) noexcept {
     link.ifi_index = static_cast<int>(index);
     const Query query{RTM_GETLINK, link};
     return query.exchange(RTM_NEWLINK, [&](Bytes payload) {
-        return topology_detail::approved_link(payload, index, name);
+        return topology_detail::approved_link(payload, index, name, discovery_bridge);
     });
 }
 bool parse_address(std::string_view text, Address& address) noexcept {
@@ -354,12 +355,12 @@ bool direct_route(Bytes payload, const Address& destination, std::uint32_t index
     return true;
 }
 
-bool approved_link(Bytes payload, std::uint32_t index, std::string_view name) noexcept {
+bool approved_link(Bytes payload, std::uint32_t index, std::string_view name, bool discovery_bridge) noexcept {
     if (name.empty() || name.size() >= IFNAMSIZ || name.find('\0') != name.npos) {
         return false;
     }
     ifinfomsg link{};
-    bool have_name = false;
+    bool have_name = false, have_kind = false;
     const bool parsed = attributes(payload, link, [&](unsigned raw_type, Bytes value) {
         // Attribute flags must not conceal a known disallowed link kind.
         const unsigned type = raw_type & static_cast<unsigned>(NLA_TYPE_MASK);
@@ -369,6 +370,27 @@ bool approved_link(Bytes payload, std::uint32_t index, std::string_view name) no
                 return false;
             }
             have_name = true;
+        }
+        // Explicit local discovery may use a Linux bridge, but agent egress
+        // retains the original physical-interface-only policy. Never accept
+        // subordinate, cross-namespace, tunnel or unknown virtual link kinds.
+        if (type == IFLA_LINKINFO && discovery_bridge) {
+            if (have_kind || (raw_type != type && raw_type != (type | NLA_F_NESTED))) return false;
+            while (!value.empty()) {
+                rtattr nested{};
+                if (value.size() < sizeof(nested)) return false;
+                std::memcpy(&nested, value.data(), sizeof(nested));
+                const std::size_t length = nested.rta_len, aligned = (length + 3U) & ~std::size_t{3};
+                if (length < sizeof(nested) || aligned > value.size()) return false;
+                const auto content = value.subspan(sizeof(nested), length - sizeof(nested));
+                if (nested.rta_type == IFLA_INFO_KIND) {
+                    constexpr char bridge[] = "bridge";
+                    if (have_kind || content.size() != sizeof(bridge) || std::memcmp(content.data(), bridge, sizeof(bridge)) != 0) return false;
+                    have_kind = true;
+                } else if ((nested.rta_type & NLA_TYPE_MASK) != IFLA_INFO_DATA) return false;
+                value = value.subspan(aligned);
+            }
+            return have_kind;
         }
         // Conservative initial Ethernet-like profile. No known virtual kind,
         // subordinate/stacked interface, master, or cross-namespace link.
@@ -450,4 +472,77 @@ TopologyResult LinuxTopology::evaluate(const NetworkScopePolicy& policy,
     return {final_state, verified && final_state == TopologyState::Current
         ? policy.evaluate(candidate) : ScopeDecision::DeniedRoute};
 }
+bool LinuxTopology::discovery_on_link(const live_lan::Binding& binding,
+    std::uint32_t destination, std::uint16_t port) noexcept try {
+    if (check_changes() != TopologyState::Current || !live_lan::valid(binding) || port == 0 ||
+        !live_lan::observation_current(binding, false)) return false;
+    const auto network = binding.address & binding.mask;
+    if ((destination & binding.mask) != network || destination == network ||
+        destination == (network | ~binding.mask) || destination == binding.address) return false;
+    Address address{};
+    const bool verified = topology_detail::parse_address(live_lan::address_text(destination), address) &&
+        topology_detail::query_link(binding.index, binding.interface, true) == Inspection::Accepted &&
+        topology_detail::query_route(address, binding.index, port, false) == Inspection::Accepted &&
+        topology_detail::query_route(address, binding.index, port, true) == Inspection::Accepted;
+    return verified && check_changes() == TopologyState::Current;
+} catch (...) { return false; }
+bool LinuxTopology::discovery_on_link(const live_lan::Binding& binding, std::string_view text,
+    const live_lan::IPv6Address& source, const live_lan::IPv6Address& destination, std::uint16_t port) noexcept try {
+    const auto prefix = live_lan::parse_ipv6_prefix(text);
+    if (!prefix || port == 0 || check_changes() != TopologyState::Current || source == destination ||
+        destination == prefix->network || !live_lan::ipv6_unicast(destination) || !live_lan::ipv6_contains(*prefix, destination) ||
+        !live_lan::ipv6_discovery_current(binding, text, source)) return false;
+    Address address{};
+    const bool verified = topology_detail::parse_address(live_lan::ipv6_text(destination), address) &&
+        topology_detail::query_link(binding.index, binding.interface, true) == Inspection::Accepted &&
+        topology_detail::query_route(address, binding.index, port, false) == Inspection::Accepted &&
+        topology_detail::query_route(address, binding.index, port, true) == Inspection::Accepted;
+    return verified && check_changes() == TopologyState::Current;
+} catch (...) { return false; }
+namespace {
+std::optional<std::uint64_t> neighbor_mac(const Address& destination, unsigned index) noexcept {
+    if (!valid_shape(destination) || !index || index > static_cast<unsigned>(INT32_MAX)) return std::nullopt;
+    ndmsg request{}; request.ndm_family = static_cast<unsigned char>(destination.family); request.ndm_ifindex = static_cast<int>(index);
+    Query query{RTM_GETNEIGH, request};
+    if (!query.append(NDA_DST, Bytes{destination.bytes}.first(destination.size))) return std::nullopt;
+    std::uint64_t mac{};
+    const auto inspected = query.exchange(RTM_NEWNEIGH, [&](Bytes payload) {
+        ndmsg response{}; bool have_dst{}, have_mac{};
+        const bool parsed = attributes(payload, response, [&](unsigned type, Bytes data) {
+            switch (type) {
+            case NDA_DST:
+                if (have_dst || data.size() != destination.size || !std::ranges::equal(data, Bytes{destination.bytes}.first(destination.size))) return false;
+                have_dst = true; return true;
+            case NDA_LLADDR:
+                if (have_mac || data.size() != 6 || (data.front() & std::byte{1}) != std::byte{}) return false;
+                for (auto byte : data) mac = (mac << 8U) | std::to_integer<unsigned>(byte);
+                have_mac = true; return mac != 0;
+            case NDA_CACHEINFO: return data.size() == sizeof(nda_cacheinfo);
+            case NDA_PROBES: return data.size() == sizeof(std::uint32_t);
+            default: return false;
+            }
+        });
+        return parsed && have_dst && have_mac && response.ndm_family == destination.family &&
+            response.ndm_ifindex == static_cast<int>(index) && response.ndm_state == NUD_REACHABLE &&
+            (response.ndm_flags & NTF_PROXY) == 0 && response.ndm_type == RTN_UNICAST;
+    });
+    return inspected == Inspection::Accepted ? std::optional{mac} : std::nullopt;
+}
+}
+std::optional<std::uint64_t> LinuxTopology::reachable_neighbor(const live_lan::Binding& binding,
+    std::uint32_t destination, std::uint16_t port) noexcept try {
+    if (!discovery_on_link(binding, destination, port)) return std::nullopt;
+    Address address{};
+    if (!topology_detail::parse_address(live_lan::address_text(destination), address)) return std::nullopt;
+    const auto mac = neighbor_mac(address, binding.index);
+    return check_changes() == TopologyState::Current ? mac : std::nullopt;
+} catch (...) { return std::nullopt; }
+std::optional<std::uint64_t> LinuxTopology::reachable_neighbor(const live_lan::Binding& binding, std::string_view prefix,
+    const live_lan::IPv6Address& source, const live_lan::IPv6Address& destination, std::uint16_t port) noexcept try {
+    if (!discovery_on_link(binding, prefix, source, destination, port)) return std::nullopt;
+    Address address{};
+    if (!topology_detail::parse_address(live_lan::ipv6_text(destination), address)) return std::nullopt;
+    const auto mac = neighbor_mac(address, binding.index);
+    return check_changes() == TopologyState::Current ? mac : std::nullopt;
+} catch (...) { return std::nullopt; }
 } // namespace knetsentry::core

@@ -24,11 +24,13 @@ struct NetworkEvidence {
     std::uint64_t sequence{};
     core::live_lan::Binding approved;
     live_packet::LanObservation packet;
+    bool addressless{};
+    std::string ipv6_prefix;
     bool operator==(const NetworkEvidence&) const = default;
 };
 [[nodiscard]] std::optional<NetworkEvidence> parse_network_evidence(std::string_view row);
 [[nodiscard]] std::string encode_network_evidence(std::uint64_t sequence,
-    const core::live_lan::Binding& approved, std::string_view packet_line);
+    const core::live_lan::Binding& approved, std::string_view packet_line, bool addressless = false, std::string_view ipv6_prefix = {});
 [[nodiscard]] std::string encode_network_evidence(const NetworkEvidence& evidence);
 [[nodiscard]] std::optional<std::string> evidence_cursor(std::string_view row,
     std::string_view unit, JournalMode mode);
