@@ -27,6 +27,7 @@ public:
     [[nodiscard]] bool busy() const noexcept { return busy_; }
     [[nodiscard]] bool more() const noexcept { return more_; }
     Q_INVOKABLE void search(const QString& source, int mode, int outcome, bool descending);
+    Q_INVOKABLE void searchNetwork(const QString& address, int kind, int outcome, bool descending);
     Q_INVOKABLE void next();
     Q_INVOKABLE void select(int row);
     void setDirectory(const QString& directory); // C++ only; clears any previous snapshot.

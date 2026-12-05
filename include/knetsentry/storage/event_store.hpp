@@ -65,6 +65,16 @@ struct EventSummary {
     // Private typed metadata, including the original scope and session sequence.
     std::optional<agent::NetworkEvidence> network{};
 };
+// Optional exact numeric address and record class. No hostnames, patterns or
+// resolution requests; matching is against validated indexed observations.
+enum class NetworkKind : std::uint8_t { Any, Traffic, Discovery, Resolution, Inventory };
+struct NetworkFilter {
+    NetworkKind kind{NetworkKind::Any};
+    std::string_view address;
+    [[nodiscard]] bool enabled() const noexcept { return kind != NetworkKind::Any || !address.empty(); }
+};
+[[nodiscard]] bool valid_network_filter(const NetworkFilter& filter) noexcept;
+[[nodiscard]] bool matches_network_filter(const NetworkFilter& filter, const std::optional<agent::NetworkEvidence>& evidence) noexcept;
 struct SearchQuery {
     std::optional<agent::OcsfClass> class_uid;
     std::optional<agent::OcsfStatus> status_id;
@@ -81,6 +91,8 @@ struct SearchQuery {
     std::optional<agent::OcsfActivity> activity;
     std::optional<agent::MappingResult> mapping;
     bool descending{}; // Storage ID order; after=0 starts either direction.
+    NetworkFilter network{};
+    std::uint64_t received_from_ms{}, received_through_ms{std::numeric_limits<std::uint64_t>::max()}; // Inclusive receiver time.
 };
 // Shared query contract for both backends; not an authorization boundary.
 [[nodiscard]] bool valid_search_query(const SearchQuery& query) noexcept;

@@ -3,6 +3,7 @@
 #include "knetsentry/core/build_info.hpp"
 #include "service_health_model.hpp"
 #include "event_explorer_model.hpp"
+#include "network_intelligence_model.hpp"
 #include "alert_model.hpp"
 #include "dashboard_model.hpp"
 #include "distribution_ring.hpp"
@@ -617,6 +618,11 @@ int main(int argc, char *argv[]) {
             health.queryState() == knetsentry::service::HealthQueryState::Pending));
     });
     knetsentry::desktop::EventExplorerModel events(parser.value(QStringLiteral("ipc-dir")));
+    knetsentry::desktop::NetworkIntelligenceModel networkIntelligence(parser.value(QStringLiteral("ipc-dir")));
+    QObject::connect(&health, &knetsentry::desktop::ServiceHealthModel::changed, &networkIntelligence, [&] {
+        const auto state = health.queryState();
+        if (state == knetsentry::service::HealthQueryState::Unavailable || state == knetsentry::service::HealthQueryState::Invalid) networkIntelligence.clear();
+    });
     knetsentry::desktop::AlertModel alerts(parser.value(QStringLiteral("ipc-dir")));
     QObject::connect(&storagePreview, &knetsentry::desktop::StoragePreviewModel::storageNotice,
                      &alerts, &knetsentry::desktop::AlertModel::recordStorageNotice);
@@ -642,6 +648,7 @@ int main(int argc, char *argv[]) {
         QObject::connect(&control, &knetsentry::desktop::DaemonControl::changed, &events, [&] {
             const auto directory = control.approvedQueryDirectory();
             events.setDirectory(directory); dashboard.setDirectory(directory); timeline.setDirectory(directory);
+            networkIntelligence.setDirectory(directory);
         });
     }
     QQmlApplicationEngine engine;
@@ -652,6 +659,7 @@ int main(int argc, char *argv[]) {
     QQmlEngine::setObjectOwnership(&dashboard, QQmlEngine::CppOwnership);
     QQmlEngine::setObjectOwnership(&alerts, QQmlEngine::CppOwnership);
     QQmlEngine::setObjectOwnership(&events, QQmlEngine::CppOwnership);
+    QQmlEngine::setObjectOwnership(&networkIntelligence, QQmlEngine::CppOwnership);
     QQmlEngine::setObjectOwnership(&health, QQmlEngine::CppOwnership);
     QQmlEngine::setObjectOwnership(&control, QQmlEngine::CppOwnership);
     const int platformFontPixels = QFontInfo(app.font()).pixelSize();
@@ -663,6 +671,7 @@ int main(int argc, char *argv[]) {
                                  {QStringLiteral("dashboardModel"), QVariant::fromValue(&dashboard)},
                                  {QStringLiteral("alertModel"), QVariant::fromValue(&alerts)},
                                  {QStringLiteral("eventModel"), QVariant::fromValue(&events)},
+                                 {QStringLiteral("networkIntelligenceModel"), QVariant::fromValue(&networkIntelligence)},
                                  {QStringLiteral("healthModel"), QVariant::fromValue(&health)},
                                  {QStringLiteral("daemonControl"), QVariant::fromValue(&control)}});
     engine.loadFromModule("io.github.spilledmilkfactory.KnetSentry", "Main");

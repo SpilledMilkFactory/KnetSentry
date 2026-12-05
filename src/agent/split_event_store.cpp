@@ -757,12 +757,13 @@ bool snapshot_matches(const SearchQuery& q, const IndexedRow& row, const std::st
     const auto& e = row.summary;
     return (q.descending ? (q.after == 0 || e.id < q.after) : e.id > q.after) &&
         e.time_ms >= q.from_ms && e.time_ms <= q.through_ms &&
+        e.received_ms >= q.received_from_ms && e.received_ms <= q.received_through_ms &&
         (binding_hash.empty() || row.binding_hash == binding_hash) &&
         (q.source_unit.empty() || q.source_unit == e.source_unit) &&
         (!q.source_mode || *q.source_mode == e.source_mode) && (!q.category || *q.category == e.category) &&
         (!q.severity || *q.severity == e.severity) && (!q.activity || *q.activity == e.activity_id) &&
         (!q.mapping || *q.mapping == e.mapping) && (!q.class_uid || *q.class_uid == e.class_uid) &&
-        (!q.status_id || *q.status_id == e.status_id);
+        (!q.status_id || *q.status_id == e.status_id) && matches_network_filter(q.network, e.network);
 }
 SearchPage snapshot_search(const std::vector<IndexedRow>& rows, const SearchQuery& query,
     std::uint64_t revision) {

@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # LIVE9 — Expanded network visibility and capture accounting
 
-**Status: completion candidate; final target qualification pending.** Accepted baseline LIVE8 PR #293, full storage checkpoint 291 PASS and no failures/skips/blocks; maintainer confirms hosted checks, manual GUI review and merge. The [agreed roadmap](LAN_THREAT_ROADMAP.md) remains authoritative. No new increments or deferrals.
+**Status: accepted (PR #294).** Earlier candidate/failure records below are historical. Accepted baseline LIVE8 PR #293, full storage checkpoint 291 PASS and no failures/skips/blocks; maintainer confirms hosted checks, manual GUI review and merge. The [agreed roadmap](LAN_THREAT_ROADMAP.md) remains authoritative. No new increments or deferrals.
 
 ## Implemented work
 
@@ -95,3 +95,7 @@ No production source, authorization, accounting, evidence or runtime assertions
 are changed. The corrected actual IPv6 test and final storage checkpoint are
 still required. The earlier target passes apply to the preceding revision;
 the development sandbox lacks nft and network namespace creation permission.
+
+## Accepted target checkpoint
+
+Maintainer supplied the completed 2026-12-05 UTC storage-checkpoint log (17:49:17Z–18:38:05Z): 296 PASS, zero FAIL/SKIPPED/BLOCKED/DEFERRED_CHECKPOINT, 682 distinct CTest/preset executions, maximum one per test/preset. Actual addressed/addressless/coordinated capture, VLAN/NDP, bounded burst, IPv4 and IPv6 discovery/restart, installed manager equality and live systemd confinement passed. Maintainer confirms GUI review, nine hosted checks and PR #294 merge. Physical MAN-LAN-003 remains outstanding. Continue to LIVE10 without introducing new roadmap subdivisions.

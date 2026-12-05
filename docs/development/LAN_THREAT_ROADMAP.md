@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # LAN and threat intelligence implementation roadmap
 
-**Planning baseline:** accepted UX20-F (PR #291), local-drive retention and finite storage reuse; LIVE7 isolated acquisition accepted (PR #292). LIVE8 is accepted (PR #293); full storage checkpoint passed. LIVE9 scope explicitly revised by the maintainer to require active local discovery. Continue the existing LIVE series, then THREAT, before returning to M10/M11. Do not subdivide the agreed increments or silently expand scope. Corrective commits address actual defects within the same increment. Existing network-backed evidence storage is deferred and refused; physical testing and indefinite authority metadata growth remain visible limitations.
+**Planning baseline:** accepted UX20-F (PR #291), local-drive retention and finite storage reuse; LIVE7 isolated acquisition accepted (PR #292). LIVE8 is accepted (PR #293); full storage checkpoint passed. LIVE9 is accepted (PR #294) after the complete storage checkpoint; its scope was explicitly revised by the maintainer to require active local discovery. LIVE10 is in development. Continue the existing LIVE series, then THREAT, before returning to M10/M11. Do not subdivide the agreed increments or silently expand scope. Corrective commits address actual defects within the same increment. Existing network-backed evidence storage is deferred and refused; physical testing and indefinite authority metadata growth remain visible limitations.
 
 | Increment | Completion scope |
 | --- | --- |

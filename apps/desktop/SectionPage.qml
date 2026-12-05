@@ -101,6 +101,8 @@ Kirigami.Page {
     function setEventFilters(collector: int, outcome: int, descending: bool): void {
         page.eventModel.clear()
         eventSource.text = ""
+        eventAddress.text = ""
+        eventNetworkKind.currentIndex = 0
         eventMode.currentIndex = collector
         eventOutcome.currentIndex = outcome
         eventOrder.currentIndex = descending ? 1 : 0
@@ -125,6 +127,10 @@ Kirigami.Page {
     readonly property bool dashboardOverviewVisible: workspaceGrid.visible
     readonly property bool dashboardWorkspaceVisible: workspaceControls.visible
     readonly property int dashboardTabIndex: dashboardTabs.currentIndex
+    onDashboardTabIndexChanged: {
+        if (page.sectionId === "dashboard" && page.dashboardTabIndex !== 0 && page.networkIntelligenceModel)
+            page.networkIntelligenceModel.clear()
+    }
     readonly property alias dashboardOverviewTab: overviewTab
     readonly property alias dashboardHealthTab: healthTab
     readonly property alias dashboardTelemetryTab: telemetryTab
@@ -156,6 +162,7 @@ Kirigami.Page {
     readonly property alias dashboardSeverityFilter: severityFilterControl
     required property AlertModel alertModel
     required property EventExplorerModel eventModel
+    required property NetworkIntelligenceModel networkIntelligenceModel
     readonly property int alertCount: alertList.count
     readonly property string alertDetail: alertDetailLabel.text
     readonly property string alertEvidence: alertEvidenceLabel.text
@@ -1018,7 +1025,7 @@ Kirigami.Page {
                 Controls.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: qsTr("Presets and saved categorical views change filters only. Select Search to query approved storage. Exact source text is never saved; applying a view clears it.")
+                    text: qsTr("Presets and saved categorical views change filters only. Select Search to query approved storage. Exact source text is never saved; applying a view clears it. Numeric addresses and network record filters are also never saved.")
                 }
                 GridLayout {
                     columns: page.compactLayout ? 1 : 4
@@ -1068,7 +1075,7 @@ Kirigami.Page {
                     Layout.fillWidth: true
                     Controls.TextField {
                         id: eventSource
-                        enabled: !page.eventModel.busy
+                        enabled: !page.eventModel.busy && eventMode.currentIndex !== 4
                         Layout.fillWidth: true
                         maximumLength: 128
                         placeholderText: qsTr("Exact source (e.g. ssh.service), or empty for all")
@@ -1093,6 +1100,28 @@ Kirigami.Page {
                     }
                 }
                 GridLayout {
+                    visible: eventMode.currentIndex === 4
+                    columns: page.compactLayout ? 1 : 2
+                    Layout.fillWidth: true
+                    Controls.TextField {
+                        id: eventAddress
+                        Layout.fillWidth: true
+                        maximumLength: 45
+                        enabled: !page.eventModel.busy
+                        placeholderText: qsTr("Exact IPv4 or canonical IPv6 (all scopes)")
+                        Accessible.name: placeholderText
+                        onTextEdited: page.eventModel.clear()
+                    }
+                    Controls.ComboBox {
+                        id: eventNetworkKind
+                        Layout.fillWidth: true
+                        enabled: !page.eventModel.busy
+                        model: [qsTr("All network records"), qsTr("Packet traffic"), qsTr("Active discovery"), qsTr("Address resolution"), qsTr("Device inventory evidence")]
+                        Accessible.name: qsTr("Network record class")
+                        onActivated: page.eventModel.clear()
+                    }
+                }
+                GridLayout {
                     columns: page.compactLayout ? 1 : 3
                     Layout.fillWidth: true
                     Controls.ComboBox {
@@ -1107,8 +1136,12 @@ Kirigami.Page {
                         id: searchEventsButton
                         text: qsTr("Search / first page")
                         enabled: !page.eventModel.busy
-                        onClicked: page.eventModel.search(eventSource.text, eventMode.currentIndex === 4 ? 4 : eventMode.currentIndex - 1,
-                                                          eventOutcome.currentIndex - 1, eventOrder.currentIndex === 1)
+                        onClicked: {
+                            if (eventMode.currentIndex === 4)
+                                page.eventModel.searchNetwork(eventAddress.text, eventNetworkKind.currentIndex, eventOutcome.currentIndex - 1, eventOrder.currentIndex === 1)
+                            else
+                                page.eventModel.search(eventSource.text, eventMode.currentIndex - 1, eventOutcome.currentIndex - 1, eventOrder.currentIndex === 1)
+                        }
                     }
                     Controls.Button {
                         id: nextEventsButton
@@ -1625,6 +1658,18 @@ Kirigami.Page {
                         heading: qsTr("Operational counters — not incidents")
                         description: page.healthModel.errors
                     }
+                }
+            }
+
+            Loader {
+                active: page.sectionId === "assets" || (page.sectionId === "dashboard" && page.dashboardTabIndex === 0)
+                visible: active
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                sourceComponent: NetworkIntelligence {
+                    intelligence: page.networkIntelligenceModel
+                    textScale: page.textScale
+                    compact: page.sectionId === "dashboard"
                 }
             }
 

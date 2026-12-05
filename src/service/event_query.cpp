@@ -3,6 +3,7 @@
 #include <knetsentry/service/event_query.hpp>
 #include <algorithm>
 #include <knetsentry/agent/authentication.hpp>
+#include <knetsentry/service/network_intelligence.hpp>
 #include <array>
 #include <charconv>
 #include <limits>
@@ -96,20 +97,46 @@ std::optional<agent::OcsfActivity> activity(std::uint64_t n) {
 bool valid_event_query(const EventQuery& q) noexcept {
     return (q.source.empty() || q.source == "audit" || q.source == agent::network_source || agent::valid_journal_unit(q.source)) &&
         ((q.mode >= -1 && q.mode <= 2) || q.mode == 4) && q.outcome >= -1 && q.outcome <= 2 && q.after <= ceiling && q.revision <= ceiling &&
+        storage::valid_network_filter({q.network_kind, q.network_address}) &&
+        (!(storage::NetworkFilter{q.network_kind, q.network_address}).enabled() || (q.mode == 4 &&
+            (q.source.empty() || q.source == agent::network_source))) &&
+        (!q.traffic_window || (q.mode == 4 && q.outcome == -1 && q.descending && q.network_kind == storage::NetworkKind::Traffic &&
+            q.traffic_window->from_ms > 0 && q.traffic_window->through_ms <= ceiling &&
+            q.traffic_window->from_ms <= q.traffic_window->through_ms &&
+            q.traffic_window->through_ms - q.traffic_window->from_ms < max_traffic_window_ms)) &&
         ((q.after == 0 && q.revision == 0 && q.session.empty()) ||
          (q.after > 0 && q.revision > 0 && hex(q.session, 32)));
 }
 std::string encode_event_request(const EventQuery& q, std::string_view id) {
     if (!valid_event_query(q) || !hex(id, 16)) { return {}; }
-    return "KSIPC/1 EVENTS " + std::string(id) + " " + (q.descending ? "D" : "A") + " " +
+    auto result = "KSIPC/1 EVENTS " + std::string(id) + " " + (q.descending ? "D" : "A") + " " +
         choice(q.mode) + " " + choice(q.outcome) + " " + (q.source.empty() ? "-" : q.source) + " " +
-        std::to_string(q.after) + " " + std::to_string(q.revision) + " " + (q.session.empty() ? "-" : q.session) + "\n";
+        std::to_string(q.after) + " " + std::to_string(q.revision) + " " + (q.session.empty() ? "-" : q.session);
+    if ((storage::NetworkFilter{q.network_kind, q.network_address}).enabled())
+        result += " " + std::to_string(static_cast<unsigned>(q.network_kind)) + " " + (q.network_address.empty() ? "-" : q.network_address);
+    if (q.traffic_window) result += " R " + std::to_string(q.traffic_window->from_ms) + " " + std::to_string(q.traffic_window->through_ms);
+    return result + "\n";
 }
 std::optional<EventQuery> decode_event_request(std::string_view payload, std::string_view id) {
     if (!hex(id, 16) || payload.empty() || payload.size() > max_event_request || !payload.ends_with('\n')) { return {}; }
     payload.remove_suffix(1);
     std::array<std::string_view, 10> f{}; EventQuery q;
-    if (!fields(payload, f) || f[0] != "KSIPC/1" || f[1] != "EVENTS" || f[2] != id ||
+    if (!fields(payload, f)) {
+        std::array<std::string_view, 12> extended{};
+        if (!fields(payload, extended)) {
+            std::array<std::string_view, 15> rollup{};
+            ReceiverWindow window;
+            if (!fields(payload, rollup) || rollup[12] != "R" || !number(rollup[13], window.from_ms) ||
+                !number(rollup[14], window.through_ms)) return {};
+            std::copy_n(rollup.begin(), extended.size(), extended.begin()); q.traffic_window = window;
+        }
+        if (extended[10].size() != 1 || extended[10].front() < '0' || extended[10].front() > '4') return {};
+        std::copy_n(extended.begin(), f.size(), f.begin());
+        q.network_kind = static_cast<storage::NetworkKind>(extended[10].front() - '0');
+        if (extended[11] != "-") q.network_address = extended[11];
+        if (!(storage::NetworkFilter{q.network_kind, q.network_address}).enabled()) return {};
+    }
+    if (f[0] != "KSIPC/1" || f[1] != "EVENTS" || f[2] != id ||
         (f[3] != "A" && f[3] != "D") || !(f[4] == "4" ? (q.mode = 4, true) : selection(f[4], q.mode)) || !selection(f[5], q.outcome) ||
         !number(f[7], q.after) || !number(f[8], q.revision)) { return {}; }
     q.descending = f[3] == "D";
@@ -131,13 +158,32 @@ std::string query_events_impl(const Store* store, std::string_view session, cons
         if (q.revision) { query.revision = q.revision; }
         if (q.mode >= 0) { query.source_mode = agent::decode_evidence_mode(q.mode); }
         query.status_id = outcome(q.outcome);
+        query.network = {q.network_kind, q.network_address};
+        if (q.traffic_window) {
+            query.limit = storage::EventStore::max_page;
+            query.received_from_ms = q.traffic_window->from_ms; query.received_through_ms = q.traffic_window->through_ms;
+        }
         page = store->search(query);
     }
     const bool ok = page.status == StoreStatus::Ok;
-    if (page.events.size() > event_page_size) { return {}; }
+    if (page.events.size() > (q.traffic_window ? storage::EventStore::max_page : event_page_size)) { return {}; }
     std::string result = "KSIPC/1 EVENTS " + std::string(id) + " " + code(page.status) + " " + std::string(session) + " " +
         std::to_string(ok ? page.revision : 0) + " " + (ok && page.more ? "1" : "0") + "\n";
-    if (ok) {
+    if (ok && q.traffic_window) {
+        // Aggregate exactly one verified bounded store page; continuation
+        // uses the ordinary revision/session/global-ID contract. No writes.
+        if (std::ranges::any_of(page.events, [&](const auto& e) {
+            return e.received_ms < q.traffic_window->from_ms || e.received_ms > q.traffic_window->through_ms ||
+                (q.after && e.id >= q.after) || !storage::matches_network_filter({q.network_kind, q.network_address}, e.network);
+        })) return {};
+        const auto view = network_intelligence::project(page.events, page.more);
+        if (!view) return {};
+        const auto cursor = page.events.empty() ? 0U : page.events.back().id;
+        result += "R " + std::to_string(cursor) + " " + std::to_string(view->records) + " " +
+            std::to_string(view->inbound.packets) + " " + std::to_string(view->inbound.bytes) + " " +
+            std::to_string(view->outbound.packets) + " " + std::to_string(view->outbound.bytes) + " " +
+            std::to_string(view->east_west.packets) + " " + std::to_string(view->east_west.bytes) + "\n";
+    } else if (ok) {
         for (const auto& e : page.events) {
             result += std::to_string(e.id) + " " + std::to_string(e.time_ms) + " " + std::to_string(e.received_ms) + " " +
                 std::to_string(static_cast<std::uint64_t>(e.class_uid)) + " " + std::to_string(static_cast<std::uint64_t>(e.activity_id)) + " " +
@@ -174,6 +220,22 @@ std::optional<EventPage> decode_event_page(std::string_view payload, std::string
         return result;
     }
     if (result.page.revision == 0 || (q.revision && (q.revision != result.page.revision || q.session != result.session))) { return {}; }
+    if (q.traffic_window) {
+        std::array<std::string_view, 9> f{}; TrafficRollupPage r;
+        if (payload.empty() || !payload.ends_with('\n')) return {};
+        payload.remove_suffix(1);
+        if (!fields(payload, f) || f[0] != "R" || !number(f[1], r.cursor) || !number(f[2], r.records) ||
+            !number(f[3], r.inbound_packets) || !number(f[4], r.inbound_bytes) || !number(f[5], r.outbound_packets) ||
+            !number(f[6], r.outbound_bytes) || !number(f[7], r.local_packets) || !number(f[8], r.local_bytes)) return {};
+        const auto valid_total = [&](std::uint64_t packets, std::uint64_t bytes) {
+            return packets <= r.records && bytes >= packets * 20U && bytes <= packets * 65575U;
+        };
+        if (r.records > storage::EventStore::max_page || (r.records == 0) != (r.cursor == 0) ||
+            (r.cursor && q.after && r.cursor >= q.after) || (result.page.more && r.records != storage::EventStore::max_page) ||
+            !valid_total(r.inbound_packets, r.inbound_bytes) || !valid_total(r.outbound_packets, r.outbound_bytes) ||
+            !valid_total(r.local_packets, r.local_bytes) || r.inbound_packets + r.outbound_packets + r.local_packets != r.records) return {};
+        result.traffic = r; return result;
+    }
     auto previous = q.after;
     while (!payload.empty()) {
         const auto newline = payload.find('\n'); std::array<std::string_view, 9> f{}; std::array<std::uint64_t, 8> n{};
@@ -210,6 +272,7 @@ std::optional<EventPage> decode_event_page(std::string_view payload, std::string
             e.network = agent::parse_network_evidence(*wire);
             if (!e.network || e.network->packet.observed_ms != e.time_ms) return {};
         } else if (!metadata.empty()) return {};
+        if (!storage::matches_network_filter({q.network_kind, q.network_address}, e.network)) return {};
         result.page.events.push_back(std::move(e)); previous = n[0]; payload.remove_prefix(newline + 1);
     }
     if (result.page.more && result.page.events.size() != event_page_size) { return {}; }

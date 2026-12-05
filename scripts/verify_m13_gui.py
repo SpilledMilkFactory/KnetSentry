@@ -88,17 +88,17 @@ require("Qt6::" not in source("src/core/CMakeLists.txt"), "Qt dependency leaked 
 
 # M1.3 follow-up: Qt-generated cache registration can trip a GCC 15 diagnostic
 # in Qt headers. Keep project warnings-as-errors intact and allow a narrowly
-# scoped, visible *warning* only for that single generated translation unit.
+# scoped exception only for that single generated translation unit.
 for token in (
     'if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")',
     '${CMAKE_CURRENT_BINARY_DIR}/.rcc/qmlcache/knetsentry_qmlcache_loader.cpp',
     'set_source_files_properties("${_knetsentry_qmlcache_loader}"',
-    'COMPILE_OPTIONS "-Wno-error=null-dereference"',
+    'COMPILE_OPTIONS "-Wno-null-dereference"',
 ):
     require(token in cmake, f"Qt-generated loader warning boundary missing: {token}")
 require("NO_CACHEGEN" not in cmake and "QT_QML_NO_CACHEGEN" not in cmake,
         "QML cache generation must remain enabled")
-require("-Wno-error=null-dereference" not in source("cmake/KnetSentryBuildOptions.cmake"),
+require(all(flag not in source("cmake/KnetSentryBuildOptions.cmake") for flag in ("-Wno-null-dereference", "-Wno-error=null-dereference")),
         "exception leaked into project-wide compiler options")
 
 if args.compile_commands:
@@ -133,10 +133,11 @@ if args.compile_commands:
                 loader.append(entry)
                 for token in ("-Werror", "-Wnull-dereference"):
                     require(token in arguments, f"generated loader missing {token}")
-                require(("-Wno-error=null-dereference" in arguments) == (compiler_id == "GNU"),
+                require(("-Wno-null-dereference" in arguments) == (compiler_id == "GNU"),
                         f"generated loader has incorrect GCC-only exception ({compiler_id})")
+                require("-Wno-error=null-dereference" not in arguments, "obsolete generated loader exception")
             else:
-                require("-Wno-error=null-dereference" not in arguments,
+                require(all(flag not in arguments for flag in ("-Wno-null-dereference", "-Wno-error=null-dereference")),
                         f"per-source warning exception unexpectedly applies to {file.name}")
         require(len(loader) == 1,
                 f"expected exactly one generated Qt QML cache loader command, found {len(loader)}")
