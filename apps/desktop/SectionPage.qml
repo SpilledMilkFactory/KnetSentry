@@ -1116,7 +1116,7 @@ Kirigami.Page {
                         id: eventNetworkKind
                         Layout.fillWidth: true
                         enabled: !page.eventModel.busy
-                        model: [qsTr("All network records"), qsTr("Packet traffic"), qsTr("Active discovery"), qsTr("Address resolution")]
+                        model: [qsTr("All network records"), qsTr("Packet traffic"), qsTr("Active discovery"), qsTr("Address resolution"), qsTr("Device inventory evidence")]
                         Accessible.name: qsTr("Network record class")
                         onActivated: page.eventModel.clear()
                     }

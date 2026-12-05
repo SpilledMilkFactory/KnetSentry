@@ -39,7 +39,7 @@ std::optional<std::uint32_t> ipv4_filter(std::string_view address) noexcept {
 }
 } // namespace
 bool valid_network_filter(const NetworkFilter& filter) noexcept {
-    return filter.kind <= NetworkKind::Resolution && (filter.address.empty() || ipv4_filter(filter.address).has_value() ||
+    return filter.kind <= NetworkKind::Inventory && (filter.address.empty() || ipv4_filter(filter.address).has_value() ||
         core::live_lan::parse_ipv6_address(filter.address).has_value());
 }
 bool matches_network_filter(const NetworkFilter& filter, const std::optional<agent::NetworkEvidence>& evidence) noexcept {
@@ -50,7 +50,8 @@ bool matches_network_filter(const NetworkFilter& filter, const std::optional<age
     const bool discovery = p.protocol == P::DiscoveryTcp || p.protocol == P::DiscoveryNeighbor;
     const bool resolution = p.protocol == P::Arp || p.protocol == P::Ndp;
     if ((filter.kind == NetworkKind::Discovery && !discovery) || (filter.kind == NetworkKind::Resolution && !resolution) ||
-        (filter.kind == NetworkKind::Traffic && (discovery || resolution))) return false;
+        (filter.kind == NetworkKind::Traffic && (discovery || resolution)) ||
+        (filter.kind == NetworkKind::Inventory && !(discovery || resolution))) return false;
     if (filter.address.empty()) return true;
     // Discovery results identify the target, not the probing source. NDP
     // target mentions and packet endpoints remain unauthenticated evidence.
@@ -69,7 +70,7 @@ bool valid_search_query(const SearchQuery& q) noexcept {
     using A = agent::OcsfActivity;
     using M = agent::MappingResult;
     using G = agent::OcsfCategory;
-    return q.limit > 0 && q.limit <= EventStore::max_page && q.from_ms <= q.through_ms &&
+    return q.limit > 0 && q.limit <= EventStore::max_page && q.from_ms <= q.through_ms && q.received_from_ms <= q.received_through_ms &&
         (q.binding.empty() || agent::valid_delivery_binding(q.binding)) &&
         (q.source_unit.empty() || q.source_unit == "audit" || q.source_unit == agent::network_source || agent::valid_journal_unit(q.source_unit)) &&
         (!q.source_mode || *q.source_mode == J::Metadata || *q.source_mode == J::Authentication || *q.source_mode == J::Audit || *q.source_mode == J::NetworkObservation) &&
@@ -86,6 +87,7 @@ bool valid_search_query(const SearchQuery& q) noexcept {
 }
 bool matches_search_query(const SearchQuery& q, const RawEvidence& raw, const agent::NormalizedEvent& event) noexcept {
     return (q.descending ? (q.after == 0 || raw.id < q.after) : raw.id > q.after) && event.time_ms >= q.from_ms && event.time_ms <= q.through_ms &&
+        raw.received_ms >= q.received_from_ms && raw.received_ms <= q.received_through_ms &&
         (q.binding.empty() || q.binding == raw.binding) &&
         (q.source_unit.empty() || q.source_unit == raw.unit) &&
         (!q.source_mode || *q.source_mode == raw.mode) &&

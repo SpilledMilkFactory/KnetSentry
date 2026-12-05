@@ -1294,6 +1294,11 @@ void live8_network_contract() {
         const auto traffic = owner->search(filtered);
         require(traffic.status == StoreStatus::Ok && traffic.events.size() == 3 && traffic.events.front().id == id &&
             traffic.events.back().id == vlan_id, "LIVE10 sealed index packet filter");
+        filtered.network = {NetworkKind::Inventory, {}};
+        filtered.received_from_ms = 100; filtered.received_through_ms = 100;
+        require(owner->search(filtered).events.size() == 5, "LIVE10 retained inventory independent of traffic");
+        filtered.received_from_ms = 101; filtered.received_through_ms = 200;
+        require(owner->search(filtered).events.empty(), "LIVE10 sealed receiver-time boundary");
         require(!owner->raw(id).value && push(*owner, row, 500).id == id &&
             !owner->raw(arp_id).value && push(*owner, arp, 500).id == arp_id &&
             !owner->raw(discovery_id).value && push(*owner, discovery, 500).id == discovery_id &&
@@ -1311,6 +1316,7 @@ void live8_network_contract() {
     std::cout << "LIVE9 VLAN durable evidence and independent index recovery: PASS\n";
     std::cout << "LIVE9 NDP, IPv6 service and neighbor durable evidence recovery: PASS\n";
     std::cout << "LIVE10 sealed index exact address and discovery filtering: PASS\n";
+    std::cout << "LIVE10 retained inventory and receiver-time filter: PASS\n";
 }
 void reclamation_contract(bool direct) {
     Fixture first, spare;

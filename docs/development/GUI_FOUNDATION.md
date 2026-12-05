@@ -73,8 +73,10 @@ pointing into Qt's `QHash` implementation. Since M1.2 enables `-Werror` on
 KnetSentry-owned targets, this diagnostic otherwise fails the entire desktop
 build even though it does **not** originate in handwritten KnetSentry C++.
 
-The desktop CMake target now downgrades this specific diagnostic to a visible
-warning **only** for the Qt-generated QML cache loader, using CMake's
+The original exception downgraded this diagnostic to a visible warning. During
+LIVE10 the maintainer reported the warning remained visible; the desktop target
+now disables this one diagnostic **only** for the Qt-generated QML cache loader
+(`-Wno-null-dereference`), using CMake's
 source-file `COMPILE_OPTIONS`. All other translation units retain the strict
 first-party warning policy; the QML ahead-of-time compiler stays enabled.
 This is a narrowly scoped build workaround, **not** evidence that the warning
@@ -93,7 +95,7 @@ python3 scripts/verify_m13_gui.py --build-dir build/presets/linux-release
 ```
 
 The verifier requires the loader to retain `-Werror` and `-Wnull-dereference`
-and, with GCC, also receive `-Wno-error=null-dereference`; no other C++ source
+and, with GCC, also receive the overriding `-Wno-null-dereference`; no other C++ source
 may receive that exception. Clang/Clazy must not receive the GCC-specific flag. It verifies **flags**, not runtime behavior: the QML startup
 CTest and manual visible window launch remain mandatory acceptance checks.
 If the Qt-generated source path changes in a future Qt version, this check

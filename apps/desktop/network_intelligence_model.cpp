@@ -52,15 +52,25 @@ QString protocol(std::uint16_t value) {
 NetworkIntelligenceModel::NetworkIntelligenceModel(const QString& directory, QObject* parent)
     : QObject(parent), directory_(directory.toUtf8()) {
     exchange_.setInterval(20); refresh_.setInterval(15000);
+    traffic_exchange_.setInterval(20);
+    traffic_deadline_.setInterval(6000); traffic_deadline_.setSingleShot(true);
+    traffic_expiry_.setInterval(30000); traffic_expiry_.setSingleShot(true);
+    connect(&traffic_exchange_, &QTimer::timeout, this, &NetworkIntelligenceModel::advanceTraffic);
+    connect(&traffic_deadline_, &QTimer::timeout, this, [this] { finishTraffic(tr("Traffic window deadline exceeded; no coherent total available.")); });
+    connect(&traffic_expiry_, &QTimer::timeout, this, [this] { finishTraffic(tr("Traffic window expired.")); });
     expiry_.setInterval(30000); expiry_.setSingleShot(true);
     deadline_.setInterval(6000); deadline_.setSingleShot(true);
     coverage_exchange_.setInterval(20); coverage_expiry_.setInterval(30000); coverage_expiry_.setSingleShot(true);
     connect(&coverage_exchange_, &QTimer::timeout, this, &NetworkIntelligenceModel::advanceCoverage);
     connect(&coverage_expiry_, &QTimer::timeout, this, [this] { coverage_ = tr("Live accounting expired."); Q_EMIT changed(); });
     connect(&exchange_, &QTimer::timeout, this, &NetworkIntelligenceModel::advance);
-    connect(&refresh_, &QTimer::timeout, this, [this] { refresh(); refreshCoverage(); });
+    connect(&refresh_, &QTimer::timeout, this, [this] { refresh(); refreshCoverage(); if (!traffic_busy_ && !traffic_more_) refreshTraffic(1, QString{}); });
     connect(&expiry_, &QTimer::timeout, this, [this] { discard(tr("Stored network snapshot expired. Refresh to view evidence.")); });
-    connect(&deadline_, &QTimer::timeout, this, [this] { discard(tr("Network snapshot query deadline exceeded.")); });
+    connect(&deadline_, &QTimer::timeout, this, [this] {
+        if (catalog_mode_ && catalog_.records() != 0) publish(true, false);
+        else if (!pending_.empty()) publish(true, false);
+        else discard(tr("Network snapshot query deadline exceeded."));
+    });
     clear();
 }
 void NetworkIntelligenceModel::setDirectory(const QString& directory) {
@@ -69,19 +79,21 @@ void NetworkIntelligenceModel::setDirectory(const QString& directory) {
 }
 void NetworkIntelligenceModel::discard(const QString& reason) {
     client_.cancel(); exchange_.stop(); expiry_.stop(); deadline_.stop(); pending_.clear();
+    catalog_ = {}; catalog_pages_ = 0;
     query_ = {}; snapshot_.reset(); keys_.clear(); peer_keys_.clear(); labels_.clear(); peer_labels_.clear(); peer_links_.clear(); minute_labels_.clear(); minute_bytes_.clear();
     selected_ = -1; detail_.clear(); busy_ = false; older_ = false; summary_ = reason; Q_EMIT changed();
 }
 void NetworkIntelligenceModel::clear() {
-    automatic_ = false; refresh_.stop(); filter_.clear(); address_.clear(); kind_ = storage::NetworkKind::Any; selection_.reset();
+    automatic_ = false; catalog_mode_ = false; refresh_.stop(); filter_.clear(); address_.clear(); kind_ = storage::NetworkKind::Any; selection_.reset();
     coverage_client_.cancel(); coverage_exchange_.stop(); coverage_expiry_.stop(); coverage_kind_ = service::NetworkRead::None;
     coverage_ = tr("Live capture and discovery accounting not requested.");
+    finishTraffic(tr("No traffic window requested."));
     discard(configured() ? tr("No current network snapshot. Refresh to inspect indexed evidence.") :
         tr("Network intelligence unavailable — no explicitly approved event IPC directory."));
 }
 void NetworkIntelligenceModel::setAutomatic(bool enabled) {
     automatic_ = enabled && configured();
-    if (automatic_) { refresh_.start(); refresh(); refreshCoverage(); } else refresh_.stop();
+    if (automatic_) { refresh_.start(); refresh(); refreshCoverage(); refreshTraffic(1, QString{}); } else refresh_.stop();
     Q_EMIT changed();
 }
 void NetworkIntelligenceModel::refresh() {
@@ -97,20 +109,115 @@ QString NetworkIntelligenceModel::selectedAddress() const {
     return selected_ >= 0 ? QString::fromStdString(keys_.at(static_cast<std::size_t>(selected_)).address) : QString{};
 }
 void NetworkIntelligenceModel::setQuery(int kind, const QString& address) {
-    if (kind < 0 || kind > 3 || address.size() > 45 || busy_) return;
+    if (kind < 0 || kind > 4 || address.size() > 45 || busy_) return;
     const auto requested = static_cast<storage::NetworkKind>(kind);
     const auto numeric = address.toUtf8().toStdString();
     if (!storage::valid_network_filter({requested, numeric})) {
         discard(tr("Invalid exact IPv4 or canonical IPv6 address.")); return;
     }
-    kind_ = requested; address_ = address; filter_.clear(); selection_.reset(); refresh();
+    catalog_mode_ = false; kind_ = requested; address_ = address; filter_.clear(); selection_.reset(); refresh();
+}
+void NetworkIntelligenceModel::startCatalog(bool includeTraffic) {
+    if (!configured() || busy_) return;
+    automatic_ = false; refresh_.stop(); catalog_mode_ = true;
+    kind_ = includeTraffic ? storage::NetworkKind::Any : storage::NetworkKind::Inventory;
+    address_.clear(); filter_.clear(); selection_.reset(); refresh();
 }
 void NetworkIntelligenceModel::older() {
     if (!older_ || busy_) return;
     automatic_ = false; refresh_.stop();
-    const auto continuation = query_;
-    discard(tr("Reading older indexed network records…"));
-    query_ = continuation; busy_ = true; deadline_.start(); request(); Q_EMIT changed();
+    if (catalog_mode_) {
+        // Preserve the cursor, builder and revision; never merge a new revision.
+        client_.cancel(); exchange_.stop(); expiry_.stop(); deadline_.stop();
+        catalog_pages_ = 0; older_ = false;
+        summary_ = tr("Continuing the same retained-index inventory revision…");
+    } else {
+        const auto continuation = query_;
+        discard(tr("Reading older indexed network records…"));
+        query_ = continuation;
+    } busy_ = true; deadline_.start(); request(); Q_EMIT changed();
+}
+void NetworkIntelligenceModel::finishTraffic(const QString& message) {
+    traffic_client_.cancel(); traffic_exchange_.stop(); traffic_deadline_.stop(); traffic_expiry_.stop();
+    traffic_query_ = {}; traffic_totals_ = {}; traffic_pages_ = 0; traffic_busy_ = false; traffic_more_ = false;
+    traffic_window_ = message; Q_EMIT changed();
+}
+void NetworkIntelligenceModel::refreshTraffic(int minutes, const QString& address) {
+    if (!configured() || traffic_busy_ || (minutes != 1 && minutes != 15 && minutes != 60 && minutes != 1440) || address.size() > 45) return;
+    const auto numeric = address.toUtf8().toStdString();
+    if (!storage::valid_network_filter({storage::NetworkKind::Traffic, numeric})) {
+        finishTraffic(tr("Invalid exact address for traffic window.")); return;
+    }
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    const auto duration = static_cast<qint64>(minutes) * 60000;
+    if (now <= duration) { finishTraffic(tr("Invalid receiver clock.")); return; }
+    finishTraffic(tr("Reading audited receiver-time traffic totals…"));
+    traffic_query_.mode = 4; traffic_query_.source = std::string(agent::network_source); traffic_query_.descending = true;
+    traffic_query_.network_kind = storage::NetworkKind::Traffic; traffic_query_.network_address = numeric;
+    traffic_query_.traffic_window = service::ReceiverWindow{static_cast<std::uint64_t>(now - duration), static_cast<std::uint64_t>(now - 1)};
+    traffic_busy_ = true; traffic_deadline_.start(); requestTraffic(); Q_EMIT changed();
+}
+void NetworkIntelligenceModel::continueTraffic() {
+    if (!configured() || traffic_busy_ || !traffic_more_ || !traffic_query_.traffic_window) return;
+    automatic_ = false; refresh_.stop(); traffic_expiry_.stop();
+    traffic_pages_ = 0; traffic_more_ = false; traffic_busy_ = true;
+    traffic_deadline_.start(); requestTraffic(); Q_EMIT changed();
+}
+void NetworkIntelligenceModel::requestTraffic() {
+    const auto id = QString::number(QRandomGenerator::system()->generate64(), 16).rightJustified(16, QLatin1Char('0')).toLatin1();
+    traffic_client_.begin_events(std::string_view(directory_.constData(), static_cast<std::size_t>(directory_.size())),
+        std::string_view(id.constData(), static_cast<std::size_t>(id.size())), traffic_query_);
+    if (traffic_client_.state() != service::HealthQueryState::Pending) { finishTraffic(tr("Traffic window unavailable.")); return; }
+    traffic_exchange_.start();
+}
+void NetworkIntelligenceModel::advanceTraffic() {
+    traffic_client_.advance();
+    if (traffic_client_.state() == service::HealthQueryState::Pending) return;
+    traffic_exchange_.stop();
+    const auto& reply = traffic_client_.events();
+    if (traffic_client_.state() != service::HealthQueryState::Available || !reply ||
+        reply->page.status != storage::StoreStatus::Ok || !reply->traffic ||
+        (!traffic_query_.session.empty() && (reply->session != traffic_query_.session || reply->page.revision != traffic_query_.revision))) {
+        finishTraffic(tr("Traffic window unavailable or storage revision changed; no mixed totals displayed.")); return;
+    }
+    const auto& r = *reply->traffic;
+    traffic_query_.session = reply->session; traffic_query_.revision = reply->page.revision;
+    const auto add = [](std::uint64_t& total, std::uint64_t value) {
+        if (value > UINT64_MAX - total) return false;
+        total += value; return true;
+    };
+    if (!add(traffic_totals_.records, r.records) || !add(traffic_totals_.inbound_packets, r.inbound_packets) ||
+        !add(traffic_totals_.inbound_bytes, r.inbound_bytes) || !add(traffic_totals_.outbound_packets, r.outbound_packets) ||
+        !add(traffic_totals_.outbound_bytes, r.outbound_bytes) || !add(traffic_totals_.local_packets, r.local_packets) ||
+        !add(traffic_totals_.local_bytes, r.local_bytes)) {
+        finishTraffic(tr("Traffic aggregate overflow; no total asserted.")); return;
+    }
+    ++traffic_pages_;
+    traffic_query_.after = r.cursor;
+    if (!reply->page.more || traffic_pages_ == 32) { publishTraffic(!reply->page.more); return; }
+    traffic_client_.cancel(); requestTraffic();
+}
+void NetworkIntelligenceModel::publishTraffic(bool complete) {
+    const auto window = *traffic_query_.traffic_window;
+    const auto duration = window.through_ms - window.from_ms + 1;
+    const auto& t = traffic_totals_;
+    const auto line = [&](std::uint64_t packets, std::uint64_t bytes) {
+        const auto base = tr("%1 observations / %2 IP bytes").arg(number(packets), number(bytes));
+        return complete ? base + (bytes <= UINT64_MAX / 8000U ? tr(" / %1 observed bit/s").arg(number(bytes * 8000U / duration)) : tr(" / rate out of range")) : base;
+    };
+    const auto scope = traffic_query_.network_address.empty() ? tr("all approved observation scopes") :
+        QString::fromStdString(traffic_query_.network_address) + tr(" (all matching scopes)");
+    auto message = tr("Receiver-time window %1 – %2 · %3\nInbound: %4\nOutbound: %5\nEast-west: %6")
+        .arg(timestamp(window.from_ms), timestamp(window.through_ms), scope, line(t.inbound_packets, t.inbound_bytes),
+            line(t.outbound_packets, t.outbound_bytes), line(t.local_packets, t.local_bytes));
+    message += complete ? tr("\nComplete matching retained index scan. Observed rates are not physical link bandwidth; capture loss, retention and duplicate sensors may affect them.") :
+        tr("\nPartial window (%1 records): continue the same retained-index revision; no rate asserted.").arg(number(t.records));
+    if (complete) finishTraffic(message);
+    else {
+        traffic_client_.cancel(); traffic_exchange_.stop(); traffic_deadline_.stop();
+        traffic_busy_ = false; traffic_more_ = true; traffic_window_ = message; Q_EMIT changed();
+    }
+    traffic_expiry_.start();
 }
 void NetworkIntelligenceModel::refreshCoverage() {
     if (!configured() || coverage_kind_ != service::NetworkRead::None) return;
@@ -143,9 +250,19 @@ void NetworkIntelligenceModel::advanceCoverage() {
         coverage_ += tr("\nPort discovery (%1): %2 planned · %3 attempted · %4 open · %5 refused · %6 unknown · %7 denied · %8 confirmed")
             .arg(state, number(c[0]), number(c[1]), number(c[2]), number(c[3]), number(c[4]), number(c[5]), number(c[6]));
         coverage_kind_ = R::Hosts;
-    } else {
+    } else if (coverage_kind_ == R::Hosts) {
         coverage_ += tr("\nHost discovery (%1): %2 planned · %3 responsive · %4 nonresponsive · %5 unreachable · %6 untested · %7 recognized greetings · %8 unstarted port checks")
             .arg(state, number(c[0]), number(c[1]), number(c[2]), number(c[3]), number(c[4]), number(c[5]), number(c[6]));
+        coverage_kind_ = R::Rates;
+    } else {
+        coverage_ += tr("\nLive durable admission rates (%1)").arg(state);
+        if (result->state == service::NetworkReadState::Active) {
+            const auto rate = [&](std::uint64_t bytes) {
+                return bytes <= UINT64_MAX / 8U ? tr("%1 observed bit/s").arg(number(bytes * 8U / c[0])) : tr("rate out of range");
+            };
+            coverage_ += tr(" over %1 complete monotonic seconds: inbound %2 · outbound %3 · east-west %4")
+                .arg(number(c[0]), rate(c[2]), rate(c[4]), rate(c[6]));
+        } else coverage_ += tr(" — no current complete rate window.");
         coverage_ += tr("\nSeparate session-local reads, not a synchronized snapshot or whole-LAN visibility guarantee. Read at %1.")
             .arg(QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
         coverage_kind_ = R::None; coverage_expiry_.start();
@@ -169,6 +286,18 @@ void NetworkIntelligenceModel::advance() {
     if (client_.state() != service::HealthQueryState::Available || !response) {
         discard(tr("Network evidence query unavailable or rejected.")); return;
     }
+    if (catalog_mode_) {
+        if (response->page.status != storage::StoreStatus::Ok ||
+            (!query_.session.empty() && (response->session != query_.session || response->page.revision != query_.revision)) ||
+            !catalog_.append(response->page.events, response->page.more)) {
+            discard(tr("Catalog unavailable: revision changed, invalid evidence, or explicit catalog capacity exceeded. No mixed inventory displayed.")); return;
+        }
+        query_.session = response->session; query_.revision = response->page.revision;
+        if (!response->page.events.empty()) query_.after = response->page.events.back().id;
+        ++catalog_pages_;
+        if (!response->page.more || catalog_pages_ == 64) { publish(response->page.more, false); return; }
+        client_.cancel(); request(); return;
+    }
     // Under continuous ingestion a strict continuation may become stale. Show
     // only the first complete page, never combine different revisions.
     if (response->page.status == storage::StoreStatus::Stale && !pending_.empty() && response->session == query_.session) {
@@ -176,18 +305,18 @@ void NetworkIntelligenceModel::advance() {
     }
     if (response->page.status != storage::StoreStatus::Ok ||
         (!query_.session.empty() && (response->session != query_.session || response->page.revision != query_.revision)) ||
-        pending_.size() + response->page.events.size() > ni::max_records) {
+        pending_.size() + response->page.events.size() > (kind_ == storage::NetworkKind::Inventory ? ni::max_records : ni::recent_records)) {
         discard(tr("Network snapshot refused, unavailable or changed manager session.")); return;
     }
     query_.session = response->session; query_.revision = response->page.revision;
     pending_.insert(pending_.end(), response->page.events.begin(), response->page.events.end());
-    if (!response->page.more || pending_.size() == ni::max_records) { publish(response->page.more, false); return; }
+    if (!response->page.more || pending_.size() == (kind_ == storage::NetworkKind::Inventory ? ni::max_records : ni::recent_records)) { publish(response->page.more, false); return; }
     if (response->page.events.empty()) { discard(tr("Invalid network continuation.")); return; }
     query_.after = response->page.events.back().id; client_.cancel(); request();
 }
 void NetworkIntelligenceModel::publish(bool more, bool changed_revision) {
     if (!pending_.empty()) query_.after = pending_.back().id;
-    snapshot_ = ni::project(pending_, more);
+    snapshot_ = catalog_mode_ ? catalog_.snapshot() : ni::project(pending_, more);
     client_.cancel(); exchange_.stop(); deadline_.stop(); pending_.clear(); busy_ = false;
     if (!snapshot_) { discard(tr("Invalid network snapshot; no attribution displayed.")); return; }
     const auto& s = *snapshot_;
@@ -195,8 +324,13 @@ void NetworkIntelligenceModel::publish(bool more, bool changed_revision) {
     summary_ = tr("%1 indexed network records · %2 scoped LAN address entries · %3 directed conversations\nInbound: %4\nOutbound: %5\nEast-west: %6")
         .arg(number(s.records), number(static_cast<std::uint64_t>(local)), number(s.conversations.size()), traffic(s.inbound), traffic(s.outbound), traffic(s.east_west));
     if (s.records != 0) summary_ += tr("\nReceiver time range: %1 – %2").arg(timestamp(s.first_ms), timestamp(s.last_ms));
-    summary_ += changed_revision ? tr("\nStorage changed during paging; first coherent page only.") : more ? tr("\nOlder records omitted by the 64-record view bound.") : tr("\nEnd of returned indexed history.");
-    summary_ += tr("\nNot an exhaustive inventory or link bandwidth measurement; duplicate observations across sensors are not deduplicated.");
+    summary_ += changed_revision ? tr("\nStorage changed during paging; first coherent page only.") : more ? tr("\nOlder records omitted by the bounded view; use Older indexed records.") : tr("\nEnd of returned indexed history.");
+    if (catalog_mode_) summary_ += more ? tr("\nPartial retained catalog: continue older indexed records to accumulate the same revision.") :
+        tr("\nComplete matching retained catalog. Subject to index retention; only observed/discovered addresses, not proof of all physical hosts.");
+    if (catalog_mode_) summary_ += tr("\nCatalog limits: 4,096 scoped addresses, 32,768 distinct address/service pairs, latest 16 evidence IDs per address; use traffic history for conversation details.");
+    if (kind_ == storage::NetworkKind::Inventory)
+        summary_ += tr("\nDurably indexed discovery and address-resolution evidence, independent of packet volume; subject to index retention. Target mentions are not confirmed devices.");
+    summary_ += tr("\nNot a physical network inventory guarantee or link bandwidth measurement; duplicate observations across sensors are not deduplicated.");
     for (const auto& [id, total] : s.protocols) summary_ += tr("\n%1: %2").arg(protocol(id), traffic(total));
     older_ = more && !changed_revision; expiry_.start(); rebuild(selection_);
 }
@@ -237,7 +371,9 @@ void NetworkIntelligenceModel::inspect(const Key& key) {
             a.neighbor_seen ? tr("yes") : tr("not in sample"), a.target_only ? tr("yes") : tr("not in sample"));
     if (a.mac != 0) detail_ += a.mac_conflict ? tr("\nConflicting MAC claims; no attribution made.") :
         tr("\nObserved MAC claim: %1 (not authenticated)").arg(QString::number(static_cast<qulonglong>(a.mac), 16).rightJustified(12, QLatin1Char('0')));
-    detail_ += tr("\nFirst/last in sample: %1 – %2\nSent: %3\nReceived: %4").arg(timestamp(a.first_ms), timestamp(a.last_ms), traffic(a.sent), traffic(a.received));
+    for (const auto& related : a.related_addresses)
+        detail_ += tr("\nCandidate same-link address (matching unauthenticated MAC claim): %1").arg(label(related));
+    detail_ += tr("\nFirst/last in returned evidence: %1 – %2\nSent: %3\nReceived: %4").arg(timestamp(a.first_ms), timestamp(a.last_ms), traffic(a.sent), traffic(a.received));
     for (const auto& [port, observed] : a.services) {
         detail_ += tr("\nTCP %1: %2 · greeting %3 · evidence #%4 at %5").arg(number(port), observed.open ? tr("open observed") : tr("refused observed"),
             signature(observed.signature), number(observed.id), timestamp(observed.received_ms));

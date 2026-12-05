@@ -432,12 +432,12 @@ SearchPage SqliteEventStore::search(const SearchQuery& q) const try {
     page.status = StoreStatus::Ok;
     // Mapping revision 1 emits only Unknown severity. Verify the store even
     // for an impossible severity predicate; never manufacture a severity.
-    if ((!q.descending && q.after >= ceiling) || q.from_ms > ceiling || (q.severity && *q.severity != agent::OcsfSeverity::Unknown)) {
+    if ((!q.descending && q.after >= ceiling) || q.from_ms > ceiling || q.received_from_ms > ceiling || (q.severity && *q.severity != agent::OcsfSeverity::Unknown)) {
         tx.commit(); return page;
     }
     // Compose only fixed clauses; user values are always bound parameters.
     // Avoid optional-filter OR expressions that prevent useful index lookups.
-    std::string sql = "SELECT id,binding,unit,wire,mode,received,held,endpoint,cursor,time_ms,class_uid,status_id,activity_id,mapping FROM events WHERE time_ms IS NOT NULL AND time_ms BETWEEN ?2 AND ?3";
+    std::string sql = "SELECT id,binding,unit,wire,mode,received,held,endpoint,cursor,time_ms,class_uid,status_id,activity_id,mapping FROM events WHERE time_ms IS NOT NULL AND time_ms BETWEEN ?2 AND ?3 AND received BETWEEN ?13 AND ?14";
     sql += q.descending ? " AND id<?1" : " AND id>?1";
     if (q.class_uid) { sql += " AND class_uid=?4"; }
     if (q.status_id) { sql += " AND status_id=?5"; }
@@ -454,6 +454,7 @@ SearchPage SqliteEventStore::search(const SearchQuery& q) const try {
     if (q.status_id) { s.number(5, static_cast<std::uint64_t>(*q.status_id)); }
     if (!q.binding.empty()) { s.string(6, q.binding); }
     s.number(7, q.limit + 1);
+    s.number(13, q.received_from_ms); s.number(14, std::min(q.received_through_ms, ceiling));
     if (!q.source_unit.empty()) { s.string(8, q.source_unit); }
     if (q.source_mode) { s.number(9, static_cast<std::uint64_t>(*q.source_mode)); }
     if (q.category) { s.number(10, *q.category == agent::OcsfCategory::IdentityAndAccessManagement ? 3002U : 0U); }

@@ -53,6 +53,7 @@ public:
     // Same-owner audited IPC only. Counts represent completed validated turns
     // and confirmed store operations, not all wire traffic or durable counters.
     [[nodiscard]] std::string accounting(std::string_view request_id) const;
+    [[nodiscard]] std::string rates(std::string_view request_id) const;
 private:
     struct Discovery;
     std::unique_ptr<Discovery> discovery_;

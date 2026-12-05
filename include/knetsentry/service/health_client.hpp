@@ -39,7 +39,7 @@ struct VolumeStatus {
     std::string_view id, bool rotation) noexcept;
 [[nodiscard]] std::optional<VolumeStatus> decode_volume_log(std::string_view payload, std::string_view id, std::int64_t after) noexcept;
 
-enum class NetworkRead : std::uint8_t { None, Capture, Ports, Hosts };
+enum class NetworkRead : std::uint8_t { None, Capture, Ports, Hosts, Rates };
 enum class NetworkReadState : std::uint8_t { Inactive, Starting, Active, Complete, Stopped, Withdrawn };
 struct NetworkAccounting final {
     NetworkRead kind{NetworkRead::None};

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Chris Sutton
 # SPDX-License-Identifier: MIT
-"""LIVE10 bounded indexed network intelligence source contract; runtime separate."""
+"""LIVE10 retained catalog and network intelligence source contract; runtime separate."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -9,19 +9,21 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def main() -> None:
     checks = {
-        'src/service/network_intelligence.cpp': ('rows.size() > max_records', 'parse_network_evidence(wire)', 'mac_conflict', 'out.conversations', 'out.minutes', 'DiscoveryNeighbor', 'p.ndp_target6'),
-        'src/agent/event_store.cpp': ('valid_network_filter', 'matches_network_filter', 'inet_pton'),
-        'src/agent/split_event_store.cpp': ('matches_network_filter(q.network, e.network)',),
-        'src/service/event_query.cpp': ('network_kind', 'network_address', 'matches_network_filter'),
-        'src/service/health_client.cpp': ('decode_network_accounting', 'DISCOVERY_HOSTS', 'bounded_sum'),
-        'apps/desktop/network_intelligence_model.cpp': ('ni::project', 'first coherent page only', 'refreshCoverage', 'expiry_.setInterval(30000)', 'refresh_.setInterval(15000)'),
-        'apps/desktop/NetworkIntelligence.qml': ('Observed network intelligence', 'Discovery only', 'selectPeer', 'Query indexed history', 'SnapshotBars'),
+        'src/service/network_intelligence.cpp': ('rows.size() > max_records', 'parse_network_evidence(wire)', 'mac_conflict', 'out.conversations', 'out.minutes', 'DiscoveryNeighbor', 'p.ndp_target6', 'InventoryBuilder::append', 'max_assets', 'max_services', 'RollingTraffic::snapshot', 'conflicted_domains'),
+        'src/agent/event_store.cpp': ('valid_network_filter', 'matches_network_filter', 'inet_pton', 'NetworkKind::Inventory', 'received_from_ms'),
+        'src/agent/split_event_store.cpp': ('matches_network_filter(q.network, e.network)', 'received_from_ms'),
+        'src/service/event_query.cpp': ('network_kind', 'network_address', 'matches_network_filter', 'traffic_window', 'view->east_west'),
+        'src/service/health_client.cpp': ('decode_network_accounting', 'DISCOVERY_HOSTS', 'bounded_sum', 'NETWORK_RATES'),
+        'apps/desktop/network_intelligence_model.cpp': ('ni::project', 'first coherent page only', 'refreshCoverage', 'expiry_.setInterval(30000)', 'refresh_.setInterval(15000)', 'catalog_.append', 'continueTraffic', 'traffic_query_.revision'),
+        'apps/desktop/NetworkIntelligence.qml': ('Observed network intelligence', 'Discovery only', 'selectPeer', 'Query indexed history', 'SnapshotBars', 'startCatalog(true)', 'continueTraffic', 'graph.nodeCount'),
         'apps/desktop/SectionPage.qml': ('searchNetwork', 'sourceComponent: NetworkIntelligence'),
         'apps/desktop/CMakeLists.txt': ('network_intelligence_model.cpp', 'NetworkIntelligence.qml'),
-        'tests/event_explorer_m68.cpp': ('LIVE10 bounded scoped topology, service history and accounting validation: PASS', 'LIVE10 actual indexed network query and accounting IPC: PASS'),
-        'tests/split_storage_m610.cpp': ('LIVE10 sealed index exact address and discovery filtering: PASS',),
-        'tests/event_explorer_runtime_m68.py': ('LIVE10 actual indexed network query and accounting IPC: PASS',),
-        'docs/development/LIVE_DEVICE_INTELLIGENCE_LIVE10.md': ('not milestone acceptance', 'not** a durable, exhaustive device catalog'),
+        'tests/event_explorer_m68.cpp': ('LIVE10 bounded scoped topology, service history and accounting validation: PASS', 'LIVE10 actual indexed network query and accounting IPC: PASS', 'LIVE10 retained catalog cumulative reconstruction and cursor refusal: PASS', 'LIVE10 independent inventory, receiver rollup and rolling rate contracts: PASS', 'LIVE10 actual inventory attribution, rollup and rate IPC: PASS'),
+        'tests/split_storage_m610.cpp': ('LIVE10 sealed index exact address and discovery filtering: PASS', 'LIVE10 retained inventory and receiver-time filter: PASS'),
+        'tests/event_explorer_runtime_m68.py': ('LIVE10 actual indexed network query and accounting IPC: PASS', 'LIVE10 actual inventory attribution, rollup and rate IPC: PASS'),
+        'src/service/manager_network.cpp': ('live_rates.note', 'ManagerNetwork::rates'),
+        'scripts/live8_manager_fixture.py': ('LIVE10 actual confirmed admission rates, unsupported exclusion and withdrawal: PASS', 'expected_rates', 'WITHDRAWN'),
+        'docs/development/LIVE_DEVICE_INTELLIGENCE_LIVE10.md': ('not milestone acceptance', 'not** a separately maintained materialized inventory', '19:35:21Z'),
     }
     for name, tokens in checks.items():
         text = (ROOT / name).read_text(encoding='utf-8')

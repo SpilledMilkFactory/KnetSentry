@@ -67,7 +67,7 @@ struct EventSummary {
 };
 // Optional exact numeric address and record class. No hostnames, patterns or
 // resolution requests; matching is against validated indexed observations.
-enum class NetworkKind : std::uint8_t { Any, Traffic, Discovery, Resolution };
+enum class NetworkKind : std::uint8_t { Any, Traffic, Discovery, Resolution, Inventory };
 struct NetworkFilter {
     NetworkKind kind{NetworkKind::Any};
     std::string_view address;
@@ -92,6 +92,7 @@ struct SearchQuery {
     std::optional<agent::MappingResult> mapping;
     bool descending{}; // Storage ID order; after=0 starts either direction.
     NetworkFilter network{};
+    std::uint64_t received_from_ms{}, received_through_ms{std::numeric_limits<std::uint64_t>::max()}; // Inclusive receiver time.
 };
 // Shared query contract for both backends; not an authorization boundary.
 [[nodiscard]] bool valid_search_query(const SearchQuery& query) noexcept;

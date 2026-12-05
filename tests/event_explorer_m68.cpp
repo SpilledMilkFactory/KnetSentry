@@ -194,6 +194,70 @@ void live8_query_contract() {
         !decode_network_accounting("KSIPC/1 DISCOVERY_HOSTS 0123456789abcdef COMPLETE 4 2 1 1 1 1 0\n", request_id, R::Hosts),
         "LIVE10 typed accounting validation");
     std::cout << "LIVE10 bounded scoped topology, service history and accounting validation: PASS\n";
+    // A burst of packet metadata must not displace older discovery/resolution
+    // from the independently queried retained inventory evidence.
+    for (std::uint64_t i = 9; i <= 82; ++i) {
+        const auto busy = encode_network_evidence(i, binding, "KSNET/1 P 100 7 3232235796 3232235806 17 41001 443 80 3 0\n");
+        const auto pushed = store.append({std::string(96, 'a'), network_source, busy, JournalMode::NetworkObservation, 200});
+        require(pushed.status == StoreStatus::Ok && store.index(pushed.id).status == StoreStatus::Ok, "LIVE10 busy inventory fixture");
+    }
+    auto inventory = query; inventory.descending = true; inventory.network_kind = NetworkKind::Inventory;
+    const auto catalog = fetch(store, inventory);
+    require(catalog.page.events.size() == 4 && !catalog.page.more && catalog.page.events.front().id == 8 && catalog.page.events.back().id == 3,
+        "LIVE10 independent inventory evidence under packet pressure");
+    ni::InventoryBuilder builder;
+    auto all = query; all.descending = true;
+    for (;;) {
+        const auto batch = fetch(store, all);
+        require(builder.append(batch.page.events, batch.page.more), "LIVE10 catalog retained page accumulation");
+        if (!batch.page.more) break;
+        all.after = batch.page.events.back().id; all.revision = batch.page.revision; all.session = batch.session;
+    }
+    const auto complete = builder.snapshot();
+    require(complete && complete->records == 82 && !complete->more && complete->east_west.packets == 78 &&
+        complete->east_west.bytes == 6200 && std::ranges::any_of(complete->assets, [](const auto& entry) {
+            return entry.second.services.contains(22) && entry.second.services.at(22).signature == live_packet::ServiceSignature::Ssh2;
+        }) && std::ranges::all_of(complete->assets, [](const auto& entry) {
+            return entry.second.evidence.size() <= ni::InventoryBuilder::evidence_per_asset;
+        }), "LIVE10 complete catalog beyond recent packet volume");
+    require(!builder.append(catalog.page.events, false) && !builder.snapshot(), "LIVE10 catalog replay after completion refusal");
+    ni::InventoryBuilder duplicate;
+    require(duplicate.append(catalog.page.events, true) && !duplicate.append(catalog.page.events, false) && !duplicate.snapshot(),
+        "LIVE10 duplicate catalog cursor refusal");
+    auto rollup = query; rollup.descending = true; rollup.network_kind = NetworkKind::Traffic;
+    rollup.traffic_window = ReceiverWindow{200, 200};
+    auto part = fetch(store, rollup);
+    require(part.traffic && part.traffic->records == 32 && part.traffic->local_bytes == 2560 && part.page.more && part.page.events.empty(),
+        "LIVE10 receiver-time aggregate first page");
+    rollup.after = part.traffic->cursor; rollup.revision = part.page.revision; rollup.session = part.session;
+    part = fetch(store, rollup);
+    require(part.traffic && part.traffic->records == 32 && part.page.more, "LIVE10 aggregate second page");
+    rollup.after = part.traffic->cursor;
+    part = fetch(store, rollup);
+    require(part.traffic && part.traffic->records == 10 && part.traffic->local_bytes == 800 && !part.page.more, "LIVE10 aggregate final page");
+    rollup = query; rollup.descending = true; rollup.network_kind = NetworkKind::Traffic; rollup.traffic_window = ReceiverWindow{101, 199};
+    require(fetch(store, rollup).traffic->records == 0, "LIVE10 empty receiver window not source clock");
+    rollup.traffic_window = ReceiverWindow{100, 100}; rollup.network_address = "192.168.1.20";
+    require(fetch(store, rollup).traffic->local_bytes == 160, "LIVE10 exact address receiver aggregate");
+    require(!decode_event_page("KSIPC/1 EVENTS 0123456789abcdef OK 0123456789abcdef0123456789abcdef 1 0\nR 1 1 0 1 0 0 1 80\n", request_id, rollup),
+        "LIVE10 malformed aggregate refusal");
+    rollup.traffic_window = ReceiverWindow{100, 86400100};
+    require(encode_event_request(rollup, request_id).empty(), "LIVE10 oversized receiver window refusal");
+    ni::RollingTraffic rate; rate.start(100);
+    auto p = parse_network_evidence(wire)->packet;
+    require(rate.note(p, 100) && !rate.snapshot(101) && rate.note(p, 101) && rate.note(p, 102), "LIVE10 rate startup");
+    auto sample = rate.snapshot(102);
+    require(sample && sample->seconds == 1 && sample->totals.east_west.packets == 1 && sample->totals.east_west.bytes == p.ip_bytes,
+        "LIVE10 complete-second rate excludes current and startup");
+    require(rate.note(p, 161) && rate.snapshot(161)->seconds == 60 && rate.snapshot(161)->totals.east_west.packets == 2,
+        "LIVE10 rolling current-slot separation");
+    require(rate.snapshot(162)->totals.east_west.packets == 2 && rate.snapshot(223)->totals.east_west.packets == 0 && !rate.note(p, 160),
+        "LIVE10 bucket expiry and clock rollback refusal");
+    require(decode_network_accounting("KSIPC/1 NETWORK_RATES 0123456789abcdef ACTIVE 60 0 0 0 0 2 160\n", request_id, R::Rates).has_value() &&
+        !decode_network_accounting("KSIPC/1 NETWORK_RATES 0123456789abcdef STARTING 0 0 0 0 0 1 80\n", request_id, R::Rates) &&
+        !decode_network_accounting("KSIPC/1 NETWORK_RATES 0123456789abcdef ACTIVE 61 0 0 0 0 0 0\n", request_id, R::Rates), "LIVE10 rate wire validation");
+    std::cout << "LIVE10 independent inventory, receiver rollup and rolling rate contracts: PASS\n";
+    std::cout << "LIVE10 retained catalog cumulative reconstruction and cursor refusal: PASS\n";
     auto response = response_for(store, query);
     const auto end = response.rfind(' ');
     require(end != response.npos && !decode_event_page(response.substr(0, end) + '\n', request_id, query), "LIVE8 missing metadata refusal");
@@ -289,7 +353,17 @@ void client_network_check(std::string_view dir) {
     const auto projected = network_intelligence::project(discovery.page.events, discovery.page.more);
     require(projected && projected->assets.size() == 1 && projected->conversations.empty() &&
         projected->assets.begin()->second.neighbor_seen, "LIVE10 actual discovery projection");
-    for (const auto kind : {NetworkRead::Capture, NetworkRead::Ports, NetworkRead::Hosts}) {
+    q.network_kind = NetworkKind::Inventory; q.network_address.clear();
+    const auto inventory = client_page(dir, q);
+    const auto catalog = network_intelligence::project(inventory.page.events, inventory.page.more);
+    require(catalog && catalog->records == 6 && std::ranges::any_of(catalog->assets, [](const auto& entry) {
+        return entry.first.address == "fd00::14" && std::ranges::any_of(entry.second.related_addresses, [](const auto& peer) { return peer.address == "192.168.1.20"; });
+    }), "LIVE10 same-link dual-stack candidate through actual index");
+    q.network_kind = NetworkKind::Traffic; q.traffic_window = ReceiverWindow{100, 100};
+    const auto rollup = client_page(dir, q);
+    require(rollup.traffic && rollup.traffic->records == 3 && rollup.traffic->local_bytes == 220 && !rollup.page.more && rollup.page.events.empty(),
+        "LIVE10 actual receiver-time traffic rollup");
+    for (const auto kind : {NetworkRead::Capture, NetworkRead::Ports, NetworkRead::Hosts, NetworkRead::Rates}) {
         HealthClient client; client.begin_network(dir, request_id, kind);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         while (client.state() == HealthQueryState::Pending && std::chrono::steady_clock::now() < deadline) {
@@ -300,6 +374,7 @@ void client_network_check(std::string_view dir) {
             "LIVE10 actual audited accounting response");
     }
     std::cout << "LIVE10 actual indexed network query and accounting IPC: PASS\n";
+    std::cout << "LIVE10 actual inventory attribution, rollup and rate IPC: PASS\n";
     std::cout << "LIVE9 actual typed network IPC transport and native client: PASS\n";
 }
 void client_check(std::string_view dir) {

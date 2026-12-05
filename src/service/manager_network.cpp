@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include <knetsentry/service/manager_network.hpp>
+#include <knetsentry/service/network_intelligence.hpp>
 #include <knetsentry/core/linux_topology.hpp>
 #include <algorithm>
 #include <array>
@@ -77,6 +78,10 @@ std::string epoch() {
         binding += digits.at(byte >> 4U); binding += digits.at(byte & 15U);
     }
     return agent::valid_delivery_binding(binding) ? binding : std::string{};
+}
+std::uint64_t steady_second() noexcept {
+    const auto value = std::chrono::duration_cast<std::chrono::seconds>(Clock::now().time_since_epoch()).count();
+    return value > 0 ? static_cast<std::uint64_t>(value) : 0;
 }
 std::uint64_t received_ms() noexcept {
     const auto value = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -407,6 +412,7 @@ struct ManagerNetwork::Impl {
     // turns, examined, accepted, unsupported, rejected, socket packets,
     // socket drops, confirmed durable raw, confirmed durable indexed.
     std::array<std::uint64_t, 9> totals{};
+    network_intelligence::RollingTraffic live_rates;
     bool add_turn(const packet::LanAccounting& counts) noexcept {
         const std::array<unsigned, 7> values{1, counts.examined, counts.accepted, counts.unsupported,
             counts.rejected, counts.kernel_packets, counts.kernel_drops};
@@ -461,6 +467,10 @@ struct ManagerNetwork::Impl {
             if ((indexed.status != StoreStatus::Ok && indexed.status != StoreStatus::ExactRetry) ||
                 indexed.durability != Durability::Durable) return fail();
             ++totals.at(8);
+            if (raw.status == StoreStatus::Ok) {
+                const auto metadata = agent::parse_network_evidence(row);
+                if (!metadata || !live_rates.note(metadata->packet, steady_second())) return fail();
+            }
             ++sequence; ++next;
             return true;
         }
@@ -578,6 +588,8 @@ bool ManagerNetwork::start(std::string_view helper, const std::vector<NetworkSco
         static_cast<void>(::close(session->barrier.release()));
         session->heartbeat = Clock::now();
     }
+    const auto started = steady_second();
+    for (const auto& session : pending_sessions) session->live_rates.start(started);
     sessions_ = std::move(pending_sessions);
     return true;
 } catch (...) { return false; }
@@ -677,6 +689,29 @@ std::string ManagerNetwork::accounting(std::string_view request_id) const {
         totals.at(i) += session->totals.at(i);
     }
     for (const auto count : totals) response += " " + std::to_string(count);
+    return response + "\n";
+}
+std::string ManagerNetwork::rates(std::string_view request_id) const {
+    auto response = "KSIPC/1 NETWORK_RATES " + std::string(request_id);
+    if (sessions_.empty()) return response + " INACTIVE 0 0 0 0 0 0 0\n";
+    if (!active()) return response + " WITHDRAWN 0 0 0 0 0 0 0\n";
+    const auto second = steady_second();
+    std::array<std::uint64_t, 6> totals{};
+    std::uint64_t duration{};
+    for (const auto& session : sessions_) {
+        const auto view = session->live_rates.snapshot(second);
+        if (!session->active || session->totals.at(0) == 0 || !view) return response + " STARTING 0 0 0 0 0 0 0\n";
+        if (duration && duration != view->seconds) throw std::runtime_error("network rate window mismatch");
+        duration = view->seconds;
+        const auto& t = view->totals;
+        const std::array values{t.inbound.packets, t.inbound.bytes, t.outbound.packets, t.outbound.bytes, t.east_west.packets, t.east_west.bytes};
+        for (std::size_t i = 0; i < totals.size(); ++i) {
+            if (values[i] > UINT64_MAX - totals[i]) throw std::overflow_error("network rate overflow");
+            totals[i] += values[i];
+        }
+    }
+    response += " ACTIVE " + std::to_string(duration);
+    for (const auto value : totals) response += " " + std::to_string(value);
     return response + "\n";
 }
 bool ManagerNetwork::stop() noexcept {

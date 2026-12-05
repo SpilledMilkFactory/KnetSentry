@@ -11,6 +11,14 @@ namespace knetsentry::service {
 inline constexpr std::size_t event_page_size = 8;
 inline constexpr std::size_t max_event_request = 256;
 inline constexpr std::size_t max_event_response = 16384;
+struct ReceiverWindow {
+    std::uint64_t from_ms{}, through_ms{}; // Inclusive, fixed across continuation.
+    bool operator==(const ReceiverWindow&) const = default;
+};
+inline constexpr std::uint64_t max_traffic_window_ms = 86400000;
+struct TrafficRollupPage {
+    std::uint64_t cursor{}, records{}, inbound_packets{}, inbound_bytes{}, outbound_packets{}, outbound_bytes{}, local_packets{}, local_bytes{};
+};
 struct EventQuery {
     std::string source;
     int mode{-1}, outcome{-1}; // -1 = any; mode 0..2 or 4 (network); outcome 0..2.
@@ -19,10 +27,12 @@ struct EventQuery {
     std::string session; // manager instance; empty only on initial request.
     storage::NetworkKind network_kind{storage::NetworkKind::Any};
     std::string network_address{}; // Private exact numeric filter; never saved in categorical views.
+    std::optional<ReceiverWindow> traffic_window{}; // Aggregate instead of returning individual rows.
 };
 struct EventPage {
     storage::SearchPage page;
     std::string session;
+    std::optional<TrafficRollupPage> traffic{};
 };
 [[nodiscard]] bool valid_event_query(const EventQuery& q) noexcept;
 [[nodiscard]] std::string encode_event_request(const EventQuery& q, std::string_view id);

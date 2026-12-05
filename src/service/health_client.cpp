@@ -96,6 +96,7 @@ std::string_view network_prefix(NetworkRead kind) noexcept {
     case NetworkRead::Capture: return "KSIPC/1 NETWORK ";
     case NetworkRead::Ports: return "KSIPC/1 DISCOVERY ";
     case NetworkRead::Hosts: return "KSIPC/1 DISCOVERY_HOSTS ";
+    case NetworkRead::Rates: return "KSIPC/1 NETWORK_RATES ";
     case NetworkRead::None: return {};
     }
     return {};
@@ -116,12 +117,13 @@ std::optional<NetworkAccounting> decode_network_accounting(std::string_view payl
     const auto state = payload.substr(0, end);
     NetworkAccounting result; result.kind = kind;
     const bool capture = kind == NetworkRead::Capture;
+    const bool rates = kind == NetworkRead::Rates;
     if (state == "INACTIVE") result.state = NetworkReadState::Inactive;
     else if (state == "ACTIVE") result.state = NetworkReadState::Active;
     else if (state == "WITHDRAWN") result.state = NetworkReadState::Withdrawn;
-    else if (capture && state == "STARTING") result.state = NetworkReadState::Starting;
-    else if (!capture && state == "COMPLETE") result.state = NetworkReadState::Complete;
-    else if (!capture && state == "STOPPED") result.state = NetworkReadState::Stopped;
+    else if ((capture || rates) && state == "STARTING") result.state = NetworkReadState::Starting;
+    else if (!capture && !rates && state == "COMPLETE") result.state = NetworkReadState::Complete;
+    else if (!capture && !rates && state == "STOPPED") result.state = NetworkReadState::Stopped;
     else return {};
     payload.remove_prefix(end + 1);
     const std::size_t count = capture ? 9 : 7;
@@ -132,7 +134,16 @@ std::optional<NetworkAccounting> decode_network_accounting(std::string_view payl
     }
     const auto& c = result.counts;
     if (result.state == NetworkReadState::Inactive && std::ranges::any_of(c, [](auto n) { return n != 0; })) return {};
-    if (capture) {
+    if (rates) {
+        if (result.state != NetworkReadState::Active) {
+            if (std::ranges::any_of(c, [](auto n) { return n != 0; })) return {};
+        } else {
+            if (c[0] == 0 || c[0] > 60) return {};
+            for (std::size_t i = 1; i < 7; i += 2) {
+                if (c[i] > UINT64_MAX / 65575U || c[i + 1] < c[i] * 20U || c[i + 1] > c[i] * 65575U) return {};
+            }
+        }
+    } else if (capture) {
         if (!bounded_sum(std::span(c).subspan(2, 3), c[1], true) || c[6] > c[5] || c[7] > c[2] || c[8] > c[7]) return {};
     } else if (kind == NetworkRead::Ports) {
         // One current attempt can be outstanding; denied checks are not TCP attempts.

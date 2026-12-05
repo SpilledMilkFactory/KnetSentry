@@ -4,6 +4,7 @@
 #include <knetsentry/core/live_lan.hpp>
 #include <algorithm>
 #include <limits>
+#include <set>
 
 namespace knetsentry::service::network_intelligence {
 namespace {
@@ -21,10 +22,21 @@ std::string segment(const NetworkEvidence& n) {
             std::to_string(lan::prefix_length(n.approved.mask))) +
         (p.vlan ? " VLAN " + std::to_string(p.vlan->tpid) + ":" + std::to_string(p.vlan->tci & 0xfffU) : " tag unknown");
 }
-void mac_claim(Asset& asset, std::uint64_t mac) {
-    if (mac == 0) return;
-    if (asset.mac == 0) asset.mac = mac;
-    else if (asset.mac != mac) asset.mac_conflict = true;
+std::string link_domain(const NetworkEvidence& n) {
+    const auto& p = n.packet;
+    return n.approved.interface + " #" + std::to_string(n.approved.index) +
+        (n.addressless ? " mirror " : " addressed ") + lan::address_text(n.approved.address & n.approved.mask) + "/" +
+        std::to_string(lan::prefix_length(n.approved.mask)) +
+        (p.vlan ? " VLAN " + std::to_string(p.vlan->tpid) + ":" + std::to_string(p.vlan->tci & 0xfffU) : " tag unknown");
+}
+void mac_claim(Asset& asset, std::uint64_t mac, const NetworkEvidence& n) {
+    if (mac == 0 || (mac & 0x010000000000ULL) != 0) return;
+    if (asset.mac == 0) { asset.mac = mac; asset.link_domain = link_domain(n); }
+    else if (asset.mac != mac || asset.link_domain != link_domain(n)) {
+        asset.mac_conflict = true;
+        const auto domain = link_domain(n);
+        if (std::ranges::find(asset.conflicting_domains, domain) == asset.conflicting_domains.end()) asset.conflicting_domains.push_back(domain);
+    }
 }
 Asset& touch(Projection& out, const AddressKey& key, const storage::EventSummary& row) {
     auto& a = out.assets[key];
@@ -33,7 +45,64 @@ Asset& touch(Projection& out, const AddressKey& key, const storage::EventSummary
     if (a.evidence.empty() || a.evidence.back() != row.id) a.evidence.push_back(row.id);
     return a;
 }
+bool add_traffic(Traffic& into, const Traffic& from) noexcept {
+    if (from.packets > UINT64_MAX - into.packets || from.bytes > UINT64_MAX - into.bytes) return false;
+    into.packets += from.packets; into.bytes += from.bytes; return true;
+}
+void associate(Projection& out) {
+    for (auto& [key, asset] : out.assets) {
+        (void)key; asset.related_addresses.clear();
+    }
+    // Candidate associations only: no automatic merge, authentication, or
+    // cross-interface/VLAN inference. A conflicted claim blocks the group.
+    using Claim = std::pair<std::string, std::uint64_t>;
+    std::map<Claim, std::vector<AddressKey>> candidates;
+    std::set<std::string> conflicted_domains;
+    for (const auto& [key, asset] : out.assets) {
+        if (!key.local || !asset.mac) continue;
+        Claim claim{asset.link_domain, asset.mac};
+        if (asset.mac_conflict) {
+            conflicted_domains.insert(asset.link_domain);
+            conflicted_domains.insert(asset.conflicting_domains.begin(), asset.conflicting_domains.end());
+        }
+        else candidates[claim].push_back(key);
+    }
+    for (const auto& [claim, keys] : candidates) {
+        if (conflicted_domains.contains(claim.first) || keys.size() < 2 || keys.size() > 16) continue;
+        for (const auto& key : keys) for (const auto& peer : keys)
+            if (key != peer) out.assets.at(key).related_addresses.push_back(peer);
+    }
+}
 } // namespace
+void RollingTraffic::start(std::uint64_t second) noexcept {
+    buckets_ = {}; last_second_ = second; first_full_second_ = second == UINT64_MAX ? second : second + 1U;
+    started_ = second != UINT64_MAX;
+}
+bool RollingTraffic::note(const agent::live_packet::LanObservation& p, std::uint64_t second) noexcept {
+    if (!started_ || second < last_second_) return false;
+    last_second_ = second;
+    if (p.protocol != LanProtocol::Tcp && p.protocol != LanProtocol::Udp && p.protocol != LanProtocol::Icmp && p.protocol != LanProtocol::Icmpv6) return true;
+    if (p.ip_bytes < 20U || p.ip_bytes > 65575U || p.scope == LanScope::NeighborTargetLocal) return false;
+    if (second < first_full_second_) return true;
+    auto& b = buckets_.at(second % buckets_.size());
+    if (b.second != second) b = {second, {}};
+    auto& total = p.scope == LanScope::SourceLocal ? b.totals.outbound :
+        p.scope == LanScope::DestinationLocal ? b.totals.inbound : b.totals.east_west;
+    return add_traffic(total, {1, p.ip_bytes});
+}
+std::optional<LiveRateSnapshot> RollingTraffic::snapshot(std::uint64_t second) const noexcept {
+    if (!started_ || second < last_second_ || second <= first_full_second_) return {};
+    LiveRateSnapshot out;
+    // The extra ring slot is reserved for the partial current second.
+    out.seconds = std::min(window_seconds, second - first_full_second_);
+    const auto first = second - out.seconds;
+    for (const auto& b : buckets_) {
+        if (b.second < first || b.second >= second) continue;
+        if (!add_traffic(out.totals.inbound, b.totals.inbound) || !add_traffic(out.totals.outbound, b.totals.outbound) ||
+            !add_traffic(out.totals.east_west, b.totals.east_west)) return {};
+    }
+    return out;
+}
 std::optional<Projection> project(std::span<const storage::EventSummary> rows, bool more) {
     if (rows.size() > max_records || (rows.empty() && more)) return std::nullopt;
     Projection out; out.records = rows.size(); out.more = more;
@@ -57,7 +126,7 @@ std::optional<Projection> project(std::span<const storage::EventSummary> rows, b
         };
         if (p.protocol == LanProtocol::DiscoveryTcp || p.protocol == LanProtocol::DiscoveryNeighbor) {
             auto& a = touch(out, key(false, true), row);
-            if (p.protocol == LanProtocol::DiscoveryNeighbor) { a.neighbor_seen = true; mac_claim(a, p.target_mac); }
+            if (p.protocol == LanProtocol::DiscoveryNeighbor) { a.neighbor_seen = true; mac_claim(a, p.target_mac, n); }
             else {
                 a.discovery_seen = true;
                 // Descending global IDs: first outcome is the latest admission.
@@ -67,7 +136,7 @@ std::optional<Projection> project(std::span<const storage::EventSummary> rows, b
             continue;
         }
         if (p.protocol == LanProtocol::Arp) {
-            if (p.source != 0) { auto& a = touch(out, key(true, true), row); a.source_seen = true; mac_claim(a, p.sender_mac); }
+            if (p.source != 0) { auto& a = touch(out, key(true, true), row); a.source_seen = true; mac_claim(a, p.sender_mac, n); }
             // Request target is only an address of interest, not a response.
             touch(out, key(false, true), row).target_only = true;
             continue;
@@ -101,6 +170,63 @@ std::optional<Projection> project(std::span<const storage::EventSummary> rows, b
         out.protocols[protocol].add(p.ip_bytes); out.minutes[minute].add(p.ip_bytes);
         out.conversations[{source, destination, protocol, p.source_port, p.destination_port}].add(p.ip_bytes);
     }
+    associate(out);
     return out;
+}
+bool InventoryBuilder::append(std::span<const storage::EventSummary> rows, bool more) {
+    if (!valid_ || complete_ || (last_id_ != 0 && !rows.empty() && rows.front().id >= last_id_)) {
+        valid_ = false; return false;
+    }
+    const auto page = project(rows, more);
+    if (!page || page->records > std::numeric_limits<std::size_t>::max() - view_.records) {
+        valid_ = false; return false;
+    }
+    for (const auto& [key, source] : page->assets) {
+        if (!view_.assets.contains(key) && view_.assets.size() == max_assets) { valid_ = false; return false; }
+        auto& dest = view_.assets[key];
+        if (dest.evidence.empty()) { dest.first_ms = source.first_ms; dest.last_ms = source.last_ms; }
+        else { dest.first_ms = std::min(dest.first_ms, source.first_ms); dest.last_ms = std::max(dest.last_ms, source.last_ms); }
+        dest.source_seen |= source.source_seen; dest.target_only |= source.target_only;
+        dest.discovery_seen |= source.discovery_seen; dest.neighbor_seen |= source.neighbor_seen;
+        dest.mac_conflict |= source.mac_conflict;
+        if (source.mac != 0) {
+            if (dest.mac == 0) { dest.mac = source.mac; dest.link_domain = source.link_domain; }
+            else if (dest.mac != source.mac || dest.link_domain != source.link_domain) {
+                dest.mac_conflict = true;
+                if (std::ranges::find(dest.conflicting_domains, source.link_domain) == dest.conflicting_domains.end()) {
+                    if (dest.conflicting_domains.size() == 16) { valid_ = false; return false; }
+                    dest.conflicting_domains.push_back(source.link_domain);
+                }
+            }
+            for (const auto& domain : source.conflicting_domains) {
+                if (std::ranges::find(dest.conflicting_domains, domain) != dest.conflicting_domains.end()) continue;
+                if (dest.conflicting_domains.size() == 16) { valid_ = false; return false; }
+                dest.conflicting_domains.push_back(domain);
+            }
+        }
+        for (const auto& [port, service] : source.services) {
+            if (dest.services.contains(port)) continue; // Newest admission wins.
+            if (services_ == max_services) { valid_ = false; return false; }
+            dest.services.emplace(port, service); ++services_;
+        }
+        for (const auto id : source.evidence) {
+            if (dest.evidence.size() == evidence_per_asset) break;
+            dest.evidence.push_back(id);
+        }
+        if (!add_traffic(dest.sent, source.sent) || !add_traffic(dest.received, source.received)) { valid_ = false; return false; }
+    }
+    if (!add_traffic(view_.inbound, page->inbound) || !add_traffic(view_.outbound, page->outbound) ||
+        !add_traffic(view_.east_west, page->east_west)) { valid_ = false; return false; }
+    if (!rows.empty()) {
+        if (view_.records == 0) { view_.first_ms = page->first_ms; view_.last_ms = page->last_ms; }
+        else { view_.first_ms = std::min(view_.first_ms, page->first_ms); view_.last_ms = std::max(view_.last_ms, page->last_ms); }
+        last_id_ = rows.back().id;
+    }
+    view_.records += page->records; view_.more = more; complete_ = !more;
+    return true;
+}
+std::optional<Projection> InventoryBuilder::snapshot() const {
+    if (!valid_ || (view_.records == 0 && !complete_)) return {};
+    auto copy = view_; associate(copy); return copy;
 }
 } // namespace knetsentry::service::network_intelligence
