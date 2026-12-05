@@ -1145,3 +1145,13 @@ Target focused qualification: prerequisites, applicable structural verification,
 ### Current UX19 scope closeout and installed-runtime gate
 
 The historical UX19.3 network-storage qualification above is deferred. The current local-drive baseline requires all native/direct operational fixtures, negative remote-storage refusal, 129 structural verifiers and exactly 682 distinct CTest/preset executions (maximum one each). Successful full acceptance requires 286 gates (287 with optional synthetic GUI). Run `bash run_local_acceptance.sh --full --refresh-installed-manager` as the ordinary maintainer on the provisioned development host. A differing installed manager without explicit refresh permission fails early after the Release build; final installed-binary equality and the actual systemd runtime gate remain mandatory. A missing or mismatched installed executable is not evidence of a storage regression and is not a passing installed-runtime result. No implicit refresh, retry, or reduction in required successful-run coverage. See [UX19](UI_REFINEMENT_UX19.md).
+
+### UX20 local retention acceptance checkpoint
+
+The [UX20 final acceptance](UI_REFINEMENT_UX20.md#final-ux20-acceptance--2026-12-05-utc)
+records 287 passing gates, 130 structural verifiers and 682 distinct CTest/preset
+executions (maximum one per named test/preset), including actual local-driver
+retention, authenticated ingress, restart and capacity reuse. Earlier milestone
+retention and test-inventory statements describe their historical revisions.
+Physical endurance and indefinitely bounded authority metadata remain unestablished;
+network storage remains deferred. This does not constitute release sign-off.

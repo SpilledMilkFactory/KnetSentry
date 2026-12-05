@@ -117,8 +117,10 @@ def render(root: Path = ROOT) -> dict[str, str]:
 Welcome to the documentation for KnetSentry, a security-first, local-first SIEM
 in development for explicitly authorized local networks.
 
-The current application is a pre-release foundation, not operational monitoring
-software. Read the current project status before interpreting older milestone guides.
+The application is pre-release. Scoped local observation, explicitly configured
+authenticated telemetry and opt-in local evidence retention have passed development
+qualification. Full production deployment and physical endurance remain unqualified.
+Read the current project status before interpreting older milestone guides.
 
 ## Start here
 

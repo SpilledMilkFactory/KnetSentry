@@ -5,6 +5,46 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # UX20 — Sustainable local evidence retention
 
+## Final UX20 acceptance — 2026-12-05 UTC
+
+UX20-F second corrective target acceptance ran from 2026-12-05T01:05:57Z to
+2026-12-05T01:52:27Z (46m30s): 287 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED;
+130 structural verifiers and 682 distinct CTest/preset executions, with a maximum
+of one execution per named test/preset. All seven build presets, actual local
+driver fixtures, guarded installed manager refresh/equality and live systemd
+confinement passed. The log begins on `26562ee` with the second correction in
+the working tree; the maintainer reports nine successful hosted checks on
+`1d51b4d` and merge of PR #291. The planned UX20-A through UX20-F local software
+scope is accepted. Earlier candidate and failure entries are historical.
+
+The retention-enabled actual manager workloads passed on ext4, NTFS-3G, FAT32
+(vfat) and exFAT, including independent expiry, protected-cohort release,
+capacity recovery, authenticated exact retries/conflict refusal, historical IPC
+reconciliation, restart on the same retention endpoint and final physical
+inventory verification. Four-cycle native/direct reuse and the applicable
+actual-driver regressions also passed. These are disposable mounted-image
+workloads, not physical-drive endurance tests.
+
+| Actual workload | Available raw bytes before | Available raw bytes after restart | Net recovered bytes | Peak FDs | Peak RSS (KiB) | Retained authority objects / bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ext4 | 17,698,816 | 17,944,576 | 245,760 | 19 | 13,960 | 67 / 26,787 |
+| NTFS-3G | 43,614,208 | 43,638,784 | 24,576 | 26 | 13,984 | 67 / 28,789 |
+| FAT32 (vfat) | 42,938,368 | 42,953,728 | 15,360 | 23 | 13,888 | 67 / 28,789 |
+| exFAT | 42,254,336 | 42,328,064 | 73,728 | 23 | 13,948 | 67 / 28,789 |
+
+Retention is opt-in and disabled by default. Capacity recovery is qualified for
+these finite workloads; durable receipt and control metadata still accumulate.
+No indefinitely bounded total-space or worst-case latency guarantee is asserted.
+Existing publication reserve, empty-generation, protection/inventory bounds,
+physical power-loss and offline confidentiality limitations remain. Physical
+endurance (MAN-END-002) is now eligible for execution when its documented
+hardware/workload prerequisites are available; it is not passed. Physical LAN
+qualification and other outstanding release requirements are unchanged. Network
+filesystem evidence storage remains deferred and refused. No new milestone,
+threat closure or production-readiness claim is made.
+
+The sections below preserve the original incremental implementation and verification history. Statements about candidate behavior or outstanding target runs refer to those historical revisions, not the accepted final baseline.
+
 ## UX20-A — Verified sealed-generation age assessment (accepted)
 
 UX19 local-drive scope closeout is accepted: the target run completed 286 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED and all 682 distinct CTest/preset executions; installed manager equality and live systemd runtime passed. Maintainer reports all nine hosted checks on `153ffb5`, GUI verification and merge of PR #282. This is inherited evidence, not UX20 qualification.
@@ -17,7 +57,7 @@ UX20 targets the qualified local native and direct storage mechanisms only. Netw
 
 The trusted caller supplies a single nonzero receiver-clock snapshot in milliseconds within the signed 64-bit storage timestamp range and independent raw and indexed age intervals. Zero disables that role; empty generations never report elapsed ages. A future received timestamp refuses the entire assessment. The youngest record determines each role's age (including nonmonotonic receive times); the elapsed age comparison is inclusive at the threshold, without unsigned cutoff underflow. Source-event times are not used. Results identify the manifest, pair, seal and ordinal and report count, receiver-time range and independent elapsed-age flags. They are observations, not deletion authorization, a durable plan, a hold check or a capacity estimate. No settings, IPC, automatic scheduling, persistent format, policy defaults, or existing writer paths change. Retention remains disabled in production.
 
-### Remaining UX20 implementation sequence
+### Completed UX20 implementation sequence
 
 | Increment | Scope and acceptance boundary |
 | --- | --- |
@@ -75,7 +115,7 @@ These holds are coarse generation-level owner metadata, not per-case or per-even
 
 Qualification extends the existing split-storage contract and actual native/direct filesystem fixture paths with independent holds, stale releases, no-op, pre-backfill hold preservation, restart, interrupted hold placement and release, invalid revision/mask and unrelated seal mutation refusal, missing/substituted media and handoff refusal, and unchanged evidence/receipt access. The independent Python catalog verifier also recognizes the new encoding and rejects malformed hold shape. Full target inventory remains 287 gates (288 with optional synthetic GUI), 130 structural verifiers, 682 distinct CTest/preset executions, maximum one execution per test/preset. TB-07, TH-033/034/035, TV-25/26/30 and KS-NET-041 remain applicable; no new privilege or threat closure. Actual driver execution, complete target acceptance and hosted checks remain required.
 
-## UX20-B.3.2 — Independent protected reference foundation (candidate)
+## UX20-B.3.2 — Independent protected reference foundation (initial candidate; accepted with correction)
 
 UX20-B.3.1 target acceptance completed 2026-12-04T07:01:55Z: 287 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; all 682 distinct CTest/preset executions, installed manager equality and live systemd passed. Maintainer reports nine hosted checks on `b7d3845`, manual GUI review and merge of PR #286. These are inherited results.
 
@@ -117,7 +157,7 @@ UX20-D owns the durable intent/completion and availability transition that will 
 
 Qualification extends the existing split-storage contract and actual native/direct filesystem fixture paths. Focused strict GCC 14.2 compilation and native-development/direct-volume, retention age and receipt recovery tests passed, including raw bytes temporarily absent, no ordinary successful search or durable ACK in that state, query filters/pagination, audit type, empty generation, restart, interrupted publication, forged internally checksum-consistent pending snapshot refusal and original projection/snapshot corruption refusal. The independent catalog parser checks V8 shape and invalid references. Target qualification remains mandatory: 287 gates (288 with optional synthetic GUI), 130 structural verifiers, 682 CTest/preset executions, maximum one per named test/preset. Actual driver, full target and hosted qualification are pending. TB-07, TH-033/034/035, TV-25/26/30 and KS-NET-041 remain applicable; no threat closure or new privileges/dependencies are asserted.
 
-## UX20-D — Crash-safe local evidence reclamation (candidate)
+## UX20-D — Crash-safe local evidence reclamation (initial candidate; accepted with correction)
 
 UX20-C target acceptance finished 2026-12-04T16:53:20Z: 287 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 682 distinct CTest/preset executions, maximum one per named test/preset; installed manager equality and live systemd passed. Maintainer reports nine hosted checks on `42f3bd2`, GUI review and merge of PR #288. This is inherited evidence, not qualification of UX20-D.
 
@@ -138,7 +178,7 @@ The initial UX20-D local run (2026-12-04T17:11:57Z–17:14:57Z) stopped during `
 The snapshot decoder now compares serialized integers to named enumerators and returns only a matching typed constant. The exact class, activity, status, mapping, category, severity and supported journal-mode domains are checked independently; `Other` severity remains supported and unsupported journal mode is rejected. The independent search-query shape validation remains in place. Reorder private volume-owner members by alignment, with explicit child-lease release before dropping the exclusive control-directory lock. No persistent format, deletion inventory, policy, authority or warning setting changes. The native reclamation regression now rehashes seven malformed retained snapshots and their catalog/manifest references after committed raw expiry, refuses search/recovery/durable ACK and verifies restored snapshot/receipt continuity. These disposable fixtures test parser refusal, not authentication of an attacker-replaced trusted control store. Require the new runtime marker in the existing acceptance inventory, without adding a CTest execution. Focused strict GCC 14.2 compilation and native/direct reclamation, independent index and retention assessment regressions passed; full Clang analyzer invocation timed out in the implementation environment and target static analysis, seven-preset and actual-driver qualification remain required. No new milestone subdivision: after UX20-D acceptance, proceed to UX20-E, then UX20-F.
 
 
-## UX20-E — Operational local retention (candidate)
+## UX20-E — Operational local retention (initial candidate; accepted with corrections)
 
 UX20-D corrective target acceptance completed 2026-12-04T18:19:46Z: 287 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED, 682 single-execution CTest/preset combinations; installed binary equality and live systemd passed. Maintainer reports nine hosted checks on `a09f6b6`, GUI verification and merge of PR #289. Inherited evidence does not qualify UX20-E.
 
@@ -181,7 +221,7 @@ The second corrective run finished 2026-12-04T21:40:08Z: 283 PASS, 1 FAIL, 2 SKI
 During live receipt counting only, permit a bounded reopen of `volumes.v1` and the active generation's native `head` or direct `direct.v1` after observing a zero-link opened inode and a distinct regular private single-link successor with matching device and owner in the same pinned parent. Use at most eight read attempts, with no retry of generic errors, no use of detached bytes and no change to IPC deadlines or CTest repetitions. Preserve no-follow descriptor traversal, mode/size checks, immutable object checks and manifest/direct map checksum parsing; check native head count and digest syntax. Report metadata on refusal and observed replacements. Final stopped-manager verification, historical generation reads, complete raw/index digest reconciliation, receipt identity and resource/cleanup requirements remain strict. Reproduce the real rename-over-open race before and after reading in a disposable local directory and test malformed, missing, linked and oversized objects, invalid successors and exhausted reopen budget in the existing early reference selftest. No production code, retention policy or deletion changes. Full mounted-driver acceptance remains required. UX20-F remains next; no additional subdivision or deferred functionality.
 
 
-## UX20-F — Sustained operational local retention (candidate)
+## UX20-F — Sustained operational local retention (initial candidate; accepted with corrections)
 
 UX20-E final target acceptance completed 2026-12-04T22:50:25Z: 287 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 682 distinct single-execution CTest/preset combinations, actual local storage/manager fixtures, installed manager equality and live systemd passed. Maintainer reports nine hosted checks on `1d56eab`, GUI verification and merge of PR #290.
 
