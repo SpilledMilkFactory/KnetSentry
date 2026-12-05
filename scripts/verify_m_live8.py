@@ -18,7 +18,7 @@ def main():
         'src/agent/split_event_store.cpp': ('KNETSENTRY-RAW-LIVE8-V1', 'KNETSENTRY-NETWORK-KEY-1', 'KNETSENTRY-SEALED-INDEX-2', 'network_observation'),
         'src/service/event_query.cpp': ('parse_network_evidence', 'encode_network_evidence', 'decode_hex'),
         'apps/desktop/daemon_control.cpp': ('network_helper_.clear()', '"--lan-sensor"'),
-        'scripts/live8_manager_fixture.py': ('os.unshare(os.CLONE_NEWNET)', 'membership() == 0', 'restart changed historical metadata', 'cap_net_raw=ep'),
+        'scripts/live8_manager_fixture.py': ('os.unshare(os.CLONE_NEWNET)', 'membership() == 0', 'restart changed historical metadata', 'cap_net_raw=ep', 'str(first_audit)', 'str(restart_audit)', 'first audit session modified on restart', 'audit session reused on restart'),
         'tests/split_storage_m610.cpp': ('LIVE8 protection and raw expiry', 'LIVE8 expired receipt proof'),
         'tests/event_explorer_m68.cpp': ('LIVE8 typed IPC projection', 'LIVE8 missing metadata refusal'),
     }
