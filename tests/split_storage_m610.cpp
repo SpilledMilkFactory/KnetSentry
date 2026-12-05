@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
+#include "retention_fixture.hpp"
 #include <knetsentry/storage/split_event_store.hpp>
 #include <knetsentry/storage/direct_object_store.hpp>
 #include <knetsentry/storage/location_policy.hpp>
@@ -3267,8 +3268,7 @@ void retention_ingress_fixture(const std::string& base, const std::vector<std::s
     VolumeEventStore owner(base + "/manifest", raw, indexed, seed, StoragePolicy{}, 1024 * 1024, false, {}, true);
     const auto receipt = [&](unsigned peer, unsigned n, std::uint64_t age, bool conflict = false) {
         const auto binding = std::string(peer == 0 ? "11" : "12") + std::string(30, '0') + suffix;
-        const auto row = "cursor-" + std::to_string(n) + (conflict ? "\t101\t50\t" : "\t100\t50\t") +
-            std::string(32, 'a') + '\t' + std::string(32, 'b') + "\tssh.service\tssh-failed\n";
+        const auto row = knetsentry::test_fixture::retention_row(n, conflict);
         return owner.append({binding, "ssh.service", row, knetsentry::agent::JournalMode::Authentication,
             static_cast<std::uint64_t>(now) - age});
     };

@@ -237,3 +237,19 @@ for marker in ('fixture_ingress_port = 35484', 'fixture_retention_port = 35485',
     if marker not in sender:
         raise ValueError('UX20-F sender port mismatch: ' + marker)
 print('UX20-F independent fixture listener and restart endpoint source contract: PASS (runtime separate)')
+
+# The actual raw-space measurement requires allocated record data and exact
+# seed/sender agreement, not just successful logical deletion of tiny files.
+for path, markers in {
+    'tests/retention_fixture.hpp': ('cursor.resize(1024', 'retention_row('),
+    'tests/enrollment_m44.cpp': ('source.retention_cursor = retention;', 'retention_cursor_contract(f);',
+        'UX20-F allocated evidence cursor and canonical sender row: PASS'),
+    'tests/split_storage_m610.cpp': ('knetsentry::test_fixture::retention_row(n, conflict)',),
+    'scripts/check_ux18h_concurrent_ingress.py': ('retention_allocation_selftest()',
+        'before.st_blocks * 512 >= fragment', 'UX20-F actual allocated raw cohort preflight: PASS',
+        'first > before', 'second > first', "free_raw('after restart') > before",
+        'allocated seed records belong to committed deletion inventory'),
+}.items():
+    if not all(marker in (ROOT / path).read_text() for marker in markers):
+        raise ValueError('UX20-F missing allocated-evidence boundary: ' + path)
+print('UX20-F actual allocated raw record and positive capacity source contract: PASS (runtime separate)')

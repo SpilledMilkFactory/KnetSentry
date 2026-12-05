@@ -765,6 +765,51 @@ def mounted_storage(uid, gid):
 
 
 
+def allocated_seed_record(path, parent, uid):
+    # Read only while the seed owner is stopped. Logical byte count alone is
+    # insufficient on NTFS: small data attributes can reside inside the MFT.
+    require(path.parent == parent or path.parent.parent == parent, 'retention seed record scope')
+    before = path.stat(follow_symlinks=False)
+    fragment = os.statvfs(parent).f_frsize
+    require(stat.S_ISREG(before.st_mode) and before.st_uid == uid and before.st_dev == parent.stat().st_dev and
+            before.st_nlink == 1 and 0 < fragment and before.st_size > 1024 and before.st_blocks * 512 >= fragment,
+            f'retention seed requires allocated data blocks: {path.name} size={before.st_size} '
+            f'allocated={before.st_blocks*512} fragment={fragment}')
+    data = bounded_file(path, 8192)
+    checksum, body = data.split(b'\n', 1)
+    require(checksum == sha(body).encode('ascii') and body.startswith(b'KNETSENTRY-RAW-M610-V1\n'),
+            'retention seed raw object digest')
+    after = path.stat(follow_symlinks=False)
+    require((before.st_dev, before.st_ino, before.st_size, before.st_blocks, before.st_mtime_ns) ==
+            (after.st_dev, after.st_ino, after.st_size, after.st_blocks, after.st_mtime_ns), 'retention seed changed')
+    return (path.name, sha(data), str(len(data))), before.st_blocks * 512
+
+
+def retention_allocation_selftest():
+    with tempfile.TemporaryDirectory(prefix='ks-ux20-allocation-', dir='/var/tmp') as root_name:
+        root = Path(root_name)
+        body = b'KNETSENTRY-RAW-M610-V1\n' + b'x'*1500 + b'\n'
+        data = sha(body).encode('ascii') + b'\n' + body
+        path = root/'event-1.raw'
+        with path.open('xb') as stream:
+            os.fchmod(stream.fileno(), 0o600); stream.write(data); stream.flush(); os.fsync(stream.fileno())
+        ref, allocated = allocated_seed_record(path, root, os.getuid())
+        require(ref == (path.name, sha(data), str(len(data))) and allocated > 0, 'allocated raw seed reference')
+        def refused():
+            try:
+                allocated_seed_record(path, root, os.getuid())
+            except RuntimeError:
+                return
+            raise RuntimeError('unallocated or invalid seed accepted')
+        with path.open('wb') as stream:
+            stream.write(b'short')
+        refused()
+        with path.open('wb') as stream:
+            stream.truncate(4096)
+        refused()
+    print('UX20-F allocated raw seed and unallocated record refusal selftest: PASS', flush=True)
+
+
 @contextmanager
 def retention_pressure(parent, uid):
     # Keep a working publication reserve. This is intentionally different
@@ -825,6 +870,21 @@ def retention_ingress(base, paths, manager, binary, seed, ordinary, driver, go_w
     subprocess.run([str(binary), '--ux18h-seed', str(root)], **ordinary, check=True, timeout=30)
     fixture_args = [str(root), *(str(path) for path in selected.values())]
     subprocess.run([str(seed), '--ux20f-ingress-seed', *fixture_args], **ordinary, check=True, timeout=90)
+    # All three raw cohorts must contain actual allocated record data on the
+    # pressured filesystem, not just resident/metadata-only logical bytes.
+    seeded_records = catalog_records(root/'manifest', selected, driver, ('raw0', 'index0'))
+    require(len(seeded_records) == 4, 'retention seed catalog count')
+    seeded_allocations = []
+    for ordinal, record in enumerate(seeded_records[:3]):
+        require(record[2] == '0', 'retention seed raw slot')
+        refs = role_references(root/'manifest', record, True, driver, complete=True)
+        names = ('event-1.raw', 'event-2.raw')
+        require(set(refs) == {*names, 'head', 'store.id'}, 'retention seed exact raw record count')
+        allocations = [allocated_seed_record(refs[name], selected['raw0'], uid) for name in names]
+        seeded_allocations.append({ref for ref, _ in allocations})
+        print(f'UX20-F {driver or "ext4"} raw cohort {ordinal} allocated record bytes: '
+              f'{sum(size for _, size in allocations)}', flush=True)
+    print('UX20-F actual allocated raw cohort preflight: PASS', flush=True)
     command = [str(manager), '--storage-raw', str(selected['raw0']), '--storage-raw-next', str(selected['raw1']),
                '--storage-index', str(selected['index0']), '--storage-index-next', str(selected['index1']),
                '--storage-volume-state', str(root/'manifest'), '--ipc-dir', str(root/'ipc'), '--index-pending', 'yes',
@@ -895,9 +955,16 @@ def retention_ingress(base, paths, manager, binary, seed, ordinary, driver, go_w
                     hex_string(fields[4], 32) and fields[5] == str(ordinal) and fields[6].isascii() and fields[6].isdecimal() and
                     all(v in ('0', '1', '2', '3') for v in fields[7:]), 'retention protection reply')
             return fields[4:]
-        def free_raw():
+        def free_raw(label=None):
             info = os.statvfs(selected['raw0'])
-            return info.f_bavail * info.f_frsize
+            require(info.f_frsize > 0 and 0 <= info.f_bavail <= info.f_bfree <= info.f_blocks,
+                    'retention raw capacity accounting shape')
+            available = info.f_bavail * info.f_frsize
+            if label is not None:
+                print(f'UX20-F {driver or "ext4"} raw capacity {label}: available={available} '
+                      f'free={info.f_bfree * info.f_frsize} fragment={info.f_frsize} '
+                      f'free_inodes={info.f_ffree}', flush=True)
+            return available
         def events(stage):
             return audit_events(root/f'audit{stage}')
         def query():
@@ -914,13 +981,13 @@ def retention_ingress(base, paths, manager, binary, seed, ordinary, driver, go_w
             raise RuntimeError('retention query page budget')
         try:
             with retention_pressure(selected['raw0'], uid):
-                before = free_raw()
+                before = free_raw('before')
                 start(0)
                 until(lambda: events(0).count('retention_reclaimed') >= 2, 90, 'initial independent expiry waves')
                 require(protect(0)[-1] == '3' and protect(1)[-1] == '1' and protect(2)[-3:] == ['3', '3', '0'],
                         'independent expiry and held cohort')
-                first = free_raw()
-                require(first > before, 'actual raw blocks returned')
+                first = free_raw('initial expiry')
+                require(first > before, f'actual raw blocks returned: before={before} after={first}')
                 phase = 'authenticated exact retries and new ingress with retention enabled'
                 os.write(go_w, b'U')
                 until(lambda: all((root/f'retention-half{i}').is_file() for i in (1, 2)), 90, 'two authenticated outboxes half drained')
@@ -931,7 +998,8 @@ def retention_ingress(base, paths, manager, binary, seed, ordinary, driver, go_w
                 require(protect(2, held[0], held[2], '0')[-3:] == ['0', '0', '0'], 'explicit hold release')
                 phase = 'third reclamation wave with two unfinished outboxes'
                 until(lambda: events(0).count('retention_reclaimed') >= 3, 90, 'released cohort reclamation')
-                require(protect(2)[-1] == '3' and free_raw() > first and
+                second = free_raw('released cohort')
+                require(protect(2)[-1] == '3' and second > first and
                         not any((root/f'complete{i}').exists() for i in (1, 2)), 'released cohort expiry and returned blocks')
                 until(lambda: query() == [129, 130, 385, 386], 45, 'retained index and half-drained new IDs')
                 phase = 'manager restart and remaining authenticated ingress'
@@ -957,7 +1025,7 @@ def retention_ingress(base, paths, manager, binary, seed, ordinary, driver, go_w
                 # evaluated with the manager stopped, never against transient data.
                 records = catalog_records(root/'manifest', selected, driver, ('raw0', 'index0'))
                 require(len(records) == 4 and [r[-5] for r in records[:3]] == ['3', '1', '3'], 'strict expiry catalog')
-                for record in records[:3]:
+                for ordinal, record in enumerate(records[:3]):
                     for role, bit, plan, path in (('raw', 1, record[-4], Path(record[4])),
                                                    ('index', 2, record[-3], Path(record[5]))):
                         if not int(record[-5]) & bit: continue
@@ -967,10 +1035,13 @@ def retention_ingress(base, paths, manager, binary, seed, ordinary, driver, go_w
                         require(lines[:4] == ['KNETSENTRY-RECLAIM-1', record[6], role, record[7 if bit == 1 else 8]] and
                                 lines[4].isdigit() and 0 < int(lines[4]) <= 4096 and len(lines) == 5 + 3 * int(lines[4]),
                                 'committed deletion inventory shape')
+                        if role == 'raw':
+                            require(seeded_allocations[ordinal] <= set(zip(lines[5::3], lines[6::3], lines[7::3])),
+                                    'allocated seed records belong to committed deletion inventory')
                         for name in lines[5::3]:
                             require(name not in ('', '.', '..') and '/' not in name and not (path/name).exists() and
                                     not (path/name).is_symlink(), 'expired physical inventory remains absent')
-                require(free_raw() > before, 'raw volume capacity gain after restart')
+                require(free_raw('after restart') > before, 'raw volume capacity gain after restart')
                 subprocess.run([str(seed), '--ux20f-ingress-final', *fixture_args], **ordinary, check=True, timeout=90)
                 authority = [file for file in (root/'manifest/transition-history').iterdir() if file.is_file()]
                 print(f'UX20-F retained authority objects/bytes: {len(authority)}/{sum(file.stat().st_size for file in authority)} '
@@ -1003,6 +1074,7 @@ def main():
         ipc_selftest()
         live_authority_selftest()
         retention_listener_selftest()
+        retention_allocation_selftest()
         with tempfile.TemporaryDirectory(prefix='ks-ux19-sqlite-', dir='/var/tmp') as root:
             path = Path(root)/'projection.sqlite3'
             with closing(sqlite3.connect(':memory:')) as db:
