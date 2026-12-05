@@ -3,6 +3,7 @@
 #pragma once
 #include <knetsentry/agent/journal.hpp>
 #include <optional>
+#include <knetsentry/agent/live_packet.hpp>
 
 namespace knetsentry::agent {
 // Internal OCSF-aligned subset, not a complete OCSF serialization contract.
@@ -16,6 +17,21 @@ enum class OcsfSeverity : std::uint32_t {
 };
 enum class OcsfCategory : std::uint32_t { Unknown = 0, IdentityAndAccessManagement = 3 };
 enum class MappingResult { Classified, MetadataOnly, AuditTypeUnmapped, Redacted, Unclassified };
+// Manager-local versioned observation envelope. The session epoch is the
+// separately generated binding, never an enrolled endpoint credential.
+inline constexpr std::string_view network_source = "lan-packet";
+struct NetworkEvidence {
+    std::uint64_t sequence{};
+    core::live_lan::Binding approved;
+    live_packet::LanObservation packet;
+    bool operator==(const NetworkEvidence&) const = default;
+};
+[[nodiscard]] std::optional<NetworkEvidence> parse_network_evidence(std::string_view row);
+[[nodiscard]] std::string encode_network_evidence(std::uint64_t sequence,
+    const core::live_lan::Binding& approved, std::string_view packet_line);
+[[nodiscard]] std::string encode_network_evidence(const NetworkEvidence& evidence);
+[[nodiscard]] std::optional<std::string> evidence_cursor(std::string_view row,
+    std::string_view unit, JournalMode mode);
 struct NormalizedEvent {
     static constexpr std::string_view schema_version = "1.4.0";
     static constexpr std::uint32_t mapping_revision = 1;
@@ -28,7 +44,8 @@ struct NormalizedEvent {
     JournalMode source_mode{JournalMode::Metadata};
     // Trusted configuration, not source-reported machine identity or a credential.
     std::string destination_binding;
-    JournalRecord source;
+    JournalRecord source; // Populated only for journal modes.
+    std::optional<NetworkEvidence> network;
     std::string canonical_row; // Exact minimized original, not a raw journal message.
     [[nodiscard]] std::uint32_t category_uid() const noexcept {
         return class_uid == OcsfClass::Authentication ? 3U : 0U;

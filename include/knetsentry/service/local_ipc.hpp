@@ -16,6 +16,7 @@
 namespace knetsentry::service {
 class ManagerIngress;
 class ManagerDevice;
+class ManagerNetwork;
 
 // Authorization is separate from SO_PEERCRED channel authentication. The
 // Role matrix: same-UID/GID only; alert acknowledgement also needs explicit server opt-in and persistent audit.
@@ -52,6 +53,7 @@ public:
     // Returns true only after a supported shutdown signal is consumed.
     [[nodiscard]] bool set_ingress(ManagerIngress& ingress) noexcept;
     [[nodiscard]] bool set_device(ManagerDevice& device) noexcept;
+    [[nodiscard]] bool set_network(ManagerNetwork& network) noexcept;
     [[nodiscard]] bool serve(const Lifecycle& lifecycle, HealthTracker& health, AuditLog& audit) noexcept;
 
 private:
@@ -93,6 +95,7 @@ private:
     bool rotation_refused_{};
     ManagerIngress* ingress_{};
     ManagerDevice* device_{};
+    ManagerNetwork* network_{};
     std::array<char, 32> event_session_{};
     int enrollment_fd_{-1};
     int listen_fd_{-1};

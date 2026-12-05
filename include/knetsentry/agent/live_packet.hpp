@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <linux/filter.h>
+#include <optional>
 #include <vector>
 
 namespace knetsentry::agent::live_packet {
@@ -20,6 +21,29 @@ namespace knetsentry::agent::live_packet {
 using LanLine = std::array<char, 256>;
 [[nodiscard]] std::size_t format_lan_packet(LanLine& line, const std::array<std::uint64_t, 10>& fields) noexcept;
 [[nodiscard]] std::size_t format_lan_turn(LanLine& line, unsigned examined, unsigned accepted) noexcept;
+// Consumer-side wire validation only. The caller must separately establish
+// current explicit approval, an exclusive trusted sensor pipe and epoch.
+// Numeric metadata is unauthenticated observation, not an endpoint identity.
+enum class LanProtocol : std::uint8_t { Icmp = 1, Tcp = 6, Udp = 17 };
+enum class LanLink : std::uint8_t { Host = 0, OtherHost = 3, Outgoing = 4 };
+enum class LanScope : std::uint8_t { BothLocal = 0, SourceLocal = 1, DestinationLocal = 2 };
+struct LanObservation final {
+    static constexpr std::uint32_t schema_version = 1;
+    std::uint64_t observed_ms{};
+    std::uint32_t interface_index{}, source{}, destination{};
+    LanProtocol protocol{};
+    std::uint16_t source_port{}, destination_port{}, ip_bytes{};
+    LanLink link{};
+    LanScope scope{};
+    bool operator==(const LanObservation&) const = default;
+};
+struct LanTurnCounts final {
+    unsigned examined{}, accepted{};
+    bool operator==(const LanTurnCounts&) const = default;
+};
+[[nodiscard]] std::optional<LanObservation> parse_lan_packet(std::string_view line,
+    const core::live_lan::Binding& approved_binding) noexcept;
+[[nodiscard]] std::optional<LanTurnCounts> parse_lan_turn(std::string_view line) noexcept;
 // Wire format: five decimal counts, single spaces, one terminating newline.
 using BatchLine = std::array<char, 96>;
 [[nodiscard]] std::size_t format_batch(BatchLine& line, const std::array<unsigned, 5>& counts) noexcept;

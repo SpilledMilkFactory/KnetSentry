@@ -13,10 +13,16 @@ add_library(KnetSentry::AgentJournal ALIAS knetsentry_agent_journal)
 target_link_libraries(knetsentry_agent_journal PUBLIC KnetSentry::AgentLifecycle PRIVATE PkgConfig::SYSTEMD)
 knetsentry_apply_project_options(knetsentry_agent_journal)
 
+# LIVE2: dedicated Linux header filter and post-setup confinement.
+add_library(knetsentry_live_packet STATIC live_packet.cpp)
+add_library(KnetSentry::LivePacket ALIAS knetsentry_live_packet)
+target_link_libraries(knetsentry_live_packet PUBLIC KnetSentry::Core)
+knetsentry_apply_project_options(knetsentry_live_packet)
+
 # M5.5 delivery and LIVE6B.2 outbound owner; no deployed executable linkage.
 add_library(knetsentry_agent_delivery STATIC authorized_transport.cpp delivery.cpp receipt.cpp ingestion.cpp normalization.cpp)
 add_library(KnetSentry::AgentDelivery ALIAS knetsentry_agent_delivery)
-target_link_libraries(knetsentry_agent_delivery PUBLIC KnetSentry::AgentJournal KnetSentry::Enrollment KnetSentry::Core)
+target_link_libraries(knetsentry_agent_delivery PUBLIC KnetSentry::AgentJournal KnetSentry::Enrollment KnetSentry::Core KnetSentry::LivePacket)
 knetsentry_apply_project_options(knetsentry_agent_delivery)
 
 # M5.6: explicitly approved files, no network or persistent file contents.
@@ -75,12 +81,6 @@ add_library(knetsentry_network_activity STATIC network_activity.cpp)
 add_library(KnetSentry::NetworkActivity ALIAS knetsentry_network_activity)
 target_link_libraries(knetsentry_network_activity PUBLIC KnetSentry::PassiveSensor)
 knetsentry_apply_project_options(knetsentry_network_activity)
-
-# LIVE2: dedicated Linux header filter and post-setup confinement.
-add_library(knetsentry_live_packet STATIC live_packet.cpp)
-add_library(KnetSentry::LivePacket ALIAS knetsentry_live_packet)
-target_link_libraries(knetsentry_live_packet PUBLIC KnetSentry::Core)
-knetsentry_apply_project_options(knetsentry_live_packet)
 
 # LIVE3: native typed aggregate evidence, separate from journal normalization.
 find_package(Threads REQUIRED)

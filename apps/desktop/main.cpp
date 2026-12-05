@@ -71,6 +71,8 @@ void configure_parser(QCommandLineParser &parser) {
         QStringLiteral("Read aggregate local agent status from an explicitly inherited pipe on stdin.")));
     parser.addOption(QCommandLineOption(QStringLiteral("operational-health"),
         QStringLiteral("Query explicitly configured operational manager health; requires --ipc-dir.")));
+    parser.addOption(QCommandLineOption(QStringLiteral("lan-sensor"), QStringLiteral("Explicit reviewed installed LAN sensor for this graphical session only."), QStringLiteral("absolute-file")));
+    parser.addOption(QCommandLineOption(QStringLiteral("lan-scope"), QStringLiteral("Explicit interface:index:IPv4-numeric:mask-numeric authority."), QStringLiteral("scope")));
     parser.addVersionOption();
     parser.addOption(QCommandLineOption(QStringLiteral("ipc-dir"),
         QStringLiteral("Explicit private manager IPC directory for health, enrollment, opted-in event and alert inspection and acknowledgement."),
@@ -553,7 +555,12 @@ int main(int argc, char *argv[]) {
     knetsentry::desktop::DaemonControl control(health, parser.isSet(QStringLiteral("ipc-dir")),
         QDir::cleanPath(QCoreApplication::applicationDirPath() + QStringLiteral("/../manager/knetsentryd")));
     const auto graphical_platform = QGuiApplication::platformName();
-    const bool live_session = plain_launch && ::geteuid() != 0 &&
+    const bool lan_requested = parser.isSet(QStringLiteral("lan-sensor")) || parser.isSet(QStringLiteral("lan-scope"));
+    if (lan_requested && (!parser.isSet(QStringLiteral("lan-sensor")) || !parser.isSet(QStringLiteral("lan-scope")) ||
+        parser.value(QStringLiteral("lan-sensor")).isEmpty() || parser.value(QStringLiteral("lan-scope")).isEmpty() || options.size() != 2 ||
+        ::geteuid() == 0 || (graphical_platform != QStringLiteral("xcb") && !graphical_platform.startsWith(QStringLiteral("wayland"))))) return 2;
+    if (lan_requested) control.configureNetwork(parser.value(QStringLiteral("lan-sensor")), parser.value(QStringLiteral("lan-scope")));
+    const bool live_session = (plain_launch || lan_requested) && ::geteuid() != 0 &&
         (graphical_platform == QStringLiteral("xcb") ||
          graphical_platform.startsWith(QStringLiteral("wayland")));
     const bool ownedStorageSession = live_session || parser.isSet(owned_storage_test) || testVolumes;

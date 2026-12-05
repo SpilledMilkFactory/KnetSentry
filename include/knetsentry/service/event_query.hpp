@@ -13,7 +13,7 @@ inline constexpr std::size_t max_event_request = 256;
 inline constexpr std::size_t max_event_response = 4096;
 struct EventQuery {
     std::string source;
-    int mode{-1}, outcome{-1}; // -1 = any; supported wire values 0..2.
+    int mode{-1}, outcome{-1}; // -1 = any; mode 0..2 or 4 (network); outcome 0..2.
     bool descending{};
     std::uint64_t after{}, revision{};
     std::string session; // manager instance; empty only on initial request.

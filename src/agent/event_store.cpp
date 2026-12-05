@@ -34,8 +34,8 @@ bool valid_search_query(const SearchQuery& q) noexcept {
     using G = agent::OcsfCategory;
     return q.limit > 0 && q.limit <= EventStore::max_page && q.from_ms <= q.through_ms &&
         (q.binding.empty() || agent::valid_delivery_binding(q.binding)) &&
-        (q.source_unit.empty() || q.source_unit == "audit" || agent::valid_journal_unit(q.source_unit)) &&
-        (!q.source_mode || *q.source_mode == J::Metadata || *q.source_mode == J::Authentication || *q.source_mode == J::Audit) &&
+        (q.source_unit.empty() || q.source_unit == "audit" || q.source_unit == agent::network_source || agent::valid_journal_unit(q.source_unit)) &&
+        (!q.source_mode || *q.source_mode == J::Metadata || *q.source_mode == J::Authentication || *q.source_mode == J::Audit || *q.source_mode == J::NetworkObservation) &&
         (!q.category || *q.category == G::Unknown || *q.category == G::IdentityAndAccessManagement) &&
         (!q.severity || valid_severity(*q.severity)) &&
         (!q.activity || *q.activity == A::Unknown || *q.activity == A::Logon || *q.activity == A::Logoff) &&
@@ -59,7 +59,7 @@ bool matches_search_query(const SearchQuery& q, const RawEvidence& raw, const ag
 }
 EventSummary summarize_event(const RawEvidence& raw, const agent::NormalizedEvent& event) {
     return {raw.id, event.time_ms, raw.received_ms, event.class_uid, event.activity_id, event.status_id,
-        event.mapping, category_of(event), event.severity_id, raw.mode, raw.unit, event.source.audit_type};
+        event.mapping, category_of(event), event.severity_id, raw.mode, raw.unit, event.source.audit_type, event.network};
 }
 bool valid_storage_policy(const StoragePolicy& p) noexcept {
     return p.record_limit > 0 && p.record_limit <= StoragePolicy::record_ceiling &&
@@ -105,13 +105,14 @@ ReadResult<StorageUsage> MemoryEventStore::usage() const {
 }
 AppendResult MemoryEventStore::append(const RawInput& input) {
     if (!valid_received(input.received_ms) || !agent::valid_delivery_binding(input.binding)) { return {}; }
-    auto parsed = agent::parse_delivery_row(input.canonical_row, input.unit, input.mode);
+    auto parsed = agent::evidence_cursor(input.canonical_row, input.unit, input.mode);
     if (!parsed) { return {}; }
     // The endpoint part of the configured binding and native cursor form the
     // existing receipt identity. A changed binding/profile cannot overwrite it.
     const auto existing = std::ranges::find_if(entries_, [&](const auto& entry) {
         return std::string_view(entry.raw.binding).substr(0, 32) == input.binding.substr(0, 32) &&
-            entry.cursor == parsed->cursor;
+            (entry.raw.mode == agent::JournalMode::NetworkObservation) ==
+                (input.mode == agent::JournalMode::NetworkObservation) && entry.cursor == *parsed;
     });
     if (existing != entries_.end()) {
         const auto& raw = existing->raw;
@@ -127,7 +128,7 @@ AppendResult MemoryEventStore::append(const RawInput& input) {
     RawEvidence raw{next_id_, std::string(input.binding), std::string(input.unit), std::string(input.canonical_row),
         input.mode, input.received_ms, false};
     static_assert(std::is_nothrow_move_constructible_v<Entry>);
-    entries_.push_back({std::move(raw), std::move(parsed->cursor), std::nullopt});
+    entries_.push_back({std::move(raw), std::move(*parsed), std::nullopt});
     ++revision_;
     return {StoreStatus::Ok, next_id_++, Durability::Volatile};
 }

@@ -1,0 +1,28 @@
+<!--
+SPDX-FileCopyrightText: 2026 Chris Sutton
+SPDX-License-Identifier: CC-BY-SA-4.0
+-->
+
+# LIVE8 — Operational network evidence admission and indexing
+
+**Status:** implementation candidate; target qualification and merge pending. Accepted predecessor: [LIVE7](LIVE_LAN_PACKET_METADATA_LIVE7.md), PR #292. Do not advance to LIVE9 until the mandatory target qualification succeeds.
+
+## Authorization and operational lifecycle
+
+The unprivileged desktop and manager accept an explicit, one-session pair of arguments: `--lan-sensor ABS_REVIEWED_HELPER --lan-scope IFACE:INDEX:IPV4_NUMERIC:MASK_NUMERIC`. A graphical desktop launch with these two options uses its ordinary owned manager and configured volume storage. It consumes the launch authority once; automatic manager restart, a subsequent Play operation or a plain launch does not rearm promiscuous capture. The manager requires explicit split storage, indexing, local IPC and persistent audit. Root manager execution remains prohibited. The helper must already have been separately approved and installed by an administrator; neither the application nor its ordinary installation grants capabilities. The manager pins a regular root-owned group-executable, non-world-accessible file through root-owned, non-writable-by-group/others directories, rejects symlinks and executes that descriptor with a minimized environment and exclusive stdout pipe. The reviewed helper enforces CAP_NET_RAW-only startup, removes its capabilities, locks the filter and retains existing seccomp and parent-death confinement. No changes to LIVE2's host-only approval are made.
+
+The consumer independently checks the exact current interface binding, packet framing, complete turn counts, numeric bounds, protocols, ports, addresses, link classes and prefix classification. It retains at most one bounded turn and commits one observation per serialized manager loop. Topology change, child death, malformed data, heartbeat timeout or storage refusal withdraws the sensor without automatic retry. Audit distinguishes authorization, withdrawal and stop; withdrawal also records a sampling health error. Manager readiness alone does not prove capture is active. Uncommitted observations may be lost on shutdown or overload; no packet delivery or capture-loss guarantee is asserted. Broader capture accounting and performance are LIVE9.
+
+## Evidence and recovery
+
+A separate `NetworkObservation` persisted discriminator (4; retired/unsupported value 3 remains refused) and versioned `KSNE/1` envelope carry a manager-assigned sequence, approved binding and canonical `KSNET/1 P` row. The existing normalization model retains typed metadata without fabricating journal identity, authentication, an OCSF detection or a payload. A random manager-generated session epoch and monotonic observation sequence distinguish equal-looking packet observations. Journal delivery decoding still accepts only its original modes. Network receipts have a distinct identity domain; the original receipt commitment binds the exact canonical bytes, mode and session. The existing global evidence IDs, serialized split/volume owner, raw/index admission, pending recovery, volume rollover and UX20 protections remain authoritative.
+
+Network raw records use `KNETSENTRY-RAW-LIVE8-V1`; journal raw records keep their existing format. The existing SQLite projection optionally includes the typed network rows in the same database, checked against the raw evidence. Sealed index V2 carries typed observation bytes for independent search after authorized raw expiry; journal-only V1 remains readable and writable. No additional standalone evidence database, endpoint credentials or external intelligence transfer is introduced. Legacy standalone SQLite admission is not enabled for packet records. A pre-LIVE8 binary is not a supported downgrade reader for new packet-containing generations.
+
+## Historical inspection
+
+Existing same-user, audited EVENTS queries accept source `lan-packet` and collector mode 4. Network response rows carry bounded, hex-framed canonical metadata; legacy response rows retain their prior format. The desktop Events view offers LAN packet metadata and displays the observed endpoints, interface, ports, protocol, IP length and link/scope values. The displayed observation is explicitly unauthenticated: it establishes neither enrolled identity nor a confirmed threat. Ordinary paging, revision, session and authorization checks remain required.
+
+## Verification and limitations
+
+The existing packet and split-storage CTests and event-explorer CTest contain additional checks. The focused ordinary-user mixed storage regression passed in the development sandbox, including stable identities, exact retry, conflict refusal, hold/reference protection, rollover, raw expiry, independent typed historical metadata and restart. A focused historical IPC regression passed with malformed metadata and journal-domain refusal. The actual isolated manager fixture stages a disposable root-owned group-restricted copy of the reviewed helper, grants CAP_NET_RAW only to that copy, sends synthetic traffic inside a new private network namespace, queries the real manager as its ordinary UID, and verifies withdrawal and restart. It remains required on Ubuntu 26.04; sandbox namespace access and the complete Qt/systemd development environment are unavailable. All seven presets, sanitizers, Clazy, GUI review, installed manager equality and hosted CI remain pending. Because this revision changes persistent storage formats, run the full storage checkpoint once before merge. No physical LAN coverage or indefinite storage metadata bound is claimed.

@@ -11,7 +11,9 @@
 #include <vector>
 
 namespace knetsentry::agent {
-enum class JournalMode { Metadata = 0, Authentication = 1, Audit = 2, Unsupported = 3 };
+enum class JournalMode { Metadata = 0, Authentication = 1, Audit = 2, Unsupported = 3, NetworkObservation = 4 };
+// Persisted evidence discriminator only; never accepted by the journal wire decoder.
+[[nodiscard]] constexpr JournalMode decode_evidence_mode(std::int64_t value) noexcept;
 // Decode an untrusted numeric mode before it enters a typed interface.
 [[nodiscard]] constexpr JournalMode decode_journal_mode(std::int64_t value) noexcept {
     switch (value) {
@@ -20,6 +22,9 @@ enum class JournalMode { Metadata = 0, Authentication = 1, Audit = 2, Unsupporte
     case 2: return JournalMode::Audit;
     default: return JournalMode::Unsupported;
     }
+}
+[[nodiscard]] constexpr JournalMode decode_evidence_mode(std::int64_t value) noexcept {
+    return value == 4 ? JournalMode::NetworkObservation : decode_journal_mode(value);
 }
 struct JournalRecord {
     std::string cursor, unit, machine, boot;

@@ -3,6 +3,7 @@
 #include "knetsentry/service/local_ipc.hpp"
 #include "knetsentry/service/agent_roster.hpp"
 #include <knetsentry/service/manager_ingress.hpp>
+#include <knetsentry/service/manager_network.hpp>
 #include <knetsentry/service/manager_device.hpp>
 
 #include <array>
@@ -881,6 +882,11 @@ bool LocalIpcServer::set_device(ManagerDevice& device) noexcept {
     return true;
 }
 
+bool LocalIpcServer::set_network(ManagerNetwork& network) noexcept {
+    if (network_ || !split_index_ || listen_fd_ < 0) return false;
+    network_ = &network;
+    return true;
+}
 bool LocalIpcServer::serve(const Lifecycle& lifecycle, HealthTracker& health, AuditLog& audit) noexcept {
     if (listen_fd_ < 0 || signal_fd_ < 0 || ((index_store_ || split_events_ || split_index_ || ingress_ || device_ || !detection_identity_.empty()) && !audit.persistent())) { return false; }
     using Clock = std::chrono::steady_clock;
@@ -892,7 +898,7 @@ bool LocalIpcServer::serve(const Lifecycle& lifecycle, HealthTracker& health, Au
         std::array<struct pollfd, 2> ready{{
             {signal_fd_, POLLIN, 0}, {listen_fd_, POLLIN, 0}
         }};
-        const int rc = ::poll(ready.data(), ready.size(), (ingress_ || device_) ? 20 : ((index_store_ || split_index_ || !detection_identity_.empty()) ? index_interval_ms : -1));
+        const int rc = ::poll(ready.data(), ready.size(), (ingress_ || device_ || network_) ? 20 : ((index_store_ || split_index_ || !detection_identity_.empty()) ? index_interval_ms : -1));
         if (rc < 0 && errno == EINTR) { continue; }
         if (rc < 0 || (ready[0].revents & (POLLERR | POLLNVAL | POLLHUP)) != 0 ||
             (ready[1].revents & (POLLERR | POLLNVAL | POLLHUP)) != 0) { break; }
@@ -928,6 +934,11 @@ bool LocalIpcServer::serve(const Lifecycle& lifecycle, HealthTracker& health, Au
         }
         if (ingress_ && !ingress_->step()) { break; }
         if (device_ && !device_->step()) { break; }
+        if (network_) {
+            const bool was_active = network_->active();
+            if (!network_->step()) { break; }
+            if (was_active && !network_->active()) health.record(HealthError::Sampling);
+        }
         if ((ready[1].revents & POLLIN) != 0) {
             const int client = ::accept4(listen_fd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
             if (client >= 0) {

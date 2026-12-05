@@ -2,11 +2,84 @@
 // SPDX-License-Identifier: MIT
 #include <knetsentry/agent/normalization.hpp>
 #include <utility>
+#include <charconv>
+#include <limits>
+#include <array>
 
 namespace knetsentry::agent {
+namespace {
+template<class T> bool numeric(std::string_view text, T& out) noexcept {
+    if (text.empty() || (text.size() > 1 && text.front() == '0')) return false;
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), out);
+    return result.ec == std::errc{} && result.ptr == text.data() + text.size();
+}
+}
+std::optional<NetworkEvidence> parse_network_evidence(std::string_view row) {
+    if (row.size() > 512 || !row.starts_with("KSNE/1 ")) return std::nullopt;
+    row.remove_prefix(7);
+    const auto end = row.find('\n');
+    if (end == row.npos) return std::nullopt;
+    auto header = row.substr(0, end);
+    std::array<std::string_view, 5> fields{};
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        const auto split = header.find(' ');
+        if ((i + 1 == fields.size()) != (split == header.npos)) return std::nullopt;
+        fields.at(i) = header.substr(0, split);
+        if (split != header.npos) header.remove_prefix(split + 1);
+    }
+    NetworkEvidence evidence;
+    evidence.approved.interface = fields.at(1);
+    if (!numeric(fields.at(0), evidence.sequence) || evidence.sequence == 0 ||
+        evidence.sequence > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ||
+        !numeric(fields.at(2), evidence.approved.index) || !numeric(fields.at(3), evidence.approved.address) ||
+        !numeric(fields.at(4), evidence.approved.mask)) return std::nullopt;
+    const auto packet = live_packet::parse_lan_packet(row.substr(end + 1), evidence.approved);
+    if (!packet) return std::nullopt;
+    evidence.packet = *packet;
+    return evidence;
+}
+std::string encode_network_evidence(std::uint64_t sequence, const core::live_lan::Binding& approved,
+    std::string_view packet_line) {
+    if (!live_packet::parse_lan_packet(packet_line, approved)) return {};
+    const auto row = "KSNE/1 " + std::to_string(sequence) + " " + approved.interface + " " +
+        std::to_string(approved.index) + " " + std::to_string(approved.address) + " " +
+        std::to_string(approved.mask) + "\n" + std::string(packet_line);
+    return parse_network_evidence(row) ? row : std::string{};
+}
+std::string encode_network_evidence(const NetworkEvidence& evidence) {
+    const auto& p = evidence.packet;
+    live_packet::LanLine line{};
+    const auto size = live_packet::format_lan_packet(line, {p.observed_ms, p.interface_index,
+        p.source, p.destination, static_cast<std::uint64_t>(p.protocol), p.source_port,
+        p.destination_port, p.ip_bytes, static_cast<std::uint64_t>(p.link), static_cast<std::uint64_t>(p.scope)});
+    return encode_network_evidence(evidence.sequence, evidence.approved, std::string_view(line.data(), size));
+}
+std::optional<std::string> evidence_cursor(std::string_view row, std::string_view unit, JournalMode mode) {
+    if (mode == JournalMode::NetworkObservation) {
+        if (unit != network_source) return std::nullopt;
+        const auto evidence = parse_network_evidence(row);
+        if (!evidence) return std::nullopt;
+        return std::to_string(evidence->sequence);
+    }
+    const auto record = parse_delivery_row(row, unit, mode);
+    if (!record) return std::nullopt;
+    return record->cursor;
+}
 std::optional<NormalizedEvent> normalize_event(std::string_view canonical_row,
     std::string_view configured_binding, std::string_view unit, JournalMode mode) {
     if (!valid_delivery_binding(configured_binding)) { return std::nullopt; }
+    if (mode == JournalMode::NetworkObservation) {
+        if (unit != network_source) return std::nullopt;
+        auto evidence = parse_network_evidence(canonical_row);
+        if (!evidence) return std::nullopt;
+        NormalizedEvent event;
+        event.time_ms = evidence->packet.observed_ms;
+        event.source_mode = mode;
+        event.destination_binding = configured_binding;
+        event.canonical_row = canonical_row;
+        event.network = std::move(evidence);
+        return event;
+    }
     auto record = parse_delivery_row(canonical_row, unit, mode);
     if (!record) { return std::nullopt; }
     NormalizedEvent event;

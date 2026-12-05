@@ -29,6 +29,7 @@ QString mode_name(agent::JournalMode mode) {
     case agent::JournalMode::Metadata: return QStringLiteral("Journal metadata");
     case agent::JournalMode::Authentication: return QStringLiteral("Authentication");
     case agent::JournalMode::Audit: return QStringLiteral("Audit");
+    case agent::JournalMode::NetworkObservation: return QStringLiteral("LAN packet metadata");
     case agent::JournalMode::Unsupported: return QStringLiteral("Unsupported");
     }
     return QStringLiteral("Unknown");
@@ -139,6 +140,16 @@ void EventExplorerModel::select(int row) {
             .arg(decimal(e.id), QString::fromStdString(e.source_unit), mode_name(e.source_mode),
                  decimal(e.time_ms), decimal(e.received_ms), decimal(static_cast<std::uint64_t>(e.class_uid)),
                  activity_name(e.activity_id), outcome_name(e.status_id), mapping_name(e.mapping));
+        if (e.network) {
+            const auto& n = *e.network;
+            const auto& p = n.packet;
+            detail_ += QStringLiteral("\nUnauthenticated packet observation\nInterface: %1 (%2)\nSource IPv4: %3:%4\nDestination IPv4: %5:%6\nIP protocol: %7\nIP bytes: %8\nLink/scope: %9")
+                .arg(QString::fromStdString(n.approved.interface), decimal(p.interface_index),
+                    QString::fromStdString(core::live_lan::address_text(p.source)), decimal(p.source_port),
+                    QString::fromStdString(core::live_lan::address_text(p.destination)), decimal(p.destination_port),
+                    decimal(static_cast<std::uint64_t>(p.protocol)), decimal(p.ip_bytes),
+                    decimal(static_cast<std::uint64_t>(p.link)) + QStringLiteral("/") + decimal(static_cast<std::uint64_t>(p.scope)));
+        }
     }
     Q_EMIT changed();
 }

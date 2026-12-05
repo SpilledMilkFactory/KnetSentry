@@ -32,6 +32,7 @@ public:
     [[nodiscard]] bool canStart() const;
     [[nodiscard]] bool canStop() const;
     // C++ only: ordinary same-user storage; no privileged approval.
+    void configureNetwork(const QString& helper, const QString& scope);
     void configureStorage(const QString& auditRoot);
     void configureVolumeStorage();
     void configureRetention(const QString& policy);
@@ -70,6 +71,7 @@ private:
     const QString program_;
     std::unique_ptr<QTemporaryDir> directory_;
     QProcess child_;
+    QString network_helper_, network_scope_;
     QString audit_root_, selected_raw_, selected_index_, ingress_profile_, ingress_registry_;
     bool storage_requested_{false}, storage_child_{false}, storage_restart_{false};
     bool volume_mode_{false}, volume_busy_{false}, volume_rotation_{false}, volume_degraded_{false};

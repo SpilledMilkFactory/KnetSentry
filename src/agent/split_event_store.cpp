@@ -541,7 +541,8 @@ std::string take(std::string_view& view) {
 }
 std::string raw_name(EventId id) { return "event-" + std::to_string(id) + ".raw"; }
 std::string encode(const RawInput& input, EventId id, const std::string& pair) {
-    const auto body = "KNETSENTRY-RAW-M610-V1\n" + pair + '\n' + std::to_string(id) + '\n' +
+    const auto body = std::string(input.mode == agent::JournalMode::NetworkObservation ?
+        "KNETSENTRY-RAW-LIVE8-V1\n" : "KNETSENTRY-RAW-M610-V1\n") + pair + '\n' + std::to_string(id) + '\n' +
         std::to_string(input.received_ms) + '\n' + std::to_string(static_cast<unsigned>(input.mode)) + '\n' +
         std::string(input.binding) + '\n' + std::string(input.unit) + '\n' + std::string(input.canonical_row);
     return digest(body) + '\n' + body;
@@ -570,11 +571,13 @@ std::unique_ptr<RawSet> load_raw(const Location& loc, const StoragePolicy& polic
         require(std::ranges::find(files, name) != files.end());
         const auto bytes = read_file(loc, name.c_str(), 4096);
         std::string_view view(bytes); const auto sha = take(view);
-        require(is_hex(sha, 64) && digest(view) == sha && take(view) == "KNETSENTRY-RAW-M610-V1" && take(view) == pair);
+        require(is_hex(sha, 64) && digest(view) == sha);
+        const auto format = take(view);
+        require((format == "KNETSENTRY-RAW-M610-V1" || format == "KNETSENTRY-RAW-LIVE8-V1") && take(view) == pair);
         require(number(take(view)) == id); const auto received = number(take(view));
-        const auto mode_number = number(take(view)); require(mode_number <= 2);
-        const auto mode = mode_number == 0 ? agent::JournalMode::Metadata :
-            mode_number == 1 ? agent::JournalMode::Authentication : agent::JournalMode::Audit;
+        const auto mode_number = number(take(view));
+        require(format == "KNETSENTRY-RAW-LIVE8-V1" ? mode_number == 4 : mode_number <= 2);
+        const auto mode = agent::decode_evidence_mode(static_cast<std::int64_t>(mode_number));
         const auto binding = take(view); const auto unit = take(view);
         const auto admission = result->reference.append({binding, unit, view, mode, received});
         require(admission.status == StoreStatus::Ok && admission.id == id);
@@ -595,6 +598,7 @@ std::unique_ptr<RawSet> load_raw(const Location& loc, const StoragePolicy& polic
     loc.verify(); return result;
 }
 constexpr char schema[] = "CREATE TABLE projection(id INTEGER PRIMARY KEY,sha TEXT NOT NULL,unit TEXT NOT NULL,mode INTEGER NOT NULL,received INTEGER NOT NULL,time_ms INTEGER NOT NULL,class_uid INTEGER NOT NULL,status_id INTEGER NOT NULL,activity_id INTEGER NOT NULL,mapping INTEGER NOT NULL) STRICT";
+constexpr char network_schema[] = "CREATE TABLE network_observation(id INTEGER PRIMARY KEY,wire TEXT NOT NULL) STRICT";
 constexpr char meta[] = "CREATE TABLE pairing(id TEXT PRIMARY KEY) STRICT";
 constexpr char index_sql[] = "CREATE INDEX projection_search ON projection(unit,mode,status_id,time_ms,id)";
 void sqlcheck(int rc) { require(rc == SQLITE_OK, rc == SQLITE_FULL ? StoreStatus::Capacity : StoreStatus::IntegrityFailure); }
@@ -667,7 +671,10 @@ std::string snapshot_bytes(const RawSet& raw, const std::string& pair, const std
     std::string_view index_bytes) {
     require(raw.committed == raw.records.size() && !raw.head_pending && is_hex(seal, 64));
     require(decode_index(std::string(index_bytes), pair, raw).size() == raw.committed);
-    auto bytes = "KNETSENTRY-SEALED-INDEX-1\n" + pair + '\n' + seal + '\n' +
+    const bool network = std::ranges::any_of(raw.records, [](const RawEvidence& record) {
+        return record.mode == agent::JournalMode::NetworkObservation;
+    });
+    auto bytes = std::string(network ? "KNETSENTRY-SEALED-INDEX-2\n" : "KNETSENTRY-SEALED-INDEX-1\n") + pair + '\n' + seal + '\n' +
         digest(index_bytes) + '\n' + std::to_string(raw.committed) + '\n';
     const auto add = [&](std::uint64_t n) { bytes += std::to_string(n) + '\n'; };
     for (const auto& record : raw.records) {
@@ -680,6 +687,9 @@ std::string snapshot_bytes(const RawSet& raw, const std::string& pair, const std
         add(static_cast<unsigned>(row.category)); add(static_cast<unsigned>(row.severity));
         add(static_cast<unsigned>(row.source_mode)); add(row.audit_type);
         bytes += row.source_unit + '\n' + index_binding_hash(record.binding) + '\n';
+        if (network && row.source_mode == agent::JournalMode::NetworkObservation) {
+            add(record.canonical_row.size()); bytes += record.canonical_row;
+        }
     }
     require(bytes.size() <= snapshot_cap, StoreStatus::Capacity);
     return bytes;
@@ -696,7 +706,9 @@ Enum snapshot_enum(std::string_view& bytes, Enum first, Others... rest) {
 }
 std::vector<IndexedRow> decode_snapshot(std::string_view bytes, const std::string& pair,
     const std::string& seal, std::string_view index_bytes, std::size_t limit) {
-    require(take(bytes) == "KNETSENTRY-SEALED-INDEX-1" && take(bytes) == pair && take(bytes) == seal &&
+    const auto format = take(bytes);
+    const bool network = format == "KNETSENTRY-SEALED-INDEX-2";
+    require((network || format == "KNETSENTRY-SEALED-INDEX-1") && take(bytes) == pair && take(bytes) == seal &&
         take(bytes) == digest(index_bytes));
     const auto count = number(take(bytes)); require(count <= limit);
     std::vector<IndexedRow> rows;
@@ -717,16 +729,29 @@ std::vector<IndexedRow> decode_snapshot(std::string_view bytes, const std::strin
         row.mapping = snapshot_enum(bytes, M::Classified, M::MetadataOnly, M::AuditTypeUnmapped, M::Redacted, M::Unclassified);
         row.category = snapshot_enum(bytes, G::Unknown, G::IdentityAndAccessManagement);
         row.severity = snapshot_enum(bytes, V::Unknown, V::Informational, V::Low, V::Medium, V::High, V::Critical, V::Fatal, V::Other);
-        row.source_mode = snapshot_enum(bytes, J::Metadata, J::Authentication, J::Audit);
+        row.source_mode = network ? snapshot_enum(bytes, J::Metadata, J::Authentication, J::Audit, J::NetworkObservation) :
+            snapshot_enum(bytes, J::Metadata, J::Authentication, J::Audit);
         row.audit_type = number(take(bytes)); row.source_unit = take(bytes);
         const auto binding_hash = take(bytes);
+        if (row.source_mode == J::NetworkObservation) {
+            const auto length = number(take(bytes));
+            require(length > 0 && length <= 512 && length <= bytes.size());
+            row.network = agent::parse_network_evidence(bytes.substr(0, static_cast<std::size_t>(length)));
+            bytes.remove_prefix(static_cast<std::size_t>(length));
+            require(row.network.has_value() && row.network->packet.observed_ms == row.time_ms &&
+                row.source_unit == agent::network_source && row.class_uid == C::Base && row.activity_id == A::Unknown &&
+                row.status_id == S::Unknown && row.mapping == M::MetadataOnly && row.category == G::Unknown &&
+                row.severity == V::Unknown && row.audit_type == 0);
+        }
         SearchQuery shape; shape.class_uid = row.class_uid; shape.activity = row.activity_id;
         shape.status_id = row.status_id; shape.mapping = row.mapping; shape.category = row.category;
         shape.severity = row.severity; shape.source_mode = row.source_mode; shape.source_unit = row.source_unit;
         require(valid_search_query(shape) && is_hex(binding_hash, 64) && !row.source_unit.empty());
         rows.push_back({std::move(row), binding_hash});
     }
-    require(bytes.empty()); return rows;
+    require(bytes.empty() && network == std::ranges::any_of(rows, [](const IndexedRow& row) {
+        return row.summary.source_mode == agent::JournalMode::NetworkObservation;
+    })); return rows;
 }
 bool snapshot_matches(const SearchQuery& q, const IndexedRow& row, const std::string& binding_hash) {
     const auto& e = row.summary;
@@ -776,6 +801,10 @@ void save_index(const Location& loc, const StoragePolicy& policy, std::uint64_t 
     Db db; db.exec("PRAGMA page_size=4096; PRAGMA temp_store=MEMORY");
     const auto cap = "PRAGMA max_page_count=" + std::to_string(policy.database_page_limit);
     db.exec(cap.c_str()); db.exec("BEGIN"); db.exec(schema); db.exec(meta); db.exec(index_sql);
+    const bool network = std::ranges::any_of(ids, [&](EventId id) {
+        return raw.records.at(static_cast<std::size_t>(id - 1)).mode == agent::JournalMode::NetworkObservation;
+    });
+    if (network) db.exec(network_schema);
     { Statement s(db, "INSERT INTO pairing VALUES(?1)"); s.text(1, pair); require(!s.row()); }
     for (const auto id : ids) {
         const auto& record = raw.records.at(static_cast<std::size_t>(id - 1));
@@ -784,6 +813,10 @@ void save_index(const Location& loc, const StoragePolicy& policy, std::uint64_t 
         const auto values = projection(record);
         for (std::size_t i = 0; i < values.size(); ++i) { s.num(static_cast<int>(i) + 4, values[i]); }
         require(!s.row());
+        if (record.mode == agent::JournalMode::NetworkObservation) {
+            Statement n(db, "INSERT INTO network_observation VALUES(?1,?2)");
+            n.num(1, id); n.text(2, record.canonical_row); require(!n.row());
+        }
     }
     db.exec("COMMIT"); sqlite3_int64 length{};
     const std::unique_ptr<unsigned char, decltype(&sqlite3_free)> bytes(sqlite3_serialize(db.db, "main", &length, 0), sqlite3_free);
@@ -794,8 +827,11 @@ std::vector<EventId> decode_index(std::string bytes, const std::string& pair, co
     Db db; // Buffer outlives db. No SQLite filesystem pathname or sidecar access.
     sqlcheck(sqlite3_deserialize(db.db, "main", reinterpret_cast<unsigned char*>(bytes.data()),
         static_cast<sqlite3_int64>(bytes.size()), static_cast<sqlite3_int64>(bytes.size()), SQLITE_DESERIALIZE_READONLY));
+    bool network = false;
     { Statement s(db, "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name");
-      require(s.row() && s.text(0) == meta && s.row() && s.text(0) == schema && s.row() && s.text(0) == index_sql && !s.row()); }
+      require(s.row()); auto first = s.text(0);
+      if (first == network_schema) { network = true; require(s.row()); first = s.text(0); }
+      require(first == meta && s.row() && s.text(0) == schema && s.row() && s.text(0) == index_sql && !s.row()); }
     { Statement s(db, "PRAGMA integrity_check(1)"); require(s.row() && s.text(0) == "ok" && !s.row()); }
     { Statement s(db, "SELECT id FROM pairing"); require(s.row() && s.text(0) == pair && !s.row()); }
     std::vector<EventId> ids;
@@ -807,6 +843,17 @@ std::vector<EventId> decode_index(std::string bytes, const std::string& pair, co
         const auto values = projection(record);
         for (std::size_t i = 0; i < values.size(); ++i) { require(s.num(static_cast<int>(i) + 3) == values[i]); }
         ids.push_back(id);
+    }
+    std::vector<EventId> network_ids;
+    for (const auto id : ids) if (raw.records.at(static_cast<std::size_t>(id - 1)).mode == agent::JournalMode::NetworkObservation)
+        network_ids.push_back(id);
+    require(network == !network_ids.empty());
+    if (network) {
+        Statement rows(db, "SELECT id,wire FROM network_observation ORDER BY id");
+        for (const auto id : network_ids) {
+            require(rows.row() && rows.num(0) == id && rows.text(1) == raw.records.at(static_cast<std::size_t>(id - 1)).canonical_row);
+        }
+        require(!rows.row());
     }
     return ids;
 }
@@ -1600,9 +1647,11 @@ constexpr std::size_t receipt_node_cap = 1200;
 constexpr std::string_view receipt_digits = "0123456789abcdef";
 std::string receipt_key(const RawInput& input) {
     require(agent::valid_delivery_binding(input.binding), StoreStatus::Invalid);
-    const auto parsed = agent::parse_delivery_row(input.canonical_row, input.unit, input.mode);
+    const auto parsed = agent::evidence_cursor(input.canonical_row, input.unit, input.mode);
     require(parsed.has_value(), StoreStatus::Invalid);
-    return digest("KNETSENTRY-RECEIPT-KEY-1\n" + std::string(input.binding.substr(0, 32)) + '\n' + parsed->cursor);
+    const auto domain = input.mode == agent::JournalMode::NetworkObservation ?
+        "KNETSENTRY-NETWORK-KEY-1\n" : "KNETSENTRY-RECEIPT-KEY-1\n";
+    return digest(domain + std::string(input.binding.substr(0, 32)) + '\n' + *parsed);
 }
 // Match exactly the existing receipt conflict semantics. Receiver time is
 // intentionally excluded: a legitimate retry can arrive at a different time.

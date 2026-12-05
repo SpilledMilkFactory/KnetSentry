@@ -210,7 +210,8 @@ qualification targets, not measured results.
 - [LIVE6D.4.4 — Manager device ingress and durable typed evidence (maintainer-reported accepted)](development/LIVE_MANAGER_DEVICE_LIVE6D4_4.md)
 - [LIVE6D.4.5 — Explicit manager stored authentication detection (accepted)](development/LIVE_MANAGER_DETECTION_LIVE6D4_5.md)
 - [LIVE6D.6 — Unified operational integration (accepted scope)](development/LIVE_UNIFIED_OPERATION_LIVE6D6.md)
-- [LIVE7 — Authorized LAN packet metadata acquisition (candidate)](development/LIVE_LAN_PACKET_METADATA_LIVE7.md)
+- [LIVE7 — Authorized LAN packet metadata acquisition (accepted)](development/LIVE_LAN_PACKET_METADATA_LIVE7.md)
+- [LIVE8 — Operational network evidence admission and indexing (candidate)](development/LIVE_NETWORK_EVIDENCE_LIVE8.md)
 
 ## Governance and contributing
 
