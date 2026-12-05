@@ -22,6 +22,7 @@ from live8_manager_fixture import audit_snapshot
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manager', required=True, type=Path)
+    parser.add_argument('--ipv6', action='store_true', help='IPv6 candidate, greeting, filtered and unanswered host qualification')
     args = parser.parse_args()
     manager = args.manager.resolve(strict=True)
     require(os.geteuid() == 0, 'explicit administrator invocation required')
@@ -46,12 +47,22 @@ print("READY",flush=True)
 assert sys.stdin.readline()=="GO\\n"
 for cmd in [("link","set",sys.argv[1],"addrgenmode","none"),("address","add","192.168.250.2/30","dev",sys.argv[1]),("link","set",sys.argv[1],"up")]:
     subprocess.run(["/usr/sbin/ip",*cmd],check=True,timeout=5)
-with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
-    listener.bind(("192.168.250.2",41000)); listener.listen(4)
+v6=sys.argv[2]=="6"
+if v6:
+    for address in ("fd00:250::2/64","fd00:250::3/64"):
+        subprocess.run(["/usr/sbin/ip","-6","address","add",address,"dev",sys.argv[1],"nodad"],check=True,timeout=5)
+    subprocess.run(["/usr/sbin/nft","-f","-"],input="table inet ksfixture { chain input { type filter hook input priority 0; policy accept; ip6 daddr fd00:250::3 tcp dport { 41000, 41001 } drop; } }\\n",text=True,check=True,timeout=5)
+with socket.socket(socket.AF_INET6 if v6 else socket.AF_INET,socket.SOCK_STREAM) as listener:
+    listener.bind(("fd00:250::2" if v6 else "192.168.250.2",41000)); listener.listen(4)
     print("LISTEN",flush=True)
+    if v6:
+        listener.settimeout(15)
+        connection,_=listener.accept()
+        with connection:
+            connection.sendall(b"SSH-2.0-synthetic-fixture\\r\\n")
     sys.stdin.read()
 '''
-    peer = subprocess.Popen(['/usr/bin/python3', '-I', '-u', '-c', peer_code, PEER], stdin=subprocess.PIPE,
+    peer = subprocess.Popen(['/usr/bin/python3', '-I', '-u', '-c', peer_code, PEER, '6' if args.ipv6 else '4'], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, env=ENV, text=True)
     try:
         def ready(marker):
@@ -62,11 +73,15 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
         ip('link', 'set', LOCAL, 'addrgenmode', 'none')
         ip('address', 'add', '192.168.250.1/30', 'dev', LOCAL)
         ip('link', 'set', LOCAL, 'up')
+        if args.ipv6:
+            ip('-6', 'address', 'add', 'fd00:250::1/64', 'dev', LOCAL, 'nodad')
         peer.stdin.write('GO\n'); peer.stdin.flush()
         ready('LISTEN')
         isolated({'lo', LOCAL, bridge_port})
         index = socket.if_nametoindex(LOCAL)
         scope = f'{LOCAL}:{index}:{int(ipaddress.IPv4Address("192.168.250.1"))}:4294967292@41000-41001'
+        if args.ipv6:
+            scope = scope.replace('@', '+fd00:250::/64@') + '@fd00:250::1;fd00:250::2,fd00:250::3,fd00:250::4'
         credentials = dict(user=uid, group=gid, extra_groups=[], env=ENV)
         with tempfile.TemporaryDirectory(prefix='ks-live9-discovery-', dir='/var/tmp') as work:
             base = Path(work); os.chown(base, uid, gid)
@@ -96,6 +111,21 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
                 for row in rows[1:]:
                     fields = row.split(); wire = bytes.fromhex(fields[9].decode('ascii'))
                     envelope, event = wire.splitlines(); parts = event.split()
+                    if args.ipv6:
+                        require(envelope.startswith(b'KSNE/8 ') and int(parts[3]) == index, 'unexpected IPv6 envelope')
+                        if parts[:2] == [b'KSNET/1', b'I']:
+                            require(len(parts) == 13 and parts[8:12] == [str(int('fd000250', 16)).encode(), b'0', b'0', b'3'] and
+                                    int(parts[12]) != 0, 'wrong quiet neighbor evidence')
+                            port, outcome = 0, 3
+                        else:
+                            require(parts[:2] in ([b'KSNET/1', b'E'], [b'KSNET/2', b'E']) and len(parts) in (14, 15) and
+                                    parts[8:12] == [str(int('fd000250', 16)).encode(), b'0', b'0', b'2'], 'wrong IPv6 TCP target')
+                            port, outcome = map(int, parts[12:14])
+                            require((port == 41000 and parts[:2] == [b'KSNET/2', b'E'] and parts[14:] == [b'1']) or
+                                    (port == 41001 and parts[:2] == [b'KSNET/1', b'E'] and len(parts) == 14), 'missing or false greeting signature')
+                        require(port not in records, 'duplicate IPv6 discovery outcome')
+                        records[port] = (int(fields[0]), outcome, wire)
+                        continue
                     require(envelope.startswith(b'KSNE/5 ') and parts[:2] == [b'KSNET/1', b'D'] and len(parts) == 7 and
                             int(parts[3]) == index and int(parts[4]) == int(ipaddress.IPv4Address('192.168.250.2')),
                             'unexpected discovery evidence')
@@ -134,10 +164,15 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
                     if fields[3] == b'COMPLETE':
                         return tuple(map(int, fields[4:]))
                     return None
-                require(wait_for(proc, completed, 'discovery completion') == (2, 2, 1, 1, 0, 0, 2), 'unexpected coverage counts')
+                expected = (6, 6, 1, 1, 4, 0, 2) if args.ipv6 else (2, 2, 1, 1, 0, 0, 2)
+                require(wait_for(proc, completed, 'discovery completion') == expected, 'unexpected coverage counts')
+                hosts = query('KSIPC/1 DISCOVERY_HOSTS 0123456789abcdef')
+                expected_hosts = (3, 2, 1, 0, 0, 1, 0) if args.ipv6 else (1, 1, 0, 0, 0, 0, 0)
+                require(hosts and hosts.split()[:4] == [b'KSIPC/1', b'DISCOVERY_HOSTS', b'0123456789abcdef', b'COMPLETE'] and
+                        tuple(map(int, hosts.split()[4:])) == expected_hosts, f'host coverage mismatch: {hosts}')
                 first = wait_for(proc, history, 'discovery evidence')
-                require(set(first) == {41000, 41001} and first[41000][1] == 1 and first[41001][1] == 2 and
-                        first[41000][0] != first[41001][0], 'open/refused evidence missing')
+                require(set(first) == ({0, 41000, 41001} if args.ipv6 else {41000, 41001}) and first[41000][1] == 1 and first[41001][1] == 2 and
+                        len({record[0] for record in first.values()}) == len(first), 'open/refused evidence missing')
             finally:
                 stop(proc)
             first_bytes, first_session, first_events = audit_snapshot(first_audit, credentials)
@@ -161,7 +196,10 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
             peer.wait(timeout=5)
         except subprocess.TimeoutExpired:
             peer.kill(); peer.wait(timeout=5)
-    print('LIVE9 actual isolated TCP discovery, coverage accounting and durable restart: PASS')
+    if args.ipv6:
+        print('LIVE9 actual IPv6 discovery, greeting, quiet neighbor, uncertainty and durable restart: PASS')
+    else:
+        print('LIVE9 actual isolated TCP discovery, coverage accounting and durable restart: PASS')
 
 
 if __name__ == '__main__':

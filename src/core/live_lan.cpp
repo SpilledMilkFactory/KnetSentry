@@ -192,6 +192,35 @@ std::string ipv6_text(const IPv6Address& address) {
     char text[INET6_ADDRSTRLEN]{};
     return ::inet_ntop(AF_INET6, &value, text, sizeof(text)) != nullptr ? std::string(text) : std::string{};
 }
+std::optional<IPv6Address> parse_ipv6_address(std::string_view text) noexcept {
+    if (text.empty() || text.size() >= INET6_ADDRSTRLEN || text.find('\0') != text.npos) return std::nullopt;
+    std::array<char, INET6_ADDRSTRLEN> value{}, canonical{};
+    std::copy(text.begin(), text.end(), value.begin());
+    in6_addr address{};
+    if (::inet_pton(AF_INET6, value.data(), &address) != 1 ||
+        !::inet_ntop(AF_INET6, &address, canonical.data(), canonical.size()) || text != canonical.data()) return std::nullopt;
+    const auto words = ipv6_words(address);
+    return ipv6_unicast(words) ? std::optional{words} : std::nullopt;
+}
+bool ipv6_discovery_current(const Binding& binding, std::string_view text, const IPv6Address& source) {
+    const auto prefix = parse_ipv6_prefix(text);
+    if (!prefix || !ipv6_unicast(source) || !ipv6_contains(*prefix, source) || source == prefix->network ||
+        !observation_current(binding, false)) return false;
+    ifaddrs* raw = nullptr;
+    if (::getifaddrs(&raw) != 0 || !raw) return false;
+    const std::unique_ptr<ifaddrs, decltype(&::freeifaddrs)> entries(raw, &::freeifaddrs);
+    std::size_t rows{}, matches{};
+    for (auto* entry = entries.get(); entry; entry = entry->ifa_next) {
+        if (++rows > max_rows) return false;
+        if (!entry->ifa_name || binding.interface != entry->ifa_name || !entry->ifa_addr || !entry->ifa_netmask ||
+            entry->ifa_addr->sa_family != AF_INET6 || entry->ifa_netmask->sa_family != AF_INET6 ||
+            (entry->ifa_flags & (IFF_UP | IFF_RUNNING)) != (IFF_UP | IFF_RUNNING)) continue;
+        const auto ip = ipv6_words(reinterpret_cast<const sockaddr_in6*>(entry->ifa_addr)->sin6_addr);
+        const auto mask = ipv6_words(reinterpret_cast<const sockaddr_in6*>(entry->ifa_netmask)->sin6_addr);
+        if (ip == source && mask == prefix->mask) ++matches;
+    }
+    return matches == 1 && ::if_nametoindex(binding.interface.c_str()) == binding.index;
+}
 bool ipv6_observation_current(const Binding& binding, bool addressless, std::string_view text) {
     if (text.empty()) return observation_current(binding, addressless);
     const auto prefix = parse_ipv6_prefix(text);

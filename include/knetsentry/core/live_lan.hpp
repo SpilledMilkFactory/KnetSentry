@@ -26,6 +26,8 @@ struct IPv6Prefix final {
 [[nodiscard]] std::optional<IPv6Prefix> parse_ipv6_prefix(std::string_view text) noexcept;
 [[nodiscard]] bool ipv6_contains(const IPv6Prefix& prefix, const IPv6Address& address) noexcept;
 [[nodiscard]] bool ipv6_unicast(const IPv6Address& address) noexcept;
+[[nodiscard]] std::optional<IPv6Address> parse_ipv6_address(std::string_view text) noexcept;
+[[nodiscard]] bool ipv6_discovery_current(const Binding& binding, std::string_view prefix, const IPv6Address& source);
 [[nodiscard]] std::string ipv6_text(const IPv6Address& address);
 [[nodiscard]] bool ipv6_observation_current(const Binding& binding, bool addressless, std::string_view prefix);
 struct Counters final {

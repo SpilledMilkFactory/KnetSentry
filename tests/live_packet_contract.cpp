@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "knetsentry/agent/live_packet.hpp"
+#include <algorithm>
 #include <array>
+#include <linux/if_ether.h>
 #include <cerrno>
 #include <csignal>
 #include <iostream>
@@ -309,6 +311,111 @@ bool ipv6_contract() {
     return result && parsed && parsed->ipv6 && parsed->destination_port == 443 &&
         !packet::parse_lan_ipv6(wire, binding, "fd01::/64") && !packet::parse_lan_observation(wire, binding);
 }
+bool vlan_contract() {
+    // Attach real classic BPF to a datagram socket. The cooked inline tag
+    // body is tested without CAP_NET_RAW; actual auxdata is a target fixture.
+    int pair[2]{};
+    if (::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair) != 0) return false;
+    auto instructions = packet::vlan_header_filter(packet::segment_header_filter(binding), ETH_P_IP);
+    const sock_fprog program{static_cast<unsigned short>(instructions.size()), instructions.data()};
+    const bool filtered = [&] {
+        if (instructions.empty() || ::setsockopt(pair[1], SOL_SOCKET, SO_ATTACH_FILTER, &program, sizeof(program)) != 0) return false;
+        Bytes tagged{}; tagged[1] = 42; tagged[2] = 8;
+        auto inner = fixture(17); inner[3] = 60;
+        std::copy_n(inner.begin(), 60, tagged.begin() + 4);
+        if (!check(pair[0], pair[1], tagged, 64, 28) || !check(pair[0], pair[1], tagged, 63, 0)) return false;
+        auto bad = tagged; bad[0] = 0x0f; bad[1] = 0xff;
+        if (!check(pair[0], pair[1], bad, 64, 0)) return false;
+        bad = tagged; bad[2] = 0x81;
+        if (!check(pair[0], pair[1], bad, 64, 0)) return false;
+        bad = tagged; bad[16] = 203; bad[20] = 198;
+        return check(pair[0], pair[1], bad, 64, 0);
+    }();
+    ::close(pair[0]); ::close(pair[1]);
+    if (!filtered || ::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair) != 0) return false;
+    // Validate all branches and ancillary instructions with the real kernel.
+    const bool combined = packet::lock_segment_filter(pair[1], binding, true, true, "fd00::/64");
+    const auto confined = [&](bool lan_helper, bool right_fd) {
+        const auto pid = ::fork();
+        if (pid == 0) {
+            msghdr msg{};
+            if (!packet::confine(pair[1], lan_helper)) ::_exit(2);
+            static_cast<void>(::syscall(SYS_recvmsg, right_fd ? pair[1] : pair[0], &msg, MSG_DONTWAIT));
+            static_cast<void>(::syscall(SYS_exit_group, 0));
+            __builtin_unreachable();
+        }
+        int status{};
+        if (pid < 0 || ::waitpid(pid, &status, 0) != pid) return false;
+        return lan_helper && right_fd ? WIFEXITED(status) && WEXITSTATUS(status) == 0 :
+            WIFSIGNALED(status) && WTERMSIG(status) == SIGSYS;
+    };
+    const bool allowed = confined(true, true) && confined(false, true) && confined(true, false);
+    ::close(pair[0]); ::close(pair[1]);
+    packet::LanLine line{};
+    const auto base = packet::format_lan_packet(line, {100, 7, 3232235796, 3232235806, 17, 41001, 443, 80, 3, 0});
+    const auto size = packet::append_vlan(line, base, {ETH_P_8021Q, 42});
+    const auto parsed = packet::parse_lan_observation(std::string_view(line.data(), size), binding);
+    return combined && allowed && parsed && parsed->vlan == packet::VlanTag{ETH_P_8021Q, 42} &&
+        std::string_view(line.data(), size) == "KSNET/2 P 100 7 3232235796 3232235806 17 41001 443 80 3 0 33024 42\n" &&
+        !packet::parse_lan_observation("KSNET/2 P 100 7 3232235796 3232235806 17 41001 443 80 3 0 33024 4095\n", binding) &&
+        !packet::parse_lan_observation("KSNET/2 P 100 7 3232235796 3232235806 17 41001 443 80 3 0 33024 042\n", binding) &&
+        !packet::parse_lan_observation("KSNET/2 D 100 7 3232235796 443 1 33024 42\n", binding);
+}
+bool neighbor_discovery_contract() {
+    int pair[2]{};
+    if (::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair) != 0) return false;
+    auto code = packet::ndp_header_filter("fd00::/64");
+    const sock_fprog program{static_cast<unsigned short>(code.size()), code.data()};
+    const bool filtered = [&] {
+        if (code.empty() || ::setsockopt(pair[1], SOL_SOCKET, SO_ATTACH_FILTER, &program, sizeof(program)) != 0) return false;
+        Bytes bytes{}; bytes[0] = 0x60; bytes[5] = 24; bytes[6] = 58; bytes[7] = 255;
+        bytes[8] = 0xfd; bytes[23] = 20; bytes[24] = 0xff; bytes[25] = 2;
+        bytes[35] = 1; bytes[36] = 0xff; bytes[39] = 30; bytes[40] = 135; bytes[48] = 0xfd; bytes[63] = 30;
+        if (!check(pair[0], pair[1], bytes, 64, 64) || !check(pair[0], pair[1], bytes, 63, 0)) return false;
+        auto bad = bytes; bad[7] = 64;
+        if (!check(pair[0], pair[1], bad, 64, 0)) return false;
+        bad = bytes; bad[49] = 1;
+        if (!check(pair[0], pair[1], bad, 64, 0)) return false;
+        bad = bytes; bad[41] = 1;
+        if (!check(pair[0], pair[1], bad, 64, 0)) return false;
+        bad = bytes; bad[40] = 134;
+        return check(pair[0], pair[1], bad, 64, 0);
+    }();
+    ::close(pair[0]); ::close(pair[1]);
+    packet::LanLine line{};
+    auto size = packet::format_lan_ndp(line, {100, 7, 4244635648, 0, 0, 20, 4278321152, 0, 1, 4278190110, 4244635648, 0, 0, 30, 135, 64, 2});
+    const auto parsed = packet::parse_lan_observation({line.data(), size}, binding, "fd00::/64");
+    if (!filtered || !parsed || parsed->protocol != packet::LanProtocol::Ndp || parsed->ndp_target6[3] != 30 ||
+        packet::parse_lan_observation({line.data(), size}, binding, "fd01::/64")) return false;
+    size = packet::append_vlan(line, size, {ETH_P_8021AD, 0});
+    const auto tagged = packet::parse_lan_observation({line.data(), size}, binding, "fd00::/64");
+    return tagged && tagged->vlan == packet::VlanTag{ETH_P_8021AD, 0};
+}
+bool discovery_signatures() {
+    using S = packet::ServiceSignature;
+    if (packet::classify_service_greeting("SSH-2.0-fixture\r\n") != S::Ssh2 ||
+        packet::classify_service_greeting("SSH-1.99-fixture\r\n") != S::Ssh199 ||
+        packet::classify_service_greeting("RFB 003.008\n") != S::Rfb38 ||
+        packet::classify_service_greeting("220 example ESMTP ready\r\n") != S::Smtp ||
+        packet::classify_service_greeting("220 example FTP ready\r\n") != S::Ftp ||
+        packet::classify_service_greeting("+OK POP3 ready\r\n") != S::Pop3 ||
+        packet::classify_service_greeting("* OK IMAP ready\r\n") != S::Imap ||
+        packet::classify_service_greeting("220 ambiguous\r\n") != S::Unknown ||
+        packet::classify_service_greeting("SSH-2.0-partial") != S::Unknown ||
+        packet::classify_service_greeting("220 FTP SMTP\r\n") != S::Unknown) return false;
+    packet::LanLine line{};
+    auto size = packet::format_discovery_ipv6(line, {100, 7, 4244635648, 0, 0, 10, 4244635648, 0, 0, 20, 22, 1});
+    size = packet::append_service_signature(line, size, S::Ssh2);
+    const auto observed = packet::parse_discovery({line.data(), size}, binding, "fd00::/64");
+    if (!observed || !observed->ipv6 || observed->service_signature != S::Ssh2 ||
+        packet::parse_lan_observation({line.data(), size}, binding, "fd00::/64") ||
+        packet::parse_discovery({line.data(), size}, binding, "fd01::/64") ||
+        packet::parse_discovery("KSNET/2 D 100 7 3232235796 443 2 1\n", binding)) return false;
+    const auto neighbor = packet::parse_discovery("KSNET/1 I 100 7 4244635648 0 0 10 4244635648 0 0 20 2199023255559\n", binding, "fd00::/64");
+    return neighbor && neighbor->protocol == packet::LanProtocol::DiscoveryNeighbor && neighbor->target_mac == 2199023255559ULL &&
+        !packet::parse_discovery("KSNET/1 H 100 7 3232235796 0\n", binding) &&
+        !packet::parse_lan_observation("KSNET/1 H 100 7 3232235796 2199023255559\n", binding);
+}
 bool confinement() {
     int pair[2]{};
     if (::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair) != 0) { return false; }
@@ -351,5 +458,11 @@ int main() {
     std::cout << "LIVE9 typed discovery outcome and passive producer refusal: PASS\n";
     if (!ipv6_contract()) return 1;
     std::cout << "LIVE9 scoped IPv6 kernel truncation and typed validation: PASS\n";
+    if (!vlan_contract()) return 1;
+    std::cout << "LIVE9 scoped VLAN filter, metadata and receive confinement: PASS\n";
+    if (!neighbor_discovery_contract()) return 1;
+    std::cout << "LIVE9 scoped NDP metadata and kernel truncation: PASS\n";
+    if (!discovery_signatures()) return 1;
+    std::cout << "LIVE9 IPv6 discovery, neighbor evidence and bounded greeting signatures: PASS\n";
     return 0;
 }

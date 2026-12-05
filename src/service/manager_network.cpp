@@ -122,14 +122,50 @@ std::optional<std::vector<NetworkScope>> parse_network_scopes(std::string_view t
         text.remove_prefix(end + 1);
     }
 }
+namespace {
+// Validate programmatic callers as well as the canonical CLI parser. The
+// job's time limit is independent of the plan's target/attempt ceilings.
+std::optional<std::uint64_t> discovery_plan_ports(const DiscoveryScope& plan) {
+    if (!core::live_lan::valid(plan.binding) || plan.ports.empty() || plan.ports.size() > 32) return std::nullopt;
+    std::uint64_t ports{};
+    std::uint16_t previous{};
+    for (const auto& [first, last] : plan.ports) {
+        if (first == 0 || last < first || first <= previous) return std::nullopt;
+        ports += static_cast<std::uint64_t>(last) - first + 1U; previous = last;
+    }
+    if (plan.ipv6_prefix.empty()) {
+        const auto hosts = static_cast<std::uint64_t>(~plan.binding.mask) - 2U;
+        if (hosts > DiscoveryScope::max_targets || hosts * ports > DiscoveryScope::max_attempts ||
+            plan.source6 != core::live_lan::IPv6Address{} || !plan.candidates6.empty() || plan.historical_candidates) return std::nullopt;
+    } else {
+        const auto prefix = core::live_lan::parse_ipv6_prefix(plan.ipv6_prefix);
+        if (!prefix || !core::live_lan::ipv6_unicast(plan.source6) || plan.source6 == prefix->network ||
+            !core::live_lan::ipv6_contains(*prefix, plan.source6) || plan.candidates6.size() > DiscoveryScope::max_candidates ||
+            (plan.candidates6.empty() && !plan.historical_candidates) || plan.candidates6.size() * ports > DiscoveryScope::max_attempts) return std::nullopt;
+        for (std::size_t i = 0; i < plan.candidates6.size(); ++i) {
+            const auto& address = plan.candidates6.at(i);
+            if (!core::live_lan::ipv6_unicast(address) || !core::live_lan::ipv6_contains(*prefix, address) ||
+                address == plan.source6 || address == prefix->network ||
+                std::find(plan.candidates6.begin(), plan.candidates6.begin() + static_cast<std::ptrdiff_t>(i), address) !=
+                    plan.candidates6.begin() + static_cast<std::ptrdiff_t>(i)) return std::nullopt;
+        }
+    }
+    return ports;
+}
+}
 std::optional<DiscoveryScope> parse_discovery_scope(std::string_view text) {
-    if (text.empty() || text.size() > 384) return std::nullopt;
+    if (text.empty() || text.size() > 8192) return std::nullopt;
     const auto separator = text.find('@');
     if (separator == text.npos) return std::nullopt;
     const auto scope = parse_network_scope(text.substr(0, separator));
-    if (!scope || scope->addressless || !scope->ipv6_prefix.empty()) return std::nullopt;
+    if (!scope || scope->addressless) return std::nullopt;
     DiscoveryScope plan{scope->binding, {}};
+    plan.ipv6_prefix = scope->ipv6_prefix;
     text.remove_prefix(separator + 1);
+    const auto candidate_separator = text.find('@');
+    if (plan.ipv6_prefix.empty() != (candidate_separator == text.npos)) return std::nullopt;
+    const auto candidates = candidate_separator == text.npos ? std::string_view{} : text.substr(candidate_separator + 1);
+    text = text.substr(0, candidate_separator);
     for (;;) {
         const auto end = text.find(',');
         const auto field = text.substr(0, end);
@@ -140,9 +176,27 @@ std::optional<DiscoveryScope> parse_discovery_scope(std::string_view text) {
         else if (!numeric(field.substr(dash + 1), last) || last <= first) return std::nullopt;
         if (plan.ports.size() >= 32 || (!plan.ports.empty() && first <= plan.ports.back().second)) return std::nullopt;
         plan.ports.emplace_back(first, last);
-        if (end == text.npos) return plan;
+        if (end == text.npos) break;
         text.remove_prefix(end + 1);
     }
+    if (!plan.ipv6_prefix.empty()) {
+        const auto separator6 = candidates.find(';');
+        if (separator6 == candidates.npos) return std::nullopt;
+        const auto source = core::live_lan::parse_ipv6_address(candidates.substr(0, separator6));
+        if (!source) return std::nullopt;
+        plan.source6 = *source;
+        auto remaining = candidates.substr(separator6 + 1);
+        if (remaining == "auto") plan.historical_candidates = true;
+        else for (;;) {
+            const auto end = remaining.find(',');
+            const auto address = core::live_lan::parse_ipv6_address(remaining.substr(0, end));
+            if (!address || plan.candidates6.size() == DiscoveryScope::max_candidates) return std::nullopt;
+            plan.candidates6.push_back(*address);
+            if (end == remaining.npos) break;
+            remaining.remove_prefix(end + 1);
+        }
+    }
+    return discovery_plan_ports(plan) ? std::optional{std::move(plan)} : std::nullopt;
 }
 struct ManagerNetwork::Discovery {
     Discovery(DiscoveryScope selected, SplitStoreOwner& owner, AuditLog& log)
@@ -155,57 +209,133 @@ struct ManagerNetwork::Discovery {
     std::string epoch_id;
     std::uint32_t target{};
     std::uint16_t port{};
-    std::size_t range{};
+    std::size_t range{}, candidate{};
     std::uint64_t sequence{1}, planned{}, attempted{}, open{}, refused{}, unknown{}, denied{}, confirmed{};
-    Clock::time_point next{Clock::now()}, deadline{};
+    std::uint64_t targets{}, responsive{}, nonresponsive{}, unreachable{}, signatures{};
+    bool target_responsive{}, target_unknown{}, target_attempted{}, greeting{};
+    std::array<char, 256> greeting_bytes{};
+    std::size_t greeting_size{};
+    Clock::time_point next{Clock::now()}, deadline{}, job_deadline{Clock::now() + std::chrono::hours(1)};
     enum class State { Active, Complete, Withdrawn, Stopped } state{State::Active};
-    void close_probe() noexcept { if (probe.fd >= 0) static_cast<void>(::close(probe.release())); }
+    bool ipv6() const noexcept { return !scope.ipv6_prefix.empty(); }
+    void close_probe() noexcept {
+        if (probe.fd >= 0) static_cast<void>(::close(probe.release()));
+        greeting = false; greeting_size = 0; greeting_bytes.fill(0);
+    }
     bool stop(State reason, AuditEvent event) noexcept {
         close_probe(); state = reason; return audit.record(event);
     }
     bool valid_current() const noexcept {
-        try { return audit.persistent() && core::live_lan::observation_current(scope.binding, false); }
+        try { return audit.persistent() && (ipv6() ? core::live_lan::ipv6_discovery_current(scope.binding, scope.ipv6_prefix, scope.source6) :
+            core::live_lan::observation_current(scope.binding, false)); }
         catch (...) { return false; }
     }
-    bool advance() noexcept {
+    bool persist(std::string_view line) {
+        const auto row = agent::encode_network_evidence(sequence, scope.binding, line, false, scope.ipv6_prefix);
+        if (row.empty()) return false;
+        const auto raw = store.append({epoch_id, agent::network_source, row, agent::JournalMode::NetworkObservation, received_ms()});
+        if ((raw.status != StoreStatus::Ok && raw.status != StoreStatus::ExactRetry) || raw.durability != Durability::Durable || raw.id == 0) return false;
+        const auto indexed = store.index(raw.id);
+        if ((indexed.status != StoreStatus::Ok && indexed.status != StoreStatus::ExactRetry) || indexed.durability != Durability::Durable) return false;
+        ++sequence; return true;
+    }
+    bool neighbor_observation(std::uint16_t checked_port) {
+        if (target_responsive || !target_attempted) return true;
+        const auto mac = ipv6() ? topology.reachable_neighbor(scope.binding, scope.ipv6_prefix, scope.source6,
+            scope.candidates6.at(candidate), checked_port) : topology.reachable_neighbor(scope.binding, target, checked_port);
+        if (topology.check_changes() != core::TopologyState::Current || !valid_current()) return false;
+        if (!mac) return true;
+        packet::LanLine line{};
+        std::size_t size{};
+        if (ipv6()) {
+            const auto& source = scope.source6; const auto& destination = scope.candidates6.at(candidate);
+            size = packet::format_discovery_neighbor6(line, {received_ms(), scope.binding.index,
+                source[0], source[1], source[2], source[3], destination[0], destination[1], destination[2], destination[3], *mac});
+        } else size = packet::format_discovery_neighbor(line, {received_ms(), scope.binding.index, target, *mac});
+        if (!persist(std::string_view(line.data(), size))) return false;
+        target_responsive = true; return true;
+    }
+    bool advance() {
         const auto& selected = scope.ports.at(range);
         if (port < selected.second) ++port;
         else if (++range < scope.ports.size()) port = scope.ports.at(range).first;
         else {
+            if (!neighbor_observation(port)) return stop(State::Withdrawn, AuditEvent::DiscoveryWithdrawn);
             range = 0; port = scope.ports.front().first;
-            ++target;
-            if (target == scope.binding.address) ++target;
-            if (target >= ((scope.binding.address & scope.binding.mask) | ~scope.binding.mask))
-                return stop(State::Complete, AuditEvent::DiscoveryCompleted);
+            if (target_responsive) ++responsive;
+            else if (target_unknown) ++nonresponsive;
+            else ++unreachable;
+            target_responsive = false; target_unknown = false; target_attempted = false;
+            if (ipv6()) {
+                if (++candidate == scope.candidates6.size()) return stop(State::Complete, AuditEvent::DiscoveryCompleted);
+            } else {
+                ++target;
+                if (target == scope.binding.address) ++target;
+                if (target >= ((scope.binding.address & scope.binding.mask) | ~scope.binding.mask))
+                    return stop(State::Complete, AuditEvent::DiscoveryCompleted);
+            }
         }
         next = Clock::now() + std::chrono::milliseconds(100);
         return true;
     }
-    bool outcome(int error) {
+    bool outcome(int error, packet::ServiceSignature signature = packet::ServiceSignature::Unknown) {
         close_probe();
         if (!valid_current() || topology.check_changes() != core::TopologyState::Current)
             return stop(State::Withdrawn, AuditEvent::DiscoveryWithdrawn);
         if (error == 0 || error == ECONNREFUSED) {
             if (error == 0) ++open; else ++refused;
+            target_responsive = true;
             packet::LanLine line{};
-            const auto size = packet::format_discovery(line, {received_ms(), scope.binding.index, target, port, error == 0 ? 1U : 2U});
-            const auto row = agent::encode_network_evidence(sequence, scope.binding, std::string_view(line.data(), size));
-            if (row.empty()) return stop(State::Withdrawn, AuditEvent::DiscoveryWithdrawn);
-            const auto raw = store.append({epoch_id, agent::network_source, row, agent::JournalMode::NetworkObservation, received_ms()});
-            if ((raw.status != StoreStatus::Ok && raw.status != StoreStatus::ExactRetry) || raw.durability != Durability::Durable || raw.id == 0)
-                return stop(State::Withdrawn, AuditEvent::DiscoveryWithdrawn);
-            const auto indexed = store.index(raw.id);
-            if ((indexed.status != StoreStatus::Ok && indexed.status != StoreStatus::ExactRetry) || indexed.durability != Durability::Durable)
-                return stop(State::Withdrawn, AuditEvent::DiscoveryWithdrawn);
-            ++confirmed; ++sequence;
-        } else ++unknown;
+            std::size_t size{};
+            const auto result = error == 0 ? 1U : 2U;
+            if (ipv6()) {
+                const auto& source = scope.source6; const auto& destination = scope.candidates6.at(candidate);
+                size = packet::format_discovery_ipv6(line, {received_ms(), scope.binding.index,
+                    source[0], source[1], source[2], source[3], destination[0], destination[1], destination[2], destination[3], port, result});
+            } else size = packet::format_discovery(line, {received_ms(), scope.binding.index, target, port, result});
+            if (signature != packet::ServiceSignature::Unknown) size = packet::append_service_signature(line, size, signature);
+            if (!persist(std::string_view(line.data(), size))) return stop(State::Withdrawn, AuditEvent::DiscoveryWithdrawn);
+            ++confirmed;
+            if (signature != packet::ServiceSignature::Unknown) ++signatures;
+        } else {
+            ++unknown;
+            if (error != ENETUNREACH && error != EHOSTUNREACH && error != EADDRNOTAVAIL) target_unknown = true;
+        }
         return advance();
+    }
+    bool connected(int error) {
+        if (error != 0) return outcome(error);
+        greeting = true;
+        deadline = Clock::now() + std::chrono::milliseconds(250);
+        return true;
+    }
+    bool read_greeting() {
+        // Server-first signatures only. Never send application data, never
+        // persist greeting bytes, never follow redirects or resolve names.
+        if (Clock::now() >= deadline) return outcome(0);
+        const auto count = ::recv(probe.fd, greeting_bytes.data() + greeting_size,
+            greeting_bytes.size() - greeting_size, MSG_DONTWAIT);
+        if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return true;
+        if (count <= 0) return outcome(0);
+        greeting_size += static_cast<std::size_t>(count);
+        const std::string_view text(greeting_bytes.data(), greeting_size);
+        if (text.find('\n') != text.npos || greeting_size == greeting_bytes.size()) return outcome(0, packet::classify_service_greeting(text));
+        return true;
+    }
+    static sockaddr_in6 socket_address6(const core::live_lan::IPv6Address& words, unsigned index, std::uint16_t port) noexcept {
+        sockaddr_in6 address{}; address.sin6_family = AF_INET6; address.sin6_port = htons(port);
+        for (std::size_t i = 0; i < words.size(); ++i)
+            for (std::size_t j = 0; j < 4; ++j) address.sin6_addr.s6_addr[i * 4 + j] = static_cast<unsigned char>(words[i] >> (24U - static_cast<unsigned>(j * 8U)));
+        if (IN6_IS_ADDR_LINKLOCAL(&address.sin6_addr)) address.sin6_scope_id = index;
+        return address;
     }
     bool step() {
         if (state != State::Active) return true;
         if (!valid_current() || topology.check_changes() != core::TopologyState::Current)
             return stop(State::Withdrawn, AuditEvent::DiscoveryWithdrawn);
+        if (Clock::now() >= job_deadline) return stop(State::Stopped, AuditEvent::DiscoveryStopped);
         if (probe.fd >= 0) {
+            if (greeting) return read_greeting();
             pollfd ready{probe.fd, POLLOUT, 0};
             const int rc = ::poll(&ready, 1, 0);
             if (rc < 0 && errno != EINTR) return stop(State::Withdrawn, AuditEvent::DiscoveryWithdrawn);
@@ -213,37 +343,50 @@ struct ManagerNetwork::Discovery {
                 int error{}; socklen_t length = sizeof(error);
                 if ((ready.revents & POLLNVAL) != 0 || ::getsockopt(probe.fd, SOL_SOCKET, SO_ERROR, &error, &length) != 0 ||
                     length != sizeof(error)) return stop(State::Withdrawn, AuditEvent::DiscoveryWithdrawn);
-                return outcome(error);
+                return connected(error);
             }
             return Clock::now() < deadline || outcome(ETIMEDOUT);
         }
         if (Clock::now() < next) return true;
-        if (!topology.discovery_on_link(scope.binding, target, port)) {
+        const bool on_link = ipv6() ? topology.discovery_on_link(scope.binding, scope.ipv6_prefix, scope.source6, scope.candidates6.at(candidate), port) :
+            topology.discovery_on_link(scope.binding, target, port);
+        if (!on_link) {
             if (topology.check_changes() != core::TopologyState::Current) return stop(State::Withdrawn, AuditEvent::DiscoveryWithdrawn);
             ++denied; return advance();
         }
-        probe.fd = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
+        probe.fd = ::socket(ipv6() ? AF_INET6 : AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
         const int one = 1;
         if (probe.fd < 0 || ::setsockopt(probe.fd, SOL_SOCKET, SO_BINDTODEVICE, scope.binding.interface.c_str(),
                 static_cast<socklen_t>(scope.binding.interface.size() + 1)) != 0 ||
             ::setsockopt(probe.fd, SOL_SOCKET, SO_DONTROUTE, &one, sizeof(one)) != 0 ||
-            ::setsockopt(probe.fd, IPPROTO_IP, IP_TTL, &one, sizeof(one)) != 0)
+            ::setsockopt(probe.fd, ipv6() ? IPPROTO_IPV6 : IPPROTO_IP, ipv6() ? IPV6_UNICAST_HOPS : IP_TTL, &one, sizeof(one)) != 0 ||
+            (ipv6() && ::setsockopt(probe.fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof(one)) != 0))
             return stop(State::Withdrawn, AuditEvent::DiscoveryWithdrawn);
         char bound[IFNAMSIZ]{};
         socklen_t length = sizeof(bound);
-        sockaddr_in source{}, destination{};
-        source.sin_family = AF_INET; source.sin_addr.s_addr = htonl(scope.binding.address);
-        destination.sin_family = AF_INET; destination.sin_addr.s_addr = htonl(target); destination.sin_port = htons(port);
         if (::getsockopt(probe.fd, SOL_SOCKET, SO_BINDTODEVICE, bound, &length) != 0 ||
-            length != scope.binding.interface.size() + 1 || bound[sizeof(bound) - 1] != '\0' || scope.binding.interface != bound ||
-            ::bind(probe.fd, reinterpret_cast<const sockaddr*>(&source), sizeof(source)) != 0 ||
-            topology.check_changes() != core::TopologyState::Current)
+            length != scope.binding.interface.size() + 1 || bound[sizeof(bound) - 1] != '\0' || scope.binding.interface != bound)
             return stop(State::Withdrawn, AuditEvent::DiscoveryWithdrawn);
-        ++attempted;
-        const int rc = ::connect(probe.fd, reinterpret_cast<const sockaddr*>(&destination), sizeof(destination));
-        if (rc == 0) return outcome(0);
+        int rc{};
+        if (ipv6()) {
+            const auto source = socket_address6(scope.source6, scope.binding.index, 0);
+            const auto destination = socket_address6(scope.candidates6.at(candidate), scope.binding.index, port);
+            if (::bind(probe.fd, reinterpret_cast<const sockaddr*>(&source), sizeof(source)) != 0 ||
+                topology.check_changes() != core::TopologyState::Current) return stop(State::Withdrawn, AuditEvent::DiscoveryWithdrawn);
+            ++attempted; target_attempted = true;
+            rc = ::connect(probe.fd, reinterpret_cast<const sockaddr*>(&destination), sizeof(destination));
+        } else {
+            sockaddr_in source{}, destination{};
+            source.sin_family = AF_INET; source.sin_addr.s_addr = htonl(scope.binding.address);
+            destination.sin_family = AF_INET; destination.sin_addr.s_addr = htonl(target); destination.sin_port = htons(port);
+            if (::bind(probe.fd, reinterpret_cast<const sockaddr*>(&source), sizeof(source)) != 0 ||
+                topology.check_changes() != core::TopologyState::Current) return stop(State::Withdrawn, AuditEvent::DiscoveryWithdrawn);
+            ++attempted; target_attempted = true;
+            rc = ::connect(probe.fd, reinterpret_cast<const sockaddr*>(&destination), sizeof(destination));
+        }
+        if (rc == 0) return connected(0);
         const int error = errno;
-        if (error != EINPROGRESS) return outcome(error);
+        if (error != EINPROGRESS) return connected(error);
         deadline = Clock::now() + std::chrono::milliseconds(400);
         return true;
     }
@@ -441,21 +584,43 @@ bool ManagerNetwork::start(std::string_view helper, const std::vector<NetworkSco
 bool ManagerNetwork::start_discovery(const DiscoveryScope& scope, SplitStoreOwner& store, AuditLog& audit) noexcept try {
     if (discovery_attempted_ || ::geteuid() == 0 || !audit.persistent()) return false;
     discovery_attempted_ = true;
-    if (!core::live_lan::valid(scope.binding) || !core::live_lan::observation_current(scope.binding, false) ||
-        scope.ports.empty() || scope.ports.size() > 32) return false;
-    std::uint64_t ports{};
-    std::uint16_t previous{};
-    for (const auto& [first, last] : scope.ports) {
-        if (first == 0 || last < first || first <= previous) return false;
-        ports += static_cast<std::uint64_t>(last) - first + 1U; previous = last;
-    }
+    const auto ports = discovery_plan_ports(scope);
+    if (!ports || !core::live_lan::observation_current(scope.binding, false)) return false;
     auto discovery = std::make_unique<Discovery>(scope, store, audit);
+    if (discovery->ipv6()) {
+        if (!core::live_lan::ipv6_discovery_current(scope.binding, scope.ipv6_prefix, scope.source6)) return false;
+        if (scope.historical_candidates) {
+            // A bounded, recent historical snapshot, not an exhaustive IPv6
+            // address-space search. Candidates are revalidated before probing.
+            const auto prefix = core::live_lan::parse_ipv6_prefix(scope.ipv6_prefix);
+            if (!prefix) return false;
+            SearchQuery query; query.source_mode = agent::JournalMode::NetworkObservation; query.source_unit = agent::network_source;
+            query.descending = true; query.limit = 32;
+            const auto now = received_ms(); query.from_ms = now > 86400000U ? now - 86400000U : 0;
+            const auto page = store.search(query);
+            if (page.status != StoreStatus::Ok) return false;
+            auto& candidates = discovery->scope.candidates6;
+            for (const auto& row : page.events) {
+                if (!row.network || row.network->approved != scope.binding || !row.network->packet.ipv6) continue;
+                for (const auto& address : {row.network->packet.source6, row.network->packet.destination6, row.network->packet.ndp_target6}) {
+                    if (address == scope.source6 || address == prefix->network || !core::live_lan::ipv6_unicast(address) ||
+                        !core::live_lan::ipv6_contains(*prefix, address) || std::ranges::find(candidates, address) != candidates.end()) continue;
+                    if (candidates.size() == DiscoveryScope::max_candidates) break;
+                    candidates.push_back(address);
+                }
+            }
+        }
+        discovery->targets = discovery->scope.candidates6.size();
+        if (!discovery->targets || discovery->targets * *ports > DiscoveryScope::max_attempts) return false;
+    } else {
+        discovery->target = (scope.binding.address & scope.binding.mask) + 1U;
+        if (discovery->target == scope.binding.address) ++discovery->target;
+        discovery->targets = static_cast<std::uint64_t>(~scope.binding.mask) - 2U;
+    }
     discovery->epoch_id = epoch();
     if (discovery->epoch_id.empty() || discovery->topology.check_changes() != core::TopologyState::Current) return false;
-    discovery->target = (scope.binding.address & scope.binding.mask) + 1U;
-    if (discovery->target == scope.binding.address) ++discovery->target;
     discovery->port = scope.ports.front().first;
-    discovery->planned = (static_cast<std::uint64_t>(~scope.binding.mask) - 2U) * ports;
+    discovery->planned = discovery->targets * *ports;
     if (!audit.record(AuditEvent::DiscoveryAuthorized)) return false;
     discovery_ = std::move(discovery);
     return true;
@@ -469,6 +634,18 @@ std::string ManagerNetwork::discovery_accounting(std::string_view request_id) co
     result += d.state == Discovery::State::Active ? " ACTIVE" : d.state == Discovery::State::Complete ? " COMPLETE" :
         d.state == Discovery::State::Stopped ? " STOPPED" : " WITHDRAWN";
     for (const auto n : {d.planned, d.attempted, d.open, d.refused, d.unknown, d.denied, d.confirmed}) result += " " + std::to_string(n);
+    return result + "\n";
+}
+std::string ManagerNetwork::discovery_hosts(std::string_view request_id) const {
+    std::string result = "KSIPC/1 DISCOVERY_HOSTS " + std::string(request_id);
+    if (!discovery_) return result + " INACTIVE 0 0 0 0 0 0 0\n";
+    const auto& d = *discovery_;
+    result += d.state == Discovery::State::Active ? " ACTIVE" : d.state == Discovery::State::Complete ? " COMPLETE" :
+        d.state == Discovery::State::Stopped ? " STOPPED" : " WITHDRAWN";
+    // Finalized host counts; an interrupted/current partial target remains
+    // untested in this host-level coverage denominator.
+    for (const auto n : {d.targets, d.responsive, d.nonresponsive, d.unreachable,
+        d.targets - d.responsive - d.nonresponsive - d.unreachable, d.signatures, d.planned - d.attempted - d.denied}) result += " " + std::to_string(n);
     return result + "\n";
 }
 bool ManagerNetwork::step() noexcept {

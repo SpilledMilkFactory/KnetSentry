@@ -41,6 +41,15 @@ public:
     // both route views and a current exact source/interface before any socket.
     [[nodiscard]] bool discovery_on_link(const live_lan::Binding& binding,
         std::uint32_t destination, std::uint16_t port) noexcept;
+    [[nodiscard]] bool discovery_on_link(const live_lan::Binding& binding, std::string_view prefix,
+        const live_lan::IPv6Address& source, const live_lan::IPv6Address& destination, std::uint16_t port) noexcept;
+    // A current kernel NUD_REACHABLE snapshot, not proof that a particular
+    // probe caused the neighbor response. No transmission or cache mutation.
+    [[nodiscard]] std::optional<std::uint64_t> reachable_neighbor(const live_lan::Binding& binding,
+        std::uint32_t destination, std::uint16_t port) noexcept;
+    [[nodiscard]] std::optional<std::uint64_t> reachable_neighbor(const live_lan::Binding& binding,
+        std::string_view prefix, const live_lan::IPv6Address& source, const live_lan::IPv6Address& destination,
+        std::uint16_t port) noexcept;
 private:
     int watcher_{-1};
     int namespace_fd_{-1};

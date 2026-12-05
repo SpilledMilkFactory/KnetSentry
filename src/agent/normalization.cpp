@@ -15,8 +15,8 @@ template<class T> bool numeric(std::string_view text, T& out) noexcept {
 }
 }
 std::optional<NetworkEvidence> parse_network_evidence(std::string_view row) {
-    const bool ipv6 = row.starts_with("KSNE/6 ") || row.starts_with("KSNE/7 ");
-    const bool discovery = row.starts_with("KSNE/5 ");
+    const bool ipv6 = row.starts_with("KSNE/6 ") || row.starts_with("KSNE/7 ") || row.starts_with("KSNE/8 ");
+    const bool discovery = row.starts_with("KSNE/5 ") || row.starts_with("KSNE/8 ");
     const bool arp = row.starts_with("KSNE/3 ") || row.starts_with("KSNE/4 ");
     const bool addressless = row.starts_with("KSNE/2 ") || row.starts_with("KSNE/4 ") || row.starts_with("KSNE/7 ");
     if (row.size() > 512 || (!ipv6 && !discovery && !arp && !addressless && !row.starts_with("KSNE/1 "))) return std::nullopt;
@@ -45,23 +45,22 @@ std::optional<NetworkEvidence> parse_network_evidence(std::string_view row) {
         evidence.sequence > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ||
         !numeric(fields.at(2), evidence.approved.index) || !numeric(fields.at(3), evidence.approved.address) ||
         !numeric(fields.at(4), evidence.approved.mask)) return std::nullopt;
-    const auto packet = ipv6 ? live_packet::parse_lan_ipv6(row.substr(end + 1), evidence.approved, ipv6_prefix) :
-        discovery ? live_packet::parse_discovery(row.substr(end + 1), evidence.approved) :
-        arp ? live_packet::parse_lan_arp(row.substr(end + 1), evidence.approved) :
-        live_packet::parse_lan_packet(row.substr(end + 1), evidence.approved);
-    if (!packet) return std::nullopt;
+    const auto packet = discovery ? live_packet::parse_discovery(row.substr(end + 1), evidence.approved, ipv6_prefix) :
+        live_packet::parse_lan_observation(row.substr(end + 1), evidence.approved, ipv6_prefix);
+    if (!packet || packet->ipv6 != ipv6 || (packet->protocol == live_packet::LanProtocol::Arp) != arp ||
+        ((packet->protocol == live_packet::LanProtocol::DiscoveryTcp || packet->protocol == live_packet::LanProtocol::DiscoveryNeighbor)) != discovery) return std::nullopt;
     evidence.packet = *packet;
     return evidence;
 }
 std::string encode_network_evidence(std::uint64_t sequence, const core::live_lan::Binding& approved,
     std::string_view packet_line, bool addressless, std::string_view ipv6_prefix) {
-    const bool discovery = packet_line.starts_with("KSNET/1 D ");
+    const bool discovery = live_packet::discovery_wire(packet_line);
     if (discovery && addressless) return {};
-    const auto observation = discovery ? live_packet::parse_discovery(packet_line, approved) :
+    const auto observation = discovery ? live_packet::parse_discovery(packet_line, approved, ipv6_prefix) :
         live_packet::parse_lan_observation(packet_line, approved, ipv6_prefix);
     if (!observation) return {};
     const bool arp = observation->protocol == live_packet::LanProtocol::Arp;
-    const auto row = std::string(observation->ipv6 ? (addressless ? "KSNE/7 " : "KSNE/6 ") : discovery ? "KSNE/5 " : arp ? (addressless ? "KSNE/4 " : "KSNE/3 ") : (addressless ? "KSNE/2 " : "KSNE/1 ")) + std::to_string(sequence) + " " + approved.interface + " " +
+    const auto row = std::string(observation->ipv6 ? (discovery ? "KSNE/8 " : addressless ? "KSNE/7 " : "KSNE/6 ") : discovery ? "KSNE/5 " : arp ? (addressless ? "KSNE/4 " : "KSNE/3 ") : (addressless ? "KSNE/2 " : "KSNE/1 ")) + std::to_string(sequence) + " " + approved.interface + " " +
         std::to_string(approved.index) + " " + std::to_string(approved.address) + " " +
         std::to_string(approved.mask) + (observation->ipv6 ? " " + std::string(ipv6_prefix) : std::string{}) + "\n" + std::string(packet_line);
     return parse_network_evidence(row) ? row : std::string{};
@@ -69,32 +68,55 @@ std::string encode_network_evidence(std::uint64_t sequence, const core::live_lan
 std::string encode_network_evidence(const NetworkEvidence& evidence) {
     const auto& p = evidence.packet;
     live_packet::LanLine line{};
-    if (p.ipv6) {
-        const auto size = live_packet::format_lan_ipv6(line, {p.observed_ms, p.interface_index,
-            p.source6[0], p.source6[1], p.source6[2], p.source6[3], p.destination6[0], p.destination6[1], p.destination6[2], p.destination6[3],
-            static_cast<std::uint64_t>(p.protocol), p.source_port, p.destination_port, p.ip_bytes,
-            static_cast<std::uint64_t>(p.link), static_cast<std::uint64_t>(p.scope)});
+    if (p.protocol == live_packet::LanProtocol::DiscoveryNeighbor) {
+        const auto size = p.ipv6 ? live_packet::format_discovery_neighbor6(line, {p.observed_ms, p.interface_index,
+            p.source6[0], p.source6[1], p.source6[2], p.source6[3], p.destination6[0], p.destination6[1], p.destination6[2], p.destination6[3], p.target_mac}) :
+            live_packet::format_discovery_neighbor(line, {p.observed_ms, p.interface_index, p.destination, p.target_mac});
         const auto row = encode_network_evidence(evidence.sequence, evidence.approved, std::string_view(line.data(), size), evidence.addressless, evidence.ipv6_prefix);
         const auto checked = parse_network_evidence(row);
         return checked && *checked == evidence ? row : std::string{};
     }
     if (p.protocol == live_packet::LanProtocol::DiscoveryTcp) {
-        const auto size = live_packet::format_discovery(line, {p.observed_ms, p.interface_index,
+        auto size = p.ipv6 ? live_packet::format_discovery_ipv6(line, {p.observed_ms, p.interface_index,
+            p.source6[0], p.source6[1], p.source6[2], p.source6[3], p.destination6[0], p.destination6[1], p.destination6[2], p.destination6[3],
+            p.destination_port, p.discovery_result}) : live_packet::format_discovery(line, {p.observed_ms, p.interface_index,
             p.destination, p.destination_port, p.discovery_result});
-        const auto row = encode_network_evidence(evidence.sequence, evidence.approved, std::string_view(line.data(), size), evidence.addressless);
+        if (p.service_signature != live_packet::ServiceSignature::Unknown) size = live_packet::append_service_signature(line, size, p.service_signature);
+        const auto row = encode_network_evidence(evidence.sequence, evidence.approved, std::string_view(line.data(), size), evidence.addressless, evidence.ipv6_prefix);
+        const auto checked = parse_network_evidence(row);
+        return checked && *checked == evidence ? row : std::string{};
+    }
+    if (p.protocol == live_packet::LanProtocol::Ndp) {
+        auto size = live_packet::format_lan_ndp(line, {p.observed_ms, p.interface_index,
+            p.source6[0], p.source6[1], p.source6[2], p.source6[3], p.destination6[0], p.destination6[1], p.destination6[2], p.destination6[3],
+            p.ndp_target6[0], p.ndp_target6[1], p.ndp_target6[2], p.ndp_target6[3], p.ndp_type, p.ip_bytes, static_cast<std::uint64_t>(p.link)});
+        if (p.vlan) size = live_packet::append_vlan(line, size, *p.vlan);
+        const auto row = encode_network_evidence(evidence.sequence, evidence.approved, std::string_view(line.data(), size), evidence.addressless, evidence.ipv6_prefix);
+        const auto checked = parse_network_evidence(row);
+        return checked && *checked == evidence ? row : std::string{};
+    }
+    if (p.ipv6) {
+        auto size = live_packet::format_lan_ipv6(line, {p.observed_ms, p.interface_index,
+            p.source6[0], p.source6[1], p.source6[2], p.source6[3], p.destination6[0], p.destination6[1], p.destination6[2], p.destination6[3],
+            static_cast<std::uint64_t>(p.protocol), p.source_port, p.destination_port, p.ip_bytes,
+            static_cast<std::uint64_t>(p.link), static_cast<std::uint64_t>(p.scope)});
+        if (p.vlan) size = live_packet::append_vlan(line, size, *p.vlan);
+        const auto row = encode_network_evidence(evidence.sequence, evidence.approved, std::string_view(line.data(), size), evidence.addressless, evidence.ipv6_prefix);
         const auto checked = parse_network_evidence(row);
         return checked && *checked == evidence ? row : std::string{};
     }
     if (p.protocol == live_packet::LanProtocol::Arp) {
-        const auto size = live_packet::format_lan_arp(line, {p.observed_ms, p.interface_index, p.source,
+        auto size = live_packet::format_lan_arp(line, {p.observed_ms, p.interface_index, p.source,
             p.destination, p.sender_mac, p.target_mac, p.arp_operation, static_cast<std::uint64_t>(p.link)});
+        if (p.vlan) size = live_packet::append_vlan(line, size, *p.vlan);
         const auto row = encode_network_evidence(evidence.sequence, evidence.approved, std::string_view(line.data(), size), evidence.addressless);
         const auto checked = parse_network_evidence(row);
         return checked && *checked == evidence ? row : std::string{};
     }
-    const auto size = live_packet::format_lan_packet(line, {p.observed_ms, p.interface_index,
+    auto size = live_packet::format_lan_packet(line, {p.observed_ms, p.interface_index,
         p.source, p.destination, static_cast<std::uint64_t>(p.protocol), p.source_port,
         p.destination_port, p.ip_bytes, static_cast<std::uint64_t>(p.link), static_cast<std::uint64_t>(p.scope)});
+    if (p.vlan) size = live_packet::append_vlan(line, size, *p.vlan);
     const auto row = encode_network_evidence(evidence.sequence, evidence.approved, std::string_view(line.data(), size), evidence.addressless);
     const auto checked = parse_network_evidence(row);
     return checked && *checked == evidence ? row : std::string{};

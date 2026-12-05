@@ -87,7 +87,7 @@ def main():
     second_index = socket.if_nametoindex(second) if args.multi else 0
     if args.multi:
         scope += f',mirror:{second}:{second_index}:{int(ipaddress.IPv4Address("192.168.250.10"))}:4294967040+fd00:250::/64'
-    expected_ports = {41001, 41002, 41003, 41006, 41007} if args.multi else {41001, 41002}
+    expected_ports = {41001, 41002, 41003, 41006, 41007, 41008, 41009, 41010} if args.multi else {41001, 41002}
     expected_count = len(expected_ports)
     with tempfile.TemporaryDirectory(prefix='ks-live8-', dir='/var/tmp') as work, tempfile.TemporaryDirectory(prefix='ks-live8-', dir='/usr/local') as authority:
         base, installed = Path(work), Path(authority)
@@ -158,6 +158,22 @@ def main():
                     require(41007 not in observations, 'duplicate IPv6 observation')
                     observations[41007] = (int(fields[0]), wire)
                     continue
+                if args.multi and values[:2] == [b'KSNET/1', b'N']:
+                    require(len(values) == 19 and parts[0].startswith(b'KSNE/7 ') and int(values[3]) == second_index and
+                            values[12:16] == [str(int('fd000250', 16)).encode(), b'0', b'0', b'48'] and
+                            values[16:19] == [b'135', b'64', b'2'], 'bad scoped NDP metadata')
+                    require(41010 not in observations, 'duplicate NDP observation')
+                    observations[41010] = (int(fields[0]), wire)
+                    continue
+                if args.multi and values[:2] == [b'KSNET/2', b'P']:
+                    port = int(values[7])
+                    expected_tag = {41008: [b'33024', b'42'], 41009: [b'34984', b'40960']}
+                    require(len(values) == 14 and port in expected_tag and values[-2:] == expected_tag[port] and
+                            parts[0].startswith(b'KSNE/2 ') and int(values[3]) == second_index,
+                            'bad VLAN provenance')
+                    require(port not in observations, 'duplicate VLAN observation')
+                    observations[port] = (int(fields[0]), wire)
+                    continue
                 require(values[:2] == [b'KSNET/1', b'P'] and len(values) == 12, 'bad packet metadata')
                 port = int(values[7])
                 expected_index = second_index if port == 41003 and args.multi else index
@@ -219,6 +235,27 @@ def main():
                         '!IHBB16s16s', 0x60000000, len(udp), 17, 64,
                         socket.inet_pton(socket.AF_INET6, 'fd00:250::20'), socket.inet_pton(socket.AF_INET6, 'fd00:250::30')) + udp
                     require(sender.send(ipv6) == len(ipv6), 'IPv6 fixture send failed')
+                    target = socket.inet_pton(socket.AF_INET6, 'fd00:250::30')
+                    ndp = struct.pack('!BBHI16s', 135, 0, 0, 0, target)
+                    source = socket.inet_pton(socket.AF_INET6, 'fd00:250::20')
+                    destination = socket.inet_pton(socket.AF_INET6, 'ff02::1:ff00:30')
+                    pseudo = source + destination + struct.pack('!I3xB', len(ndp), 58) + ndp
+                    checksum = sum(struct.unpack('!' + 'H' * (len(pseudo) // 2), pseudo))
+                    while checksum >> 16:
+                        checksum = (checksum & 0xffff) + (checksum >> 16)
+                    ndp = ndp[:2] + struct.pack('!H', (~checksum) & 0xffff) + ndp[4:]
+                    neighbor = bytes.fromhex('3333ff00003002000000000986dd') + struct.pack(
+                        '!IHBB16s16s', 0x60000000, len(ndp), 58, 255, source, destination) + ndp
+                    require(sender.send(neighbor) == len(neighbor), 'NDP fixture send failed')
+                for tpid, tci, port in ((0x8100, 42, 41008), (0x88a8, 40960, 41009)):
+                    with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(tpid)) as sender:
+                        sender.bind((second_peer, 0))
+                        data = frame('192.168.250.20', '192.168.250.30', '020000000099', port, '020000000009')
+                        tagged = data[:12] + struct.pack('!HH', tpid, tci) + data[12:]
+                        require(sender.send(tagged) == len(tagged), 'VLAN fixture send failed')
+                        outside = frame('198.51.100.7', '203.0.113.5', '020000000099', 41011, '020000000009')
+                        outside = outside[:12] + struct.pack('!HH', tpid, tci) + outside[12:]
+                        require(sender.send(outside) == len(outside), 'unrelated tagged fixture send failed')
             def observed():
                 result = fetch()
                 if result is not None:
@@ -231,6 +268,28 @@ def main():
             state, counts = wait_for(accounting, proc, 'capture accounting')
             require(state == b'ACTIVE' and counts[2] == expected_count and counts[7:9] == (expected_count, expected_count),
                     'manager durable accounting mismatch')
+            if args.multi:
+                # Sustained bounded bursts on the unsupported-header path.
+                # No payload is retained and no extra durable evidence is written.
+                start = time.monotonic()
+                before = counts
+                with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800)) as sender:
+                    sender.bind((second_peer, 0))
+                    data = frame('192.168.250.20', '192.168.250.30', '020000000099', 41012, '020000000009', protocol=99)
+                    for _ in range(8):
+                        for _ in range(128):
+                            require(sender.send(data) == len(data), 'bounded unsupported burst send failed')
+                        time.sleep(0.15)
+                def progressed():
+                    value = accounting()
+                    if value and value[0] == b'ACTIVE' and value[1][3] > before[3] and value[1][5] >= before[5] + 1024:
+                        return value
+                    return None
+                _, pressure = wait_for(progressed, proc, 'bounded burst accounting progress')
+                require(pressure[7:9] == (expected_count, expected_count) and fetch() == first,
+                        'unsupported burst produced durable payload or changed evidence')
+                require(time.monotonic() - start < 20, 'bounded burst deadline exceeded')
+                print(f'LIVE9 bounded burst accounting: packets={pressure[5]-before[5]}, drops={pressure[6]-before[6]}, unsupported={pressure[3]-before[3]}')
             # In mirror mode, gaining an address revokes the explicitly
             # addressless approval without needing to bring the interface down.
             if args.addressless:
@@ -268,6 +327,7 @@ def main():
     print('LIVE9 actual audited capture and durable admission accounting: PASS')
     if args.multi:
         print('LIVE9 actual coordinated sensor group, distinct provenance and group withdrawal: PASS')
+        print('LIVE9 actual VLAN, scoped NDP and bounded burst accounting: PASS')
     if args.addressless:
         print('LIVE9 actual addressless observation, durable provenance and address-change withdrawal: PASS')
 

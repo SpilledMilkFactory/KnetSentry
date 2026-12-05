@@ -21,6 +21,14 @@ namespace knetsentry::agent::live_packet {
 // Ethernet/IPv4 ARP header only, with independently checked sender/target scope.
 [[nodiscard]] std::vector<sock_filter> ipv6_header_filter(std::string_view prefix);
 [[nodiscard]] std::vector<sock_filter> arp_header_filter(const core::live_lan::Binding& binding);
+// A single inline 802.1Q/802.1ad header; inner filter retains its scope and
+// length checks. Stacked tags are outside this profile.
+[[nodiscard]] std::vector<sock_filter> vlan_header_filter(std::vector<sock_filter> inner, std::uint16_t ether_type);
+struct VlanTag final {
+    std::uint16_t tpid{}, tci{};
+    bool operator==(const VlanTag&) const = default;
+};
+[[nodiscard]] bool valid_vlan(VlanTag tag) noexcept;
 // Fixed-size, numeric metadata wire records; no original packet bytes.
 using LanLine = std::array<char, 256>;
 [[nodiscard]] std::size_t format_lan_packet(LanLine& line, const std::array<std::uint64_t, 10>& fields) noexcept;
@@ -28,9 +36,13 @@ using LanLine = std::array<char, 256>;
 // Consumer-side wire validation only. The caller must separately establish
 // current explicit approval, an exclusive trusted sensor pipe and epoch.
 // Numeric metadata is unauthenticated observation, not an endpoint identity.
-enum class LanProtocol : std::uint16_t { Icmp = 1, Tcp = 6, Udp = 17, Icmpv6 = 58, Arp = 256, DiscoveryTcp = 257 };
-enum class LanLink : std::uint8_t { Host = 0, Broadcast = 1, OtherHost = 3, Outgoing = 4 };
-enum class LanScope : std::uint8_t { BothLocal = 0, SourceLocal = 1, DestinationLocal = 2 };
+enum class LanProtocol : std::uint16_t { Icmp = 1, Tcp = 6, Udp = 17, Icmpv6 = 58, Arp = 256, DiscoveryTcp = 257, DiscoveryNeighbor = 258, Ndp = 259 };
+// Bounded greeting signatures, not authenticated product/version identities.
+// No received greeting bytes are persisted.
+enum class ServiceSignature : std::uint8_t { Unknown = 0, Ssh2 = 1, Ssh199 = 2, Rfb33 = 3, Rfb37 = 4, Rfb38 = 5, Smtp = 6, Ftp = 7, Pop3 = 8, Imap = 9 };
+[[nodiscard]] ServiceSignature classify_service_greeting(std::string_view greeting) noexcept;
+enum class LanLink : std::uint8_t { Host = 0, Broadcast = 1, Multicast = 2, OtherHost = 3, Outgoing = 4 };
+enum class LanScope : std::uint8_t { BothLocal = 0, SourceLocal = 1, DestinationLocal = 2, NeighborTargetLocal = 3 };
 struct LanObservation final {
     static constexpr std::uint32_t schema_version = 1;
     std::uint64_t observed_ms{};
@@ -49,6 +61,10 @@ struct LanObservation final {
     std::uint8_t discovery_result{};
     bool ipv6{};
     core::live_lan::IPv6Address source6{}, destination6{};
+    std::optional<VlanTag> vlan{};
+    ServiceSignature service_signature{};
+    core::live_lan::IPv6Address ndp_target6{};
+    std::uint8_t ndp_type{};
     bool operator==(const LanObservation&) const = default;
 };
 struct LanTurnCounts final {
@@ -63,12 +79,21 @@ struct LanTurnCounts final {
 [[nodiscard]] std::size_t format_lan_ipv6(LanLine& line, const std::array<std::uint64_t, 16>& fields) noexcept;
 [[nodiscard]] std::optional<LanObservation> parse_lan_ipv6(std::string_view line,
     const core::live_lan::Binding& binding, std::string_view prefix) noexcept;
+[[nodiscard]] std::vector<sock_filter> ndp_header_filter(std::string_view prefix);
+[[nodiscard]] std::size_t format_lan_ndp(LanLine& line, const std::array<std::uint64_t, 17>& fields) noexcept;
+// Upgrade an already canonical P/A/V/N row to the tagged wire variant.
+[[nodiscard]] std::size_t append_vlan(LanLine& line, std::size_t size, VlanTag tag) noexcept;
 [[nodiscard]] std::optional<LanObservation> parse_lan_observation(std::string_view line,
     const core::live_lan::Binding& approved_binding, std::string_view ipv6_prefix = {}) noexcept;
 // Separate manager-originated wire domain; never accepted from sensor pipe.
 [[nodiscard]] std::size_t format_discovery(LanLine& line, const std::array<std::uint64_t, 5>& fields) noexcept;
 [[nodiscard]] std::optional<LanObservation> parse_discovery(std::string_view line,
-    const core::live_lan::Binding& approved_binding) noexcept;
+    const core::live_lan::Binding& approved_binding, std::string_view ipv6_prefix = {}) noexcept;
+[[nodiscard]] std::size_t format_discovery_ipv6(LanLine& line, const std::array<std::uint64_t, 12>& fields) noexcept;
+[[nodiscard]] std::size_t append_service_signature(LanLine& line, std::size_t size, ServiceSignature signature) noexcept;
+[[nodiscard]] bool discovery_wire(std::string_view line) noexcept;
+[[nodiscard]] std::size_t format_discovery_neighbor(LanLine& line, const std::array<std::uint64_t, 4>& fields) noexcept;
+[[nodiscard]] std::size_t format_discovery_neighbor6(LanLine& line, const std::array<std::uint64_t, 11>& fields) noexcept;
 [[nodiscard]] std::optional<LanTurnCounts> parse_lan_turn(std::string_view line) noexcept;
 // Completed turn; kernel counters are reset-on-read socket statistics, not
 // an interface-wide denominator. Queued packets may span multiple turns.

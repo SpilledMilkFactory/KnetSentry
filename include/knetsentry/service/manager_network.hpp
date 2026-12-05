@@ -21,6 +21,13 @@ struct DiscoveryScope final {
     core::live_lan::Binding binding;
     // Canonical sorted, disjoint inclusive TCP port ranges; bounded plan.
     std::vector<std::pair<std::uint16_t, std::uint16_t>> ports;
+    // IPv6 discovery enumerates explicitly selected candidates, never a /64.
+    std::string ipv6_prefix{};
+    core::live_lan::IPv6Address source6{};
+    std::vector<core::live_lan::IPv6Address> candidates6{};
+    bool historical_candidates{};
+    static constexpr std::size_t max_candidates = 128;
+    static constexpr std::uint64_t max_targets = 4096, max_attempts = 262144;
 };
 [[nodiscard]] std::optional<DiscoveryScope> parse_discovery_scope(std::string_view scope);
 class ManagerNetwork final {
@@ -38,6 +45,7 @@ public:
     [[nodiscard]] bool discovery_active() const noexcept;
     [[nodiscard]] bool discovery_withdrawn() const noexcept;
     [[nodiscard]] std::string discovery_accounting(std::string_view request_id) const;
+    [[nodiscard]] std::string discovery_hosts(std::string_view request_id) const;
     // Serialized with the shared store owner. A withdrawn sensor is not rearmed.
     [[nodiscard]] bool step() noexcept;
     [[nodiscard]] bool stop() noexcept;

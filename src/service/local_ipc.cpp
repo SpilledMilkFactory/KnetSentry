@@ -812,9 +812,11 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
     if (size > max_frame_size) { report(HealthError::Rejected, AuditEvent::RequestRejected); return; }
     constexpr std::string_view network_prefix = "KSIPC/1 NETWORK ";
     constexpr std::string_view discovery_prefix = "KSIPC/1 DISCOVERY ";
-    const bool discovery = payload.starts_with(discovery_prefix);
+    constexpr std::string_view discovery_hosts_prefix = "KSIPC/1 DISCOVERY_HOSTS ";
+    const bool hosts = payload.starts_with(discovery_hosts_prefix);
+    const bool discovery = hosts || payload.starts_with(discovery_prefix);
     if (payload.starts_with(network_prefix) || discovery) {
-        const auto selected = discovery ? discovery_prefix : network_prefix;
+        const auto selected = hosts ? discovery_hosts_prefix : discovery ? discovery_prefix : network_prefix;
         const auto request_id = payload.substr(selected.size(), 16);
         if (payload.size() != selected.size() + 17 || payload.back() != '\n' || !hex_id(request_id) ||
             !network_ || !audit.persistent() ||
@@ -823,7 +825,7 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
         }
         if (!audit.record(discovery ? AuditEvent::DiscoveryAccountingAuthorized : AuditEvent::NetworkAccountingAuthorized, actor)) return;
         try {
-            if (!send_frame(client, discovery ? network_->discovery_accounting(request_id) : network_->accounting(request_id), 256))
+            if (!send_frame(client, hosts ? network_->discovery_hosts(request_id) : discovery ? network_->discovery_accounting(request_id) : network_->accounting(request_id), 256))
                 report(HealthError::Transport, AuditEvent::TransportFailed);
         } catch (...) { report(HealthError::Sampling, AuditEvent::SamplingFailed); }
         return;

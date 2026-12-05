@@ -444,7 +444,7 @@ int main(int argc, char* argv[]) {
                      "--expected-storage-raw PATH --expected-storage-index PATH: require matching KSA2 approval.\n"
                      "Personal storage: --storage-raw PATH --storage-index PATH with separate IPC and audit. Creates an empty pair or reopens an existing pair as the current user.\n"
                      "Volume storage: --storage-volume-state ABS_DIR with personal storage and --index-pending yes; --storage-volume-init yes only for first initialization. Repeat --storage-raw-next PATH or --storage-index-next PATH for additional slots (use - for empty).\n"
-                     "LAN discovery: --lan-discovery IFACE:INDEX:IPV4_NUMERIC:MASK_NUMERIC@PORT[,PORT-RANGE...] (explicit one-session TCP connect job, no payload).\n"
+                     "LAN discovery: --lan-discovery IFACE:INDEX:IPV4_NUMERIC:MASK_NUMERIC@PORT[,PORT-RANGE...] or append +IPV6_PREFIX before @ and @SOURCE;TARGET[,TARGET...] (or @SOURCE;auto) after the ports. Explicit bounded TCP job, no application writes.\n"
                      "LAN metadata: --lan-sensor ABS_REVIEWED_HELPER --lan-scope [mirror:]IFACE:INDEX:IPV4_NUMERIC:MASK_NUMERIC[,SCOPE...] (up to four interfaces; session-only, split storage and indexing required).\n"
                      "Volume retention: --retention-policy REV:RAW_DAYS:INDEX_DAYS:RAW_PRESSURE_DAYS:INDEX_PRESSURE_DAYS:FREE_PERCENT (explicit opt-in, zero disables trigger).\n"
                      "Run options may be combined once each; audit requires a fresh private directory.\n"

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "knetsentry/agent/live_packet.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cstddef>
 #include <linux/audit.h>
@@ -151,7 +152,7 @@ std::vector<sock_filter> arp_header_filter(const core::live_lan::Binding& bindin
     };
 }
 
-std::vector<sock_filter> ipv6_header_filter(std::string_view text) {
+static std::vector<sock_filter> basic_ipv6_header_filter(std::string_view text) {
     const auto prefix = core::live_lan::parse_ipv6_prefix(text);
     if (!prefix) return {};
     std::vector<sock_filter> code;
@@ -205,6 +206,103 @@ std::vector<sock_filter> ipv6_header_filter(std::string_view text) {
     return code;
 }
 
+std::vector<sock_filter> ndp_header_filter(std::string_view text) {
+    const auto prefix = core::live_lan::parse_ipv6_prefix(text);
+    if (!prefix) return {};
+    std::vector<sock_filter> code;
+    std::vector<std::size_t> reject;
+    const auto push = [&](sock_filter op) { code.push_back(op); };
+    const auto equal = [&](unsigned value) { reject.push_back(code.size()); push(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, value, 0, 0)); };
+    push(BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 0));
+    push(BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0xf0)); equal(0x60);
+    push(BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 6)); equal(0x3aff);
+    push(BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 4));
+    reject.push_back(code.size()); push(BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 24, 0, 0));
+    push(BPF_STMT(BPF_ALU | BPF_ADD | BPF_K, 40));
+    push(BPF_STMT(BPF_MISC | BPF_TAX, 0));
+    push(BPF_STMT(BPF_LD | BPF_W | BPF_LEN, 0));
+    reject.push_back(code.size()); push(BPF_JUMP(BPF_JMP | BPF_JGE | BPF_X, 0, 0, 0));
+    push(BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 40));
+    push(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x8700, 1, 0)); equal(0x8800);
+    for (std::size_t i = 0; i < 4; ++i) {
+        const auto mask = prefix->mask.at(i);
+        if (mask == 0) break;
+        push(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 48U + static_cast<unsigned>(i * 4)));
+        if (mask != UINT32_MAX) push(BPF_STMT(BPF_ALU | BPF_AND | BPF_K, mask));
+        equal(prefix->network.at(i));
+    }
+    push(BPF_STMT(BPF_RET | BPF_K, 64));
+    const auto end = code.size(); push(BPF_STMT(BPF_RET | BPF_K, 0));
+    for (const auto i : reject) code.at(i).jf = static_cast<unsigned char>(end - i - 1);
+    return code;
+}
+std::vector<sock_filter> ipv6_header_filter(std::string_view text) {
+    auto basic = basic_ipv6_header_filter(text);
+    const auto ndp = ndp_header_filter(text);
+    if (basic.empty() || ndp.empty()) return {};
+    std::vector<sock_filter> result{
+        BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 6),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 58, 0, 3),
+        BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 40),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 135, 2, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 136, 1, 0),
+        BPF_STMT(BPF_JMP | BPF_JA, static_cast<unsigned>(ndp.size()))
+    };
+    result.insert(result.end(), ndp.begin(), ndp.end());
+    result.insert(result.end(), basic.begin(), basic.end());
+    return result;
+}
+
+bool valid_vlan(VlanTag tag) noexcept {
+    return (tag.tpid == ETH_P_8021Q || tag.tpid == ETH_P_8021AD) && (tag.tci & 0x0fffU) != 0x0fffU;
+}
+
+std::vector<sock_filter> vlan_header_filter(std::vector<sock_filter> inner, std::uint16_t ether_type) {
+    if (inner.empty() || (ether_type != ETH_P_IP && ether_type != ETH_P_ARP && ether_type != ETH_P_IPV6)) return {};
+    // Rebase only the known packet-header filters. In particular LEN must
+    // exclude the four-byte VLAN header before comparing declared IP size.
+    std::vector<std::size_t> positions(inner.size() + 1);
+    std::vector<sock_filter> result{
+        BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 2),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ether_type, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, 0),
+        BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 0),
+        BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0x0fff),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x0fff, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, 0)
+    };
+    for (std::size_t i = 0; i < inner.size(); ++i) {
+        positions[i] = result.size();
+        auto op = inner[i];
+        if (BPF_CLASS(op.code) == BPF_LD && BPF_MODE(op.code) == BPF_ABS) op.k += 4;
+        if (op.code == (BPF_RET | BPF_K) && op.k != 0) op.k += 4;
+        result.push_back(op);
+        if (op.code == (BPF_LD | BPF_W | BPF_LEN)) result.push_back(BPF_STMT(BPF_ALU | BPF_SUB | BPF_K, 4));
+    }
+    positions.back() = result.size();
+    for (std::size_t i = 0; i < inner.size(); ++i) {
+        auto& op = result[positions[i]];
+        if (BPF_CLASS(op.code) != BPF_JMP) continue;
+        const auto jump = [&](unsigned offset) -> std::optional<unsigned> {
+            const auto target = i + 1U + offset;
+            if (target >= inner.size()) return std::nullopt;
+            const auto distance = positions[target] - positions[i] - 1U;
+            if (distance > UINT8_MAX) return std::nullopt;
+            return static_cast<unsigned>(distance);
+        };
+        if (BPF_OP(op.code) == BPF_JA) {
+            const auto distance = jump(op.k);
+            if (!distance) return {};
+            op.k = *distance;
+        } else {
+            const auto yes = jump(op.jt), no = jump(op.jf);
+            if (!yes || !no) return {};
+            op.jt = static_cast<unsigned char>(*yes); op.jf = static_cast<unsigned char>(*no);
+        }
+    }
+    return result;
+}
+
 bool lock_segment_filter(int descriptor, const core::live_lan::Binding& binding, bool packet_socket,
     bool account_unsupported, std::string_view ipv6_prefix) {
     auto instructions = segment_header_filter(binding);
@@ -223,39 +321,65 @@ bool lock_segment_filter(int descriptor, const core::live_lan::Binding& binding,
         const auto arp = arp_header_filter(binding);
         const auto ipv6 = ipv6_header_filter(ipv6_prefix);
         if (!ipv6_prefix.empty() && ipv6.empty()) return false;
-        const auto ipv4_count = instructions.size();
-        // EtherType dispatch, broadcast permitted only for ARP. All branches
-        // return only bounded protocol headers; no payload crosses the socket.
-        const sock_filter prefix[] = {
-            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<unsigned>(SKF_AD_OFF + SKF_AD_PROTOCOL)),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ETH_P_IP, 0, 6),
-            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<unsigned>(SKF_AD_OFF + SKF_AD_PKTTYPE)),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_HOST, 3, 0),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_OUTGOING, 2, 0),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_OTHERHOST, 1, 0),
-            BPF_STMT(BPF_RET | BPF_K, 0),
-            BPF_STMT(BPF_JMP | BPF_JA, 16),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ETH_P_ARP, 0, 7),
-            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<unsigned>(SKF_AD_OFF + SKF_AD_PKTTYPE)),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_HOST, 4, 0),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_OUTGOING, 3, 0),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_OTHERHOST, 2, 0),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_BROADCAST, 1, 0),
-            BPF_STMT(BPF_RET | BPF_K, 0),
-            BPF_STMT(BPF_JMP | BPF_JA, static_cast<unsigned>(8 + ipv4_count)),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ETH_P_IPV6, 0, 5),
-            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<unsigned>(SKF_AD_OFF + SKF_AD_PKTTYPE)),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_HOST, 4, 0),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_OUTGOING, 3, 0),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_OTHERHOST, 2, 0),
-            BPF_STMT(BPF_RET | BPF_K, 0),
-            BPF_STMT(BPF_RET | BPF_K, 0),
-            BPF_STMT(BPF_JMP | BPF_JA, static_cast<unsigned>(ipv4_count + arp.size()))
+        const auto ndp = ndp_header_filter(ipv6_prefix);
+        // Link type is independently restricted for each protocol. Multicast
+        // is admitted solely through the scoped neighbor-discovery filter.
+        const auto dispatch = [&](bool tagged) {
+            std::vector<sock_filter> code;
+            if (tagged) {
+                code.push_back(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<unsigned>(SKF_AD_OFF + SKF_AD_VLAN_TAG_PRESENT)));
+                code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0));
+                code.push_back(BPF_STMT(BPF_RET | BPF_K, 0));
+            }
+            const auto branch = [&](std::uint16_t type, const std::vector<sock_filter>& source, bool broadcast, bool multicast) {
+                if (source.empty()) return;
+                const auto body = tagged ? vlan_header_filter(source, type) : source;
+                if (body.empty()) return;
+                code.push_back(tagged ? sock_filter BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 2) :
+                    sock_filter BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<unsigned>(SKF_AD_OFF + SKF_AD_PROTOCOL)));
+                code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, type, 1, 0));
+                const auto skip = code.size(); code.push_back(BPF_STMT(BPF_JMP | BPF_JA, 0));
+                code.push_back(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<unsigned>(SKF_AD_OFF + SKF_AD_PKTTYPE)));
+                std::vector<std::size_t> jumps;
+                const auto allow = [&](unsigned kind) {
+                    code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kind, 0, 1));
+                    jumps.push_back(code.size()); code.push_back(BPF_STMT(BPF_JMP | BPF_JA, 0));
+                };
+                allow(PACKET_HOST); allow(PACKET_OUTGOING); allow(PACKET_OTHERHOST);
+                if (broadcast) allow(PACKET_BROADCAST);
+                std::optional<std::size_t> multicast_jump;
+                if (multicast) {
+                    code.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_MULTICAST, 0, 1));
+                    multicast_jump = code.size(); code.push_back(BPF_STMT(BPF_JMP | BPF_JA, 0));
+                }
+                code.push_back(BPF_STMT(BPF_RET | BPF_K, 0));
+                for (const auto jump : jumps) code.at(jump).k = static_cast<unsigned>(code.size() - jump - 1);
+                code.insert(code.end(), body.begin(), body.end());
+                if (multicast_jump) {
+                    const auto neighbor = tagged ? vlan_header_filter(ndp, type) : ndp;
+                    code.at(*multicast_jump).k = static_cast<unsigned>(code.size() - *multicast_jump - 1);
+                    code.insert(code.end(), neighbor.begin(), neighbor.end());
+                    code.push_back(BPF_STMT(BPF_RET | BPF_K, 0));
+                }
+                code.at(skip).k = static_cast<unsigned>(code.size() - skip - 1);
+            };
+            branch(ETH_P_IP, instructions, false, false);
+            branch(ETH_P_ARP, arp, true, false);
+            branch(ETH_P_IPV6, ipv6, false, true);
+            code.push_back(BPF_STMT(BPF_RET | BPF_K, 0));
+            return code;
         };
-        instructions.insert(instructions.begin(), std::begin(prefix), std::end(prefix));
-        instructions.insert(instructions.end(), arp.begin(), arp.end());
-        if (ipv6.empty()) instructions.push_back(BPF_STMT(BPF_RET | BPF_K, 0));
-        else instructions.insert(instructions.end(), ipv6.begin(), ipv6.end());
+        auto tagged = dispatch(true);
+        const auto untagged = dispatch(false);
+        const sock_filter vlan_dispatch[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<unsigned>(SKF_AD_OFF + SKF_AD_PROTOCOL)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ETH_P_8021Q, 2, 0),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ETH_P_8021AD, 1, 0),
+            BPF_STMT(BPF_JMP | BPF_JA, static_cast<unsigned>(tagged.size()))
+        };
+        tagged.insert(tagged.begin(), std::begin(vlan_dispatch), std::end(vlan_dispatch));
+        tagged.insert(tagged.end(), untagged.begin(), untagged.end());
+        instructions = std::move(tagged);
     }
     const sock_fprog program{static_cast<unsigned short>(instructions.size()), instructions.data()};
     const int lock = 1;
@@ -405,17 +529,197 @@ std::optional<LanObservation> parse_lan_ipv6(std::string_view line, const core::
     if ((!src && !dst) || observation.scope != (src && dst ? LanScope::BothLocal : (src ? LanScope::SourceLocal : LanScope::DestinationLocal))) return std::nullopt;
     return observation;
 }
+std::size_t format_lan_ndp(LanLine& line, const std::array<std::uint64_t, 17>& fields) noexcept {
+    return format_lan_line(line, 'N', fields);
+}
+static std::optional<LanObservation> parse_lan_ndp(std::string_view line, const core::live_lan::Binding& binding,
+    std::string_view text) noexcept {
+    namespace lan = core::live_lan;
+    const auto prefix = lan::parse_ipv6_prefix(text);
+    const auto fields = parse_lan_line<17>(line, "KSNET/1 N ");
+    if (!prefix || !fields || !lan::valid(binding) || binding.index > static_cast<unsigned>(INT32_MAX)) return std::nullopt;
+    const auto& f = *fields;
+    if (f[0] == 0 || f[0] > static_cast<std::uint64_t>(INT64_MAX) || f[1] != binding.index ||
+        (f[14] != 135 && f[14] != 136) || f[15] < 64 || f[15] > 65575 ||
+        (f[16] != 0 && f[16] != 2 && f[16] != 3 && f[16] != 4)) return std::nullopt;
+    LanObservation result{f[0], binding.index, 0, 0, LanProtocol::Ndp, 0, 0, static_cast<std::uint32_t>(f[15]),
+        static_cast<LanLink>(f[16]), LanScope::NeighborTargetLocal};
+    result.ipv6 = true; result.ndp_type = static_cast<std::uint8_t>(f[14]);
+    for (std::size_t i = 0; i < 4; ++i) {
+        if (f[i + 2] > UINT32_MAX || f[i + 6] > UINT32_MAX || f[i + 10] > UINT32_MAX) return std::nullopt;
+        result.source6[i] = static_cast<std::uint32_t>(f[i + 2]);
+        result.destination6[i] = static_cast<std::uint32_t>(f[i + 6]);
+        result.ndp_target6[i] = static_cast<std::uint32_t>(f[i + 10]);
+    }
+    if (!lan::ipv6_unicast(result.ndp_target6) || !lan::ipv6_contains(*prefix, result.ndp_target6)) return std::nullopt;
+    const lan::IPv6Address solicited{0xff020000U, 0, 1, 0xff000000U | (result.ndp_target6[3] & 0xffffffU)};
+    const lan::IPv6Address all_nodes{0xff020000U, 0, 0, 1};
+    const bool source_ok = lan::ipv6_unicast(result.source6);
+    if (result.ndp_type == 135) {
+        if (!(source_ok || (result.source6 == lan::IPv6Address{} && result.destination6 == solicited)) ||
+            (result.destination6 != solicited && result.destination6 != result.ndp_target6)) return std::nullopt;
+    } else if (!source_ok || (!lan::ipv6_unicast(result.destination6) && result.destination6 != all_nodes)) return std::nullopt;
+    if (result.link == LanLink::Multicast && result.destination6[0] >> 24U != 0xffU) return std::nullopt;
+    return result;
+}
+std::size_t append_vlan(LanLine& line, std::size_t size, VlanTag tag) noexcept {
+    if (!valid_vlan(tag) || size < 11 || size > line.size() || line[size - 1] != '\n' ||
+        !std::string_view(line.data(), size).starts_with("KSNET/1 ") ||
+        (line[8] != 'P' && line[8] != 'A' && line[8] != 'V' && line[8] != 'N')) return 0;
+    auto* cursor = line.data() + size - 1;
+    auto* const end = line.data() + line.size() - 1;
+    for (const auto value : {tag.tpid, tag.tci}) {
+        if (cursor == end) return 0;
+        *cursor++ = ' ';
+        const auto result = std::to_chars(cursor, end, value);
+        if (result.ec != std::errc{}) return 0;
+        cursor = result.ptr;
+    }
+    *cursor++ = '\n'; line[6] = '2';
+    return static_cast<std::size_t>(cursor - line.data());
+}
 std::optional<LanObservation> parse_lan_observation(std::string_view line,
     const core::live_lan::Binding& binding, std::string_view ipv6_prefix) noexcept {
-    if (line.starts_with("KSNET/1 V ")) return parse_lan_ipv6(line, binding, ipv6_prefix);
-    if (line.starts_with("KSNET/1 A ")) return parse_lan_arp(line, binding);
-    return parse_lan_packet(line, binding);
+    std::optional<VlanTag> vlan;
+    LanLine base{};
+    if (line.starts_with("KSNET/2 ")) {
+        if (line.size() > base.size() || !line.ends_with('\n')) return std::nullopt;
+        auto fields = line.substr(0, line.size() - 1);
+        const auto last = fields.rfind(' ');
+        if (last == fields.npos) return std::nullopt;
+        const auto first = fields.rfind(' ', last == 0 ? 0 : last - 1);
+        if (first == fields.npos || first < 10) return std::nullopt;
+        const auto numeric = [](std::string_view field, std::uint16_t& out) {
+            if (field.empty() || (field.size() > 1 && field.front() == '0')) return false;
+            const auto result = std::from_chars(field.data(), field.data() + field.size(), out);
+            return result.ec == std::errc{} && result.ptr == field.data() + field.size();
+        };
+        VlanTag tag;
+        if (!numeric(fields.substr(first + 1, last - first - 1), tag.tpid) ||
+            !numeric(fields.substr(last + 1), tag.tci) || !valid_vlan(tag)) return std::nullopt;
+        vlan = tag;
+        std::copy_n(line.begin(), first, base.begin()); base[6] = '1'; base[first] = '\n';
+        line = std::string_view(base.data(), first + 1);
+    }
+    auto result = line.starts_with("KSNET/1 N ") ? parse_lan_ndp(line, binding, ipv6_prefix) :
+        line.starts_with("KSNET/1 V ") ? parse_lan_ipv6(line, binding, ipv6_prefix) :
+        line.starts_with("KSNET/1 A ") ? parse_lan_arp(line, binding) : parse_lan_packet(line, binding);
+    if (result) result->vlan = vlan;
+    return result;
 }
 std::size_t format_discovery(LanLine& line, const std::array<std::uint64_t, 5>& fields) noexcept {
     return format_lan_line(line, 'D', fields);
 }
+std::size_t format_discovery_ipv6(LanLine& line, const std::array<std::uint64_t, 12>& fields) noexcept {
+    return format_lan_line(line, 'E', fields);
+}
+std::size_t format_discovery_neighbor(LanLine& line, const std::array<std::uint64_t, 4>& fields) noexcept {
+    return format_lan_line(line, 'H', fields);
+}
+std::size_t format_discovery_neighbor6(LanLine& line, const std::array<std::uint64_t, 11>& fields) noexcept {
+    return format_lan_line(line, 'I', fields);
+}
+bool discovery_wire(std::string_view line) noexcept {
+    return line.starts_with("KSNET/1 D ") || line.starts_with("KSNET/2 D ") ||
+        line.starts_with("KSNET/1 E ") || line.starts_with("KSNET/2 E ") ||
+        line.starts_with("KSNET/1 H ") || line.starts_with("KSNET/1 I ");
+}
+ServiceSignature classify_service_greeting(std::string_view greeting) noexcept {
+    if (greeting.size() > 256) return ServiceSignature::Unknown;
+    const auto end = greeting.find('\n');
+    if (end == greeting.npos) return ServiceSignature::Unknown;
+    greeting = greeting.substr(0, end);
+    if (greeting.ends_with('\r')) greeting.remove_suffix(1);
+    if (!std::ranges::all_of(greeting, [](char c) { return c >= ' ' && c <= '~'; })) return ServiceSignature::Unknown;
+    if (greeting.starts_with("SSH-2.0-") && greeting.size() > 8) return ServiceSignature::Ssh2;
+    if (greeting.starts_with("SSH-1.99-") && greeting.size() > 9) return ServiceSignature::Ssh199;
+    if (greeting == "RFB 003.003") return ServiceSignature::Rfb33;
+    if (greeting == "RFB 003.007") return ServiceSignature::Rfb37;
+    if (greeting == "RFB 003.008") return ServiceSignature::Rfb38;
+    // Only explicit protocol names in the appropriate greeting grammar.
+    // Generic 220/+OK/* OK are ambiguous and are intentionally unclassified.
+    const auto token = [&](std::string_view name) {
+        for (std::size_t i = 0; i + name.size() <= greeting.size(); ++i) {
+            if (i && greeting[i - 1] != ' ') continue;
+            if (i + name.size() < greeting.size() && greeting[i + name.size()] != ' ') continue;
+            if (greeting.substr(i, name.size()) == name) return true;
+        }
+        return false;
+    };
+    if (greeting.starts_with("220 ") || greeting.starts_with("220-")) {
+        const bool smtp = token("SMTP") || token("ESMTP"), ftp = token("FTP");
+        if (smtp != ftp) return smtp ? ServiceSignature::Smtp : ServiceSignature::Ftp;
+    }
+    if (greeting.starts_with("+OK ") && token("POP3")) return ServiceSignature::Pop3;
+    if (greeting.starts_with("* OK ") && token("IMAP")) return ServiceSignature::Imap;
+    return ServiceSignature::Unknown;
+}
+std::size_t append_service_signature(LanLine& line, std::size_t size, ServiceSignature signature) noexcept {
+    const auto value = static_cast<unsigned>(signature);
+    if (value == 0 || value > static_cast<unsigned>(ServiceSignature::Imap) || size < 11 || size > line.size() - 2 ||
+        line[size - 1] != '\n' || !std::string_view(line.data(), size).starts_with("KSNET/1 ") ||
+        (line[8] != 'D' && line[8] != 'E')) return 0;
+    line[size - 1] = ' '; line[size] = static_cast<char>('0' + value); line[size + 1] = '\n'; line[6] = '2';
+    return size + 2;
+}
 std::optional<LanObservation> parse_discovery(std::string_view line,
-    const core::live_lan::Binding& binding) noexcept {
+    const core::live_lan::Binding& binding, std::string_view ipv6_prefix) noexcept {
+    if (!discovery_wire(line)) return std::nullopt;
+    const auto valid_mac = [](std::uint64_t mac) { return mac != 0 && mac <= 0xffffffffffffULL && (mac & 0x010000000000ULL) == 0; };
+    if (line.starts_with("KSNET/1 H ")) {
+        const auto fields = parse_lan_line<4>(line, "KSNET/1 H ");
+        if (!ipv6_prefix.empty() || !fields || !core::live_lan::valid(binding) || binding.index > static_cast<unsigned>(INT32_MAX)) return std::nullopt;
+        const auto& f = *fields; const auto network = binding.address & binding.mask;
+        if (!f[0] || f[0] > static_cast<std::uint64_t>(INT64_MAX) || f[1] != binding.index || f[2] > UINT32_MAX ||
+            (f[2] & binding.mask) != network || f[2] == network || f[2] == (network | ~binding.mask) || f[2] == binding.address || !valid_mac(f[3])) return std::nullopt;
+        LanObservation observation{f[0], binding.index, binding.address, static_cast<std::uint32_t>(f[2]), LanProtocol::DiscoveryNeighbor,
+            0, 0, 0, LanLink::Host, LanScope::BothLocal};
+        observation.target_mac = f[3]; return observation;
+    }
+    if (line.starts_with("KSNET/1 I ")) {
+        const auto prefix = core::live_lan::parse_ipv6_prefix(ipv6_prefix);
+        const auto fields = parse_lan_line<11>(line, "KSNET/1 I ");
+        if (!prefix || !fields || !core::live_lan::valid(binding) || binding.index > static_cast<unsigned>(INT32_MAX)) return std::nullopt;
+        const auto& f = *fields;
+        if (!f[0] || f[0] > static_cast<std::uint64_t>(INT64_MAX) || f[1] != binding.index || !valid_mac(f[10])) return std::nullopt;
+        LanObservation observation{f[0], binding.index, 0, 0, LanProtocol::DiscoveryNeighbor, 0, 0, 0, LanLink::Host, LanScope::BothLocal};
+        for (std::size_t i = 0; i < 4; ++i) {
+            if (f[i + 2] > UINT32_MAX || f[i + 6] > UINT32_MAX) return std::nullopt;
+            observation.source6[i] = static_cast<std::uint32_t>(f[i + 2]); observation.destination6[i] = static_cast<std::uint32_t>(f[i + 6]);
+        }
+        if (observation.source6 == observation.destination6 || observation.source6 == prefix->network || observation.destination6 == prefix->network ||
+            !core::live_lan::ipv6_unicast(observation.source6) || !core::live_lan::ipv6_unicast(observation.destination6) ||
+            !core::live_lan::ipv6_contains(*prefix, observation.source6) || !core::live_lan::ipv6_contains(*prefix, observation.destination6)) return std::nullopt;
+        observation.ipv6 = true; observation.target_mac = f[10]; return observation;
+    }
+    ServiceSignature signature{};
+    LanLine base{};
+    if (line.starts_with("KSNET/2 ")) {
+        if (line.size() < 13 || line.size() > base.size() || !line.ends_with('\n') || line[line.size() - 3] != ' ' ||
+            line[line.size() - 2] < '1' || line[line.size() - 2] > '9') return std::nullopt;
+        signature = static_cast<ServiceSignature>(line[line.size() - 2] - '0');
+        std::copy_n(line.begin(), line.size() - 3, base.begin()); base[6] = '1'; base[line.size() - 3] = '\n';
+        line = std::string_view(base.data(), line.size() - 2);
+    }
+    if (line.starts_with("KSNET/1 E ")) {
+        const auto prefix = core::live_lan::parse_ipv6_prefix(ipv6_prefix);
+        const auto fields = parse_lan_line<12>(line, "KSNET/1 E ");
+        if (!prefix || !fields || !core::live_lan::valid(binding) || binding.index > static_cast<unsigned>(INT32_MAX)) return std::nullopt;
+        const auto& f = *fields;
+        if (f[0] == 0 || f[0] > static_cast<std::uint64_t>(INT64_MAX) || f[1] != binding.index ||
+            f[10] == 0 || f[10] > UINT16_MAX || (f[11] != 1 && f[11] != 2) || (f[11] != 1 && signature != ServiceSignature::Unknown)) return std::nullopt;
+        LanObservation observation{f[0], binding.index, 0, 0, LanProtocol::DiscoveryTcp, 0, static_cast<std::uint16_t>(f[10]), 0, LanLink::Outgoing, LanScope::BothLocal};
+        for (std::size_t i = 0; i < 4; ++i) {
+            if (f[i + 2] > UINT32_MAX || f[i + 6] > UINT32_MAX) return std::nullopt;
+            observation.source6[i] = static_cast<std::uint32_t>(f[i + 2]); observation.destination6[i] = static_cast<std::uint32_t>(f[i + 6]);
+        }
+        if (observation.source6 == observation.destination6 || observation.source6 == prefix->network || observation.destination6 == prefix->network ||
+            !core::live_lan::ipv6_unicast(observation.source6) || !core::live_lan::ipv6_unicast(observation.destination6) ||
+            !core::live_lan::ipv6_contains(*prefix, observation.source6) || !core::live_lan::ipv6_contains(*prefix, observation.destination6)) return std::nullopt;
+        observation.ipv6 = true; observation.discovery_result = static_cast<std::uint8_t>(f[11]); observation.service_signature = signature;
+        return observation;
+    }
+    if (!ipv6_prefix.empty()) return std::nullopt;
     if (!core::live_lan::valid(binding) || binding.index > static_cast<unsigned>(INT32_MAX)) return std::nullopt;
     const auto fields = parse_lan_line<5>(line, "KSNET/1 D ");
     if (!fields) return std::nullopt;
@@ -425,11 +729,11 @@ std::optional<LanObservation> parse_discovery(std::string_view line,
     if (f[0] == 0 || f[0] > static_cast<std::uint64_t>(INT64_MAX) || f[1] != binding.index ||
         f[2] > UINT32_MAX || (f[2] & binding.mask) != network || f[2] == network ||
         f[2] == (network | ~binding.mask) || f[2] == binding.address || f[3] == 0 || f[3] > UINT16_MAX ||
-        (f[4] != 1 && f[4] != 2)) return std::nullopt;
+        (f[4] != 1 && f[4] != 2) || (f[4] != 1 && signature != ServiceSignature::Unknown)) return std::nullopt;
     LanObservation observation{f[0], static_cast<std::uint32_t>(f[1]), binding.address,
         static_cast<std::uint32_t>(f[2]), LanProtocol::DiscoveryTcp, 0, static_cast<std::uint16_t>(f[3]),
         0, LanLink::Outgoing, LanScope::BothLocal};
-    observation.discovery_result = static_cast<std::uint8_t>(f[4]);
+    observation.discovery_result = static_cast<std::uint8_t>(f[4]); observation.service_signature = signature;
     return observation;
 }
 std::optional<LanTurnCounts> parse_lan_turn(std::string_view line) noexcept {
@@ -475,6 +779,11 @@ bool confine(int descriptor, bool capture_statistics) noexcept {
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[0])),
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<unsigned>(descriptor), 0, 1),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_recvmsg, 0, 4),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[0])),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<unsigned>(descriptor), 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, capture_statistics ? SECCOMP_RET_ALLOW : SECCOMP_RET_KILL_PROCESS),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
         // Only the LAN helper may read reset-on-read statistics on the pinned
         // packet descriptor. No other socket option or descriptor is allowed.

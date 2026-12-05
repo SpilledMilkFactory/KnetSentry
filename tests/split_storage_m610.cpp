@@ -1216,13 +1216,20 @@ void live8_network_contract() {
     const auto arp = a::encode_network_evidence(3, binding, "KSNET/1 A 100 7 3232235796 3232235806 2199023255559 0 1 1\n", true);
     const auto discovery = a::encode_network_evidence(4, binding, "KSNET/1 D 100 7 3232235796 443 1\n");
     const auto ipv6 = a::encode_network_evidence(5, binding, "KSNET/1 V 100 7 4244635648 0 0 20 4244635648 0 0 30 17 41007 443 60 3 0\n", true, "fd00::/64");
+    const auto vlan = a::encode_network_evidence(6, binding, "KSNET/2 P 100 7 3232235796 3232235806 17 41001 443 80 3 0 33024 42\n", true);
+    const auto vlan_metadata = a::parse_network_evidence(vlan);
+    require(vlan_metadata && vlan_metadata->packet.vlan == a::live_packet::VlanTag{33024, 42}, "LIVE9 VLAN wire");
+    const auto ndp = a::encode_network_evidence(7, binding, "KSNET/1 N 100 7 4244635648 0 0 20 4278321152 0 1 4278190110 4244635648 0 0 30 135 64 2\n", true, "fd00::/64");
+    const auto service = a::encode_network_evidence(8, binding, "KSNET/2 E 100 7 4244635648 0 0 10 4244635648 0 0 20 22 1 1\n", false, "fd00::/64");
+    const auto neighbor = a::encode_network_evidence(9, binding, "KSNET/1 H 100 7 3232235796 2199023255559\n");
+    require(!ndp.empty() && service.starts_with("KSNE/8 ") && neighbor.starts_with("KSNE/5 "), "LIVE9 new typed wire");
     require(ipv6.starts_with("KSNE/7 "), "LIVE9 IPv6 wire");
     require(!row.empty() && !second.empty() && !arp.empty() && arp.starts_with("KSNE/4 ") && discovery.starts_with("KSNE/5 "), "LIVE8 wire");
     const auto push = [&](SplitStoreOwner& owner, std::string_view bytes, std::uint64_t now = 100) {
         return owner.append({std::string(96, 'a'), a::network_source, bytes, a::JournalMode::NetworkObservation, now});
     };
     const auto open = [&](bool create) { return std::make_unique<VolumeEventStore>(state, raw, indexed, create, StoragePolicy{}, 0, true); };
-    EventId id{}, second_id{}, arp_id{}, discovery_id{}, ipv6_id{};
+    EventId id{}, second_id{}, arp_id{}, discovery_id{}, ipv6_id{}, vlan_id{}, ndp_id{}, service_id{}, neighbor_id{};
     SearchQuery query; query.source_mode = a::JournalMode::NetworkObservation; query.source_unit = a::network_source;
     {
         auto owner = open(true);
@@ -1246,7 +1253,16 @@ void live8_network_contract() {
             "LIVE9 discovery durable admission and cross-type receipt conflict");
         ipv6_id = push(*owner, ipv6).id;
         require(ipv6_id > discovery_id && owner->index(ipv6_id).durability == Durability::Durable, "LIVE9 IPv6 durable admission");
-        require(owner->search(query).events.size() == 5, "LIVE8 active search");
+        vlan_id = push(*owner, vlan).id;
+        require(vlan_id > ipv6_id && owner->index(vlan_id).durability == Durability::Durable &&
+            push(*owner, a::encode_network_evidence(6, binding, packet, true)).durability != Durability::Durable, "LIVE9 VLAN durable admission and conflict refusal");
+        ndp_id = push(*owner, ndp).id;
+        service_id = push(*owner, service).id;
+        neighbor_id = push(*owner, neighbor).id;
+        require(ndp_id > vlan_id && service_id > ndp_id && neighbor_id > service_id &&
+            owner->index(ndp_id).durability == Durability::Durable && owner->index(service_id).durability == Durability::Durable &&
+            owner->index(neighbor_id).durability == Durability::Durable, "LIVE9 typed evidence admission");
+        require(owner->search(query).events.size() == 9, "LIVE8 active search");
         require(owner->rotate_slots(1, 1) == StoreStatus::Ok && owner->backfill_sealed_receipts(0) == StoreStatus::Ok &&
             owner->prepare_sealed_index(0) == StoreStatus::Ok, "LIVE8 sealed index");
         const RetentionAgePolicy ages{100, 100, 1};
@@ -1261,15 +1277,19 @@ void live8_network_contract() {
     {
         auto owner = open(false);
         const auto page = owner->search(query);
-        require(page.status == StoreStatus::Ok && page.events.size() == 5 && page.events.front().id == id &&
+        require(page.status == StoreStatus::Ok && page.events.size() == 9 && page.events.front().id == id &&
             page.events.front().network == a::parse_network_evidence(row) && page.events.at(1).id == second_id &&
             page.events.at(1).network == a::parse_network_evidence(second) && page.events.at(2).id == arp_id &&
             page.events.at(2).network == a::parse_network_evidence(arp) && page.events.at(3).id == discovery_id &&
-            page.events.at(3).network == a::parse_network_evidence(discovery) && page.events.back().id == ipv6_id &&
-            page.events.back().network == a::parse_network_evidence(ipv6), "LIVE8 independent historical metadata");
+            page.events.at(3).network == a::parse_network_evidence(discovery) && page.events.at(4).id == ipv6_id &&
+            page.events.at(4).network == a::parse_network_evidence(ipv6) && page.events.at(5).id == vlan_id && page.events.at(5).network == a::parse_network_evidence(vlan) &&
+            page.events.at(6).id == ndp_id && page.events.at(6).network == a::parse_network_evidence(ndp) &&
+            page.events.at(7).id == service_id && page.events.at(7).network == a::parse_network_evidence(service) &&
+            page.events.at(8).id == neighbor_id && page.events.at(8).network == a::parse_network_evidence(neighbor), "LIVE8 independent historical metadata");
         require(!owner->raw(id).value && push(*owner, row, 500).id == id &&
             !owner->raw(arp_id).value && push(*owner, arp, 500).id == arp_id &&
-            !owner->raw(discovery_id).value && push(*owner, discovery, 500).id == discovery_id, "LIVE8 expired receipt proof");
+            !owner->raw(discovery_id).value && push(*owner, discovery, 500).id == discovery_id &&
+            !owner->raw(vlan_id).value && push(*owner, vlan, 500).id == vlan_id, "LIVE8 expired receipt proof");
     }
     std::cout << "LIVE8 mixed durable evidence, rollover, raw expiry, independent index and receipt continuity: PASS\n";
     const auto mirror_metadata = a::parse_network_evidence(second);
@@ -1280,6 +1300,8 @@ void live8_network_contract() {
     std::cout << "LIVE9 ARP durable typed evidence and independent index recovery: PASS\n";
     std::cout << "LIVE9 discovery durable evidence and independent index recovery: PASS\n";
     std::cout << "LIVE9 IPv6 durable evidence and independent index recovery: PASS\n";
+    std::cout << "LIVE9 VLAN durable evidence and independent index recovery: PASS\n";
+    std::cout << "LIVE9 NDP, IPv6 service and neighbor durable evidence recovery: PASS\n";
 }
 void reclamation_contract(bool direct) {
     Fixture first, spare;

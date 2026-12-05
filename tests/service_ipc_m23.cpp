@@ -45,6 +45,15 @@ int main() {
         if (parse_discovery_scope(invalid)) return 18;
     }
     std::cout << "LIVE9 explicit bounded discovery port plan and scope refusal: PASS\n";
+    const auto v6 = a + "+fd00::/64@22,443@fd00::1;fd00::2,fd00::3";
+    const auto v6plan = parse_discovery_scope(v6);
+    const auto automatic = parse_discovery_scope(a + "+fd00::/64@22@fd00::1;auto");
+    if (!v6plan || v6plan->candidates6.size() != 2 || v6plan->historical_candidates || !automatic || !automatic->historical_candidates) return 19;
+    for (const auto& invalid : {a + "+fd00::/64@22@fd00::1;fd01::2", a + "+fd00::/64@22@fd00::1;fd00::1",
+        a + "+fd00::/64@22@fd00::1;fd00::2,fd00::2", a + "+fd00::/64@22@fd00::1;ff02::1", a + "+fd00::/64@22@fd01::1;auto"}) {
+        if (parse_discovery_scope(invalid)) return 20;
+    }
+    std::cout << "LIVE9 explicit IPv6 candidate discovery and out-of-scope refusal: PASS\n";
     using knetsentry::service::parse_ingress_policy;
     const std::string head = "KSI3 ksrecv0 192.168.253.10 255.255.255.0 35484 ";
     const std::string first = "192.168.253.20 11000000000000000000000000000000 authentication ssh.service";
