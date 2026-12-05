@@ -9,3 +9,8 @@ knetsentry_apply_project_options(knetsentry-agent)
 add_executable(knetsentry-live2-sensor live_packet_main.cpp)
 target_link_libraries(knetsentry-live2-sensor PRIVATE KnetSentry::LivePacket KnetSentry::PassiveSensor)
 knetsentry_apply_project_options(knetsentry-live2-sensor)
+
+# Separate explicit LAN metadata sensor; never installed or granted privileges by CMake.
+add_executable(knetsentry-live7-sensor lan_packet_main.cpp)
+target_link_libraries(knetsentry-live7-sensor PRIVATE KnetSentry::LivePacket KnetSentry::PassiveSensor)
+knetsentry_apply_project_options(knetsentry-live7-sensor)

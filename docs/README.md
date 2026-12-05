@@ -62,6 +62,7 @@ qualification targets, not measured results.
 - [GitHub Actions and CI Security Policy](development/CI_SECURITY_POLICY.md)
 - [Initial Dependency Candidate Register](development/DEPENDENCY_REGISTER.md)
 - [KDE and GNOME Compatibility Policy](development/KDE_COMPATIBILITY_POLICY.md)
+- [LAN and threat intelligence implementation roadmap](development/LAN_THREAT_ROADMAP.md)
 - [Licensing and Copyright Policy](development/LICENSING_POLICY.md)
 - [Performance, Reliability and Resource Requirements](development/PERFORMANCE_REQUIREMENTS.md)
 - [Planned Verification Gates and Ownership Matrix](development/VERIFICATION_MATRIX.md)
@@ -209,6 +210,7 @@ qualification targets, not measured results.
 - [LIVE6D.4.4 — Manager device ingress and durable typed evidence (maintainer-reported accepted)](development/LIVE_MANAGER_DEVICE_LIVE6D4_4.md)
 - [LIVE6D.4.5 — Explicit manager stored authentication detection (accepted)](development/LIVE_MANAGER_DETECTION_LIVE6D4_5.md)
 - [LIVE6D.6 — Unified operational integration (accepted scope)](development/LIVE_UNIFIED_OPERATION_LIVE6D6.md)
+- [LIVE7 — Authorized LAN packet metadata acquisition (candidate)](development/LIVE_LAN_PACKET_METADATA_LIVE7.md)
 
 ## Governance and contributing
 

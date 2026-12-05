@@ -51,6 +51,9 @@ def main():
             permitted = 'target_link_libraries(knetsentry-live2-sensor PRIVATE KnetSentry::LivePacket KnetSentry::PassiveSensor)'
             require(cmake.count(permitted) == 1, 'dedicated LIVE2 linkage missing')
             cmake = cmake.replace(permitted, '')
+            lan = 'target_link_libraries(knetsentry-live7-sensor PRIVATE KnetSentry::LivePacket KnetSentry::PassiveSensor)'
+            require(cmake.count(lan) == 1, 'dedicated LIVE7 linkage missing')
+            cmake = cmake.replace(lan, '')
         require('PassiveSensor' not in cmake, 'unexpected operational application linkage')
     require('PASSIVE_SENSOR_M95.md' in (ROOT / 'docs/README.md').read_text(), 'Wiki index missing')
     print('M9.5 passive sensor source contract: PASS (runtime qualification separate)')

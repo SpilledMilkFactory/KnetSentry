@@ -85,6 +85,92 @@ std::size_t format_batch(BatchLine& line, const std::array<unsigned, 5>& counts)
     return static_cast<std::size_t>(cursor - line.data());
 }
 
+std::vector<sock_filter> segment_header_filter(const core::live_lan::Binding& binding) {
+    if (!core::live_lan::valid(binding)) { return {}; }
+    const auto network = binding.address & binding.mask;
+    // Same truncation and length checks as LIVE2. Two masked comparisons
+    // replace the exact-host comparisons; reject jumps target instruction 27.
+    return {
+        BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x45, 0, 25),
+        BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 6),
+        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, 0xbfff, 23, 0),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 12),
+        BPF_STMT(BPF_ALU | BPF_AND | BPF_K, binding.mask),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, network, 3, 0),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 16),
+        BPF_STMT(BPF_ALU | BPF_AND | BPF_K, binding.mask),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, network, 0, 17),
+        BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 2),
+        BPF_STMT(BPF_MISC | BPF_TAX, 0),
+        BPF_STMT(BPF_LD | BPF_W | BPF_LEN, 0),
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_X, 0, 0, 13),
+        BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 9),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 6, 2, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 17, 4, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 1, 6, 9),
+        BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 2),
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 40, 0, 7),
+        BPF_STMT(BPF_RET | BPF_K, 24),
+        BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 2),
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 28, 0, 4),
+        BPF_STMT(BPF_RET | BPF_K, 24),
+        BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 2),
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 28, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, 20),
+        BPF_STMT(BPF_RET | BPF_K, 0)
+    };
+}
+
+bool lock_segment_filter(int descriptor, const core::live_lan::Binding& binding, bool packet_socket) {
+    auto instructions = segment_header_filter(binding);
+    if (instructions.empty()) { return false; }
+    if (packet_socket) {
+        const sock_filter prefix[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<unsigned>(SKF_AD_OFF + SKF_AD_PROTOCOL)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ETH_P_IP, 0, 4),
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<unsigned>(SKF_AD_OFF + SKF_AD_PKTTYPE)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_HOST, 3, 0),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_OUTGOING, 2, 0),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_OTHERHOST, 1, 0),
+            BPF_STMT(BPF_RET | BPF_K, 0)
+        };
+        instructions.insert(instructions.begin(), std::begin(prefix), std::end(prefix));
+    }
+    const sock_fprog program{static_cast<unsigned short>(instructions.size()), instructions.data()};
+    const int lock = 1;
+    return ::setsockopt(descriptor, SOL_SOCKET, SO_ATTACH_FILTER, &program, sizeof(program)) == 0 &&
+        ::setsockopt(descriptor, SOL_SOCKET, SO_LOCK_FILTER, &lock, sizeof(lock)) == 0;
+}
+
+namespace {
+template<std::size_t Size>
+std::size_t format_lan_line(LanLine& line, char kind, const std::array<std::uint64_t, Size>& fields) noexcept {
+    constexpr std::string_view prefix = "KSNET/1 ";
+    auto* cursor = line.data();
+    auto* const end = line.data() + line.size() - 1;
+    for (const char value : prefix) { *cursor++ = value; }
+    *cursor++ = kind;
+    for (const auto value : fields) {
+        if (cursor == end) { return 0; }
+        *cursor++ = ' ';
+        const auto result = std::to_chars(cursor, end, value);
+        if (result.ec != std::errc{}) { return 0; }
+        cursor = result.ptr;
+    }
+    *cursor++ = '\n';
+    return static_cast<std::size_t>(cursor - line.data());
+}
+} // namespace
+
+std::size_t format_lan_packet(LanLine& line, const std::array<std::uint64_t, 10>& fields) noexcept {
+    return format_lan_line(line, 'P', fields);
+}
+std::size_t format_lan_turn(LanLine& line, unsigned examined, unsigned accepted) noexcept {
+    if (examined > 256 || accepted > examined) { return 0; }
+    return format_lan_line(line, 'B', std::array<std::uint64_t, 2>{examined, accepted});
+}
+
 bool confine(int descriptor) noexcept {
 #if defined(__x86_64__)
     if (descriptor <= 2) { return false; }
