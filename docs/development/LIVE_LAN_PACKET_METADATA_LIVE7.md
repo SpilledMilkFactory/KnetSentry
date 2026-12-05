@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # LIVE7 — Authorized LAN packet metadata acquisition
 
-**Status:** implementation candidate; target acceptance, actual isolated acquisition and physical review outstanding. Accepted base: UX20-F and documentation closeout. See [LAN and threat intelligence roadmap](LAN_THREAT_ROADMAP.md).
+**Status:** accepted isolated acquisition scope (PR #292); physical production LAN deployment and LIVE8 admission remain outstanding. Accepted base: UX20-F and documentation closeout. See [LAN and threat intelligence roadmap](LAN_THREAT_ROADMAP.md).
 
 ## Authorization and scope
 
@@ -34,4 +34,6 @@ Promiscuous membership does not replicate traffic on switched Ethernet. To see t
 
 The existing `knetsentry_live_packet_contract` exercises both host and segment classic BPF programs with actual kernel filters and fixed-size wire serialization. Scope positives include neither endpoint equal to the selected host and one external peer; both external, malformed/short headers, unsupported protocols and locked-filter replacement are refused. Existing seccomp negative controls remain. The full local runner additionally invokes `scripts/live7_packet_fixture.py` with the qualified Release helper under explicit administrator authority. The fixture first unshares the network namespace, checks the isolated interface and no-default-route inventory, creates a veth pair, grants temporary ambient CAP_NET_RAW only to an ordinary-user helper, and sends synthetic foreign-unicast and outgoing frames solely in that namespace. It checks metadata, exact scope, refusal of unrelated frames, capability removal, seccomp, socket-local membership and withdrawal on interface down. No real LAN evidence or file capabilities are used. The new named structural verifier and actual fixture add two gates, not new CTests. Target expectation: 289 full gates, 131 structural verifiers, 682 distinct CTest/preset executions, maximum one per named test/preset. Actual target execution is mandatory; a successful native filter test is not actual packet capture qualification.
 
-Candidate-side: GCC 14.2 strict C++23 compilation/link and focused native contract passed. Isolated namespace creation is unavailable in the development sandbox, so the actual fixture is unexecuted there. No complete target or hosted acceptance is asserted.
+Historical candidate-side: GCC 14.2 strict C++23 compilation/link and focused native contract passed; isolated namespace creation was unavailable in that development sandbox.
+
+Final target acceptance (2026-12-05T03:57:01Z, 46m39s): 289 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED; 131 structural verifiers, 682 distinct CTest/preset executions and all seven presets. The actual isolated foreign-unicast scope, metadata, confinement and membership withdrawal marker passed. Installed manager binary equality and live systemd passed. The maintainer reports manual GUI review, nine successful hosted checks and merge of PR #292. No physical production LAN or LIVE8 durable admission success is asserted.

@@ -1079,7 +1079,7 @@ Kirigami.Page {
                         id: eventMode
                         enabled: !page.eventModel.busy
                         Layout.fillWidth: true
-                        model: [qsTr("All collectors"), qsTr("Journal"), qsTr("Authentication"), qsTr("Audit")]
+                        model: [qsTr("All collectors"), qsTr("Journal"), qsTr("Authentication"), qsTr("Audit"), qsTr("LAN packet metadata")]
                         Accessible.name: qsTr("Collector filter")
                         onActivated: page.eventModel.clear()
                     }
@@ -1107,7 +1107,7 @@ Kirigami.Page {
                         id: searchEventsButton
                         text: qsTr("Search / first page")
                         enabled: !page.eventModel.busy
-                        onClicked: page.eventModel.search(eventSource.text, eventMode.currentIndex - 1,
+                        onClicked: page.eventModel.search(eventSource.text, eventMode.currentIndex === 4 ? 4 : eventMode.currentIndex - 1,
                                                           eventOutcome.currentIndex - 1, eventOrder.currentIndex === 1)
                     }
                     Controls.Button {

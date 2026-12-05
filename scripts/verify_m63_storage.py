@@ -20,8 +20,23 @@ def main():
                   'preview_retention', 'apply_retention', 'PendingPage'):
         if token not in header:
             raise ValueError('missing storage interface: ' + token)
-    if 'Durability::Durable' in source or 'parse_delivery_row' not in source or 'normalize_event' not in source:
+    # LIVE8 shares canonical evidence dispatch without granting the reference
+    # backend durable receipt authority. Check both the caller and dispatcher.
+    if 'Durability::Durable' in source or not all(token in source for token in (
+            'agent::evidence_cursor(input.canonical_row, input.unit, input.mode)',
+            'if (!parsed) { return {}; }', 'agent::normalize_event(raw.canonical_row, raw.binding, raw.unit, raw.mode)',
+            'if (!event) { return {}; }', 'Durability::Volatile')):
         raise ValueError('reference backend must remain volatile with canonical validation')
+    normalizer = (ROOT / 'src/agent/normalization.cpp').read_text()
+    cursor = normalizer.split('std::optional<std::string> evidence_cursor(', 1)[1].split(
+        'std::optional<NormalizedEvent> normalize_event(', 1)[0]
+    for token in ('mode == JournalMode::NetworkObservation', 'if (unit != network_source) return std::nullopt;',
+                  'parse_network_evidence(row)', 'if (!evidence) return std::nullopt;',
+                  'parse_delivery_row(row, unit, mode)', 'if (!record) return std::nullopt;'):
+        if token not in cursor:
+            raise ValueError('missing typed canonical evidence validation: ' + token)
+    if 'static_assert(!std::is_base_of_v<ReceiptSink, MemoryEventStore>)' not in (ROOT / 'tests/event_storage_m63.cpp').read_text():
+        raise ValueError('missing volatile receipt separation regression')
     if 'MemoryEventStore' in (ROOT / 'src/agent/ingestion.cpp').read_text():
         raise ValueError('volatile reference store must not enter durable ingestion')
     if 'event_store.cpp' not in (ROOT / 'src/agent/CMakeLists.txt').read_text() or 'event_storage_m63.cpp' not in hardening or 'knetsentry_event_storage_test' not in hardening:

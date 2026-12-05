@@ -95,6 +95,24 @@ void verify(Store& store) {
         !authorize_local_peer(1000, 1001, 1000, 1000, IpcAction::Events) &&
         authorize_local_peer(1000, 1000, 1000, 1000, IpcAction::Events), "peer authorization");
 }
+void live8_query_contract() {
+    MemoryEventStore store;
+    const knetsentry::core::live_lan::Binding binding{"eth0", 7, 0xc0a8010aU, 0xffffff00U};
+    const auto wire = encode_network_evidence(1, binding, "KSNET/1 P 100 7 3232235796 3232235806 17 41001 443 80 3 0\n");
+    require(!wire.empty() && !parse_delivery_row(wire, network_source, JournalMode::NetworkObservation) &&
+        decode_journal_mode(4) == JournalMode::Unsupported, "LIVE8 ingress domain separation");
+    require(store.append({std::string(96, 'a'), network_source, wire, JournalMode::NetworkObservation, 100}).id == 1 &&
+        store.index(1).status == StoreStatus::Ok, "LIVE8 query fixture");
+    EventQuery query; query.source = network_source; query.mode = 4;
+    const auto page = fetch(store, query);
+    require(page.page.events.size() == 1 && page.page.events.front().network == parse_network_evidence(wire), "LIVE8 typed IPC projection");
+    auto response = response_for(store, query);
+    const auto end = response.rfind(' ');
+    require(end != response.npos && !decode_event_page(response.substr(0, end) + '\n', request_id, query), "LIVE8 missing metadata refusal");
+    response[end + 1] = 'z';
+    require(!decode_event_page(response, request_id, query), "LIVE8 malformed metadata refusal");
+    std::cout << "LIVE8 typed historical event IPC and journal domain refusal: PASS\n";
+}
 EventPage client_page(std::string_view dir, const EventQuery& q) {
     HealthClient client; client.begin_events(dir, request_id, q);
     const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -115,6 +133,7 @@ void client_check(std::string_view dir) {
 }
 } // namespace
 int main(int argc, char** argv) try {
+    if (argc == 2 && std::string_view(argv[1]) == "--live8-selftest") { live8_query_contract(); return 0; }
     ::umask(0077);
     if (argc == 3 && std::string_view(argv[1]) == "--seed") {
         // Test-only, never populate an existing database or a nonempty directory.
@@ -136,7 +155,7 @@ int main(int argc, char** argv) try {
     }
     if (argc == 3 && std::string_view(argv[1]) == "--client") { client_check(argv[2]); return 0; }
     require(argc == 1, "arguments");
-    MemoryEventStore memory; populate(memory); verify(memory);
+    MemoryEventStore memory; populate(memory); verify(memory); live8_query_contract();
     Fixture fixture;
     bool refused = false;
     try { SqliteEventStore missing(fixture.directory, LegacyIntegrityPolicy::Reject, {}, StorageOpenMode::ExistingV4); }

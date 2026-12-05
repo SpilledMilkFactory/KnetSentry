@@ -62,6 +62,8 @@ struct EventSummary {
     std::string source_unit;
     // Internal store projection only; zero for non-Audit or IPC summaries.
     std::uint64_t audit_type{};
+    // Private typed metadata, including the original scope and session sequence.
+    std::optional<agent::NetworkEvidence> network{};
 };
 struct SearchQuery {
     std::optional<agent::OcsfClass> class_uid;

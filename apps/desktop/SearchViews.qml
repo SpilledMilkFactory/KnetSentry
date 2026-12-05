@@ -12,7 +12,7 @@ QtObject {
     property int alertSeverity: 0
 
     function saveEvents(collector: int, outcome: int, descending: bool): bool {
-        if (collector < 0 || collector > 3 || outcome < 0 || outcome > 3)
+        if (collector < 0 || collector > 4 || outcome < 0 || outcome > 3)
             return false
         eventCollector = collector
         eventOutcome = outcome

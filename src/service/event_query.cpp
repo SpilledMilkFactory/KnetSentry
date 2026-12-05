@@ -35,6 +35,23 @@ bool selection(std::string_view s, int& n) {
     if (s.size() != 1 || s.front() < '0' || s.front() > '2') { return false; }
     n = s.front() - '0'; return true;
 }
+std::string encode_hex(std::string_view input) {
+    constexpr std::string_view digits = "0123456789abcdef";
+    std::string out;
+    for (const char c : input) {
+        const auto b = static_cast<unsigned char>(c);
+        out += digits[b >> 4U]; out += digits[b & 15U];
+    }
+    return out;
+}
+std::optional<std::string> decode_hex(std::string_view input) {
+    if (input.empty() || input.size() > 1024 || input.size() % 2 || !hex(input, input.size())) return {};
+    const auto nibble = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+    std::string out;
+    for (std::size_t i = 0; i < input.size(); i += 2)
+        out += static_cast<char>(nibble(input[i]) * 16 + nibble(input[i + 1]));
+    return out;
+}
 std::string choice(int n) { return n == -1 ? "-" : std::to_string(n); }
 std::optional<agent::OcsfStatus> outcome(int n) {
     switch (n) {
@@ -77,8 +94,8 @@ std::optional<agent::OcsfActivity> activity(std::uint64_t n) {
 }
 } // namespace
 bool valid_event_query(const EventQuery& q) noexcept {
-    return (q.source.empty() || q.source == "audit" || agent::valid_journal_unit(q.source)) &&
-        q.mode >= -1 && q.mode <= 2 && q.outcome >= -1 && q.outcome <= 2 && q.after <= ceiling && q.revision <= ceiling &&
+    return (q.source.empty() || q.source == "audit" || q.source == agent::network_source || agent::valid_journal_unit(q.source)) &&
+        ((q.mode >= -1 && q.mode <= 2) || q.mode == 4) && q.outcome >= -1 && q.outcome <= 2 && q.after <= ceiling && q.revision <= ceiling &&
         ((q.after == 0 && q.revision == 0 && q.session.empty()) ||
          (q.after > 0 && q.revision > 0 && hex(q.session, 32)));
 }
@@ -93,7 +110,7 @@ std::optional<EventQuery> decode_event_request(std::string_view payload, std::st
     payload.remove_suffix(1);
     std::array<std::string_view, 10> f{}; EventQuery q;
     if (!fields(payload, f) || f[0] != "KSIPC/1" || f[1] != "EVENTS" || f[2] != id ||
-        (f[3] != "A" && f[3] != "D") || !selection(f[4], q.mode) || !selection(f[5], q.outcome) ||
+        (f[3] != "A" && f[3] != "D") || !(f[4] == "4" ? (q.mode = 4, true) : selection(f[4], q.mode)) || !selection(f[5], q.outcome) ||
         !number(f[7], q.after) || !number(f[8], q.revision)) { return {}; }
     q.descending = f[3] == "D";
     if (f[6] != "-") { q.source = f[6]; }
@@ -112,7 +129,7 @@ std::string query_events_impl(const Store* store, std::string_view session, cons
         storage::SearchQuery query;
         query.source_unit = q.source; query.descending = q.descending; query.after = q.after; query.limit = event_page_size;
         if (q.revision) { query.revision = q.revision; }
-        if (q.mode >= 0) { query.source_mode = agent::decode_journal_mode(q.mode); }
+        if (q.mode >= 0) { query.source_mode = agent::decode_evidence_mode(q.mode); }
         query.status_id = outcome(q.outcome);
         page = store->search(query);
     }
@@ -125,7 +142,14 @@ std::string query_events_impl(const Store* store, std::string_view session, cons
             result += std::to_string(e.id) + " " + std::to_string(e.time_ms) + " " + std::to_string(e.received_ms) + " " +
                 std::to_string(static_cast<std::uint64_t>(e.class_uid)) + " " + std::to_string(static_cast<std::uint64_t>(e.activity_id)) + " " +
                 std::to_string(static_cast<std::uint64_t>(e.status_id)) + " " + std::to_string(static_cast<std::uint64_t>(e.mapping)) + " " +
-                std::to_string(static_cast<std::uint64_t>(e.source_mode)) + " " + e.source_unit + "\n";
+                std::to_string(static_cast<std::uint64_t>(e.source_mode)) + " " + e.source_unit;
+            if (e.source_mode == agent::JournalMode::NetworkObservation) {
+                if (!e.network) return {};
+                const auto wire = agent::encode_network_evidence(*e.network);
+                if (wire.empty()) return {};
+                result += " " + encode_hex(wire);
+            }
+            result += '\n';
         }
     }
     return result.size() <= max_event_response ? result : std::string{};
@@ -153,15 +177,23 @@ std::optional<EventPage> decode_event_page(std::string_view payload, std::string
     auto previous = q.after;
     while (!payload.empty()) {
         const auto newline = payload.find('\n'); std::array<std::string_view, 9> f{}; std::array<std::uint64_t, 8> n{};
-        if (result.page.events.size() == event_page_size || newline == payload.npos || !fields(payload.substr(0, newline), f)) { return {}; }
+        if (result.page.events.size() == event_page_size || newline == payload.npos) { return {}; }
+        auto line = payload.substr(0, newline);
+        std::string_view metadata;
+        if (std::ranges::count(line, ' ') == 9) {
+            const auto last = line.rfind(' '); metadata = line.substr(last + 1); line = line.substr(0, last);
+            if (metadata.empty()) return {};
+        }
+        if (!fields(line, f)) return {};
         for (std::size_t i = 0; i < n.size(); ++i) { if (!number(f[i], n[i])) { return {}; } }
         const auto m = mapping(n[6]); const auto a = activity(n[4]);
         if (n[0] == 0 || (previous && (q.descending ? n[0] >= previous : n[0] <= previous)) || n[2] == 0 ||
-            (n[3] != 0 && n[3] != 3002) || !a || n[5] > 2 || !m || n[7] > 2 ||
-            (n[7] == 2 ? f[8] != "audit" : !agent::valid_journal_unit(f[8])) ||
+            (n[3] != 0 && n[3] != 3002) || !a || n[5] > 2 || !m || (n[7] > 2 && n[7] != 4) ||
+            (n[7] == 4 ? f[8] != agent::network_source :
+                (n[7] == 2 ? f[8] != "audit" : !agent::valid_journal_unit(f[8]))) ||
             (!q.source.empty() && q.source != f[8]) || (q.mode >= 0 && static_cast<std::uint64_t>(q.mode) != n[7]) ||
             (q.outcome >= 0 && static_cast<std::uint64_t>(q.outcome) != n[5])) { return {}; }
-        if ((n[7] == 0 && *m != agent::MappingResult::MetadataOnly) ||
+        if (((n[7] == 0 || n[7] == 4) && *m != agent::MappingResult::MetadataOnly) ||
             (n[7] == 2 && *m != agent::MappingResult::AuditTypeUnmapped) ||
             (n[7] == 1 && (!agent::valid_auth_unit(f[8]) || *m == agent::MappingResult::MetadataOnly || *m == agent::MappingResult::AuditTypeUnmapped))) { return {}; }
         if ((n[3] == 3002) != (*m == agent::MappingResult::Classified) ||
@@ -171,7 +203,13 @@ std::optional<EventPage> decode_event_page(std::string_view payload, std::string
         e.class_uid = n[3] == 0 ? agent::OcsfClass::Base : agent::OcsfClass::Authentication;
         e.category = n[3] == 0 ? agent::OcsfCategory::Unknown : agent::OcsfCategory::IdentityAndAccessManagement;
         e.activity_id = *a; e.status_id = *outcome(static_cast<int>(n[5])); e.mapping = *m;
-        e.source_mode = agent::decode_journal_mode(static_cast<std::int64_t>(n[7])); e.source_unit = f[8];
+        e.source_mode = agent::decode_evidence_mode(static_cast<std::int64_t>(n[7])); e.source_unit = f[8];
+        if (n[7] == 4) {
+            const auto wire = decode_hex(metadata);
+            if (!wire) return {};
+            e.network = agent::parse_network_evidence(*wire);
+            if (!e.network || e.network->packet.observed_ms != e.time_ms) return {};
+        } else if (!metadata.empty()) return {};
         result.page.events.push_back(std::move(e)); previous = n[0]; payload.remove_prefix(newline + 1);
     }
     if (result.page.more && result.page.events.size() != event_page_size) { return {}; }

@@ -13,6 +13,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 
 namespace packet = knetsentry::agent::live_packet;
 namespace {
@@ -130,6 +131,62 @@ bool segment_qualification() {
     return std::string_view(line.data(), turn) == "KSNET/1 B 256 4\n" &&
         packet::format_lan_turn(line, 257, 0) == 0 && packet::format_lan_turn(line, 2, 3) == 0;
 }
+bool consumer_validation() {
+    constexpr std::string_view valid =
+        "KSNET/1 P 1700000000000 7 3232235787 3232235796 17 1234 443 64 3 0\n";
+    const auto observed = packet::parse_lan_packet(valid, binding);
+    if (!observed || observed->observed_ms != 1700000000000ULL || observed->interface_index != 7 ||
+        observed->source != 3232235787U || observed->destination != 3232235796U ||
+        observed->protocol != packet::LanProtocol::Udp || observed->source_port != 1234 ||
+        observed->destination_port != 443 || observed->ip_bytes != 64 ||
+        observed->link != packet::LanLink::OtherHost || observed->scope != packet::LanScope::BothLocal ||
+        packet::parse_lan_packet(valid, {})) { return false; }
+    using Fields = std::array<std::uint64_t, 10>;
+    const Fields baseline{1700000000000ULL, 7, 3232235787, 3232235796, 17, 1234, 443, 64, 3, 0};
+    const auto parse = [](const Fields& fields) {
+        packet::LanLine line{};
+        const auto length = packet::format_lan_packet(line, fields);
+        return packet::parse_lan_packet(std::string_view(line.data(), length), binding);
+    };
+    auto fields = baseline;
+    fields[3] = 0xcb007105U; fields[9] = 1;
+    if (!parse(fields) || parse(fields)->scope != packet::LanScope::SourceLocal) { return false; }
+    fields[2] = 0xcb007105U; fields[3] = baseline[3]; fields[9] = 2;
+    if (!parse(fields) || parse(fields)->scope != packet::LanScope::DestinationLocal) { return false; }
+    fields = baseline; fields[4] = 1; fields[5] = 0; fields[6] = 0; fields[7] = 28;
+    if (!parse(fields) || parse(fields)->protocol != packet::LanProtocol::Icmp) { return false; }
+    fields[5] = 1;
+    if (parse(fields)) { return false; }
+    fields = baseline; fields[4] = 6; fields[7] = 39;
+    if (parse(fields)) { return false; }
+    fields[7] = 40; fields[5] = 0; fields[6] = 0;
+    if (!parse(fields)) { return false; }
+    // Refuse narrowing overflow, invalid interface, nonunicast and subnet
+    // boundaries, unsupported protocol/link, invalid size and false scope.
+    for (const auto& [index, value] : std::array<std::pair<std::size_t, std::uint64_t>, 19>{{
+        {0, 0}, {0, UINT64_MAX}, {1, 8}, {2, UINT64_MAX}, {2, 0}, {2, 0x7f000001U},
+        {2, 0xe0000001U}, {2, 0xc0a80100U}, {3, 0xc0a801ffU}, {3, UINT32_MAX},
+        {4, 58}, {5, 65536}, {6, 65536}, {7, 27}, {7, 65536}, {8, 1}, {8, 5}, {9, 1}, {9, 3}}}) {
+        fields = baseline; fields[index] = value;
+        if (parse(fields)) { return false; }
+    }
+    fields = baseline; fields[2] = 0xcb007105U; fields[3] = 0xc6336407U;
+    if (parse(fields)) { return false; }
+    for (const auto row : {"KSNET/2 P 1700000000000 7 3232235787 3232235796 17 1234 443 64 3 0\n",
+        "KSNET/1 P 01700000000000 7 3232235787 3232235796 17 1234 443 64 3 0\n",
+        "KSNET/1 P 1700000000000  7 3232235787 3232235796 17 1234 443 64 3 0\n",
+        "KSNET/1 P 1700000000000 7 3232235787 3232235796 17 1234 443 64 3 0",
+        "KSNET/1 P 1700000000000 7 3232235787 3232235796 17 1234 443 64 3 0\nextra\n",
+        "KSNET/1 P 18446744073709551616 7 3232235787 3232235796 17 1234 443 64 3 0\n"}) {
+        if (packet::parse_lan_packet(row, binding)) { return false; }
+    }
+    if (packet::parse_lan_packet(std::string(257, '1'), binding)) { return false; }
+    return packet::parse_lan_turn("KSNET/1 B 256 4\n") == packet::LanTurnCounts{256, 4} &&
+        packet::parse_lan_turn("KSNET/1 B 0 0\n") == packet::LanTurnCounts{0, 0} &&
+        !packet::parse_lan_turn("KSNET/1 B 257 0\n") && !packet::parse_lan_turn("KSNET/1 B 2 3\n") &&
+        !packet::parse_lan_turn("KSNET/1 B 00 0\n") && !packet::parse_lan_turn("KSNET/1 B 2 +1\n") &&
+        !packet::parse_lan_turn("KSNET/1 B 2 1\r\n") && !packet::parse_lan_turn(valid);
+}
 bool confinement() {
     int pair[2]{};
     if (::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair) != 0) { return false; }
@@ -156,5 +213,7 @@ int main() {
     if (!serialization() || !qualification() || !segment_qualification() || !confinement()) { return 1; }
     std::cout << "LIVE2 kernel filter truncation, scope and locked filter and syscall confinement: PASS\n";
     std::cout << "LIVE7 approved-prefix metadata filter and wire contract: PASS\n";
+    if (!consumer_validation()) { return 1; }
+    std::cout << "LIVE8 typed packet metadata consumer validation: PASS\n";
     return 0;
 }

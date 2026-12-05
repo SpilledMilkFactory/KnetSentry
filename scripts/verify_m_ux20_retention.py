@@ -155,7 +155,11 @@ if reclaim.index('commit(true)') > reclaim.index('finish_reclamation'):
 for marker in ('KNETSENTRY-GENERATION-9', 'KNETSENTRY-RECLAIM-1', 'verify_retired_receipts', 'physical_inventory', 'RESOLVE_NO_XDEV', 'read_plan', 'execute_plan', 'reclaiming.reset()'):
     if marker not in source:
         raise ValueError('UX20-D missing reclamation boundary: ' + marker)
-for marker in ('UX20-D native reclamation and restart: PASS', 'UX20-D direct reclamation and restart: PASS'):
+inventory = source.split('std::vector<DirectObjectReference> physical_inventory(', 1)[1].split('std::string plan_bytes(', 1)[0]
+if 'if (descriptor < 0) { throw Failure{StoreStatus::Unavailable}; }\n            auto* stream = fdopendir(descriptor);' not in inventory:
+    raise ValueError('UX20-D direct inventory must explicitly reject a failed directory open')
+for marker in ('UX20-D native reclamation and restart: PASS', 'UX20-D direct reclamation and restart: PASS',
+               'LIVE8 direct reclamation inventory descriptor refusal: PASS'):
     if marker not in (ROOT / 'tests/split_storage_m610.cpp').read_text():
         raise ValueError('UX20-D missing regression marker: ' + marker)
 print('UX20-D durable intent and descriptor-relative reclamation source contract: PASS (runtime separate)')

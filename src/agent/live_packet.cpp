@@ -8,6 +8,7 @@
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
 #include <linux/seccomp.h>
+#include <limits>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -169,6 +170,70 @@ std::size_t format_lan_packet(LanLine& line, const std::array<std::uint64_t, 10>
 std::size_t format_lan_turn(LanLine& line, unsigned examined, unsigned accepted) noexcept {
     if (examined > 256 || accepted > examined) { return 0; }
     return format_lan_line(line, 'B', std::array<std::uint64_t, 2>{examined, accepted});
+}
+
+namespace {
+template<std::size_t N>
+std::optional<std::array<std::uint64_t, N>> parse_lan_line(std::string_view line,
+    std::string_view prefix) noexcept {
+    if (line.size() > LanLine{}.size() || !line.starts_with(prefix) || !line.ends_with('\n')) {
+        return std::nullopt;
+    }
+    line.remove_prefix(prefix.size());
+    line.remove_suffix(1);
+    std::array<std::uint64_t, N> fields{};
+    for (std::size_t i = 0; i < N; ++i) {
+        const auto end = line.find(' ');
+        if ((i + 1 == N) != (end == line.npos)) { return std::nullopt; }
+        const auto field = line.substr(0, end);
+        if (field.empty() || (field.size() > 1 && field.front() == '0') ||
+            field.front() < '0' || field.front() > '9') { return std::nullopt; }
+        const auto parsed = std::from_chars(field.data(), field.data() + field.size(), fields[i]);
+        if (parsed.ec != std::errc{} || parsed.ptr != field.data() + field.size()) { return std::nullopt; }
+        if (end != line.npos) { line.remove_prefix(end + 1); }
+    }
+    return fields;
+}
+} // namespace
+
+std::optional<LanObservation> parse_lan_packet(std::string_view line,
+    const core::live_lan::Binding& binding) noexcept {
+    if (!core::live_lan::valid(binding) || binding.index > static_cast<unsigned>(INT32_MAX)) {
+        return std::nullopt;
+    }
+    const auto fields = parse_lan_line<10>(line, "KSNET/1 P ");
+    if (!fields) { return std::nullopt; }
+    const auto& f = *fields;
+    if (f[0] == 0 || f[0] > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ||
+        f[1] != binding.index || f[2] > UINT32_MAX || f[3] > UINT32_MAX ||
+        (f[4] != 1 && f[4] != 6 && f[4] != 17) || f[5] > UINT16_MAX || f[6] > UINT16_MAX ||
+        f[7] > UINT16_MAX || f[7] < (f[4] == 6 ? 40U : 28U) ||
+        (f[4] == 1 && (f[5] != 0 || f[6] != 0)) ||
+        (f[8] != 0 && f[8] != 3 && f[8] != 4) || f[9] > 2) { return std::nullopt; }
+    const auto source = static_cast<std::uint32_t>(f[2]);
+    const auto destination = static_cast<std::uint32_t>(f[3]);
+    const auto network = binding.address & binding.mask;
+    const auto broadcast = network | ~binding.mask;
+    const auto usable = [network, broadcast](std::uint32_t address) {
+        const auto first = address >> 24U;
+        return first != 0 && first != 127 && first < 224 && address != network && address != broadcast;
+    };
+    if (!usable(source) || !usable(destination)) { return std::nullopt; }
+    const bool local_source = (source & binding.mask) == network;
+    const bool local_destination = (destination & binding.mask) == network;
+    if (!local_source && !local_destination) { return std::nullopt; }
+    const auto scope = local_source && local_destination ? LanScope::BothLocal :
+        (local_source ? LanScope::SourceLocal : LanScope::DestinationLocal);
+    if (f[9] != static_cast<std::uint64_t>(scope)) { return std::nullopt; }
+    return LanObservation{f[0], static_cast<std::uint32_t>(f[1]), source, destination,
+        static_cast<LanProtocol>(f[4]), static_cast<std::uint16_t>(f[5]), static_cast<std::uint16_t>(f[6]),
+        static_cast<std::uint16_t>(f[7]), static_cast<LanLink>(f[8]), scope};
+}
+
+std::optional<LanTurnCounts> parse_lan_turn(std::string_view line) noexcept {
+    const auto fields = parse_lan_line<2>(line, "KSNET/1 B ");
+    if (!fields || (*fields)[0] > 256 || (*fields)[1] > (*fields)[0]) { return std::nullopt; }
+    return LanTurnCounts{static_cast<unsigned>((*fields)[0]), static_cast<unsigned>((*fields)[1])};
 }
 
 bool confine(int descriptor) noexcept {
