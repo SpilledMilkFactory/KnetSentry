@@ -38,11 +38,11 @@ def main():
             return subprocess.run([str(binary), *map(str, args)], capture_output=True, timeout=18,
                                   preexec_fn=unprivileged if DROP else None, check=False)
 
-        def exchange(payload):
+        def exchange(payload, limit=4096):
             reply = query(ipc / 'manager.sock', frame(payload), DROP)
             if not reply:
                 return b''
-            require(len(reply) >= 4 and int.from_bytes(reply[:4], 'big') == len(reply) - 4 <= 4096,
+            require(len(reply) >= 4 and int.from_bytes(reply[:4], 'big') == len(reply) - 4 <= limit,
                     'invalid reply frame')
             return reply[4:]
 
@@ -125,6 +125,36 @@ def main():
         if desktop:
             print('M6.8 rendered event explorer: PASS')
         else:
+            # Exercise the production volume owner, audited Unix socket and
+            # native client using a test-only overlay-enabled owner. No sudo.
+            network = private(base / 'network')
+            for name in ('raw', 'index', 'manifest'):
+                private(network / name)
+            seeded = invoke(probe, '--seed-network-volume', network)
+            require(seeded.returncode == 0, 'typed network volume seed failed: ' + seeded.stderr.decode(errors='replace')[:200])
+            network_audit = private(base / 'network-audit')
+            network_request = b'KSIPC/1 EVENTS 0123456789abcdef A 4 - lan-packet 0 0 -\n'
+            proc = start(probe, ['--serve-network-volume', str(network), str(ipc), str(network_audit)])
+            try:
+                deadline = time.monotonic() + 8
+                while not (ipc / 'manager.sock').exists():
+                    require(proc.poll() is None and time.monotonic() < deadline, 'typed network fixture readiness')
+                    time.sleep(0.02)
+                response = exchange(network_request, 16384).splitlines()
+                require(len(response) == 9 and response[0].split()[3] == b'OK' and response[0].endswith(b' 1'),
+                        'typed network actual frame missing or wrong page')
+                require([int(row.split()[0]) for row in response[1:]] == list(range(1, 9)) and
+                        all(row.split()[7:9] == [b'4', b'lan-packet'] for row in response[1:]), 'typed network actual frame identity')
+                native = invoke(probe, '--client-network', ipc)
+                require(native.returncode == 0 and b'LIVE9 actual typed network IPC transport and native client: PASS' in native.stdout,
+                        'typed network native client failed: ' + native.stderr.decode(errors='replace')[:200])
+                if DROP:
+                    require(query(ipc / 'manager.sock', frame(network_request), False) == b'', 'foreign UID network history accepted')
+            finally:
+                stop(proc)
+            audit_rows = [json.loads(line) for line in (network_audit / 'service-audit.jsonl').read_text().splitlines()]
+            require(sum(row['event'] == 'events_authorized' for row in audit_rows) >= 4, 'typed network query audit missing')
+            print('LIVE9 actual typed network IPC transport and native client: PASS')
             index_dir = private(base / 'index-store')
             index_db = index_dir / db.name
             require(invoke(probe, '--seed-index', index_dir).returncode == 0, 'index fixture seed')

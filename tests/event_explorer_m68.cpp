@@ -159,6 +159,64 @@ EventPage client_page(std::string_view dir, const EventQuery& q) {
     require(client.state() == HealthQueryState::Available && client.events().has_value(), "live client");
     return *client.events();
 }
+// Synthetic persistent typed records, no capture, probing or privileged setup.
+void seed_network_volume(const std::string& base) {
+    const auto raw = base + "/raw", index = base + "/index", manifest = base + "/manifest";
+    for (const auto& path : {raw, index, manifest})
+        require(std::filesystem::is_directory(path) && std::filesystem::is_empty(path), "new empty network fixture roots required");
+    VolumeEventStore store(manifest, {raw}, {index}, true, {}, 1024 * 1024, true);
+    const knetsentry::core::live_lan::Binding binding{"eth0", 7, 0xc0a8010aU, 0xffffff00U};
+    const std::string_view lines[]{
+        "KSNET/1 P 100 7 3232235796 3232235806 17 41001 443 80 3 0\n",
+        "KSNET/1 A 100 7 3232235796 3232235806 2199023255559 0 1 1\n",
+        "KSNET/1 D 100 7 3232235796 443 2\n",
+        "KSNET/1 V 100 7 4244635648 0 0 20 4244635648 0 0 30 17 41007 443 60 3 0\n"};
+    for (std::uint64_t id = 1; id <= 9; ++id) {
+        const auto kind = static_cast<std::size_t>((id - 1) % 4);
+        const auto wire = encode_network_evidence(id, binding, lines[kind], kind == 3,
+            kind == 3 ? "fd00::/64" : "");
+        require(!wire.empty(), "typed network fixture wire");
+        const auto receipt = store.append({std::string(96, 'a'), network_source, wire, JournalMode::NetworkObservation, 100});
+        require(receipt.status == StoreStatus::Ok && receipt.id == id && receipt.durability == Durability::Durable &&
+            store.index(id).durability == Durability::Durable, "typed network fixture admission");
+    }
+}
+// Test-only owner with explicit development-overlay support. The manager's
+// production filesystem policy remains unchanged. Exercise its exact IPC
+// server, volume search, audit and native client implementations.
+void serve_network_volume(const std::string& base, std::string_view ipc_dir, std::string_view audit_dir) {
+    require(geteuid() != 0, "network fixture must run as ordinary user");
+    sigset_t signals{};
+    require(sigemptyset(&signals) == 0 && sigaddset(&signals, SIGINT) == 0 &&
+        sigaddset(&signals, SIGTERM) == 0 && sigprocmask(SIG_BLOCK, &signals, nullptr) == 0,
+        "network fixture signal mask");
+    VolumeEventStore store(base + "/manifest", {base + "/raw"}, {base + "/index"}, false, {}, 1024 * 1024, true);
+    AuditLog audit; knetsentry::service::Lifecycle lifecycle; HealthTracker health(false); LocalIpcServer ipc;
+    require(audit.open(audit_dir) && lifecycle.begin_start() && audit.record(AuditEvent::Starting) &&
+        ipc.set_split_event_store(store) && ipc.open(ipc_dir, signals) && lifecycle.mark_ready() &&
+        audit.record(AuditEvent::Ready), "network fixture startup");
+    require(ipc.serve(lifecycle, health, audit) && lifecycle.request_stop() && audit.record(AuditEvent::Stopping) &&
+        lifecycle.complete_stop() && audit.record(AuditEvent::Stopped), "network fixture shutdown");
+}
+void client_network_check(std::string_view dir) {
+    EventQuery q; q.source = network_source; q.mode = 4;
+    const auto first = client_page(dir, q);
+    require(first.page.status == StoreStatus::Ok && first.page.events.size() == 8 && first.page.more,
+        "typed network live first page");
+    for (std::size_t i = 0; i < first.page.events.size(); ++i) {
+        const auto& row = first.page.events.at(i);
+        require(row.id == i + 1 && row.network && row.network->sequence == i + 1 &&
+            row.source_mode == JournalMode::NetworkObservation && row.source_unit == network_source, "typed network live identity");
+    }
+    q.after = 8; q.revision = first.page.revision; q.session = first.session;
+    const auto next = client_page(dir, q);
+    require(next.page.status == StoreStatus::Ok && next.page.events.size() == 1 && !next.page.more &&
+        next.page.events.front().id == 9 && next.page.events.front().network &&
+        next.page.events.front().network->sequence == 9, "typed network live continuation");
+    q.session = std::string(32, 'f');
+    require(client_page(dir, q).page.status == StoreStatus::Stale, "typed network live stale session refusal");
+    std::cout << "LIVE9 actual typed network IPC transport and native client: PASS\n";
+}
 void client_check(std::string_view dir) {
     EventQuery q; q.descending = true; q.outcome = 2;
     const auto first = client_page(dir, q);
@@ -190,6 +248,9 @@ int main(int argc, char** argv) try {
         SqliteEventStore store(argv[2]); populate(store, 128, false);
         std::cout << "M8.9 full-capacity indexed fixture: PASS\n"; return 0;
     }
+    if (argc == 5 && std::string_view(argv[1]) == "--serve-network-volume") { serve_network_volume(argv[2], argv[3], argv[4]); return 0; }
+    if (argc == 3 && std::string_view(argv[1]) == "--seed-network-volume") { seed_network_volume(argv[2]); return 0; }
+    if (argc == 3 && std::string_view(argv[1]) == "--client-network") { client_network_check(argv[2]); return 0; }
     if (argc == 3 && std::string_view(argv[1]) == "--client") { client_check(argv[2]); return 0; }
     require(argc == 1, "arguments");
     MemoryEventStore memory; populate(memory); verify(memory); live8_query_contract();

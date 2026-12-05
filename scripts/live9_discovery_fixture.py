@@ -78,9 +78,13 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
                       's.connect(sys.argv[1]); b=sys.argv[2].encode()+b"\\n"; '
                       's.sendall(len(b).to_bytes(4,"big")+b); f=s.makefile("rb"); '
                       'n=int.from_bytes(f.read(4),"big"); assert 0<n<=16384; sys.stdout.buffer.write(f.read(n))')
+            last_query_error = "no query attempted"
             def query(body):
+                nonlocal last_query_error
                 result = subprocess.run(['/usr/bin/python3', '-I', '-c', client, str(base/'ipc/manager.sock'), body],
                                         **credentials, capture_output=True, timeout=5)
+                last_query_error = ("IPC frame received" if result.returncode == 0 else
+                                    f"IPC client exit {result.returncode}: {result.stderr.decode(errors='replace')[-240:]}")
                 return result.stdout if result.returncode == 0 else None
             def history():
                 result = query('KSIPC/1 EVENTS 0123456789abcdef A 4 - lan-packet 0 0 -')
@@ -106,7 +110,7 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
                     if value:
                         return value
                     time.sleep(0.05)
-                raise RuntimeError(message)
+                raise RuntimeError(f'{message}: {last_query_error}')
             def stop(proc):
                 if proc.poll() is None:
                     proc.terminate()

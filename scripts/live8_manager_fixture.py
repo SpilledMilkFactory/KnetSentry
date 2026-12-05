@@ -125,11 +125,15 @@ def main():
             require(counts[1] == sum(counts[2:5]) and counts[6] <= counts[5] and
                     counts[8] <= counts[7] <= counts[2], 'inconsistent accounting reply')
             return fields[3], counts
+        last_query_error = "no historical query attempted"
         def fetch():
+            nonlocal last_query_error
             result = subprocess.run(['/usr/bin/python3', '-I', '-c', query, str(base/'ipc/manager.sock')],
                                     **credentials, capture_output=True, timeout=5)
             if result.returncode != 0:
+                last_query_error = f"historical IPC client exit {result.returncode}: {result.stderr.decode(errors='replace')[-240:]}"
                 return None
+            last_query_error = "historical IPC frame received"
             rows = result.stdout.splitlines()
             require(rows and rows[0].split()[3] == b'OK', 'historical query failed')
             observations = {}
@@ -170,6 +174,8 @@ def main():
                 if value:
                     return value
                 time.sleep(0.05)
+            if message in ('durable network query', 'restart query'):
+                raise RuntimeError(f'{message}: {last_query_error}; accounting={accounting()}')
             raise RuntimeError(message)
         def stop(process):
             if process.poll() is None:

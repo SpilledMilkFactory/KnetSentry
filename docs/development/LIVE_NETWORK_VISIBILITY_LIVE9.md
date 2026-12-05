@@ -34,3 +34,33 @@ ARP metadata is restricted to Ethernet/IPv4 request/reply headers, 28 bytes at m
 ## Qualification
 
 Focused ordinary-UID actual kernel filters, scoped capture and statistics confinement, ARP and IPv6 truncation and typed validation, discovery plan/type refusal, shared durable storage/reclamation/restart, and historical IPC round trips have been exercised in the sandbox. Strict native syntax/compilation checks are not a complete Qt/KDE build or target static-analysis qualification. The isolated group fixture adds ARP and IPv6 on a second mirror interface; a separate isolated discovery fixture uses a peer namespace with a real listening and refused TCP port. These actual namespace fixtures are unexecuted in the sandbox. No claim of full target acceptance, complete LAN inventory, physical mirror validation or milestone completion. The private routine and checkpoint profiles preserve all seven presets, single-execution CTest cap and opt-in expensive storage fixtures. Do not merge or publish this in-progress implementation as completed LIVE9.
+
+### Target integration correction — historical IPC transport
+
+The maintainer reported a successful Release build and focused packet, topology,
+storage and payload-codec regressions, but both the actual coordinated sensor and
+IPv4 discovery fixtures timed out retrieving historical evidence. The discovery
+fixture had already passed its completion accounting assertion. The common IPC
+sender still treated the 4608-byte agent roster response bound as its absolute
+ceiling, so it refused even small event replies once the event operation limit
+was raised to 16384 bytes. The native client also retained the old roster-sized
+receive buffer. The correction derives a common absolute ceiling from the
+registered response limits, retains all per-operation bounds and sizes the
+client for the common ceiling plus framing and one trailing-byte sentinel.
+Existing peer authorization, audit, deadlines, eight-row pagination and wire
+validation are unchanged.
+
+The existing M6.8 runtime regression now exercises a synthetic persistent typed
+network volume through the production Unix IPC server and native client in a
+test-only overlay-enabled owner (no production filesystem-policy change), with
+pagination, stale-session refusal, audit and foreign-UID refusal when run as a
+root harness dropping to an ordinary UID. This adds no CTest registration or
+privileged storage workload. Fixture timeouts now report bounded IPC diagnostics.
+The actual isolated network fixtures must still be rerun; this correction does
+not finish the remaining mandatory LIVE9 implementation. In the corrective
+development environment, strict GCC 14.2 compilation and direct native linkage
+passed; the existing real SQLite-manager runtime and the new typed network
+Unix-socket regression passed under ordinary-user credentials. Relinking the
+previous sender reproduced the existing native-client runtime failure. The
+normal CMake configuration was blocked by missing libsystemd development files;
+no target Qt/KDE, full CTest matrix or namespace qualification is claimed.

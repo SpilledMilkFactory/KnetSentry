@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "knetsentry/service/local_ipc.hpp"
 #include "knetsentry/service/agent_roster.hpp"
+#include "knetsentry/service/ipc_response_limits.hpp"
 #include <knetsentry/service/manager_ingress.hpp>
 #include <knetsentry/service/manager_network.hpp>
 #include <knetsentry/service/manager_device.hpp>
@@ -121,7 +122,7 @@ constexpr std::string_view agents_prefix = "KSIPC/1 AGENTS ";
 }
 
 [[nodiscard]] bool send_frame(int fd, std::string_view payload, std::size_t limit) noexcept {
-    if (payload.empty() || payload.size() > limit || limit > max_roster_response_size) { return false; }
+    if (payload.empty() || payload.size() > limit || limit > max_ipc_response_size) { return false; }
     const auto len = static_cast<std::uint32_t>(payload.size());
     const std::array<char, 4> header{
         static_cast<char>((len >> 24U) & 0xffU),
