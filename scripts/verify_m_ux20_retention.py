@@ -219,3 +219,21 @@ for path, markers in {
     if not all(marker in (ROOT / path).read_text() for marker in markers):
         raise ValueError('UX20-F missing qualification boundary: ' + path)
 print('UX20-F sustained local reuse and retention-enabled authenticated fixture source contract: PASS (runtime separate)')
+
+# Keep the Python listener policy, actual sender destination and ciphertext
+# endpoint paired. A fixed distinct port applies only to the separate workload.
+fixture = (ROOT / 'scripts/check_ux18h_concurrent_ingress.py').read_text()
+sender = (ROOT / 'tests/enrollment_m44.cpp').read_text().split('void ingress_fixture_multi(', 1)[1]
+for marker in ('INGRESS_PORT = 35484', 'RETENTION_PORT = 35485',
+               "marker('profile/ingress.conf', ingress_profile(INGRESS_PORT))",
+               "marker('profile/ingress.conf', ingress_profile(RETENTION_PORT))",
+               "listener_bind_probe('192.168.253.10', RETENTION_PORT, 'ksrecv0', ordinary)",
+               'retention_listener_selftest()', 'UX20-F independent listener ports and non-reusing TCP bind selftest: PASS'):
+    if marker not in fixture:
+        raise ValueError('UX20-F missing listener isolation: ' + marker)
+for marker in ('fixture_ingress_port = 35484', 'fixture_retention_port = 35485',
+               'retention ? fixture_retention_port : fixture_ingress_port',
+               'remote.sin_port = htons(port)', '{0xc0a8fd0aU, port}, true)'):
+    if marker not in sender:
+        raise ValueError('UX20-F sender port mismatch: ' + marker)
+print('UX20-F independent fixture listener and restart endpoint source contract: PASS (runtime separate)')

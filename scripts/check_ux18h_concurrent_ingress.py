@@ -29,6 +29,9 @@ from ux19_direct_operational_fixture import (
 )
 
 TOTAL = 160
+# Separate independent workloads; each restart retains its own configured port.
+INGRESS_PORT = 35484
+RETENTION_PORT = 35485
 ENDPOINTS = ('11' + '0' * 30, '12' + '0' * 30)
 REQUEST = 'KSIPC/1 EVENTS 0123456789abcdef A - - - 0 0 -\n'
 STATUS = 'KSIPC/1 VOLUMES 0123456789abcdef\n'
@@ -76,6 +79,74 @@ except (OSError, EOFError, ValueError) as error:
     print(f'{stage}: {type(error).__name__}: {error}', file=sys.stderr)
     sys.exit(1)
 """
+
+
+def ingress_profile(port):
+    require(port in (INGRESS_PORT, RETENTION_PORT), 'fixture ingress port')
+    return (f'KSI3 ksrecv0 192.168.253.10 255.255.255.0 {port} 2 '
+            f'192.168.253.20 {ENDPOINTS[0]} authentication ssh.service '
+            f'192.168.253.22 {ENDPOINTS[1]} authentication ssh.service\n')
+
+
+# Run the exact non-reusing bind as the ordinary fixture user, inside the
+# already verified network namespace. No listen, connect or fallback.
+BIND_PROBE = """import socket, sys
+try:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, sys.argv[3].encode('ascii') + b'\\0')
+        sock.bind((sys.argv[1], int(sys.argv[2])))
+except OSError as error:
+    print(f'listener bind probe: errno={error.errno} ({error.strerror})', file=sys.stderr)
+    sys.exit(1)
+"""
+
+
+def listener_bind_probe(address, port, device, ordinary):
+    return subprocess.run(['/usr/bin/python3', '-I', '-B', '-c', BIND_PROBE,
+                           address, str(port), device], **ordinary, capture_output=True,
+                          text=True, timeout=5)
+
+
+def retention_listener_selftest():
+    import socket
+    # The production listener must not use address/port reuse. Exercise the
+    # kernel's active-close TIME_WAIT path, not a mocked EADDRINUSE. Ephemeral
+    # loopback ports keep this early test independent of local services.
+    require(INGRESS_PORT != RETENTION_PORT and
+            ingress_profile(INGRESS_PORT).split()[4] == str(INGRESS_PORT) and
+            ingress_profile(RETENTION_PORT).split()[4] == str(RETENTION_PORT) and
+            ingress_profile(INGRESS_PORT).split()[5:] == ingress_profile(RETENTION_PORT).split()[5:],
+            'independent fixture listeners preserve peers and authorization')
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server, \
+            socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client, \
+            socket.socket(socket.AF_INET, socket.SOCK_STREAM) as alternate:
+        server.settimeout(3); client.settimeout(3)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'lo\0')
+        alternate.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'lo\0')
+        server.bind(('127.0.0.1', 0)); server.listen(1)
+        address, port = server.getsockname()
+        alternate.bind(('127.0.0.1', 0))
+        other_port = alternate.getsockname()[1]
+        require(port != other_port, 'distinct loopback listener ports')
+        occupied = listener_bind_probe(address, port, 'lo', {})
+        require(occupied.returncode == 1 and f'errno={errno.EADDRINUSE} ' in occupied.stderr,
+                'non-reusing listener refuses an active listener')
+        client.connect((address, port))
+        accepted, _ = server.accept()
+        with accepted:
+            accepted.settimeout(3)
+            accepted.shutdown(socket.SHUT_WR)
+            require(client.recv(1) == b'', 'server active close')
+            client.shutdown(socket.SHUT_WR)
+            require(accepted.recv(1) == b'', 'completed TCP close')
+        server.close()
+        same = listener_bind_probe(address, port, 'lo', {})
+        require(same.returncode == 1 and f'errno={errno.EADDRINUSE} ' in same.stderr,
+                'non-reusing listener refuses residual TCP state')
+        alternate.close()
+        fresh = listener_bind_probe(address, other_port, 'lo', {})
+        require(fresh.returncode == 0, 'independent listener probe: ' + fresh.stderr[:256])
+    print('UX20-F independent listener ports and non-reusing TCP bind selftest: PASS', flush=True)
 
 
 def fixture_exchange(path, command, ordinary, timeout=IPC_SECONDS):
@@ -750,9 +821,7 @@ def retention_ingress(base, paths, manager, binary, seed, ordinary, driver, go_w
     def marker(name, value='ready\n'):
         with (root/name).open('x') as stream:
             stream.write(value); os.fchown(stream.fileno(), uid, gid); os.fchmod(stream.fileno(), 0o600)
-    marker('profile/ingress.conf', 'KSI3 ksrecv0 192.168.253.10 255.255.255.0 35484 2 '
-           f'192.168.253.20 {ENDPOINTS[0]} authentication ssh.service '
-           f'192.168.253.22 {ENDPOINTS[1]} authentication ssh.service\n')
+    marker('profile/ingress.conf', ingress_profile(RETENTION_PORT))
     subprocess.run([str(binary), '--ux18h-seed', str(root)], **ordinary, check=True, timeout=30)
     fixture_args = [str(root), *(str(path) for path in selected.values())]
     subprocess.run([str(seed), '--ux20f-ingress-seed', *fixture_args], **ordinary, check=True, timeout=90)
@@ -781,6 +850,14 @@ def retention_ingress(base, paths, manager, binary, seed, ordinary, driver, go_w
                 time.sleep(0.2)
         def start(stage):
             nonlocal proc
+            # The initial workload and its restart must use the very same
+            # retention endpoint. Probe once; never wait out a bind failure,
+            # retry a failed startup or silently choose another port.
+            isolated({'lo', 'ksrecv0'})
+            probe = listener_bind_probe('192.168.253.10', RETENTION_PORT, 'ksrecv0', ordinary)
+            require(probe.returncode == 0,
+                    f'UX20-F retention stage {stage} listener preflight: {probe.stderr.strip()[:256]}')
+            print(f'UX20-F retention stage {stage} non-reusing listener preflight: PASS', flush=True)
             output.seek(0); output.truncate()
             old = resource.getrlimit(resource.RLIMIT_NOFILE)
             require(old[0] == resource.RLIM_INFINITY or old[0] >= 64, 'retention descriptor prerequisite')
@@ -790,7 +867,22 @@ def retention_ingress(base, paths, manager, binary, seed, ordinary, driver, go_w
                                         **ordinary, stdout=output, stderr=output)
             finally:
                 resource.setrlimit(resource.RLIMIT_NOFILE, old)
-            until(lambda: b'"event":"manager_ready"' in os.pread(output.fileno(), 65536, 0), 40, 'retention manager readiness')
+            try:
+                until(lambda: b'"event":"manager_ready"' in os.pread(output.fileno(), 65536, 0), 40, 'retention manager readiness')
+            except BaseException:
+                # The diagnostic logger can contain only manager_starting
+                # even when the audit identifies a later startup boundary.
+                # Emit event names only, never credential or evidence data.
+                try:
+                    events = audit_events(root/f'audit{stage}')
+                    require(all(isinstance(event, str) and event.isascii() and
+                                event.replace('_', '').isalnum() for event in events), 'startup audit event shape')
+                    print(f'UX20-F retention stage {stage} startup audit events: {events[-32:]}',
+                          file=sys.stderr, flush=True)
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+                    print(f'UX20-F retention stage {stage} startup audit unavailable: {type(error).__name__}',
+                          file=sys.stderr, flush=True)
+                raise
         def stop():
             proc.send_signal(signal.SIGTERM)
             require(proc.wait(timeout=20) == 0, 'retention graceful shutdown')
@@ -910,6 +1002,7 @@ def main():
         bootstrap_catalog_selftest()
         ipc_selftest()
         live_authority_selftest()
+        retention_listener_selftest()
         with tempfile.TemporaryDirectory(prefix='ks-ux19-sqlite-', dir='/var/tmp') as root:
             path = Path(root)/'projection.sqlite3'
             with closing(sqlite3.connect(':memory:')) as db:
@@ -959,9 +1052,7 @@ def main():
                 os.fchown(stream.fileno(), uid, gid)
                 os.fchmod(stream.fileno(), 0o600)
 
-        marker('profile/ingress.conf', 'KSI3 ksrecv0 192.168.253.10 255.255.255.0 35484 2 '
-               f'192.168.253.20 {ENDPOINTS[0]} authentication ssh.service '
-               f'192.168.253.22 {ENDPOINTS[1]} authentication ssh.service\n')
+        marker('profile/ingress.conf', ingress_profile(INGRESS_PORT))
         subprocess.run([str(binary), '--ux18h-seed', str(base)], **ordinary, check=True, timeout=20)
         ready_r, ready_w = os.pipe()
         go_r, go_w = os.pipe()
@@ -993,7 +1084,7 @@ def main():
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as denied:
                     denied.settimeout(5)
                     denied.bind(('192.168.253.21', 0))
-                    denied.connect(('192.168.253.10', 35484))
+                    denied.connect(('192.168.253.10', INGRESS_PORT))
                     try:
                         require(denied.recv(1) == b'', 'unconfigured address received TLS data')
                     except ConnectionResetError:

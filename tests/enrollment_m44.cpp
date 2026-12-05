@@ -1935,6 +1935,11 @@ void ingress_fixture_client(const std::filesystem::path& base, bool classified =
 // delivery contract. Fixed fixture-only addresses; no outbound policy bypass
 // in the production agent. The first application ACK is deliberately not read.
 void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool conflict = false, bool retention = false) {
+    // The retention workload is independent of the inherited listener's TCP
+    // close state. Keep its endpoint unchanged across its own manager restart.
+    constexpr std::uint16_t fixture_ingress_port = 35484;
+    constexpr std::uint16_t fixture_retention_port = 35485;
+    const auto port = retention ? fixture_retention_port : fixture_ingress_port;
     const auto credentials_dir = base / (second ? "agent2" : "agent");
     const FixtureFd agent_dir(::open(credentials_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     auto key = knetsentry::identity::load_key(agent_dir.fd, Role::Agent);
@@ -1985,7 +1990,7 @@ void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool 
             FixtureFd fd(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP));
             sockaddr_in local{}, remote{};
             local.sin_family = AF_INET; local.sin_addr.s_addr = htonl(local_address);
-            remote.sin_family = AF_INET; remote.sin_addr.s_addr = htonl(0xc0a8fd0aU); remote.sin_port = htons(35484);
+            remote.sin_family = AF_INET; remote.sin_addr.s_addr = htonl(0xc0a8fd0aU); remote.sin_port = htons(port);
             require(fd.fd >= 0 && ::bind(fd.fd, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == 0, "multi fixture bind");
             if (discard_first) {
                 const struct linger reset{1, 0};
@@ -1993,7 +1998,7 @@ void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool 
             }
             if (::connect(fd.fd, reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)) == 0) {
                 const auto actual = TcpFixture::local(fd.fd);
-                TcpCiphertext transport(fd.release(), *session, actual, {0xc0a8fd0aU, 35484}, true);
+                TcpCiphertext transport(fd.release(), *session, actual, {0xc0a8fd0aU, port}, true);
                 const auto start = std::chrono::steady_clock::now();
                 const auto now_ms = [&] { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()); };
                 while (session->state() != State::Trusted && std::chrono::steady_clock::now() - start < std::chrono::seconds(8)) {
