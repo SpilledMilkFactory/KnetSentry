@@ -43,6 +43,21 @@ def audit_snapshot(directory, credentials):
     return data, session, {row['event'] for row in rows}
 
 
+def require_unregistered_rates(socket_path, credentials):
+    # A manager launched without capture/discovery consent does not register
+    # accounting. Prove refusal on a real connection: a failed connect,
+    # timeout or truncated frame is not evidence of refusal.
+    refused_query = ('import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(3); '
+                     's.connect(sys.argv[1]); b=b"KSIPC/1 NETWORK_RATES 0123456789abcdef\\n"; '
+                     's.sendall(len(b).to_bytes(4,"big")+b); '
+                     'sys.stdout.buffer.write(s.recv(1))')
+    result = subprocess.run(['/usr/bin/python3', '-I', '-c', refused_query, str(socket_path)],
+                            **credentials, capture_output=True, timeout=5)
+    require(result.returncode == 0 and result.stdout == b'',
+            f'unregistered rates not refused: exit={result.returncode}, '
+            f'reply_bytes={len(result.stdout)}, error={result.stderr.decode(errors="replace")[-240:]}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manager', required=True, type=Path)
@@ -342,7 +357,7 @@ def main():
             require(wait_for(lambda: fetch(), proc, 'restart query') == first, 'restart changed historical metadata or IDs')
             require(memberships(0), 'unrequested sensor rearm')
             if args.multi:
-                require(rates() == (b'INACTIVE', (0,) * 7), 'stale admission rates after restart')
+                require_unregistered_rates(base/'ipc/manager.sock', credentials)
         finally:
             stop(proc)
         require(proc.returncode == 0, f'restarted manager shutdown failed ({proc.returncode})')
@@ -350,6 +365,9 @@ def main():
         require(restart_bytes and restart_session != first_session, 'audit session reused on restart')
         require('events_authorized' in restart_events and not any(event.startswith('network_observation_')
                 for event in restart_events), 'restart audit indicates unexpected sensor activity')
+        if args.multi:
+            require('request_rejected' in restart_events and 'network_accounting_authorized' not in restart_events,
+                    'restart did not audit unregistered accounting refusal')
         require(audit_snapshot(first_audit, credentials)[0] == first_bytes, 'first audit session modified on restart')
         isolated(interfaces)
     print('LIVE8 actual manager packet admission, historical query, withdrawal and restart: PASS')

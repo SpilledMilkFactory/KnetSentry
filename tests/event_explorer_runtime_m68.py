@@ -15,6 +15,7 @@ from contextlib import closing
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 from check_m25_audit_runtime import DROP, UID, GID, private, ready, start, require
 from check_m23_ipc_runtime import frame, query, unprivileged
+from live8_manager_fixture import require_unregistered_rates
 
 REQUEST = b'KSIPC/1 EVENTS 0123456789abcdef A - - - 0 0 -\n'
 
@@ -46,6 +47,8 @@ def main():
                     'invalid reply frame')
             return reply[4:]
 
+        rate_credentials = dict(user=UID, group=GID, extra_groups=[]) if DROP else {}
+
         def launch(directory, audit_directory):
             return start(manager, ['--ipc-dir', str(ipc), '--audit-dir', str(audit_directory),
                                    '--event-store-dir', str(directory)])
@@ -66,6 +69,7 @@ def main():
         try:
             ready(inactive)
             require(exchange(REQUEST) == b'', 'non-opted-in manager exposed an event page')
+            require_unregistered_rates(ipc / 'manager.sock', rate_credentials)
         finally:
             stop(inactive)
         original = db.read_bytes()
@@ -114,6 +118,7 @@ def main():
         try:
             ready(proc)
             require(exchange(continuation).split()[3] == b'STALE', 'old session accepted after restart')
+            require_unregistered_rates(ipc / 'manager.sock', rate_credentials)
             require(exchange(REQUEST).splitlines()[1].startswith(b'1 '), 'restart lost stored evidence')
             with sqlite3.connect(db) as connection:
                 connection.execute("UPDATE evidence_integrity SET sha256=? WHERE id=20", ('0' * 64,))
@@ -121,6 +126,11 @@ def main():
             require(len(corrupt) == 1 and corrupt[0].split()[3] == b'INTEGRITY', 'filtered corruption exposed a page')
         finally:
             stop(proc)
+        restart_records = [json.loads(line) for line in (base / 'audit2' / 'service-audit.jsonl').read_text().splitlines()]
+        require(any(row['event'] == 'request_rejected' for row in restart_records) and
+                not any(row['event'] == 'network_accounting_authorized' for row in restart_records),
+                'unregistered accounting refusal audit missing')
+        print('LIVE10 actual unregistered rate endpoint refusal after restart: PASS')
         print('M6.8 real SQLite manager, native IPC, opt-in, audit, restart and integrity refusal: PASS')
         if desktop:
             print('M6.8 rendered event explorer: PASS')

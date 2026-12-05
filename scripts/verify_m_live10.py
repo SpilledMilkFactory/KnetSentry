@@ -20,9 +20,11 @@ def main() -> None:
         'apps/desktop/CMakeLists.txt': ('network_intelligence_model.cpp', 'NetworkIntelligence.qml'),
         'tests/event_explorer_m68.cpp': ('LIVE10 bounded scoped topology, service history and accounting validation: PASS', 'LIVE10 actual indexed network query and accounting IPC: PASS', 'LIVE10 retained catalog cumulative reconstruction and cursor refusal: PASS', 'LIVE10 independent inventory, receiver rollup and rolling rate contracts: PASS', 'LIVE10 actual inventory attribution, rollup and rate IPC: PASS'),
         'tests/split_storage_m610.cpp': ('LIVE10 sealed index exact address and discovery filtering: PASS', 'LIVE10 retained inventory and receiver-time filter: PASS'),
-        'tests/event_explorer_runtime_m68.py': ('LIVE10 actual indexed network query and accounting IPC: PASS', 'LIVE10 actual inventory attribution, rollup and rate IPC: PASS'),
+        'tests/event_explorer_runtime_m68.py': ('LIVE10 actual indexed network query and accounting IPC: PASS', 'LIVE10 actual inventory attribution, rollup and rate IPC: PASS', 'LIVE10 actual unregistered rate endpoint refusal after restart: PASS', 'require_unregistered_rates'),
+        'apps/manager/main.cpp': ('(network_requested || discovery_binding) && !ipc.set_network(network)',),
+        'src/service/local_ipc.cpp': ('!network_ || !audit.persistent()', 'IpcAction::NetworkAccounting'),
         'src/service/manager_network.cpp': ('live_rates.note', 'ManagerNetwork::rates'),
-        'scripts/live8_manager_fixture.py': ('LIVE10 actual confirmed admission rates, unsupported exclusion and withdrawal: PASS', 'expected_rates', 'WITHDRAWN'),
+        'scripts/live8_manager_fixture.py': ('LIVE10 actual confirmed admission rates, unsupported exclusion and withdrawal: PASS', 'expected_rates', 'WITHDRAWN', 'refused_query', "result.stdout == b''", 'restart did not audit unregistered accounting refusal'),
         'docs/development/LIVE_DEVICE_INTELLIGENCE_LIVE10.md': ('not milestone acceptance', 'not** a separately maintained materialized inventory', '19:35:21Z'),
     }
     for name, tokens in checks.items():
