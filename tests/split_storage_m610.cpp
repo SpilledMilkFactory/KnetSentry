@@ -45,6 +45,8 @@ bool emulate_ntfs3{};
 // exception for the exact direct-role directory inodes, not native controls.
 using DirectoryIdentity = std::pair<dev_t, ino_t>;
 std::array<std::optional<DirectoryIdentity>, 2> direct_fixture_directories{};
+std::optional<DirectoryIdentity> fail_direct_inventory_open;
+unsigned invalid_directory_stream_calls{};
 long direct_fixture_magic{OVERLAYFS_SUPER_MAGIC};
 std::array<std::optional<DirectoryIdentity>, 2> pressure_fixture_directories{};
 std::array<unsigned, 2> pressure_fixture_percent{1, 80};
@@ -145,6 +147,14 @@ extern "C" int __wrap_fstatfs(int fd, struct statfs* value) {
 }
 extern "C" int __real_openat(int dirfd, const char* path, int flags, ...);
 extern "C" int __wrap_openat(int dirfd, const char* path, int flags, ...) {
+    if (fail_direct_inventory_open && flags == (O_RDONLY | O_DIRECTORY | O_CLOEXEC) && std::strcmp(path, ".") == 0) {
+        struct stat st{};
+        if (fstat(dirfd, &st) == 0 && *fail_direct_inventory_open == DirectoryIdentity{st.st_dev, st.st_ino}) {
+            fail_direct_inventory_open.reset();
+            errno = EMFILE;
+            return -1;
+        }
+    }
     if (fail_directory_open && flags == (O_RDONLY | O_DIRECTORY | O_CLOEXEC) && std::strcmp(path, ".") == 0) {
         fail_directory_open = false;
         errno = EMFILE;
@@ -162,6 +172,7 @@ extern "C" int __wrap_openat(int dirfd, const char* path, int flags, ...) {
 extern "C" DIR* __real_fdopendir(int fd);
 extern "C" DIR* __wrap_fdopendir(int fd) {
     ++directory_stream_calls;
+    if (fd < 0) ++invalid_directory_stream_calls;
     if (fail_directory_stream) {
         fail_directory_stream = false;
         failed_stream_fd = fd;
@@ -1271,6 +1282,31 @@ void reclamation_contract(bool direct) {
             owner->set_generation_holds(0, 1, false, false) == StoreStatus::Ok &&
             owner->reclaim_generation(0, 1, role, 200, ages) != StoreStatus::Ok &&
             owner->set_expiration_authority(0, 1, 2, 0, 3, 200, ages) == StoreStatus::Ok, "protection change invalidates reclaim");
+        if (direct) {
+            // Target the sealed direct index generation, not unrelated native
+            // directory reads while validating its authority and receipts.
+            struct stat st{};
+            require(stat(original.index_path.c_str(), &st) == 0, "direct inventory directory identity");
+            const auto inventory = [&] {
+                std::vector<std::string> names;
+                for (const auto& file : fs::directory_iterator(original.index_path))
+                    names.push_back(file.path().filename().string());
+                std::ranges::sort(names);
+                return names;
+            };
+            const auto before = inventory();
+            const auto invalid_before = invalid_directory_stream_calls;
+            fail_direct_inventory_open = DirectoryIdentity{st.st_dev, st.st_ino};
+            const auto status = owner->reclaim_generation(0, 2, role, 200, ages);
+            require(!fail_direct_inventory_open && status == StoreStatus::Unavailable &&
+                invalid_directory_stream_calls == invalid_before && inventory() == before,
+                "direct inventory open failure must refuse reclamation without invalid stream or deletion");
+            const auto unchanged = owner->assess_retention_age(0, 200, ages);
+            require(unchanged.value && unchanged.value->reclamation.pending == 0 &&
+                unchanged.value->reclamation.expired == 0 && owner->search({}).events.size() == 2,
+                "direct inventory failure preserves authority and historical evidence");
+            std::cout << "LIVE8 direct reclamation inventory descriptor refusal: PASS\n";
+        }
         fail_manifest_rename = true;
         require(owner->reclaim_generation(0, 2, role, 200, ages) != StoreStatus::Ok && !fail_manifest_rename, "intent publication interrupted");
     }

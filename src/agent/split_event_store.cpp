@@ -2994,7 +2994,7 @@ struct VolumeEventStore::Impl {
             // Direct generations are dedicated children, never a pool parent.
             require(raw ? e.raw_path != raw_pool.at(e.raw_slot) : e.index_path != index_pool.at(e.index_slot));
             const auto descriptor = openat(loc.fd(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-            require(descriptor >= 0, StoreStatus::Unavailable);
+            if (descriptor < 0) { throw Failure{StoreStatus::Unavailable}; }
             auto* stream = fdopendir(descriptor);
             if (!stream) { close(descriptor); throw Failure{StoreStatus::IoError}; }
             const auto close_dir = [](DIR* value) { closedir(value); };
