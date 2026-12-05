@@ -96,20 +96,34 @@ std::optional<agent::OcsfActivity> activity(std::uint64_t n) {
 bool valid_event_query(const EventQuery& q) noexcept {
     return (q.source.empty() || q.source == "audit" || q.source == agent::network_source || agent::valid_journal_unit(q.source)) &&
         ((q.mode >= -1 && q.mode <= 2) || q.mode == 4) && q.outcome >= -1 && q.outcome <= 2 && q.after <= ceiling && q.revision <= ceiling &&
+        storage::valid_network_filter({q.network_kind, q.network_address}) &&
+        (!(storage::NetworkFilter{q.network_kind, q.network_address}).enabled() || (q.mode == 4 &&
+            (q.source.empty() || q.source == agent::network_source))) &&
         ((q.after == 0 && q.revision == 0 && q.session.empty()) ||
          (q.after > 0 && q.revision > 0 && hex(q.session, 32)));
 }
 std::string encode_event_request(const EventQuery& q, std::string_view id) {
     if (!valid_event_query(q) || !hex(id, 16)) { return {}; }
-    return "KSIPC/1 EVENTS " + std::string(id) + " " + (q.descending ? "D" : "A") + " " +
+    auto result = "KSIPC/1 EVENTS " + std::string(id) + " " + (q.descending ? "D" : "A") + " " +
         choice(q.mode) + " " + choice(q.outcome) + " " + (q.source.empty() ? "-" : q.source) + " " +
-        std::to_string(q.after) + " " + std::to_string(q.revision) + " " + (q.session.empty() ? "-" : q.session) + "\n";
+        std::to_string(q.after) + " " + std::to_string(q.revision) + " " + (q.session.empty() ? "-" : q.session);
+    if ((storage::NetworkFilter{q.network_kind, q.network_address}).enabled())
+        result += " " + std::to_string(static_cast<unsigned>(q.network_kind)) + " " + (q.network_address.empty() ? "-" : q.network_address);
+    return result + "\n";
 }
 std::optional<EventQuery> decode_event_request(std::string_view payload, std::string_view id) {
     if (!hex(id, 16) || payload.empty() || payload.size() > max_event_request || !payload.ends_with('\n')) { return {}; }
     payload.remove_suffix(1);
     std::array<std::string_view, 10> f{}; EventQuery q;
-    if (!fields(payload, f) || f[0] != "KSIPC/1" || f[1] != "EVENTS" || f[2] != id ||
+    if (!fields(payload, f)) {
+        std::array<std::string_view, 12> extended{};
+        if (!fields(payload, extended) || extended[10].size() != 1 || extended[10].front() < '0' || extended[10].front() > '3') return {};
+        std::copy_n(extended.begin(), f.size(), f.begin());
+        q.network_kind = static_cast<storage::NetworkKind>(extended[10].front() - '0');
+        if (extended[11] != "-") q.network_address = extended[11];
+        if (!(storage::NetworkFilter{q.network_kind, q.network_address}).enabled()) return {};
+    }
+    if (f[0] != "KSIPC/1" || f[1] != "EVENTS" || f[2] != id ||
         (f[3] != "A" && f[3] != "D") || !(f[4] == "4" ? (q.mode = 4, true) : selection(f[4], q.mode)) || !selection(f[5], q.outcome) ||
         !number(f[7], q.after) || !number(f[8], q.revision)) { return {}; }
     q.descending = f[3] == "D";
@@ -131,6 +145,7 @@ std::string query_events_impl(const Store* store, std::string_view session, cons
         if (q.revision) { query.revision = q.revision; }
         if (q.mode >= 0) { query.source_mode = agent::decode_evidence_mode(q.mode); }
         query.status_id = outcome(q.outcome);
+        query.network = {q.network_kind, q.network_address};
         page = store->search(query);
     }
     const bool ok = page.status == StoreStatus::Ok;
@@ -210,6 +225,7 @@ std::optional<EventPage> decode_event_page(std::string_view payload, std::string
             e.network = agent::parse_network_evidence(*wire);
             if (!e.network || e.network->packet.observed_ms != e.time_ms) return {};
         } else if (!metadata.empty()) return {};
+        if (!storage::matches_network_filter({q.network_kind, q.network_address}, e.network)) return {};
         result.page.events.push_back(std::move(e)); previous = n[0]; payload.remove_prefix(newline + 1);
     }
     if (result.page.more && result.page.events.size() != event_page_size) { return {}; }

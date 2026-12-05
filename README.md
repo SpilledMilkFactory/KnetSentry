@@ -23,7 +23,7 @@ and optional offline AI assistance.
 > deployment, incident handling, physical endurance and release qualification remain
 > incomplete. Do not rely on this build for network protection.
 
-The next [LIVE and THREAT roadmap](docs/development/LAN_THREAT_ROADMAP.md) prepares actual network evidence and versioned threat knowledge before M10/M11. [LIVE7](docs/development/LIVE_LAN_PACKET_METADATA_LIVE7.md) is accepted for isolated authorized packet metadata acquisition; production admission and indexing are accepted under [LIVE8](docs/development/LIVE_NETWORK_EVIDENCE_LIVE8.md). [LIVE9](docs/development/LIVE_NETWORK_VISIBILITY_LIVE9.md) is a completion candidate for expanded capture and separately authorized active LAN discovery, pending target qualification; inventory coverage and traffic visibility are distinct.
+The next [LIVE and THREAT roadmap](docs/development/LAN_THREAT_ROADMAP.md) prepares actual network evidence and versioned threat knowledge before M10/M11. [LIVE7](docs/development/LIVE_LAN_PACKET_METADATA_LIVE7.md) is accepted for isolated authorized packet metadata acquisition; production admission and indexing are accepted under [LIVE8](docs/development/LIVE_NETWORK_EVIDENCE_LIVE8.md). [LIVE9](docs/development/LIVE_NETWORK_VISIBILITY_LIVE9.md) is accepted (PR #294) for expanded capture and separately authorized bounded discovery. [LIVE10](docs/development/LIVE_DEVICE_INTELLIGENCE_LIVE10.md) adds a bounded indexed network-intelligence view; target qualification and the remaining inventory/attribution work are pending. Inventory coverage and traffic visibility are distinct.
 
 ## Design
 

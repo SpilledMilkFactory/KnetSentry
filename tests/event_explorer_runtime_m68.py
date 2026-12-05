@@ -146,7 +146,8 @@ def main():
                 require([int(row.split()[0]) for row in response[1:]] == list(range(1, 9)) and
                         all(row.split()[7:9] == [b'4', b'lan-packet'] for row in response[1:]), 'typed network actual frame identity')
                 native = invoke(probe, '--client-network', ipc)
-                require(native.returncode == 0 and b'LIVE9 actual typed network IPC transport and native client: PASS' in native.stdout,
+                require(native.returncode == 0 and b'LIVE9 actual typed network IPC transport and native client: PASS' in native.stdout and
+                        b'LIVE10 actual indexed network query and accounting IPC: PASS' in native.stdout,
                         'typed network native client failed: ' + native.stderr.decode(errors='replace')[:200])
                 if DROP:
                     require(query(ipc / 'manager.sock', frame(network_request), False) == b'', 'foreign UID network history accepted')
@@ -155,6 +156,7 @@ def main():
             audit_rows = [json.loads(line) for line in (network_audit / 'service-audit.jsonl').read_text().splitlines()]
             require(sum(row['event'] == 'events_authorized' for row in audit_rows) >= 4, 'typed network query audit missing')
             print('LIVE9 actual typed network IPC transport and native client: PASS')
+            print('LIVE10 actual indexed network query and accounting IPC: PASS')
             index_dir = private(base / 'index-store')
             index_db = index_dir / db.name
             require(invoke(probe, '--seed-index', index_dir).returncode == 0, 'index fixture seed')

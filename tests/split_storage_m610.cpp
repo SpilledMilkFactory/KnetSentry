@@ -1286,6 +1286,14 @@ void live8_network_contract() {
             page.events.at(6).id == ndp_id && page.events.at(6).network == a::parse_network_evidence(ndp) &&
             page.events.at(7).id == service_id && page.events.at(7).network == a::parse_network_evidence(service) &&
             page.events.at(8).id == neighbor_id && page.events.at(8).network == a::parse_network_evidence(neighbor), "LIVE8 independent historical metadata");
+        auto filtered = query; filtered.network = {NetworkKind::Discovery, "fd00::14"};
+        const auto services = owner->search(filtered);
+        require(services.status == StoreStatus::Ok && services.events.size() == 1 && services.events.front().id == service_id,
+            "LIVE10 sealed index exact discovery query");
+        filtered.network = {NetworkKind::Traffic, "192.168.1.20"};
+        const auto traffic = owner->search(filtered);
+        require(traffic.status == StoreStatus::Ok && traffic.events.size() == 3 && traffic.events.front().id == id &&
+            traffic.events.back().id == vlan_id, "LIVE10 sealed index packet filter");
         require(!owner->raw(id).value && push(*owner, row, 500).id == id &&
             !owner->raw(arp_id).value && push(*owner, arp, 500).id == arp_id &&
             !owner->raw(discovery_id).value && push(*owner, discovery, 500).id == discovery_id &&
@@ -1302,6 +1310,7 @@ void live8_network_contract() {
     std::cout << "LIVE9 IPv6 durable evidence and independent index recovery: PASS\n";
     std::cout << "LIVE9 VLAN durable evidence and independent index recovery: PASS\n";
     std::cout << "LIVE9 NDP, IPv6 service and neighbor durable evidence recovery: PASS\n";
+    std::cout << "LIVE10 sealed index exact address and discovery filtering: PASS\n";
 }
 void reclamation_contract(bool direct) {
     Fixture first, spare;

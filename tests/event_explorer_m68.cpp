@@ -3,6 +3,9 @@
 #include <knetsentry/service/event_query.hpp>
 #include <knetsentry/service/health_client.hpp>
 #include <knetsentry/service/local_ipc.hpp>
+#include <knetsentry/service/network_intelligence.hpp>
+#include <knetsentry/service/manager_network.hpp>
+#include <algorithm>
 #include <knetsentry/storage/sqlite_event_store.hpp>
 #include <knetsentry/storage/split_event_store.hpp>
 #include <type_traits>
@@ -155,6 +158,42 @@ void live8_query_contract() {
     const auto richer = fetch(store, query);
     require(richer.page.events.size() == 8 && richer.page.events.at(6).network == parse_network_evidence(ndp) &&
         richer.page.events.at(7).network == parse_network_evidence(service), "LIVE9 richer historical query");
+    auto rows = richer.page.events;
+    std::ranges::reverse(rows);
+    namespace ni = network_intelligence;
+    const auto view = ni::project(rows, false);
+    require(view && view->records == 8 && view->east_west.packets == 4 && view->east_west.bytes == 280 &&
+        view->inbound.packets == 0 && view->outbound.packets == 0 && view->conversations.size() == 4 &&
+        view->protocols.at(17).bytes == 280 && view->minutes.size() == 1, "LIVE10 scoped traffic projection");
+    require(std::ranges::count_if(view->assets, [](const auto& entry) { return entry.first.address == "fd00::14"; }) == 3,
+        "LIVE10 distinct interface/VLAN provenance");
+    require(std::ranges::none_of(view->assets, [](const auto& entry) { return entry.first.address.starts_with("ff02:"); }),
+        "LIVE10 multicast is not an asset");
+    require(std::ranges::any_of(view->assets, [](const auto& entry) {
+        const auto& a = entry.second;
+        return a.services.contains(22) && a.services.at(22).signature == live_packet::ServiceSignature::Ssh2;
+    }), "LIVE10 service evidence attribution");
+    rows.push_back(rows.back()); require(!ni::project(rows, false), "LIVE10 duplicate evidence refusal");
+    rows.pop_back(); rows.front().network.reset(); require(!ni::project(rows, false), "LIVE10 missing metadata refusal");
+    require(!ni::project(std::vector<EventSummary>(ni::max_records + 1), false), "LIVE10 bound refusal");
+    auto filtered = query; filtered.network_kind = NetworkKind::Discovery; filtered.network_address = "fd00::14";
+    const auto services = fetch(store, filtered);
+    require(services.page.events.size() == 1 && services.page.events.front().id == 8, "LIVE10 discovery address filter");
+    filtered.network_address = "192.168.1.20";
+    require(fetch(store, filtered).page.events.size() == 1 && fetch(store, filtered).page.events.front().id == 4,
+        "LIVE10 IPv4 discovery filter");
+    require(!decode_event_page(response_for(store, query), request_id, filtered), "LIVE10 wrong filter response refusal");
+    filtered.mode = -1; require(encode_event_request(filtered, request_id).empty(), "LIVE10 non-network filter refusal");
+    filtered.mode = 4; filtered.network_address = "example.invalid";
+    require(encode_event_request(filtered, request_id).empty(), "LIVE10 hostname refusal");
+    using R = NetworkRead;
+    require(decode_network_accounting("KSIPC/1 NETWORK 0123456789abcdef ACTIVE 1 5 2 2 1 6 1 2 2\n", request_id, R::Capture).has_value() &&
+        !decode_network_accounting("KSIPC/1 NETWORK 0123456789abcdef ACTIVE 1 5 2 2 0 6 1 2 2\n", request_id, R::Capture) &&
+        decode_network_accounting("KSIPC/1 DISCOVERY 0123456789abcdef COMPLETE 4 4 1 1 2 0 2\n", request_id, R::Ports).has_value() &&
+        decode_network_accounting("KSIPC/1 DISCOVERY_HOSTS 0123456789abcdef COMPLETE 4 2 1 1 0 1 0\n", request_id, R::Hosts).has_value() &&
+        !decode_network_accounting("KSIPC/1 DISCOVERY_HOSTS 0123456789abcdef COMPLETE 4 2 1 1 1 1 0\n", request_id, R::Hosts),
+        "LIVE10 typed accounting validation");
+    std::cout << "LIVE10 bounded scoped topology, service history and accounting validation: PASS\n";
     auto response = response_for(store, query);
     const auto end = response.rfind(' ');
     require(end != response.npos && !decode_event_page(response.substr(0, end) + '\n', request_id, query), "LIVE8 missing metadata refusal");
@@ -214,9 +253,9 @@ void serve_network_volume(const std::string& base, std::string_view ipc_dir, std
         sigaddset(&signals, SIGTERM) == 0 && sigprocmask(SIG_BLOCK, &signals, nullptr) == 0,
         "network fixture signal mask");
     VolumeEventStore store(base + "/manifest", {base + "/raw"}, {base + "/index"}, false, {}, 1024 * 1024, true);
-    AuditLog audit; knetsentry::service::Lifecycle lifecycle; HealthTracker health(false); LocalIpcServer ipc;
+    AuditLog audit; knetsentry::service::Lifecycle lifecycle; HealthTracker health(false); ManagerNetwork network; LocalIpcServer ipc;
     require(audit.open(audit_dir) && lifecycle.begin_start() && audit.record(AuditEvent::Starting) &&
-        ipc.set_split_event_store(store) && ipc.open(ipc_dir, signals) && lifecycle.mark_ready() &&
+        ipc.set_split_event_store(store) && ipc.enable_split_index(store) && ipc.open(ipc_dir, signals) && ipc.set_network(network) && lifecycle.mark_ready() &&
         audit.record(AuditEvent::Ready), "network fixture startup");
     require(ipc.serve(lifecycle, health, audit) && lifecycle.request_stop() && audit.record(AuditEvent::Stopping) &&
         lifecycle.complete_stop() && audit.record(AuditEvent::Stopped), "network fixture shutdown");
@@ -242,6 +281,25 @@ void client_network_check(std::string_view dir) {
         next.page.events.front().network->sequence == 9, "typed network live continuation");
     q.session = std::string(32, 'f');
     require(client_page(dir, q).page.status == StoreStatus::Stale, "typed network live stale session refusal");
+    q = {}; q.mode = 4; q.source = network_source; q.descending = true;
+    q.network_kind = NetworkKind::Discovery; q.network_address = "fd00::14";
+    const auto discovery = client_page(dir, q);
+    require(discovery.page.events.size() == 2 && discovery.page.events.front().id == 9 && discovery.page.events.back().id == 7,
+        "LIVE10 actual indexed discovery query");
+    const auto projected = network_intelligence::project(discovery.page.events, discovery.page.more);
+    require(projected && projected->assets.size() == 1 && projected->conversations.empty() &&
+        projected->assets.begin()->second.neighbor_seen, "LIVE10 actual discovery projection");
+    for (const auto kind : {NetworkRead::Capture, NetworkRead::Ports, NetworkRead::Hosts}) {
+        HealthClient client; client.begin_network(dir, request_id, kind);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (client.state() == HealthQueryState::Pending && std::chrono::steady_clock::now() < deadline) {
+            client.advance(); std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        require(client.state() == HealthQueryState::Available && client.network() &&
+            client.network()->kind == kind && client.network()->state == NetworkReadState::Inactive,
+            "LIVE10 actual audited accounting response");
+    }
+    std::cout << "LIVE10 actual indexed network query and accounting IPC: PASS\n";
     std::cout << "LIVE9 actual typed network IPC transport and native client: PASS\n";
 }
 void client_check(std::string_view dir) {

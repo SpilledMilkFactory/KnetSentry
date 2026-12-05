@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 #include <knetsentry/storage/event_store.hpp>
 #include <algorithm>
+#include <arpa/inet.h>
+#include <array>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -25,6 +27,41 @@ agent::OcsfCategory category_of(const agent::NormalizedEvent& event) noexcept {
         ? agent::OcsfCategory::IdentityAndAccessManagement : agent::OcsfCategory::Unknown;
 }
 } // namespace
+namespace {
+std::optional<std::uint32_t> ipv4_filter(std::string_view address) noexcept {
+    if (address.empty() || address.size() >= INET_ADDRSTRLEN || address.find('\0') != address.npos) return {};
+    std::array<char, INET_ADDRSTRLEN> text{};
+    std::copy(address.begin(), address.end(), text.begin());
+    in_addr parsed{};
+    if (::inet_pton(AF_INET, text.data(), &parsed) != 1) return {};
+    const auto value = ntohl(parsed.s_addr);
+    return value != 0 && value != UINT32_MAX ? std::optional{value} : std::nullopt;
+}
+} // namespace
+bool valid_network_filter(const NetworkFilter& filter) noexcept {
+    return filter.kind <= NetworkKind::Resolution && (filter.address.empty() || ipv4_filter(filter.address).has_value() ||
+        core::live_lan::parse_ipv6_address(filter.address).has_value());
+}
+bool matches_network_filter(const NetworkFilter& filter, const std::optional<agent::NetworkEvidence>& evidence) noexcept {
+    if (!filter.enabled()) return true;
+    if (!evidence) return false;
+    using P = agent::live_packet::LanProtocol;
+    const auto& p = evidence->packet;
+    const bool discovery = p.protocol == P::DiscoveryTcp || p.protocol == P::DiscoveryNeighbor;
+    const bool resolution = p.protocol == P::Arp || p.protocol == P::Ndp;
+    if ((filter.kind == NetworkKind::Discovery && !discovery) || (filter.kind == NetworkKind::Resolution && !resolution) ||
+        (filter.kind == NetworkKind::Traffic && (discovery || resolution))) return false;
+    if (filter.address.empty()) return true;
+    // Discovery results identify the target, not the probing source. NDP
+    // target mentions and packet endpoints remain unauthenticated evidence.
+    if (p.ipv6) {
+        const auto address = core::live_lan::parse_ipv6_address(filter.address);
+        return address && (p.destination6 == *address || (!discovery && p.source6 == *address) ||
+            (p.protocol == P::Ndp && p.ndp_target6 == *address));
+    }
+    const auto address = ipv4_filter(filter.address);
+    return address && (p.destination == *address || (!discovery && p.source == *address));
+}
 bool valid_search_query(const SearchQuery& q) noexcept {
     using C = agent::OcsfClass;
     using S = agent::OcsfStatus;
@@ -43,7 +80,9 @@ bool valid_search_query(const SearchQuery& q) noexcept {
             *q.mapping == M::AuditTypeUnmapped || *q.mapping == M::Redacted || *q.mapping == M::Unclassified) &&
         (!q.class_uid || *q.class_uid == C::Base || *q.class_uid == C::Authentication) &&
         (!q.status_id || *q.status_id == S::Unknown || *q.status_id == S::Success || *q.status_id == S::Failure) &&
-        (q.after == 0 || q.revision.has_value());
+        (q.after == 0 || q.revision.has_value()) && valid_network_filter(q.network) &&
+        (!q.network.enabled() || (q.source_mode == J::NetworkObservation &&
+            (q.source_unit.empty() || q.source_unit == agent::network_source)));
 }
 bool matches_search_query(const SearchQuery& q, const RawEvidence& raw, const agent::NormalizedEvent& event) noexcept {
     return (q.descending ? (q.after == 0 || raw.id < q.after) : raw.id > q.after) && event.time_ms >= q.from_ms && event.time_ms <= q.through_ms &&
@@ -55,7 +94,7 @@ bool matches_search_query(const SearchQuery& q, const RawEvidence& raw, const ag
         (!q.activity || *q.activity == event.activity_id) &&
         (!q.mapping || *q.mapping == event.mapping) &&
         (!q.class_uid || *q.class_uid == event.class_uid) &&
-        (!q.status_id || *q.status_id == event.status_id);
+        (!q.status_id || *q.status_id == event.status_id) && matches_network_filter(q.network, event.network);
 }
 EventSummary summarize_event(const RawEvidence& raw, const agent::NormalizedEvent& event) {
     return {raw.id, event.time_ms, raw.received_ms, event.class_uid, event.activity_id, event.status_id,

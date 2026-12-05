@@ -17,6 +17,8 @@ struct EventQuery {
     bool descending{};
     std::uint64_t after{}, revision{};
     std::string session; // manager instance; empty only on initial request.
+    storage::NetworkKind network_kind{storage::NetworkKind::Any};
+    std::string network_address{}; // Private exact numeric filter; never saved in categorical views.
 };
 struct EventPage {
     storage::SearchPage page;

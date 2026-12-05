@@ -762,7 +762,7 @@ bool snapshot_matches(const SearchQuery& q, const IndexedRow& row, const std::st
         (!q.source_mode || *q.source_mode == e.source_mode) && (!q.category || *q.category == e.category) &&
         (!q.severity || *q.severity == e.severity) && (!q.activity || *q.activity == e.activity_id) &&
         (!q.mapping || *q.mapping == e.mapping) && (!q.class_uid || *q.class_uid == e.class_uid) &&
-        (!q.status_id || *q.status_id == e.status_id);
+        (!q.status_id || *q.status_id == e.status_id) && matches_network_filter(q.network, e.network);
 }
 SearchPage snapshot_search(const std::vector<IndexedRow>& rows, const SearchQuery& query,
     std::uint64_t revision) {
