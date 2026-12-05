@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
+#include "retention_fixture.hpp"
 #include <knetsentry/core/tls_transport.hpp>
 #include <knetsentry/core/tcp_ciphertext.hpp>
 #include <knetsentry/agent/delivery.hpp>
@@ -1057,21 +1058,24 @@ using D = telemetry::DeliveryState;
 struct DeliverySource final : telemetry::JournalSource {
     std::size_t position{}, total{129}, reads{};
     bool available{true};
-    bool classified{};
+    bool classified{}, retention_cursor{};
     std::uint64_t realtime{100};
+    [[nodiscard]] std::string cursor_for(std::size_t n) const {
+        return retention_cursor ? knetsentry::test_fixture::retention_cursor(n) : "cursor-" + std::to_string(n);
+    }
     bool open(std::string_view unit) override { return available && unit == (classified ? "ssh.service" : "fixture.service"); }
     bool resume(std::string_view cursor) override {
         if (!available) { return false; }
         if (cursor.empty()) { position = 0; return true; }
         for (std::size_t i = 1; i <= total; ++i) {
-            if (cursor == "cursor-" + std::to_string(i)) { position = i; return true; }
+            if (cursor == cursor_for(i)) { position = i; return true; }
         }
         return false;
     }
     telemetry::JournalResult next(telemetry::JournalRecord& record) override {
         ++reads;
         if (position == total) { return telemetry::JournalResult::End; }
-        record = {"cursor-" + std::to_string(++position), classified ? "ssh.service" : "fixture.service", std::string(32, 'a'),
+        record = {cursor_for(++position), classified ? "ssh.service" : "fixture.service", std::string(32, 'a'),
             std::string(32, 'b'), realtime, 50, classified ? telemetry::AuthEvent::SshFailed : telemetry::AuthEvent::None};
         return telemetry::JournalResult::Record;
     }
@@ -1088,7 +1092,34 @@ struct DeliverySink final : telemetry::ReceiptSink {
         return !reject && inbox.commit(endpoint, binding, row);
     }
 };
+void retention_cursor_contract(Fixture& f) {
+    Store spool;
+    enroll::EndpointId id{}; id[0] = 17;
+    DeliverySource source; source.total = 8; source.classified = true; source.retention_cursor = true;
+    require(source.resume(knetsentry::test_fixture::retention_cursor(3)) && source.position == 3,
+        "retention fixture resume cursor");
+    require(!source.resume("cursor-3"), "retention fixture short cursor accepted");
+    telemetry::JournalCollector queue(source, "ssh.service", spool.path.data(),
+        telemetry::JournalMode::Authentication, telemetry::delivery_binding(id, f.manager_pin));
+    require(queue.start() && queue.pump() && queue.count() == 8, "retention fixture long cursor queue");
+    std::ifstream persisted(std::filesystem::path(spool.path.data()) / "telemetry-m55.v1", std::ios::binary);
+    std::string line;
+    require(static_cast<bool>(std::getline(persisted, line)) && line.starts_with("KNETSENTRY-"), "retention outbox header");
+    require(static_cast<bool>(std::getline(persisted, line)) && line == knetsentry::test_fixture::retention_cursor(8),
+        "retention outbox checkpoint");
+    for (std::size_t n = 1; n <= 8; ++n) {
+        require(static_cast<bool>(std::getline(persisted, line)), "retention persisted row");
+        line += '\n';
+        require(line == knetsentry::test_fixture::retention_row(n) && line.size() > 1024 &&
+            telemetry::valid_delivery_row(line, "ssh.service", telemetry::JournalMode::Authentication),
+            "retention seed/sender canonical row equivalence");
+        require(knetsentry::test_fixture::retention_row(n, true) != line, "retention conflict row");
+    }
+    require(persisted.peek() == std::char_traits<char>::eof(), "retention outbox exact row count");
+    std::cout << "UX20-F allocated evidence cursor and canonical sender row: PASS\n";
+}
 void telemetry_delivery(Fixture& f) {
+    retention_cursor_contract(f);
     Store registry, spool, receipts;
     enroll::EndpointId id{}; id[0] = 1;
     require(enroll::initialize(registry.fd) == E::Ok && enroll::approve(registry.fd, id, f.agent_pin) == E::Ok, "delivery registry");
@@ -1934,7 +1965,12 @@ void ingress_fixture_client(const std::filesystem::path& base, bool classified =
 // UX18-H: two independent bounded durable senders, each using the real TLS
 // delivery contract. Fixed fixture-only addresses; no outbound policy bypass
 // in the production agent. The first application ACK is deliberately not read.
-void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool conflict = false) {
+void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool conflict = false, bool retention = false) {
+    // The retention workload is independent of the inherited listener's TCP
+    // close state. Keep its endpoint unchanged across its own manager restart.
+    constexpr std::uint16_t fixture_ingress_port = 35484;
+    constexpr std::uint16_t fixture_retention_port = 35485;
+    const auto port = retention ? fixture_retention_port : fixture_ingress_port;
     const auto credentials_dir = base / (second ? "agent2" : "agent");
     const FixtureFd agent_dir(::open(credentials_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     auto key = knetsentry::identity::load_key(agent_dir.fd, Role::Agent);
@@ -1953,7 +1989,8 @@ void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool 
     Fingerprint pin{}; require(pin_bytes.size() == pin.size() && key.key, "multi fixture credentials");
     std::ranges::copy(pin_bytes, pin.begin());
     enroll::EndpointId id{}; id[0] = second ? 18 : 17;
-    DeliverySource source; source.total = conflict ? 1U : 80U; source.classified = true;
+    DeliverySource source; source.total = conflict ? 1U : retention ? 8U : 80U; source.classified = true;
+    source.retention_cursor = retention;
     if (conflict) source.realtime = 101;
     telemetry::JournalCollector queue(source, "ssh.service", (base / (conflict ? "conflict-spool" : second ? "spool2" : "spool")).string(),
         telemetry::JournalMode::Authentication, telemetry::delivery_binding(id, pin));
@@ -1972,7 +2009,7 @@ void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool 
         }
     };
     const auto overall = std::chrono::steady_clock::now() + std::chrono::seconds(420);
-    bool discard_first = !conflict;
+    bool discard_first = !conflict && !retention;
     std::size_t retries{};
     while (queue.count() != 0) {
         require(std::chrono::steady_clock::now() < overall && retries <= 400, "multi fixture retry budget");
@@ -1985,7 +2022,7 @@ void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool 
             FixtureFd fd(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP));
             sockaddr_in local{}, remote{};
             local.sin_family = AF_INET; local.sin_addr.s_addr = htonl(local_address);
-            remote.sin_family = AF_INET; remote.sin_addr.s_addr = htonl(0xc0a8fd0aU); remote.sin_port = htons(35484);
+            remote.sin_family = AF_INET; remote.sin_addr.s_addr = htonl(0xc0a8fd0aU); remote.sin_port = htons(port);
             require(fd.fd >= 0 && ::bind(fd.fd, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == 0, "multi fixture bind");
             if (discard_first) {
                 const struct linger reset{1, 0};
@@ -1993,7 +2030,7 @@ void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool 
             }
             if (::connect(fd.fd, reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)) == 0) {
                 const auto actual = TcpFixture::local(fd.fd);
-                TcpCiphertext transport(fd.release(), *session, actual, {0xc0a8fd0aU, 35484}, true);
+                TcpCiphertext transport(fd.release(), *session, actual, {0xc0a8fd0aU, port}, true);
                 const auto start = std::chrono::steady_clock::now();
                 const auto now_ms = [&] { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()); };
                 while (session->state() != State::Trusted && std::chrono::steady_clock::now() - start < std::chrono::seconds(8)) {
@@ -2036,7 +2073,9 @@ void ingress_fixture_multi(const std::filesystem::path& base, bool second, bool 
         } else if (queue.count() + 1 == prior) {
             retries = 0;
             if (queue.count() == 0) marker("complete");
-            if (queue.count() == source.total - 10) {
+            if (retention && queue.count() == 4) {
+                marker("retention-half"); wait_marker("retention-continue", std::chrono::seconds(180));
+            } else if (!retention && queue.count() == source.total - 10) {
                 marker("first-ten"); wait_marker("continue-load", std::chrono::seconds(90));
             }
         } else {
@@ -2060,6 +2099,10 @@ int main(int argc, char** argv) {
             ingress_fixture_multi(argv[2], false);
         } else if (argc == 3 && std::string_view(argv[1]) == "--ux18h-sender2") {
             ingress_fixture_multi(argv[2], true);
+        } else if (argc == 3 && std::string_view(argv[1]) == "--ux20f-sender1") {
+            ingress_fixture_multi(argv[2], false, false, true);
+        } else if (argc == 3 && std::string_view(argv[1]) == "--ux20f-sender2") {
+            ingress_fixture_multi(argv[2], true, false, true);
         } else if (argc == 3 && std::string_view(argv[1]) == "--ux18h-conflict") {
             ingress_fixture_multi(argv[2], false, true);
         } else if (argc == 3 && std::string_view(argv[1]) == "--ingress-fixture-seed") {

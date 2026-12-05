@@ -2659,7 +2659,21 @@ struct VolumeEventStore::Impl {
         bool safe = true;
         entries.visit(entries.size(), [&](std::size_t, const VolumeGeneration& e) {
             if (!safe || (raw ? e.raw_slot != slot : e.index_slot != slot)) return;
-            safe = bound_path(raw ? e.raw_path : e.index_path, raw ? e.raw_binding : e.index_binding, raw);
+            try {
+                if (e.reclamation.pending != 0) { safe = false; return; }
+                if ((e.reclamation.expired & (raw ? 1U : 2U)) == 0) {
+                    safe = bound_path(raw ? e.raw_path : e.index_path, raw ? e.raw_binding : e.index_binding, raw);
+                    return;
+                }
+                // A completed expiry deliberately removed the role authority.
+                // Reuse requires its original bound directory, committed plan
+                // and empty physical inventory, not a live direct object map.
+                const auto loc = retention_location(e, raw, true);
+                static_cast<void>(read_plan(e, raw));
+                safe = physical_inventory(*loc, e, raw).empty();
+            }
+            catch (const Failure&) { safe = false; }
+            catch (const std::runtime_error&) { safe = false; }
         });
         return safe;
     }

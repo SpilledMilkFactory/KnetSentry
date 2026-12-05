@@ -361,3 +361,13 @@ Full qualification expectation: 258 PASS; visual and hosted CI remain separate.
 ### UX16 numbered storage pools (candidate)
 
 See [UX16](UI_REFINEMENT_UX16.md). Retain 682 configured CTests and the five-execution cumulative per-preset cap; 118 structural verifiers and 259 full acceptance gates expected. Require `UX16 ordered storage pools, legacy migration and bounds: PASS` and `UX16 rendered storage slots, primary isolation and notice history: PASS`. Preferred-primary configuration does not change the active writer; automatic rollover and cross-volume evidence queries remain outstanding.
+
+### UX20 local retention acceptance checkpoint
+
+The [UX20 final acceptance](UI_REFINEMENT_UX20.md#final-ux20-acceptance--2026-12-05-utc)
+records 287 passing gates, 130 structural verifiers and 682 distinct CTest/preset
+executions (maximum one per named test/preset), including actual local-driver
+retention, authenticated ingress, restart and capacity reuse. Earlier milestone
+retention and test-inventory statements describe their historical revisions.
+Physical endurance and indefinitely bounded authority metadata remain unestablished;
+network storage remains deferred. This does not constitute release sign-off.

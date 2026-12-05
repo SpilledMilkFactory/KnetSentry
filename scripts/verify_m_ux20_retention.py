@@ -202,3 +202,54 @@ print('UX20-E operational policy, protection and scheduling source contract: PAS
 # This deliberately does not substitute for the real mounted manager fixture.
 subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'scripts/check_ux18f_storage_recovery.py'),
                 '--preflight-selftest'], check=True, timeout=15)
+
+for path, markers in {
+    'src/agent/split_event_store.cpp': ('if (e.reclamation.pending != 0) { safe = false; return; }',
+        'const auto loc = retention_location(e, raw, true);', 'safe = physical_inventory(*loc, e, raw).empty();'),
+    'tests/split_storage_m610.cpp': ('sustained_retention_cycles(*owner, raw, indexed)',
+        'sustained_retention_cycles(owner, raw, index)', 'sustained_retention_cycles(owner, raw, indexed)',
+        'UX20-F four local reuse cycles, allocated evidence reclamation and receipt continuity: PASS',
+        '--ux20f-ingress-seed', '--ux20f-ingress-final', 'retention expired retry and conflict'),
+    'tests/enrollment_m44.cpp': ('--ux20f-sender1', '--ux20f-sender2', 'retention-half', 'retention-continue'),
+    'scripts/check_ux18h_concurrent_ingress.py': ('retention_ingress(base, paths, manager, binary, args.seed',
+        'retention_pressure(selected[', '1:0:2:1:0:80', 'actual raw blocks returned',
+        'expired physical inventory remains absent', 'retention post-restart ingress and resource envelope',
+        'retention audit reconciliation', 'retention-enabled authenticated ingress, expiry, pressure and restart: PASS'),
+}.items():
+    if not all(marker in (ROOT / path).read_text() for marker in markers):
+        raise ValueError('UX20-F missing qualification boundary: ' + path)
+print('UX20-F sustained local reuse and retention-enabled authenticated fixture source contract: PASS (runtime separate)')
+
+# Keep the Python listener policy, actual sender destination and ciphertext
+# endpoint paired. A fixed distinct port applies only to the separate workload.
+fixture = (ROOT / 'scripts/check_ux18h_concurrent_ingress.py').read_text()
+sender = (ROOT / 'tests/enrollment_m44.cpp').read_text().split('void ingress_fixture_multi(', 1)[1]
+for marker in ('INGRESS_PORT = 35484', 'RETENTION_PORT = 35485',
+               "marker('profile/ingress.conf', ingress_profile(INGRESS_PORT))",
+               "marker('profile/ingress.conf', ingress_profile(RETENTION_PORT))",
+               "listener_bind_probe('192.168.253.10', RETENTION_PORT, 'ksrecv0', ordinary)",
+               'retention_listener_selftest()', 'UX20-F independent listener ports and non-reusing TCP bind selftest: PASS'):
+    if marker not in fixture:
+        raise ValueError('UX20-F missing listener isolation: ' + marker)
+for marker in ('fixture_ingress_port = 35484', 'fixture_retention_port = 35485',
+               'retention ? fixture_retention_port : fixture_ingress_port',
+               'remote.sin_port = htons(port)', '{0xc0a8fd0aU, port}, true)'):
+    if marker not in sender:
+        raise ValueError('UX20-F sender port mismatch: ' + marker)
+print('UX20-F independent fixture listener and restart endpoint source contract: PASS (runtime separate)')
+
+# The actual raw-space measurement requires allocated record data and exact
+# seed/sender agreement, not just successful logical deletion of tiny files.
+for path, markers in {
+    'tests/retention_fixture.hpp': ('cursor.resize(1024', 'retention_row('),
+    'tests/enrollment_m44.cpp': ('source.retention_cursor = retention;', 'retention_cursor_contract(f);',
+        'UX20-F allocated evidence cursor and canonical sender row: PASS'),
+    'tests/split_storage_m610.cpp': ('knetsentry::test_fixture::retention_row(n, conflict)',),
+    'scripts/check_ux18h_concurrent_ingress.py': ('retention_allocation_selftest()',
+        'before.st_blocks * 512 >= fragment', 'UX20-F actual allocated raw cohort preflight: PASS',
+        'first > before', 'second > first', "free_raw('after restart') > before",
+        'allocated seed records belong to committed deletion inventory'),
+}.items():
+    if not all(marker in (ROOT / path).read_text() for marker in markers):
+        raise ValueError('UX20-F missing allocated-evidence boundary: ' + path)
+print('UX20-F actual allocated raw record and positive capacity source contract: PASS (runtime separate)')

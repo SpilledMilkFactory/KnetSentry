@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
+#include "retention_fixture.hpp"
 #include <knetsentry/storage/split_event_store.hpp>
 #include <knetsentry/storage/direct_object_store.hpp>
 #include <knetsentry/storage/location_policy.hpp>
@@ -8,6 +9,7 @@
 #include <sqlite3.h>
 #include <openssl/evp.h>
 #include <sstream>
+#include <chrono>
 #include <algorithm>
 #include <array>
 #include <optional>
@@ -1041,6 +1043,75 @@ void configured_direct_volume_contract(const std::string& state, const std::vect
     std::cout << "UX20-B.3 direct expiration authority and substitution refusal: PASS\n";
     std::cout << "UX20-C direct independent index and restart: PASS\n";
 }
+// Reuse the configured pair across four successive cohorts. The logical
+// clock is fixture-only; the real manager workload uses its real clock.
+void sustained_retention_cycles(VolumeEventStore& owner, const std::vector<std::string>& raw,
+    const std::vector<std::string>& indexed) {
+    const auto allocated = [](const std::string& directory) {
+        std::uint64_t total{};
+        for (const auto& file : fs::directory_iterator(directory)) {
+            struct stat st{};
+            require(lstat(file.path().c_str(), &st) == 0 && st.st_blocks >= 0, "retention fixture inventory");
+            if (S_ISREG(st.st_mode)) total += static_cast<std::uint64_t>(st.st_blocks) * 512U;
+        }
+        return total;
+    };
+    require(owner.rotate({0, 0, raw.front(), indexed.front()}) == StoreStatus::Ok, "sustained fresh active generation");
+    constexpr std::size_t cycles = 4;
+    const OperationalRetentionPolicy policy{7, 1, 2, 0, 0, 0};
+    std::array<EventId, cycles> ids{};
+    for (std::size_t n = 0; n < cycles; ++n) {
+        const auto row = wire("ux20f-cycle-" + std::to_string(n));
+        const auto received = 1000U + n * 3U * retention_day_ms;
+        const auto committed = append(owner, row, received);
+        require(committed.durability == Durability::Durable && owner.index(committed.id).durability == Durability::Durable,
+            "sustained new committed and indexed receipt");
+        ids[n] = committed.id;
+        const auto generation = owner.active();
+        const auto slot = (n + 1) % 2;
+        require(owner.rotate({slot, slot, raw.at(slot), indexed.at(slot)}) == StoreStatus::Ok, "sustained sealed cohort");
+        const auto ordinal = static_cast<std::size_t>((committed.id - 1) / StoragePolicy::record_ceiling);
+        const auto raw_bytes = allocated(generation.raw_path);
+        std::size_t cursor = ordinal;
+        unsigned authorized{};
+        const auto permit = [&] { ++authorized; return true; };
+        const auto now = received + retention_day_ms;
+        require(owner.set_generation_holds(ordinal, 0, true, false) == StoreStatus::Ok, "sustained hold");
+        const auto protected_cycle = owner.maintain_retention(cursor, now, policy, permit);
+        require(protected_cycle.status == StoreStatus::Ok && protected_cycle.reclaimed == 0 && authorized == 0 &&
+            owner.raw(committed.id).value.has_value(), "sustained held raw preserved");
+        require(owner.set_generation_holds(ordinal, 1, false, false) == StoreStatus::Ok, "sustained hold release");
+        cursor = ordinal;
+        const auto raw_cycle = owner.maintain_retention(cursor, now, policy, permit);
+        require(raw_cycle.status == StoreStatus::Ok && raw_cycle.reclaimed == 1 && authorized == 1 &&
+            !owner.raw(committed.id).value && allocated(generation.raw_path) < raw_bytes, "sustained raw allocation reclaimed");
+        SearchQuery query{};
+        const auto retained = owner.search(query);
+        require(retained.status == StoreStatus::Ok && std::ranges::any_of(retained.events,
+            [&](const auto& event) { return event.id == committed.id; }),
+            "sustained retained indexed ID");
+        const auto index_bytes = allocated(generation.index_path);
+        cursor = ordinal;
+        const auto index_cycle = owner.maintain_retention(cursor, now + retention_day_ms, policy, permit);
+        require(index_cycle.status == StoreStatus::Ok && index_cycle.reclaimed == 2 && authorized == 2 &&
+            allocated(generation.index_path) < index_bytes, "sustained index allocation reclaimed");
+        const auto expired = owner.search(query);
+        require(expired.status == StoreStatus::Ok && std::ranges::none_of(expired.events,
+            [&](const auto& event) { return event.id == committed.id; }), "sustained expired indexed ID absent");
+        require(owner.recover_locations() == StoreStatus::Ok, "sustained recovery after expiry");
+        for (std::size_t i = 0; i <= n; ++i) {
+            const auto earlier = wire("ux20f-cycle-" + std::to_string(i));
+            const auto retry = append(owner, earlier, now + retention_day_ms);
+            require(retry.status == StoreStatus::ExactRetry && retry.id == ids[i] && retry.durability == Durability::Durable,
+                "sustained expired receipt identity");
+            auto conflict = earlier;
+            conflict.replace(conflict.find("1795000000123456"), 16, "1795000000123457");
+            require(append(owner, conflict, now + retention_day_ms).status == StoreStatus::Conflict,
+                "sustained expired conflicting content refusal");
+        }
+    }
+    std::cout << "UX20-F four local reuse cycles, allocated evidence reclamation and receipt continuity: PASS\n";
+}
 void configured_direct_volume_remount(const std::string& state, const std::vector<std::string>& raw,
     const std::vector<std::string>& index, bool detached) {
     auto policy = StoragePolicy{}; policy.record_limit = 1;
@@ -1074,6 +1145,7 @@ void configured_direct_volume_remount(const std::string& state, const std::vecto
     const auto scheduled = owner.maintain_retention(retention_cursor, retention_day_ms + 100, {2, 1, 2, 0, 0, 0}, [] { return true; });
     require(scheduled.status == StoreStatus::Ok && scheduled.reclaimed == 1 && owner.search({}).events.size() == 3, "actual direct scheduled retention");
     std::cout << "UX20-E actual direct scheduled retention: PASS\n";
+    sustained_retention_cycles(owner, raw, index);
     std::cout << "UX19 configured direct actual media remount and receipt continuity: PASS\n";
 }
 class DirectVolumeFixtureScope final {
@@ -1287,6 +1359,7 @@ void operational_retention_contract(bool direct) {
         !decode_retention_policy("0:1:0:0:0:0") && !decode_retention_policy("1:01:0:0:0:0") &&
         !decode_retention_policy("1:1:0:2:0:10") && !decode_retention_policy("1:0:0:1:0:0"), "retention policy domain");
     std::size_t cursor{}; unsigned authorized{};
+    std::string original_raw;
     const auto permit = [&] { ++authorized; return true; };
     {
         auto owner = open(true);
@@ -1294,6 +1367,7 @@ void operational_retention_contract(bool direct) {
         require(owner->maintain_retention(cursor, now, {}, permit).status == StoreStatus::Ok && authorized == 0, "disabled retention");
         require(owner->maintain_retention(cursor, now - 1, policy, permit).status == StoreStatus::Ok && authorized == 0, "young active preserved");
         require(owner->maintain_retention(cursor, now, policy, [] { return false; }).status == StoreStatus::IoError && owner->raw(1).value.has_value(), "audit refusal prevents rotation");
+        original_raw = owner->active().raw_path;
         const auto sealed = owner->maintain_retention(cursor, now, policy, permit);
         require(sealed.status == StoreStatus::Ok && sealed.rotated && authorized == 1, "seal aged active generation");
         require(owner->set_generation_holds(0, 0, true, false) == StoreStatus::Ok &&
@@ -1316,6 +1390,13 @@ void operational_retention_contract(bool direct) {
         const auto remaining = owner->maintain_retention(cursor, now + retention_day_ms, policy, permit);
         require(remaining.status == StoreStatus::Ok && remaining.reclaimed == 2 && owner->search({}).events.empty(), "scheduled index expiry after restart");
         require(append(*owner, row).id == 1 && append(*owner, row).durability == Durability::Durable, "expired exact retry");
+        const auto unexpected = original_raw + "/unexpected-ux20f";
+        { std::ofstream stream(unexpected); stream << "unexpected"; }
+        require(chmod(unexpected.c_str(), 0600) == 0, "expired slot negative fixture");
+        require(owner->rotate({0, 0, raw.front(), indexed.front()}) != StoreStatus::Ok &&
+            fs::exists(unexpected), "expired slot refuses unexpected object without deleting it");
+        require(fs::remove(unexpected), "remove negative fixture object");
+        sustained_retention_cycles(*owner, raw, indexed);
     }
     std::cout << (direct ? "UX20-E direct scheduled retention and protection: PASS\n" : "UX20-E native scheduled retention and protection: PASS\n");
 }
@@ -2081,6 +2162,7 @@ void native_filesystem_matrix(const std::string& root, std::string_view filesyst
         const auto scheduled = owner.maintain_retention(retention_cursor, retention_day_ms + 100, {2, 1, 2, 0, 0, 0}, [] { return true; });
         require(scheduled.status == StoreStatus::Ok && scheduled.reclaimed == 1 && owner.search({}).events.size() == 3, "actual native scheduled retention");
         std::cout << "UX20-E actual native scheduled retention: PASS\n";
+        sustained_retention_cycles(owner, raw, indexed);
     }
     std::cout << "UX20-C actual native " << filesystem << " independent index: PASS\n";
     std::cout << "UX20-B.3.1 actual native " << filesystem << " role holds: PASS\n";
@@ -3166,6 +3248,66 @@ void seed_pending_volume(const std::string& raw, const std::string& index) {
         require(receipt.id == n + 1 && receipt.durability == Durability::Durable, "pending handoff seed");
     }
 }
+// UX20-F: test-only aged receiver timestamps, with exact canonical inputs
+// matching the real two-peer sender. The manager's production clock is unchanged.
+void retention_ingress_fixture(const std::string& base, const std::vector<std::string>& raw,
+    const std::vector<std::string>& indexed, bool seed) {
+    require(geteuid() != 0, "retention ingress ordinary caller");
+    const auto path = base + "/agent/manager.pin";
+    std::ifstream pin_file(path, std::ios::binary);
+    std::array<unsigned char, 32> pin{};
+    pin_file.read(reinterpret_cast<char*>(pin.data()), static_cast<std::streamsize>(pin.size()));
+    require(pin_file.gcount() == static_cast<std::streamsize>(pin.size()) && pin_file.peek() == std::char_traits<char>::eof(),
+        "retention fixture pin size");
+    std::string suffix;
+    constexpr std::string_view hex = "0123456789abcdef";
+    for (const auto byte : pin) { suffix += hex[byte >> 4U]; suffix += hex[byte & 15U]; }
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    require(now > static_cast<std::int64_t>(4 * retention_day_ms), "retention fixture clock");
+    VolumeEventStore owner(base + "/manifest", raw, indexed, seed, StoragePolicy{}, 1024 * 1024, false, {}, true);
+    const auto receipt = [&](unsigned peer, unsigned n, std::uint64_t age, bool conflict = false) {
+        const auto binding = std::string(peer == 0 ? "11" : "12") + std::string(30, '0') + suffix;
+        const auto row = knetsentry::test_fixture::retention_row(n, conflict);
+        return owner.append({binding, "ssh.service", row, knetsentry::agent::JournalMode::Authentication,
+            static_cast<std::uint64_t>(now) - age});
+    };
+    constexpr auto stride = static_cast<EventId>(StoragePolicy::record_ceiling);
+    if (seed) {
+        for (unsigned n = 1; n <= 3; ++n) {
+            for (unsigned peer = 0; peer < 2; ++peer) {
+                const auto result = receipt(peer, n, n == 2 ? 3 * retention_day_ms / 2 : 3 * retention_day_ms);
+                require(result.id == (n - 1) * stride + peer + 1 && result.durability == Durability::Durable &&
+                    owner.index(result.id).durability == Durability::Durable, "retention aged seed");
+            }
+            const auto slot = n == 3 ? 1U : 0U;
+            require(owner.rotate({slot, slot, raw.at(slot), indexed.at(slot)}) == StoreStatus::Ok, "retention seed seal");
+        }
+        require(owner.set_generation_holds(2, 0, true, true) == StoreStatus::Ok, "retention fixture protected cohort");
+        std::cout << "UX20-F aged authenticated-content fixture prepared: PASS\n";
+        return;
+    }
+    require(owner.recover_locations() == StoreStatus::Ok, "retention final reopen");
+    for (unsigned n = 1; n <= 3; ++n) {
+        const auto state = owner.assess_retention_age(n - 1, static_cast<std::uint64_t>(now), {});
+        require(state.value && state.value->reclamation.pending == 0 && state.value->reclamation.expired == (n == 2 ? 1U : 3U),
+            "retention final role availability");
+        for (unsigned peer = 0; peer < 2; ++peer) {
+            const auto result = receipt(peer, n, 0);
+            require(result.id == (n - 1) * stride + peer + 1 && result.status == StoreStatus::ExactRetry &&
+                result.durability == Durability::Durable && !owner.raw(result.id).value &&
+                receipt(peer, n, 0, true).durability == Durability::None, "retention expired retry and conflict");
+        }
+    }
+    const auto page = owner.search({});
+    require(page.status == StoreStatus::Ok && page.events.size() == 12 && page.events[0].id == stride + 1 &&
+        page.events[1].id == stride + 2, "retention historical index identity");
+    for (std::size_t n = 0; n < 10; ++n) {
+        const auto id = 3 * stride + n + 1;
+        require(page.events[n + 2].id == id && owner.raw(id).value.has_value(), "retention new evidence continuity");
+    }
+    std::cout << "UX20-F final expired receipt, conflict and indexed reconciliation: PASS\n";
+}
 void seed_manager_volume(const std::string& raw, const std::string& index) {
     auto config = personal_storage_locations(raw, index);
     SplitEventStore store(config, SplitOpenMode::OpenOrCreate);
@@ -3230,6 +3372,11 @@ int main(int argc, char** argv) {
         }
         if (argc == 3 && std::string_view(argv[1]) == "--ux18d-distinct") { distinct_rollover(argv[2]); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--ux18d-seed-pending") { seed_pending_volume(argv[2], argv[3]); return 0; }
+        if (argc == 7 && (std::string_view(argv[1]) == "--ux20f-ingress-seed" ||
+            std::string_view(argv[1]) == "--ux20f-ingress-final")) {
+            retention_ingress_fixture(argv[2], {argv[3], argv[4]}, {argv[5], argv[6]},
+                std::string_view(argv[1]) == "--ux20f-ingress-seed"); return 0;
+        }
         if (argc == 4 && std::string_view(argv[1]) == "--ux18a-seed") { seed_manager_volume(argv[2], argv[3]); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--mount-fixture") { mount_fixture(); return 0; }
         if (argc == 4 && std::string_view(argv[1]) == "--two-volumes") { two_volumes(argv[2], argv[3]); return 0; }

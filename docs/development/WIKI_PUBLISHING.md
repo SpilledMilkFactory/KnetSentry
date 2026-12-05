@@ -32,6 +32,10 @@ From the main repository, confirm `git status --short` is clean. The exporter re
 only the explicit root policy documents and Markdown linked from the reviewed
 `docs/README.md` index; it does not
 copy acceptance logs, local scripts, build directories or arbitrary repository files.
+Keep the Development and implementation section of the reviewed index in four
+ordered groups: general references alphabetically, then M, UX and LIVE entries
+in natural identifier order. The existing documentation verifier checks both the
+source index and the rendered Wiki, including negative ordering controls.
 It converts internal Markdown links into Wiki URLs and other repository-relative
 links into source URLs. It does not write to GitHub or the source checkout.
 
