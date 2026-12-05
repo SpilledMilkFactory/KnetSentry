@@ -75,3 +75,23 @@ Unix-socket regression passed under ordinary-user credentials. Relinking the
 previous sender reproduced the existing native-client runtime failure. The
 normal CMake configuration was blocked by missing libsystemd development files;
 no target Qt/KDE, full CTest matrix or namespace qualification is claimed.
+
+### Target IPv6 discovery fixture setup correction
+
+On 2026-12-05 the maintainer reported successful source checks, Release build,
+focused packet/storage/IPC tests, actual coordinated VLAN/NDP acquisition and
+IPv4 discovery/restart. The bounded actual capture workload reported 1024
+packets, zero kernel drops and 1024 unsupported observations. The actual IPv6
+fixture stopped before manager startup: its one-line nested nftables table
+and chain declaration lacked a separator between closing braces. The corrected
+fixture submits three newline-delimited create-table, create-chain and add-rule
+commands in one checked nft transaction inside the disposable peer namespace,
+using the existing M3 fixture command form. The same synthetic IPv6 destination
+and TCP port set are filtered; NDP and other peer traffic remain unaffected by
+that rule. A failed transaction still prevents LISTEN readiness. The source
+verifier checks the exact rule literal and compiles the embedded peer code;
+readiness failures now identify the expected marker and peer process status.
+No production source, authorization, accounting, evidence or runtime assertions
+are changed. The corrected actual IPv6 test and final storage checkpoint are
+still required. The earlier target passes apply to the preceding revision;
+the development sandbox lacks nft and network namespace creation permission.

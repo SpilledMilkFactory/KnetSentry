@@ -19,6 +19,15 @@ from live7_packet_fixture import ENV, LOCAL, PEER, ip, isolated, require
 from live8_manager_fixture import audit_snapshot
 
 
+# The peer namespace is fresh. Install the fixture-only filter atomically
+# using the same newline-delimited nft command form as the M3 fixtures.
+IPV6_FILTER = (
+    'create table inet ksfixture\n'
+    'create chain inet ksfixture input { type filter hook input priority 0; policy accept; }\n'
+    'add rule inet ksfixture input ip6 daddr fd00:250::3 tcp dport { 41000, 41001 } drop\n'
+)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manager', required=True, type=Path)
@@ -51,7 +60,7 @@ v6=sys.argv[2]=="6"
 if v6:
     for address in ("fd00:250::2/64","fd00:250::3/64"):
         subprocess.run(["/usr/sbin/ip","-6","address","add",address,"dev",sys.argv[1],"nodad"],check=True,timeout=5)
-    subprocess.run(["/usr/sbin/nft","-f","-"],input="table inet ksfixture { chain input { type filter hook input priority 0; policy accept; ip6 daddr fd00:250::3 tcp dport { 41000, 41001 } drop; } }\\n",text=True,check=True,timeout=5)
+    subprocess.run(["/usr/sbin/nft","-f","-"],input=sys.argv[3],text=True,check=True,timeout=5)
 with socket.socket(socket.AF_INET6 if v6 else socket.AF_INET,socket.SOCK_STREAM) as listener:
     listener.bind(("fd00:250::2" if v6 else "192.168.250.2",41000)); listener.listen(4)
     print("LISTEN",flush=True)
@@ -62,12 +71,14 @@ with socket.socket(socket.AF_INET6 if v6 else socket.AF_INET,socket.SOCK_STREAM)
             connection.sendall(b"SSH-2.0-synthetic-fixture\\r\\n")
     sys.stdin.read()
 '''
-    peer = subprocess.Popen(['/usr/bin/python3', '-I', '-u', '-c', peer_code, PEER, '6' if args.ipv6 else '4'], stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, env=ENV, text=True)
+    peer = subprocess.Popen(['/usr/bin/python3', '-I', '-u', '-c', peer_code, PEER, '6' if args.ipv6 else '4',
+                             IPV6_FILTER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=ENV, text=True)
     try:
         def ready(marker):
-            require(select.select([peer.stdout], [], [], 10)[0] and peer.stdout.readline().strip() == marker,
-                    'peer namespace setup failed')
+            readable = select.select([peer.stdout], [], [], 10)[0]
+            received = peer.stdout.readline().strip() if readable else ''
+            require(received == marker,
+                    f'peer namespace setup failed: expected {marker}, received {received!r}, exit={peer.poll()}')
         ready('READY')
         ip('link', 'set', PEER, 'netns', str(peer.pid))
         ip('link', 'set', LOCAL, 'addrgenmode', 'none')

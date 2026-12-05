@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Chris Sutton
 # SPDX-License-Identifier: MIT
 """LIVE9 implementation boundary inventory; runtime qualification is separate."""
+import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,7 +21,7 @@ def main():
         'tests/event_explorer_m68.cpp': ('LIVE9 addressless provenance IPC round trip: PASS', 'LIVE9 IPv6 historical IPC round trip: PASS', 'LIVE9 discovery historical IPC round trip: PASS', 'LIVE9 NDP and IPv6 service historical IPC round trip: PASS'),
         'scripts/live7_packet_fixture.py': ('scoped unsupported/kernel accounting mismatch',),
         'scripts/live8_manager_fixture.py': ('--addressless', 'manager durable accounting mismatch', 'address-change withdrawal: PASS', '--multi', 'IPv6 fixture send failed', 'ARP fixture send failed', 'LIVE9 actual VLAN, scoped NDP and bounded burst accounting: PASS'),
-        'scripts/live9_discovery_fixture.py': ('peer namespace setup failed', 'open/refused evidence missing', 'unrequested discovery rearm', 'LIVE9 actual IPv6 discovery, greeting, quiet neighbor, uncertainty and durable restart: PASS'),
+        'scripts/live9_discovery_fixture.py': ('peer namespace setup failed', 'IPV6_FILTER], stdin=subprocess.PIPE', 'input=sys.argv[3],text=True,check=True', 'open/refused evidence missing', 'unrequested discovery rearm', 'LIVE9 actual IPv6 discovery, greeting, quiet neighbor, uncertainty and durable restart: PASS'),
         'docs/development/LIVE_NETWORK_VISIBILITY_LIVE9.md': ('Completion candidate and qualification boundaries', 'Discovery is not automatically enabled'),
     }
     for name, tokens in checks.items():
@@ -28,6 +29,22 @@ def main():
         for token in tokens:
             if token not in source:
                 raise ValueError(f'{name}: missing {token}')
+    # Validate the literal passed to the peer and compile its embedded Python
+    # separately: compiling the outer fixture does not compile the child code.
+    # This is a source contract, not a replacement for actual nft execution.
+    fixture = ast.parse((ROOT / 'scripts/live9_discovery_fixture.py').read_text(encoding='utf-8'))
+    literals = {node.targets[0].id: ast.literal_eval(node.value)
+                for node in ast.walk(fixture) if isinstance(node, ast.Assign)
+                and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id in ('IPV6_FILTER', 'peer_code')}
+    expected_filter = (
+        'create table inet ksfixture\n'
+        'create chain inet ksfixture input { type filter hook input priority 0; policy accept; }\n'
+        'add rule inet ksfixture input ip6 daddr fd00:250::3 tcp dport { 41000, 41001 } drop\n'
+    )
+    if literals['IPV6_FILTER'] != expected_filter:
+        raise ValueError('LIVE9 peer filter must retain separate newline-delimited fixture-only commands')
+    compile(literals['peer_code'], '<LIVE9 discovery peer>', 'exec')
     print('LIVE9 capture, VLAN/NDP, IPv4/IPv6 discovery and bounded coverage contracts: PASS (source only; target qualification separate)')
 
 
