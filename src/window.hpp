@@ -3,9 +3,11 @@
 #pragma once
 #include "discovery.hpp"
 #include "capture.hpp"
+#include "storage.hpp"
 #include <QGraphicsLineItem>
 #include <QMainWindow>
 #include <QDateTime>
+#include <QJsonArray>
 #include <QGraphicsView>
 #include <QGraphicsItem>
 #include <QComboBox>
@@ -30,7 +32,7 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
 };
 struct Device {
-    bool local{}, gateway{}, responded{}, cached{}, ever_tcp{}, passive{}, passive_source{};
+    bool local{}, gateway{}, responded{}, cached{}, ever_tcp{}, passive{}, passive_source{}, historical{};
     RefreshMark mark{RefreshMark::normal};
     QString mac, hostname, manufacturer;
     QDateTime last_response;
@@ -56,7 +58,7 @@ private:
 };
 class Window final : public QMainWindow {
 public:
-    Window();
+    explicit Window(bool temporary = false);
     ~Window() override;
     bool empty_on_start() const;
 private:
@@ -87,6 +89,14 @@ private:
     void select(Ip address);
     void update_inspector();
     void update_summary();
+    void save_inventory();
+    void restore_inventory();
+    void update_dashboard();
+    Storage storage_;
+    QTimer save_tick_;
+    bool dirty_{}, restoring_{};
+    QJsonArray last_traffic_;
+    QLabel *dashboard_summary_{}, *dashboard_capture_{}, *dashboard_storage_{}, *dashboard_discovery_{};
     Scanner scanner_;
     Capture capture_;
     QTimer capture_tick_;

@@ -1,0 +1,235 @@
+// SPDX-FileCopyrightText: 2026 Chris Sutton
+// SPDX-License-Identifier: MIT
+#include "storage.hpp"
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QStorageInfo>
+#include <QStandardPaths>
+#include <QUuid>
+#include <QVariant>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QGroupBox>
+#include <QLabel>
+#include <QListWidget>
+#include <QPushButton>
+#include <QFileDialog>
+#include <QMessageBox>
+#include <QCheckBox>
+#include <QSpinBox>
+#include <QStyle>
+#include <QTimer>
+#include <algorithm>
+namespace ks {
+namespace {
+void le(QByteArray& b, quint32 value, unsigned bytes = 4) {
+    for (unsigned i = 0; i < bytes; ++i) b.append(static_cast<char>((value >> (8 * i)) & 255u));
+}
+QByteArray header(quint32 snaplen) {
+    QByteArray b; le(b, 0xa1b2c3d4); le(b, 2, 2); le(b, 4, 2); le(b, 0); le(b, 0); le(b, snaplen); le(b, 1); return b;
+}
+QString unique_name() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+QString db_path(const QString& dir) { return QDir(dir).filePath(QStringLiteral("inventory.sqlite")); }
+}
+Storage::Storage(bool temporary, qint64 segment_limit) : settings_(QStringLiteral("KnetSentry"), QStringLiteral("Storage")), temporary_(temporary), segment_limit_(segment_limit) {
+    settings_.setFallbacksEnabled(false);
+    namespace_ = temporary ? unique_name() : settings_.value(QStringLiteral("id")).toString();
+    if (QUuid(namespace_).isNull()) namespace_ = unique_name();
+    if (temporary_) return;
+    auto restore = [this](const QString& key, std::vector<Volume>& pool) {
+        for (const auto& item : settings_.value(key).toList()) {
+            const auto m = item.toMap();
+            const auto path = m.value(QStringLiteral("path")).toString();
+            if (QDir::isAbsolutePath(path)) pool.push_back({path, m.value(QStringLiteral("root")).toString(), m.value(QStringLiteral("device")).toByteArray()});
+        }
+    };
+    restore(QStringLiteral("raw"), raw); restore(QStringLiteral("indexed"), indexed);
+    full_packets = settings_.value(QStringLiteral("fullPackets"), false).toBool();
+    record = settings_.value(QStringLiteral("record"), false).toBool();
+    raw_days = std::clamp(settings_.value(QStringLiteral("rawDays"), 0).toInt(), 0, 3650);
+    index_days = std::clamp(settings_.value(QStringLiteral("indexDays"), 0).toInt(), 0, 3650);
+    pressure_days = std::clamp(settings_.value(QStringLiteral("pressureDays"), 0).toInt(), 0, 3650);
+    reserve_mib = std::clamp(settings_.value(QStringLiteral("reserve"), 128).toInt(), 16, 65536);
+    if (!settings_.contains(QStringLiteral("id"))) {
+        const auto base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        if (!base.isEmpty() && QDir().mkpath(base)) {
+            add(raw, base); add(indexed, base);
+        }
+        persist();
+    }
+}
+Storage::~Storage() { stop_recording(); }
+void Storage::persist() {
+    if (temporary_) return;
+    auto store = [this](const QString& key, const std::vector<Volume>& pool) {
+        QVariantList list;
+        for (const auto& v : pool) list.append(QVariantMap{{QStringLiteral("path"), v.path}, {QStringLiteral("root"), v.root}, {QStringLiteral("device"), v.device}});
+        settings_.setValue(key, list);
+    };
+    settings_.setValue(QStringLiteral("id"), namespace_); store(QStringLiteral("raw"), raw); store(QStringLiteral("indexed"), indexed);
+    settings_.setValue(QStringLiteral("record"), record); settings_.setValue(QStringLiteral("fullPackets"), full_packets); settings_.setValue(QStringLiteral("rawDays"), raw_days);
+    settings_.setValue(QStringLiteral("indexDays"), index_days); settings_.setValue(QStringLiteral("reserve"), reserve_mib); settings_.setValue(QStringLiteral("pressureDays"), pressure_days); settings_.sync();
+    if (settings_.status() != QSettings::NoError) index_status = QStringLiteral("Storage settings could not be saved");
+}
+bool Storage::add(std::vector<Volume>& pool, const QString& path) {
+    const QFileInfo info(path); const auto canonical = info.canonicalFilePath(); QStorageInfo volume(canonical);
+    if (canonical.isEmpty() || !info.isDir() || !info.isWritable() || !volume.isValid() || !volume.isReady() || volume.isReadOnly() || volume.device().isEmpty()) return false;
+    if (std::any_of(pool.begin(), pool.end(), [&](const Volume& v) { return v.path == canonical; })) return false;
+    Volume v{canonical, volume.rootPath(), volume.device()};
+    if (folder(v, &pool == &raw, true).isEmpty()) return false;
+    pool.push_back(std::move(v)); return true;
+}
+bool Storage::available(const Volume& v, qint64 needed) const {
+    const QFileInfo info(v.path); if (!info.isDir() || !info.isWritable() || info.canonicalFilePath() != v.path) return false;
+    QStorageInfo s(v.path); s.refresh();
+    return s.isValid() && s.isReady() && !s.isReadOnly() && !v.device.isEmpty() && s.device() == v.device && s.rootPath() == v.root && s.bytesAvailable() >= needed;
+}
+QString Storage::status(const Volume& v, bool is_raw) const {
+    if (folder(v, is_raw, false).isEmpty()) return QStringLiteral("Unavailable / volume changed");
+    const QStorageInfo s(v.path);
+    return QStringLiteral("%1 GiB free · %2 · %3").arg(static_cast<double>(s.bytesAvailable()) / (1024.0*1024*1024), 0, 'f', 2).arg(QString::fromLocal8Bit(s.fileSystemType()), s.bytesAvailable() >= static_cast<qint64>(reserve_mib)*1024*1024 ? QStringLiteral("Ready") : QStringLiteral("Below reserve"));
+}
+QString Storage::folder(const Volume& v, bool is_raw, bool create) const {
+    if (!available(v, 0)) return {};
+    const auto dir = QDir(v.path).filePath(QStringLiteral("KnetSentry-") + namespace_ + (is_raw ? QStringLiteral("-raw") : QStringLiteral("-indexed")));
+    QFileInfo info(dir);
+    if (!info.exists() && create && !QDir(v.path).mkdir(QFileInfo(dir).fileName())) return {};
+    info.refresh();
+    if (!info.isDir() || info.isSymLink() || info.canonicalFilePath() != dir || !available(v, 0)) return {};
+    if (create) QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    return dir;
+}
+void Storage::prune(const Volume& v, const QString& dir) {
+    if (raw_days <= 0 || !available(v, 0)) return;
+    const auto cutoff = QDateTime::currentDateTimeUtc().addDays(-raw_days);
+    const auto files = QDir(dir).entryInfoList({QStringLiteral("capture-*.pcap")}, QDir::Files | QDir::NoSymLinks, QDir::Time);
+    unsigned removed = 0;
+    for (const auto& f : files) {
+        if (removed >= 32) break;
+        if (!QUuid(f.completeBaseName().mid(8)).isNull() && f.lastModified() < cutoff && available(v, 0) && f.canonicalPath() == dir && QFile::remove(f.absoluteFilePath())) ++removed;
+    }
+}
+void Storage::start_recording() { stop_recording(); missed = interrupted = 0; recording_ = record; snaplen_ = full_packets ? 65535u : 96u; raw_status = recording_ ? QStringLiteral("Waiting for packets") : QStringLiteral("Recording disabled"); }
+void Storage::packet(const QByteArray& data, quint32 wire, quint32 sec, quint32 usec) {
+    if (!recording_ || data.isEmpty() || data.size() > static_cast<qsizetype>(snaplen_) || wire < static_cast<quint32>(data.size()) || usec >= 1000000) return;
+    le(batch_, sec); le(batch_, usec); le(batch_, static_cast<quint32>(data.size())); le(batch_, wire); batch_.append(data); ++batch_packets_;
+    if (batch_.size() >= 65536) flush();
+}
+void Storage::close_segment() {
+    if (!file_.isOpen()) { current_.reset(); return; }
+    const auto name = file_.fileName(); const bool ok = file_.flush(); file_.close();
+    if (ok && current_ && available(*current_, 0) && !folder(*current_, true, false).isEmpty()) {
+        if (!QFile::rename(name, name.chopped(8))) { ++interrupted; raw_status = QStringLiteral("Capture retained as partial: final rename failed"); }
+    } else { ++interrupted; raw_status = QStringLiteral("Capture retained as partial: volume unavailable or flush failed"); }
+    current_.reset();
+}
+void Storage::flush() {
+    if (batch_.isEmpty()) return;
+    const qint64 needed = static_cast<qint64>(reserve_mib) * 1024 * 1024 + batch_.size() + 24;
+    if (current_ && (!available(*current_, needed) || folder(*current_, true, false).isEmpty() || file_.size() + batch_.size() > segment_limit_ || raw.empty() || std::none_of(raw.begin(), raw.end(), [&](const Volume& v) { return v.path == current_->path; }) || (current_->path != raw.front().path && available(raw.front(), needed) && !folder(raw.front(), true, false).isEmpty()))) close_segment();
+    if (file_.isOpen() && file_.write(batch_) == batch_.size() && file_.flush()) {
+        batch_.clear(); batch_packets_ = 0; return;
+    }
+    QString failed;
+    if (file_.isOpen()) { failed = current_->path; ++interrupted; file_.close(); current_.reset(); } // incomplete segment remains .partial
+    for (int pass = 0; pass < (pressure_days > 0 ? 2 : 1); ++pass) for (const auto& v : raw) {
+        if (v.path == failed) continue;
+        const auto dir = folder(v, true, false); if (dir.isEmpty()) continue;
+        prune(v, dir);
+        if (pass == 1 && !available(v, needed)) {
+            const auto cutoff = QDateTime::currentDateTimeUtc().addDays(-pressure_days);
+            const auto files = QDir(dir).entryInfoList({QStringLiteral("capture-*.pcap")}, QDir::Files | QDir::NoSymLinks, QDir::Time | QDir::Reversed);
+            unsigned removed = 0;
+            for (const auto& f : files) {
+                if (available(v, needed) || removed >= 16 || !available(v, 0)) break;
+                if (!QUuid(f.completeBaseName().mid(8)).isNull() && f.lastModified() < cutoff && f.canonicalPath() == dir && QFile::remove(f.absoluteFilePath())) ++removed;
+            }
+        }
+        if (!available(v, needed)) continue;
+        file_.setFileName(QDir(dir).filePath(QStringLiteral("capture-") + unique_name() + QStringLiteral(".pcap.partial")));
+        if (!file_.open(QIODevice::WriteOnly | QIODevice::NewOnly)) continue;
+        file_.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        const auto h = header(snaplen_);
+        if (file_.write(h) == h.size() && file_.write(batch_) == batch_.size() && file_.flush()) {
+            current_ = v; raw_status = QStringLiteral("Recording: ") + v.path; batch_.clear(); batch_packets_ = 0; return;
+        }
+        ++interrupted; file_.close();
+    }
+    missed += batch_packets_; batch_.clear(); batch_packets_ = 0; raw_status = QStringLiteral("Recording paused: no writable pool location; packets not saved");
+}
+void Storage::stop_recording() { const bool was = recording_; flush(); close_segment(); recording_ = false; if (was) raw_status = QStringLiteral("Stopped · ") + raw_status; }
+void Storage::maintain() {
+    if (raw_days > 0) for (const auto& v : raw) { const auto dir = folder(v, true, false); if (!dir.isEmpty()) prune(v, dir); }
+    if (index_days > 0) for (const auto& v : indexed) {
+        const auto dir = folder(v, false, false); if (dir.isEmpty()) continue;
+        const auto path = db_path(dir); if (!QFileInfo(path).isFile() || QFileInfo(path).isSymLink()) continue;
+        std::string error;
+        if (!prune_snapshots(path.toUtf8().toStdString(), QDateTime::currentMSecsSinceEpoch() - static_cast<qint64>(index_days)*86400000, error))
+            index_status = QStringLiteral("Indexed retention not completed: ") + v.path;
+    }
+}
+bool Storage::save(const QString& scope, const QByteArray& data) {
+    const auto now = QDateTime::currentMSecsSinceEpoch(); std::string error;
+    for (const auto& v : indexed) {
+        if (!available(v, static_cast<qint64>(reserve_mib) * 1024 * 1024 + data.size() * 3 + 65536)) continue;
+        const auto dir = folder(v, false, false); if (dir.isEmpty()) continue;
+        const auto path = db_path(dir); if (QFileInfo(path).isSymLink()) continue;
+        if (save_snapshot(path.toUtf8().toStdString(), scope.toUtf8().toStdString(), {now, data.toStdString()}, index_days ? now - static_cast<qint64>(index_days)*86400000 : 0, error)) {
+            QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            index_status = QStringLiteral("Saved: ") + v.path; return true;
+        }
+    }
+    index_status = QStringLiteral("Inventory not saved: no writable location / SQLite error"); return false;
+}
+std::optional<Snapshot> Storage::load(const QString& scope) {
+    std::optional<Snapshot> latest;
+    for (const auto& v : indexed) {
+        const auto dir = folder(v, false, false); if (dir.isEmpty()) continue;
+        const auto path = db_path(dir); if (!QFileInfo(path).isFile() || QFileInfo(path).isSymLink()) continue;
+        std::string error; auto row = load_snapshot(path.toUtf8().toStdString(), scope.toUtf8().toStdString(), error);
+        if (row && index_days && row->time < QDateTime::currentMSecsSinceEpoch() - static_cast<qint64>(index_days)*86400000) continue;
+        if (row && (!latest || row->time > latest->time)) latest = std::move(row);
+    }
+    return latest;
+}
+QWidget* storage_panel(Storage& s, QWidget* parent, std::function<void()> changed) {
+    auto* panel = new QWidget(parent); auto* layout = new QVBoxLayout(panel);
+    auto* intro = new QLabel(QStringLiteral("Storage locations · Choose existing writable folders on mounted drives. Preferred primary is tried first; fallback locations are tried in order. Removing a location never deletes its files."), panel); intro->setWordWrap(true); layout->addWidget(intro);
+    auto pool_ui = [&](const QString& title, std::vector<Volume>& pool) {
+        auto* group = new QGroupBox(title, panel); auto* box = new QVBoxLayout(group);
+        auto* list = new QListWidget(group); list->setViewMode(QListView::IconMode); list->setFlow(QListView::LeftToRight); list->setWrapping(true); list->setResizeMode(QListView::Adjust); list->setIconSize(QSize(36,36)); list->setMaximumHeight(115); box->addWidget(list);
+        auto* detail = new QLabel(group); detail->setTextFormat(Qt::PlainText); detail->setWordWrap(true); box->addWidget(detail);
+        auto* buttons = new QHBoxLayout; auto* add = new QPushButton(QStringLiteral("+ Add location…"), group); auto* primary = new QPushButton(QStringLiteral("Make primary"), group); auto* remove = new QPushButton(QStringLiteral("Remove"), group); buttons->addWidget(add); buttons->addWidget(primary); buttons->addWidget(remove); buttons->addStretch(); box->addLayout(buttons);
+        auto refresh = [&s, &pool, list, detail, primary, remove] {
+            const int n = list->currentRow(); list->clear();
+            for (std::size_t i = 0; i < pool.size(); ++i) { const auto& v = pool[i]; auto* item = new QListWidgetItem(list->style()->standardIcon(QStyle::SP_DriveHDIcon), QString::number(static_cast<qulonglong>(i)) + (i == 0 ? QStringLiteral(" · Primary") : QStringLiteral(" · Fallback")), list); item->setToolTip(v.path + '\n' + s.status(v, &pool == &s.raw)); }
+            if (!pool.empty()) list->setCurrentRow(std::clamp(n, 0, static_cast<int>(pool.size())-1));
+            else { detail->setText(QStringLiteral("No location configured")); primary->setEnabled(false); remove->setEnabled(false); }
+        };
+        QObject::connect(list, &QListWidget::currentRowChanged, group, [&s, &pool, detail, primary, remove](int n) { const bool valid = n >= 0 && static_cast<std::size_t>(n) < pool.size(); primary->setEnabled(valid && n != 0); remove->setEnabled(valid); if (valid) { const auto& v = pool[static_cast<std::size_t>(n)]; detail->setText(v.path + QStringLiteral("\n") + s.status(v, &pool == &s.raw)); } });
+        QObject::connect(add, &QPushButton::clicked, group, [&s, &pool, group, refresh, changed] { const auto path = QFileDialog::getExistingDirectory(group, QStringLiteral("Choose storage folder")); if (path.isEmpty()) return; if (!s.add(pool, path)) { QMessageBox::warning(group, QStringLiteral("Location unavailable"), QStringLiteral("Choose a distinct existing writable folder on a mounted drive.")); return; } s.persist(); changed(); refresh(); });
+        QObject::connect(primary, &QPushButton::clicked, group, [&s, &pool, list, refresh, changed] { const int n = list->currentRow(); if (n <= 0 || static_cast<std::size_t>(n) >= pool.size()) return; std::rotate(pool.begin(), pool.begin()+n, pool.begin()+n+1); s.persist(); changed(); refresh(); list->setCurrentRow(0); });
+        QObject::connect(remove, &QPushButton::clicked, group, [&s, &pool, list, refresh, changed] { const int n = list->currentRow(); if (n < 0 || static_cast<std::size_t>(n) >= pool.size()) return; pool.erase(pool.begin()+n); s.persist(); changed(); refresh(); });
+        auto* refresh_button = new QPushButton(QStringLiteral("Refresh space / status"), group); box->addWidget(refresh_button); QObject::connect(refresh_button, &QPushButton::clicked, group, refresh); refresh(); layout->addWidget(group);
+    };
+    pool_ui(QStringLiteral("Raw packet captures"), s.raw); pool_ui(QStringLiteral("Processed / indexed SQLite storage"), s.indexed);
+    auto* record = new QCheckBox(QStringLiteral("Save raw PCAP files when capture is approved (next capture session)"), panel); record->setChecked(s.record); layout->addWidget(record);
+    QObject::connect(record, &QCheckBox::toggled, panel, [&s, changed](bool value) { s.record = value; s.persist(); changed(); });
+    auto* full = new QCheckBox(QStringLiteral("Save full captured frames (up to 65,535 bytes; more disk use and sensitive payloads)"), panel); full->setChecked(s.full_packets); layout->addWidget(full);
+    QObject::connect(full, &QCheckBox::toggled, panel, [&s, changed](bool value) { s.full_packets = value; s.persist(); changed(); });
+    auto spin = [&](const QString& title, int value, int min, int max) { auto* row = new QHBoxLayout; row->addWidget(new QLabel(title, panel)); auto* field = new QSpinBox(panel); field->setRange(min,max); field->setValue(value); row->addWidget(field); layout->addLayout(row); return field; };
+    auto* raw_age = spin(QStringLiteral("Raw retention days (0 = keep)"), s.raw_days, 0, 3650);
+    auto* index_age = spin(QStringLiteral("Indexed inventory retention days (0 = keep)"), s.index_days, 0, 3650);
+    auto* pressure = spin(QStringLiteral("Raw pressure minimum age (days; 0 = disabled)"), s.pressure_days, 0, 3650);
+    auto* reserve = spin(QStringLiteral("Reserve free space (MiB)"), s.reserve_mib,16,65536);
+    auto* apply = new QPushButton(QStringLiteral("Apply retention and space policy"), panel); layout->addWidget(apply);
+    QObject::connect(apply, &QPushButton::clicked, panel, [&s, panel, raw_age, index_age, pressure, reserve, changed] {
+        if ((raw_age->value() > 0 || index_age->value() > 0 || pressure->value() > 0) && QMessageBox::question(panel, QStringLiteral("Apply retention"), QStringLiteral("Enabled retention can permanently delete expired application captures or saved inventory snapshots. Apply these settings?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+        s.raw_days = raw_age->value(); s.index_days = index_age->value(); s.pressure_days = pressure->value(); s.reserve_mib = reserve->value(); s.persist(); s.maintain(); changed();
+    });
+    auto* live = new QLabel(panel); live->setTextFormat(Qt::PlainText); live->setWordWrap(true); layout->addWidget(live);
+    auto* timer = new QTimer(panel); QObject::connect(timer, &QTimer::timeout, panel, [&s, live] { if (live->isVisible()) live->setText(QStringLiteral("Raw writer: %1\nSQLite writer: %2").arg(s.raw_status, s.index_status)); }); timer->start(1000);
+    auto* note = new QLabel(QStringLiteral("Recording uses rotated PCAP files (96-byte snapshots by default); even short snapshots can contain payload bytes. Age deletion is irreversible and applies only to completed captures in this installation’s own folder. Pressure reclamation, if enabled, deletes eligible oldest completed raw files only after trying all fallbacks. If all locations are unavailable, recording pauses; live monitoring continues. SQLite stores latest inventory snapshots, not a packet index yet."),panel); note->setWordWrap(true); layout->addWidget(note); layout->addStretch(); return panel;
+}
+}

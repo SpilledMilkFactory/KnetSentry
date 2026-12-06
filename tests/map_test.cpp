@@ -5,6 +5,7 @@
 #include <QVariant>
 #include <QImage>
 #include <QPainter>
+#include <QTabWidget>
 #include <QGraphicsScene>
 #include <cstdint>
 #include <cstdlib>
@@ -14,7 +15,10 @@ namespace ks {
 struct WindowTest {
     static void check(bool value) { if (!value) std::abort(); }
     static void run() {
-        Window w;
+        Window w(true);
+        auto* tabs = qobject_cast<QTabWidget*>(w.centralWidget());
+        check(tabs && tabs->count() == 3 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Settings"));
+        tabs->setCurrentIndex(1);
         const auto a = *parse_ipv4("192.168.1.2");
         const auto b = *parse_ipv4("192.168.1.10");
         const auto c = *parse_ipv4("192.168.1.100");
