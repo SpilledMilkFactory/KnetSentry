@@ -86,3 +86,9 @@ storage.approval
 
 # Private administrator-published desktop storage approvals
 storage-*.approval
+
+# Portable application settings and data (may contain private LAN information).
+KnetSentry-data/
+*.pcap.partial
+KnetSentry-*-raw/
+KnetSentry-*-indexed/

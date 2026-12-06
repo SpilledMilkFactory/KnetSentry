@@ -19,7 +19,7 @@ Capture::~Capture() = default;
 bool Capture::active() const { return static_cast<bool>(backend_); }
 void Capture::stop() { backend_.reset(); traffic_.reset(lan_.scope); stats_ = {}; clock_.invalidate(); }
 std::uint64_t Capture::elapsed_ms() const { return clock_.isValid() ? static_cast<std::uint64_t>(std::max<qint64>(0, clock_.elapsed())) : 0; }
-bool Capture::start(const Lan& lan, bool promiscuous, QString& error) {
+bool Capture::start(const Lan& lan, bool promiscuous, QString& error, bool full_packets) {
     stop();
     if (!still_available(lan)) { error = QStringLiteral("Selected interface changed; refresh interfaces and approve again."); return false; }
 #ifdef KS_HAVE_PCAP
@@ -45,7 +45,8 @@ bool Capture::start(const Lan& lan, bool promiscuous, QString& error) {
     candidate->handle = pcap_create(name.constData(), errbuf);
     if (!candidate->handle) { error = QString::fromLocal8Bit(errbuf); return false; }
     auto* handle = candidate->handle;
-    if (pcap_set_snaplen(handle, 96) != 0 || pcap_set_promisc(handle, promiscuous ? 1 : 0) != 0 ||
+    snaplen_ = full_packets ? 65535u : 96u;
+    if (pcap_set_snaplen(handle, static_cast<int>(snaplen_)) != 0 || pcap_set_promisc(handle, promiscuous ? 1 : 0) != 0 ||
         pcap_set_timeout(handle, 100) != 0 || pcap_set_buffer_size(handle, 1024 * 1024) != 0) {
         error = QStringLiteral("Unable to configure bounded capture."); return false;
     }
@@ -62,7 +63,7 @@ bool Capture::start(const Lan& lan, bool promiscuous, QString& error) {
     lan_ = lan; traffic_.reset(lan.scope); stats_ = {}; last_ms_ = last_bytes_ = 0; clock_.start();
     backend_ = std::move(candidate); return true;
 #else
-    (void)promiscuous;
+    (void)promiscuous; (void)full_packets;
     error = QStringLiteral("This build has no libpcap capture backend. Discovery remains available."); return false;
 #endif
 }
@@ -73,17 +74,20 @@ bool Capture::poll(QString& error) {
     // Check the approved interface before consuming each batch.
     if (!still_available(lan_)) { error = QStringLiteral("Capture stopped: selected interface changed."); stop(); return false; }
     auto* handle = backend_->handle;
+    const unsigned budget = snaplen_ > 96 ? 64u : 256u;
     unsigned processed = 0;
-    for (; processed < 256; ++processed) {
+    for (; processed < budget; ++processed) {
         pcap_pkthdr* header = nullptr; const u_char* data = nullptr;
         const int result = pcap_next_ex(handle, &header, &data);
         if (result == 0) break;
         if (result < 0) { error = QString::fromLocal8Bit(pcap_geterr(handle)); stop(); return false; }
-        if (!header || !data || header->caplen > 96) { ++stats_.rejected; continue; }
+        if (!header || !data || header->caplen > snaplen_) { ++stats_.rejected; continue; }
         const auto packet = ipv4_packet(std::span<const std::uint8_t>(data, header->caplen), header->len, lan_.scope);
         if (!packet || !traffic_.observe(*packet, now)) ++stats_.rejected;
+        else if (recorded && header->ts.tv_sec >= 0 && static_cast<std::uint64_t>(header->ts.tv_sec) <= 0xffffffffULL && header->ts.tv_usec >= 0 && header->ts.tv_usec < 1000000)
+            recorded(QByteArray(reinterpret_cast<const char*>(data), static_cast<qsizetype>(header->caplen)), header->len, static_cast<quint32>(header->ts.tv_sec), static_cast<quint32>(header->ts.tv_usec));
     }
-    if (processed == 256) ++stats_.full_batches;
+    if (processed == budget) ++stats_.full_batches;
     if (now - last_ms_ >= 1000) {
         traffic_.expire_links(now);
         stats_.bits_per_second = static_cast<double>(traffic_.bytes() - last_bytes_) * 8000.0 / static_cast<double>(now - last_ms_);

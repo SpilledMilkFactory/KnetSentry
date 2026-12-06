@@ -1,0 +1,193 @@
+// SPDX-FileCopyrightText: 2026 Chris Sutton
+// SPDX-License-Identifier: MIT
+#include "storage.hpp"
+#include <QCoreApplication>
+#include <QTemporaryDir>
+#include <QDir>
+#include <QFileInfo>
+#include <QDateTime>
+#include <QUuid>
+#include <QVariant>
+#include <cstdlib>
+#include <stdexcept>
+#include <string>
+#include <iostream>
+namespace {
+void check(bool value, const char* expression, int line) {
+    if (!value) {
+        throw std::runtime_error(std::string("storage_pool assertion at line ") +
+                                 std::to_string(line) + ": " + expression);
+    }
+}
+}
+#define CHECK(expression) check((expression), #expression, __LINE__)
+int main(int argc, char** argv) try {
+    QCoreApplication app(argc, argv);
+    QTemporaryDir temp; CHECK(temp.isValid()); QDir root(temp.path());
+    CHECK(root.mkdir(QStringLiteral("primary")) && root.mkdir(QStringLiteral("fallback")));
+    const auto settings_file = root.filePath(QStringLiteral("fixture-storage.ini"));
+    ks::Storage storage(true, 128, settings_file); storage.reserve_mib = 0;
+    const auto primary = root.filePath(QStringLiteral("primary")), fallback = root.filePath(QStringLiteral("fallback"));
+    CHECK(storage.add(storage.raw, primary) && storage.add(storage.raw, fallback));
+    CHECK(!storage.add(storage.raw, primary));
+    CHECK(storage.add(storage.indexed, primary) && storage.add(storage.indexed, fallback));
+    CHECK(storage.save(QStringLiteral("scope"), QByteArray("first")));
+    storage.record = true; storage.start_recording(); storage.packet(QByteArray(42, 'a'), 42, 1, 1); storage.flush();
+    CHECK(storage.missed == 0);
+    storage.packet(QByteArray(42, 'a'), 42, 1, 2); storage.flush(); storage.stop_recording();
+    const auto primary_dirs = QDir(primary).entryList({QStringLiteral("KnetSentry-*-raw")}, QDir::Dirs | QDir::NoDotAndDotDot); CHECK(primary_dirs.size() == 1);
+    QDir primary_raw(QDir(primary).filePath(primary_dirs.front())); CHECK(primary_raw.entryList({QStringLiteral("*.pcap")}, QDir::Files).size() == 2);
+    CHECK(root.rename(QStringLiteral("primary"), QStringLiteral("disconnected")));
+    CHECK(storage.save(QStringLiteral("scope"), QByteArray("second")));
+    auto row = storage.load(QStringLiteral("scope")); CHECK(row && row->data == "second");
+    storage.start_recording(); storage.packet(QByteArray(42, 'b'), 42, 2, 1); storage.flush(); CHECK(storage.missed == 0);
+    storage.stop_recording();
+    const auto subdirs = QDir(fallback).entryList({QStringLiteral("KnetSentry-*-raw")}, QDir::Dirs | QDir::NoDotAndDotDot); CHECK(subdirs.size() == 1);
+    QDir raw_dir(QDir(fallback).filePath(subdirs.front())); const auto files = raw_dir.entryList({QStringLiteral("*.pcap")}, QDir::Files); CHECK(files.size() == 1);
+    QFile file(raw_dir.filePath(files.front())); CHECK(file.open(QIODevice::ReadOnly)); const auto data = file.readAll(); file.close(); CHECK(data.size() == 24 + 16 + 42 && data.left(4).toHex() == "d4c3b2a1");
+    CHECK(root.rename(QStringLiteral("fallback"), QStringLiteral("also-disconnected")));
+    storage.start_recording(); storage.packet(QByteArray(42, 'c'), 42, 3, 1); storage.flush(); CHECK(storage.missed == 1); storage.stop_recording();
+    CHECK(!QFileInfo(primary).exists()); // do not recreate missing locations
+    CHECK(root.rename(QStringLiteral("disconnected"), QStringLiteral("primary")));
+    CHECK(storage.save(QStringLiteral("scope"), QByteArray("third")));
+    row = storage.load(QStringLiteral("scope")); CHECK(row && row->data == "third");
+    storage.start_recording(); storage.packet(QByteArray(42, 'd'), 42, 4, 1); storage.flush(); CHECK(storage.missed == 0); storage.stop_recording();
+    // Opt-in age policy removes only complete captures, not partials or unrelated files.
+    const auto retained = primary_raw.entryList({QStringLiteral("*.pcap")}, QDir::Files); CHECK(!retained.isEmpty());
+    const auto old = primary_raw.filePath(retained.front()); QFile old_file(old); CHECK(old_file.open(QIODevice::ReadWrite)); CHECK(old_file.setFileTime(QDateTime::currentDateTimeUtc().addDays(-3), QFileDevice::FileModificationTime)); old_file.close();
+    const auto unrelated = primary_raw.filePath(QStringLiteral("unrelated.pcap")); QFile unrelated_file(unrelated); CHECK(unrelated_file.open(QIODevice::WriteOnly)); unrelated_file.close();
+    storage.raw_days = 1; storage.maintain(); CHECK(!QFileInfo(old).exists() && QFileInfo(unrelated).exists());
+    storage.reserve_mib = 2147483647; storage.start_recording(); storage.packet(QByteArray(42, 'e'), 42, 5, 1); storage.flush(); CHECK(storage.missed == 1); storage.stop_recording();
+    // A session with recording disabled must not create a file. An explicitly
+    // enabled idle session creates only a real PCAP header, not synthetic traffic.
+    {
+        CHECK(root.mkdir(QStringLiteral("idle-recording")));
+        ks::Storage idle(true, 128, root.filePath(QStringLiteral("idle.ini")));
+        idle.reserve_mib = 0;
+        CHECK(idle.add(idle.raw, root.filePath(QStringLiteral("idle-recording"))));
+        QDir output(idle.output_path(idle.raw.front(), true));
+        idle.start_recording(); idle.stop_recording();
+        CHECK(output.entryList(QDir::Files).isEmpty());
+        idle.record = true;
+        idle.start_recording();
+        const auto partial = output.entryList({QStringLiteral("*.pcap.partial")}, QDir::Files);
+        CHECK(partial.size() == 1);
+        CHECK(QFileInfo(output.filePath(partial.front())).size() == 24);
+        CHECK(idle.recording_summary().contains(output.filePath(partial.front())));
+        CHECK(idle.written_packets == 0 && idle.missed == 0);
+        idle.stop_recording();
+        const auto complete = output.entryList({QStringLiteral("*.pcap")}, QDir::Files);
+        CHECK(complete.size() == 1 && output.entryList({QStringLiteral("*.pcap.partial")}, QDir::Files).isEmpty());
+        QFile empty_capture(output.filePath(complete.front()));
+        CHECK(empty_capture.open(QIODevice::ReadOnly));
+        CHECK(empty_capture.readAll().toHex() == "d4c3b2a10200040000000000000000006000000001000000");
+        CHECK(idle.completed_segments == 1 && idle.written_packets == 0);
+        CHECK(idle.recording_summary().contains(QStringLiteral("No packets written")));
+        CHECK(idle.recording_summary().contains(empty_capture.fileName()));
+        idle.start_recording(); idle.packet(QByteArray(42, 'x'), 42, 8, 1); idle.stop_recording();
+        CHECK(idle.written_packets == 1 && idle.missed == 0 && idle.completed_segments == 1);
+        CHECK(output.entryList({QStringLiteral("*.pcap")}, QDir::Files).size() == 2);
+        idle.reserve_mib = 2147483647; idle.start_recording();
+        CHECK(idle.raw_status.contains(QStringLiteral("no writable pool location")));
+        CHECK(idle.completed_segments == 0 && idle.written_packets == 0);
+        idle.stop_recording();
+    }
+    std::cout << "PCAP session start, empty header, disabled recording and storage refusal: PASS\n";
+    // Round-trip against an explicit INI path, not global QSettings format/path
+    // overrides: the organization/application constructor uses NativeFormat.
+    CHECK(!QFileInfo::exists(settings_file)); // Temporary mode never persists.
+    {
+        ks::Storage persisted(false, 128, settings_file);
+        CHECK(persisted.raw.empty());
+        CHECK(persisted.indexed.empty());
+        CHECK(persisted.add(persisted.raw, primary));
+        CHECK(persisted.add(persisted.indexed, primary));
+        persisted.record = true; persisted.raw_days = 7; persisted.persist();
+    }
+    CHECK(QFileInfo::exists(settings_file));
+    {
+        QSettings settings(settings_file, QSettings::IniFormat);
+        settings.setFallbacksEnabled(false);
+        CHECK(settings.status() == QSettings::NoError);
+        CHECK(!QUuid(settings.value(QStringLiteral("id")).toString()).isNull());
+        CHECK(settings.value(QStringLiteral("raw")).toList().size() == 1);
+        CHECK(settings.value(QStringLiteral("indexed")).toList().size() == 1);
+    }
+    {
+        ks::Storage restored(false, 128, settings_file);
+        CHECK(restored.raw.size() == 1);
+        CHECK(restored.indexed.size() == 1);
+        CHECK(restored.record);
+        CHECK(restored.raw_days == 7);
+        CHECK(restored.raw.front().path == QFileInfo(primary).canonicalFilePath());
+        CHECK(restored.indexed.front().path == QFileInfo(primary).canonicalFilePath());
+        CHECK(restored.raw.front().device == restored.indexed.front().device);
+    }
+    // The built-in paths are portable, while an explicitly chosen fallback retains
+    // its absolute path and mount identity. Moving the folder must retain the UUID.
+    const auto portable = root.filePath(QStringLiteral("portable"));
+    const auto portable_ini = QDir(portable).filePath(QStringLiteral("settings.ini"));
+    QString old_raw_name, old_index_name;
+    {
+        ks::Storage local(false, 128, portable_ini, true);
+        CHECK(local.settings_status.isEmpty());
+        CHECK(local.settings_path() == portable_ini);
+        CHECK(local.raw.size() == 1 && local.indexed.size() == 1);
+        CHECK(local.raw.front().portable_default && local.indexed.front().portable_default);
+        CHECK(local.raw.front().path == QDir(portable).filePath(QStringLiteral("raw")));
+        CHECK(local.indexed.front().path == QDir(portable).filePath(QStringLiteral("indexed")));
+        CHECK(local.add(local.raw, primary));
+        CHECK(!local.raw.back().portable_default);
+        local.reserve_mib = 0;
+        local.theme = ks::Theme::dark; local.record = true; local.persist();
+        CHECK(local.settings_status.isEmpty());
+        CHECK(local.save(QStringLiteral("portable-scope"), QByteArray("portable snapshot")));
+        local.start_recording(); local.packet(QByteArray(42, 'p'), 42, 6, 1); local.stop_recording();
+        CHECK(local.missed == 0);
+        old_raw_name = QFileInfo(local.output_path(local.raw.front(), true)).fileName();
+        old_index_name = QFileInfo(local.output_path(local.indexed.front(), false)).fileName();
+        CHECK(!old_raw_name.isEmpty() && !old_index_name.isEmpty());
+    }
+    CHECK(root.rename(QStringLiteral("portable"), QStringLiteral("relocated")));
+    const auto moved = root.filePath(QStringLiteral("relocated"));
+    const auto moved_ini = QDir(moved).filePath(QStringLiteral("settings.ini"));
+    {
+        ks::Storage local(false, 128, moved_ini, true);
+        CHECK(local.theme == ks::Theme::dark);
+        CHECK(local.raw.size() == 2 && local.indexed.size() == 1);
+        CHECK(local.raw.front().path == QDir(moved).filePath(QStringLiteral("raw")));
+        CHECK(local.indexed.front().path == QDir(moved).filePath(QStringLiteral("indexed")));
+        CHECK(local.raw.back().path == QFileInfo(primary).canonicalFilePath());
+        const auto raw_path = local.output_path(local.raw.front(), true);
+        const auto index_path = local.output_path(local.indexed.front(), false);
+        CHECK(QFileInfo(raw_path).fileName() == old_raw_name);
+        CHECK(QFileInfo(index_path).fileName() == old_index_name);
+        CHECK(QDir(raw_path).entryList({QStringLiteral("*.pcap")}, QDir::Files).size() == 1);
+        const auto snapshot = local.load(QStringLiteral("portable-scope"));
+        CHECK(snapshot && snapshot->data == "portable snapshot");
+        local.theme = ks::Theme::light; local.persist();
+    }
+    CHECK(QDir(moved).rename(QStringLiteral("raw"), QStringLiteral("raw-missing")));
+    {
+        ks::Storage local(false, 128, moved_ini, true);
+        CHECK(local.theme == ks::Theme::light);
+        CHECK(local.raw.size() == 2 && local.output_path(local.raw.front(), true).isEmpty());
+        CHECK(!QFileInfo(QDir(moved).filePath(QStringLiteral("raw"))).exists());
+        CHECK(!local.output_path(local.raw.back(), true).isEmpty());
+    }
+    // A non-directory portable root must not fall back to home or temporary storage.
+    const auto blocked = root.filePath(QStringLiteral("not-a-directory"));
+    QFile blocker(blocked); CHECK(blocker.open(QIODevice::WriteOnly)); blocker.close();
+    {
+        ks::Storage local(false, 128, QDir(blocked).filePath(QStringLiteral("settings.ini")), true);
+        CHECK(!local.settings_status.isEmpty());
+        CHECK(local.raw.empty() && local.indexed.empty());
+        local.persist(); CHECK(!local.settings_status.isEmpty());
+    }
+    std::cout << "Portable settings, default path relocation and missing-root refusal: PASS\n";
+    std::cout << "Isolated storage settings round trip: PASS\n";
+    std::cout << "Independent storage pools, PCAP rotation, fallback, all-unavailable and reconnect: PASS\n";
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return EXIT_FAILURE;
+}

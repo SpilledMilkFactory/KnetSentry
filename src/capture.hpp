@@ -4,6 +4,7 @@
 #include "discovery.hpp"
 #include "traffic_core.hpp"
 #include <QElapsedTimer>
+#include <QByteArray>
 #include <memory>
 
 namespace ks {
@@ -20,7 +21,8 @@ public:
     ~Capture();
     Capture(const Capture&) = delete;
     Capture& operator=(const Capture&) = delete;
-    bool start(const Lan& lan, bool promiscuous, QString& error);
+    std::function<void(const QByteArray&, quint32, quint32, quint32)> recorded;
+    bool start(const Lan& lan, bool promiscuous, QString& error, bool full_packets = false);
     void stop();
     bool active() const;
     bool poll(QString& error);
@@ -34,6 +36,7 @@ private:
     CaptureStats stats_;
     Lan lan_;
     QElapsedTimer clock_;
+    unsigned snaplen_{96};
     std::uint64_t last_ms_{}, last_bytes_{};
 };
 }
