@@ -53,15 +53,19 @@ void MapView::reset_camera() {
     verticalScrollBar()->setValue(verticalScrollBar()->minimum());
 }
 void MapView::contextMenuEvent(QContextMenuEvent* event) {
-    if (itemAt(event->pos())) { QGraphicsView::contextMenuEvent(event); return; }
+    if (dynamic_cast<DeviceNode*>(itemAt(event->pos()))) { QGraphicsView::contextMenuEvent(event); return; }
     QMenu menu(this);
     auto* reset = menu.addAction(QStringLiteral("Reset map layout and view"));
     if (menu.exec(event->globalPos()) == reset && reset_layout) reset_layout();
     event->accept();
 }
 DeviceNode::DeviceNode(Ip address) : address_(address) {
-    setFlags(ItemIsMovable | ItemIsSelectable);
+    setFlags(ItemIsMovable | ItemIsSelectable | ItemSendsGeometryChanges);
     setCursor(Qt::OpenHandCursor);
+}
+QVariant DeviceNode::itemChange(GraphicsItemChange change, const QVariant& value) {
+    if (change == ItemPositionHasChanged && moved) moved();
+    return QGraphicsItem::itemChange(change, value);
 }
 namespace {
 constexpr qreal card_width = 212, card_height = 152, step_x = 228, step_y = 168, margin = 14;
@@ -113,7 +117,7 @@ void draw_device_icon(QPainter* p, DeviceKind kind, const QColor& color) {
 }
 QRectF DeviceNode::boundingRect() const { return {-3, -3, card_width + 6, card_height + 6}; }
 void DeviceNode::update_device(const Device& device) {
-    confirmed_ = device.local || device.responded;
+    confirmed_ = device.local || device.responded || device.passive_source;
     mark_ = device.mark;
     hostname_ = device.hostname;
     manufacturer_ = device.manufacturer;
@@ -122,6 +126,8 @@ void DeviceNode::update_device(const Device& device) {
     open_ports_ = static_cast<unsigned>(std::count_if(device.ports.begin(), device.ports.end(),
         [](const auto& entry) { return entry.second == Outcome::open; }));
     state_ = device.local ? QStringLiteral("This computer") :
+        device.passive_source ? QStringLiteral("IPv4 source observed") :
+        device.passive ? QStringLiteral("IPv4 target observed") :
         mark_ == RefreshMark::missing ? QStringLiteral("Not confirmed this sweep") :
         device.responded ? QStringLiteral("TCP response observed") :
         device.cached ? QStringLiteral("Cached ARP hint") : device.gateway ? QStringLiteral("Route only · unconfirmed") : QStringLiteral("Awaiting observation");
@@ -187,6 +193,19 @@ Window::Window() {
     resolve_names_->setToolTip(QStringLiteral("Uses your system resolver; queries can leave the LAN."));
     options->addWidget(auto_scan_); options->addWidget(resolve_names_); options->addStretch(); options->addWidget(scope_label_);
     layout->addLayout(options);
+    auto* traffic_controls = new QHBoxLayout;
+    capture_start_ = new QPushButton(QStringLiteral("Start traffic capture"), root);
+    capture_stop_ = new QPushButton(QStringLiteral("Stop capture"), root); capture_stop_->setEnabled(false);
+    promiscuous_ = new QCheckBox(QStringLiteral("Promiscuous mode"), root);
+    promiscuous_->setToolTip(QStringLiteral("Optional: observe additional frames delivered to this interface; not whole-LAN visibility."));
+    traffic_controls->addWidget(capture_start_); traffic_controls->addWidget(capture_stop_);
+    traffic_controls->addWidget(promiscuous_); traffic_controls->addStretch(); layout->addLayout(traffic_controls);
+    capture_status_ = new QLabel(QStringLiteral("Capture stopped · no traffic measured"), root);
+    capture_status_->setWordWrap(true); layout->addWidget(capture_status_);
+    capture_tick_.setInterval(100);
+    connect(&capture_tick_, &QTimer::timeout, this, [this] { poll_capture(); });
+    connect(capture_start_, &QPushButton::clicked, this, [this] { start_capture(); });
+    connect(capture_stop_, &QPushButton::clicked, this, [this] { stop_capture(QStringLiteral("Capture stopped · links cleared")); });
     summary_ = new QLabel(root); summary_->setWordWrap(true); layout->addWidget(summary_);
     status_ = new QLabel(QStringLiteral("Choose your LAN and select Discover LAN. No network traffic is generated until you approve."), root);
     status_->setWordWrap(true); layout->addWidget(status_);
@@ -226,7 +245,7 @@ Window::Window() {
     inspector_ = new QPlainTextEdit(right); inspector_->setReadOnly(true); right_layout->addWidget(inspector_, 1);
     split->addWidget(map_panel); split->addWidget(right); split->setStretchFactor(0, 3); split->setStretchFactor(1, 1);
     split->setSizes({750, 280}); layout->addWidget(split, 1);
-    auto* footer = new QLabel(QStringLiteral("IPv4 discovery · TCP responses, Linux ARP hints and optional hostnames · No passive capture yet."), root);
+    auto* footer = new QLabel(QStringLiteral("IPv4 discovery · TCP responses, Linux ARP hints and optional hostnames · Traffic links show recent observed IPv4 communications, not physical topology."), root);
     footer->setWordWrap(true); layout->addWidget(footer);
     setCentralWidget(root);
     connect(reload, &QPushButton::clicked, this, [this] {
@@ -294,23 +313,25 @@ Window::Window() {
         }
         if (complete && approved_ && auto_scan_->isChecked()) repeat_.start();
         else if (!complete) {
+            if (approved_ && !still_available(*approved_)) stop_capture(QStringLiteral("Capture stopped · interface changed"));
             if (approved_) scope_label_->setText(QStringLiteral("Snapshot: ") + scope_text(approved_->scope));
             approved_.reset(); stop_hostnames(); resolve_names_->setEnabled(true);
         }
-        stop_->setEnabled(approved_.has_value());
+        stop_->setEnabled(approved_.has_value() || capture_.active());
     };
     reload_lans(); update_summary(); update_inspector();
     for (const auto& path : {QStringLiteral("/usr/share/ieee-data/oui.txt"), QStringLiteral("/usr/share/misc/oui.txt")}) {
         if (QFileInfo(path).isFile()) { load_manufacturers(path); if (manufacturers_.size()) break; }
     }
 }
-Window::~Window() { stop_hostnames(); scanner_.finished = {}; scanner_.stop(); }
-bool Window::empty_on_start() const { return devices_.empty() && nodes_.empty() && !approved_ && !scanner_.running(); }
+Window::~Window() { capture_tick_.stop(); capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop(); }
+bool Window::empty_on_start() const { return devices_.empty() && nodes_.empty() && !approved_ && !scanner_.running() && !capture_.active() && links_.empty(); }
 void Window::reload_lans() {
     const QSignalBlocker blocker(interfaces_);
     lans_ = available_lans(); interfaces_->clear();
     for (const auto& lan : lans_) interfaces_->addItem(lan.label + QStringLiteral(" — ") + ip_text(lan.scope.local) + QStringLiteral("  (") + scope_text(lan.scope) + ')');
     scan_->setEnabled(!lans_.empty() && !scanner_.running());
+    capture_start_->setEnabled(!lans_.empty() && !capture_.active());
     if (lans_.empty()) status_->setText(QStringLiteral("No supported private IPv4 /22–/30 interface found. Check your network connection."));
 }
 void Window::approve() {
@@ -320,7 +341,7 @@ void Window::approve() {
     const auto text = QStringLiteral("Discover devices on %1 using %2?\n\nKnetSentry will attempt TCP connections to eleven common ports on usable addresses in this private subnet, and read available local ARP cache hints. No application data is sent to the checked TCP ports. If hostname resolution is checked, the system resolver may send reverse DNS queries outside your LAN. Only approve a network you own or are authorized to assess.\n\nIf repeat is enabled, discovery runs again two minutes after each completed sweep, until Stop or application exit.")
         .arg(scope_text(lan.scope), lan.label);
     if (QMessageBox::question(this, QStringLiteral("Approve LAN discovery"), text, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
-    cancel();
+    cancel(!displayed_lan_ || *displayed_lan_ != lan);
     if (!displayed_lan_ || *displayed_lan_ != lan) reset_map();
     displayed_lan_ = lan; approved_ = lan;
     approved_names_ = resolve_names_->isChecked(); resolve_names_->setEnabled(false);
@@ -337,15 +358,95 @@ void Window::start_scan() {
     scan_->setEnabled(false); stop_->setEnabled(true);
     status_->setText(QStringLiteral("Discovering authorized LAN… devices appear as evidence arrives."));
 }
-void Window::cancel() {
+void Window::cancel(bool stop_traffic) {
+    if (stop_traffic) stop_capture(QStringLiteral("Capture stopped · links cleared"));
     repeat_.stop();
-    if (approved_) scope_label_->setText(QStringLiteral("Snapshot: ") + scope_text(approved_->scope));
+    if (approved_ && !capture_.active()) scope_label_->setText(QStringLiteral("Snapshot: ") + scope_text(approved_->scope));
     approved_.reset(); stop_hostnames(); scanner_.stop(); resolve_names_->setEnabled(true);
-    stop_->setEnabled(false);
+    stop_->setEnabled(capture_.active());
     scan_->setEnabled(interfaces_->count() > 0);
     status_->setText(QStringLiteral("Discovery stopped. Previously observed addresses are a snapshot, not live status."));
 }
+void Window::start_capture() {
+    const int index = interfaces_->currentIndex();
+    if (index < 0 || static_cast<std::size_t>(index) >= lans_.size()) return;
+    const auto lan = lans_[static_cast<std::size_t>(index)];
+    const bool promisc = promiscuous_->isChecked();
+    const auto message = QStringLiteral("Capture visible IPv4 traffic on %1 (%2)?\n\nOnly approve a LAN you are authorized to monitor. The selected interface may not see traffic between other devices. %3\nNo packets are saved. Short header buffers may contain payload bytes; only address and length metadata is used. Stop capture, change interface or close the app to end observation.")
+        .arg(lan.label, scope_text(lan.scope), promisc ? QStringLiteral("Promiscuous mode requested.") : QStringLiteral("Promiscuous mode disabled."));
+    if (QMessageBox::question(this, QStringLiteral("Approve passive capture"), message, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+    if (!displayed_lan_ || *displayed_lan_ != lan) { cancel(); reset_map(); displayed_lan_ = lan; }
+    QString error;
+    if (!capture_.start(lan, promisc, error)) {
+        stop_capture(QStringLiteral("Capture unavailable: ") + error + QStringLiteral(" Discovery remains available.")); return;
+    }
+    scope_label_->setText(scope_text(lan.scope));
+    auto& self = ensure(lan.scope.local); self.local = true; set_mac(lan.scope.local, lan.mac); self.hostname = QHostInfo::localHostName().left(253); update_device(lan.scope.local);
+    capture_start_->setEnabled(false); capture_stop_->setEnabled(true); promiscuous_->setEnabled(false); stop_->setEnabled(true);
+    last_render_ms_ = 0; capture_status_->setText(QStringLiteral("Capture active · waiting for first measurement")); capture_tick_.start();
+}
+void Window::stop_capture(const QString& reason) {
+    capture_tick_.stop(); capture_.stop(); clear_links();
+    for (auto& [address, device] : devices_) if (device.passive) { device.passive = device.passive_source = false; sync_device(address); }
+    capture_start_->setEnabled(interfaces_->count() > 0); capture_stop_->setEnabled(false); promiscuous_->setEnabled(true);
+    capture_status_->setText(reason); stop_->setEnabled(approved_.has_value());
+    if (!approved_ && displayed_lan_) scope_label_->setText(QStringLiteral("Snapshot: ") + scope_text(displayed_lan_->scope));
+    update_summary(); update_inspector();
+}
+void Window::poll_capture() {
+    QString error;
+    if (!capture_.poll(error)) { stop_capture(QStringLiteral("Capture stopped: ") + error); return; }
+    const auto now = capture_.elapsed_ms();
+    if (now - last_render_ms_ < 1000) return;
+    last_render_ms_ = now;
+    const auto& traffic = capture_.traffic(); const auto& stats = capture_.stats();
+    render_traffic(traffic, now);
+    const auto rate = stats.rate_available ? QString::number(stats.bits_per_second / 1000.0, 'f', 1) + QStringLiteral(" kbit/s") : QStringLiteral("measuring");
+    capture_status_->setText(QStringLiteral("Capture active · %1 observed · In %2 B | Out %3 B | LAN %4 B · Kernel drops: %5 · Rejected: %6 · Omitted link packets: %7\nTCP %8 | UDP %9 | ICMP %10 | Other %11 packets · Full poll batches %12 · up to 128 recent local pairs")
+        .arg(rate).arg(static_cast<qulonglong>(traffic.inbound.bytes)).arg(static_cast<qulonglong>(traffic.outbound.bytes)).arg(static_cast<qulonglong>(traffic.local.bytes))
+        .arg(stats.kernel_drops ? QString::number(*stats.kernel_drops) : QStringLiteral("unknown"))
+        .arg(static_cast<qulonglong>(stats.rejected)).arg(static_cast<qulonglong>(traffic.omitted_link_packets))
+        .arg(static_cast<qulonglong>(traffic.protocols[0].packets)).arg(static_cast<qulonglong>(traffic.protocols[1].packets))
+        .arg(static_cast<qulonglong>(traffic.protocols[2].packets)).arg(static_cast<qulonglong>(traffic.protocols[3].packets))
+        .arg(static_cast<qulonglong>(stats.full_batches)));
+}
+void Window::clear_links() {
+    for (const auto& [key, item] : links_) { (void)key; delete item; }
+    links_.clear();
+}
+void Window::update_links() {
+    for (const auto& [key, item] : links_) {
+        item->setLine(QLineF(nodes_.at(key.first)->sceneBoundingRect().center(), nodes_.at(key.second)->sceneBoundingRect().center()));
+    }
+}
+void Window::render_traffic(const Traffic& traffic, std::uint64_t now) {
+    bool added = false;
+    for (const auto& [address, counts] : traffic.addresses()) {
+        const bool new_address = !devices_.contains(address);
+        auto& d = ensure(address);
+        if (!d.passive || d.passive_source != (counts.sent.packets != 0)) { d.passive = true; d.passive_source = counts.sent.packets != 0; sync_device(address); }
+        added = added || new_address;
+    }
+    if (added && !scanner_.running()) layout_map(false);
+    // Draw up to 128 most recently active pairs, never gateway guesses or outside-LAN nodes.
+    std::vector<std::pair<Link, LinkTraffic>> recent;
+    for (const auto& entry : traffic.links()) {
+        if (now >= entry.second.last_ms && now - entry.second.last_ms <= 10000) recent.emplace_back(entry.first, entry.second);
+    }
+    std::sort(recent.begin(), recent.end(), [](const auto& a, const auto& b) { return a.second.last_ms > b.second.last_ms; });
+    if (recent.size() > 128) recent.resize(128);
+    clear_links();
+    for (const auto& [key, counts] : recent) {
+        auto* line = scene_->addLine(QLineF{}, QPen(QApplication::palette().color(QPalette::Highlight), 2));
+        line->setZValue(-1); line->setAcceptedMouseButtons(Qt::NoButton);
+        line->setToolTip(QStringLiteral("Observed pair %1 ↔ %2 · %3 packets / %4 IP bytes since link entry created")
+            .arg(ip_text(key.first), ip_text(key.second)).arg(static_cast<qulonglong>(counts.count.packets)).arg(static_cast<qulonglong>(counts.count.bytes)));
+        links_.emplace(key, line);
+    }
+    update_links(); update_summary(); update_inspector();
+}
 void Window::reset_map() {
+    stop_capture(QStringLiteral("Capture stopped · no traffic measured"));
     stop_hostnames(); displayed_lan_.reset(); completed_sweep_ = false; before_sweep_.clear();
     changing_selection_ = true; selected_.reset(); nodes_.clear(); rows_.clear(); devices_.clear(); scene_->clear(); list_->clear();
     scene_->setSceneRect(0, 0, 710, 420); view_->reset_camera(); changing_selection_ = false;
@@ -365,6 +466,7 @@ Device& Window::ensure(Ip address) {
         if (!nodes_.empty() && !scene_->items(node->sceneBoundingRect()).empty())
             node->setPos(margin, scene_->itemsBoundingRect().bottom() + margin);
         scene_->addItem(node); nodes_.emplace(address, node);
+        node->moved = [this] { update_links(); };
         scene_->setSceneRect(scene_->sceneRect().united(scene_->itemsBoundingRect().adjusted(-12, -12, 12, 12)));
         auto* row = new QListWidgetItem(ip_text(address)); row->setData(Qt::UserRole, address);
         list_->insertItem(static_cast<int>(std::distance(devices_.begin(), it)), row); rows_.emplace(address, row);
@@ -378,6 +480,7 @@ void Window::sync_device(Ip address) {
     auto label = ip_text(address);
     if (kind_of(d) != DeviceKind::unknown) label += QStringLiteral(" — ") + kind_text(kind_of(d));
     if (!d.hostname.isEmpty()) label += QStringLiteral(" — ") + d.hostname;
+    if (d.passive) label += QStringLiteral(" [traffic]");
     if (d.mark == RefreshMark::added) label += QStringLiteral(" [new]");
     else if (d.mark == RefreshMark::missing) label += QStringLiteral(" [not confirmed]");
     rows_.at(address)->setText(label);
@@ -396,18 +499,19 @@ void Window::select(Ip address) {
     changing_selection_ = false; update_inspector();
 }
 void Window::update_summary() {
-    std::size_t responsive = 0, cached = 0, missing = 0, route_only = 0, local = 0;
+    std::size_t responsive = 0, cached = 0, missing = 0, route_only = 0, local = 0, passive = 0;
     for (const auto& [address, d] : devices_) {
         (void)address;
+        if (d.passive) ++passive;
         if (d.local) ++local;
         else if (d.mark == RefreshMark::missing) ++missing;
         else if (d.responded) ++responsive;
         else if (d.cached) ++cached;
         else if (d.gateway) ++route_only;
     }
-    summary_->setText(QStringLiteral("%1 known addresses  |  %2 TCP responses  |  %3 cache-only hints  |  %4 not confirmed  |  %5 local  |  %6 route-only")
+    summary_->setText(QStringLiteral("%1 known addresses  |  %2 TCP responses  |  %3 cache-only hints  |  %4 not confirmed  |  %5 local  |  %6 route-only  |  %7 traffic-observed")
         .arg(static_cast<qulonglong>(devices_.size())).arg(static_cast<qulonglong>(responsive)).arg(static_cast<qulonglong>(cached))
-        .arg(static_cast<qulonglong>(missing)).arg(static_cast<qulonglong>(local)).arg(static_cast<qulonglong>(route_only)));
+        .arg(static_cast<qulonglong>(missing)).arg(static_cast<qulonglong>(local)).arg(static_cast<qulonglong>(route_only)).arg(static_cast<qulonglong>(passive)));
 }
 void Window::update_inspector() {
     if (!selected_) { inspector_->setPlainText(QStringLiteral("Select a discovered address to inspect its evidence.")); return; }
@@ -417,6 +521,7 @@ void Window::update_inspector() {
              d.local ? QStringLiteral("Local interface") : d.mark == RefreshMark::missing ? QStringLiteral("Not confirmed on latest completed sweep") : d.responded ? QStringLiteral("TCP response observed") : d.cached ? QStringLiteral("Cached ARP hint (may be stale)") : d.gateway ? QStringLiteral("Configured route only; not confirmed") : QStringLiteral("Awaiting observation"),
              d.mac.isEmpty() ? QStringLiteral("Unknown") : d.mac, d.manufacturer.isEmpty() ? QStringLiteral("Unknown / not assigned") : d.manufacturer,
              d.last_response.isValid() ? d.last_response.toString(Qt::ISODate) : QStringLiteral("None"));
+    if (d.passive) text += d.passive_source ? QStringLiteral("IPv4 source observed in this capture session (not authenticated identity).\n\n") : QStringLiteral("IPv4 destination mentioned in this capture session; not a response.\n\n");
     text += QStringLiteral("Role: %1\n%2\n\n").arg(kind_text(kind_of(d)), d.gateway ?
         QStringLiteral("From selected-interface default IPv4 route; not proof of physical topology or reachability.") :
         d.local ? QStringLiteral("From the local interface.") : QStringLiteral("Role inferred from hostname and observed open-port hints; not a verified device type."));
@@ -430,6 +535,15 @@ void Window::update_inspector() {
     }
     text += QStringLiteral("Open TCP ports observed this sweep: %1\nRefused TCP ports observed this sweep: %2\n\nPort names are conventional hints, not verified services. MAC registrants and hostnames are not authenticated device identities. No response does not establish that a device is offline.")
         .arg(open.isEmpty() ? QStringLiteral("None observed") : open.join(QStringLiteral(", ")), refused.isEmpty() ? QStringLiteral("None observed") : refused.join(QStringLiteral(", ")));
+    if (capture_.active()) {
+        const auto it = capture_.traffic().addresses().find(*selected_);
+        if (it != capture_.traffic().addresses().end()) {
+            const auto& counts = it->second;
+            text += QStringLiteral("\n\nCurrent capture session (observed IPv4 only):\nSent: %1 packets / %2 bytes\nReceived: %3 packets / %4 bytes")
+                .arg(static_cast<qulonglong>(counts.sent.packets)).arg(static_cast<qulonglong>(counts.sent.bytes))
+                .arg(static_cast<qulonglong>(counts.received.packets)).arg(static_cast<qulonglong>(counts.received.bytes));
+        } else text += QStringLiteral("\n\nNo traffic for this address observed in the current capture session.");
+    }
     inspector_->setPlainText(text);
 }
 void Window::begin_refresh() {

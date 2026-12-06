@@ -8,10 +8,10 @@ KnetSentry is a local-first desktop network discovery and defensive monitoring p
 
 ## Build and run
 
-Dependencies: CMake 3.25+, a C++23 compiler (GCC 12+ for the currently used language subset), Ninja and Qt 6.4+ Core, Network and Widgets. On Debian 12, Raspberry Pi OS Bookworm (64-bit), or Ubuntu:
+Dependencies: CMake 3.25+, a C++23 compiler (GCC 12+ for the currently used language subset), Ninja and Qt 6.4+ Core, Network and Widgets, and libpcap development files for the default desktop build. On Debian 12, Raspberry Pi OS Bookworm (64-bit), or Ubuntu:
 
 ```bash
-sudo apt install g++ cmake ninja-build qt6-base-dev qt6-qpa-plugins
+sudo apt install g++ cmake ninja-build qt6-base-dev qt6-qpa-plugins libpcap-dev
 cmake --preset release
 cmake --build --preset release --parallel 2
 ctest --preset release
@@ -24,7 +24,13 @@ The desktop itself runs as an ordinary user. Select your actual private IPv4 LAN
 
 The desktop enumerates live interfaces, runs bounded asynchronous TCP checks on eleven common ports, and shows IPv4 addresses, hostname and MAC hints, observed port states and conventional port names. Optional reverse DNS uses the system resolver after explicit approval; it may send private address queries outside the LAN. Uncheck **Resolve hostnames** before approval to disable it. Remote MAC hints currently come from Linux ARP cache snapshots; other platforms still need native remote-neighbor integration. Cached entries may be stale. A response is not authenticated device identity. Unanswered hosts are unknown. Cards show role icons, hostname, MAC registrant or MAC address, observation status and open-port count. Linux reads the selected interface’s on-link default IPv4 gateway at the beginning of each approved sweep; a route-only card is not proof of reachability. Windows and macOS currently leave the gateway unknown. Other roles are explicitly labeled hostname/open-port hints; conflicting or insufficient hints remain unknown. The map does not invent traffic links or verified device types. No discovery data is persisted by the application.
 
-For offline manufacturer hints on Debian, Ubuntu or Raspberry Pi OS, optionally install `ieee-data` (`sudo apt install ieee-data`). The app automatically reads `/usr/share/ieee-data/oui.txt` when present. Alternatively choose **Load manufacturer list…** and select a local IEEE MA-L `oui.txt` file. No vendor API is used, and no registry is bundled. The MAC registrant is a hint, not necessarily the device manufacturer; locally administered/randomized or unrecognized prefixes remain unknown. No traffic capture, persistent inventory, IPv6 discovery, threat intelligence or detection is yet implemented.
+For offline manufacturer hints on Debian, Ubuntu or Raspberry Pi OS, optionally install `ieee-data` (`sudo apt install ieee-data`). The app automatically reads `/usr/share/ieee-data/oui.txt` when present. Alternatively choose **Load manufacturer list…** and select a local IEEE MA-L `oui.txt` file. No vendor API is used, and no registry is bundled. The MAC registrant is a hint, not necessarily the device manufacturer; locally administered/randomized or unrecognized prefixes remain unknown. Persistent inventory, IPv6 discovery, threat intelligence and detection are still planned.
+
+## Passive traffic capture
+
+Choose the same private IPv4 LAN and click **Start traffic capture**, then approve the separate capture dialog. Capture does not start at launch. You can discover devices with capture stopped or unavailable. Optional promiscuous mode is off by default; it does not overcome switched-network visibility limitations. Capture supports Ethernet-style IPv4 metadata, not IPv6, explicit VLAN attribution, monitor-mode Wi-Fi, or arbitrary link types. Observed local address pairs form temporary map links, including discovery-generated packets. Outside-subnet IP traffic contributes to in/out totals but does not create external cards. No data is sent by the capture engine and no packets are written to disk. See [capture setup and limitations](docs/USER_GUIDE.md#passive-traffic-capture).
+
+For a discovery-only desktop build use `cmake --preset release -DKNETSENTRY_CAPTURE=OFF` (and explicitly turn it back ON for capture). The core-only build has no Qt or pcap dependency. Capture requires OS-provisioned access: do not run the GUI as root or grant capabilities to a mutable build-tree executable. Linux development setup, the direct-process privilege tradeoff and cleanup are documented in the user guide. macOS and Windows capture need native desktop qualification; Windows requires an appropriate independently installed Npcap runtime/SDK, with no bundled driver or library.
 
 ## Targets
 
