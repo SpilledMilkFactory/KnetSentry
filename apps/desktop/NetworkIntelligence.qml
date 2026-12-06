@@ -129,6 +129,12 @@ ColumnLayout {
         }
         Controls.Button {
             Layout.fillWidth: true
+            text: qsTr("Refresh manager-maintained device catalog")
+            enabled: panel.intelligence.configured && !panel.intelligence.busy
+            onClicked: panel.intelligence.startMaterializedCatalog()
+        }
+        Controls.Button {
+            Layout.fillWidth: true
             text: qsTr("Build retained discovery and resolution inventory")
             enabled: panel.intelligence.configured && !panel.intelligence.busy
             onClicked: panel.intelligence.startCatalog(false)
@@ -138,6 +144,12 @@ ColumnLayout {
             text: qsTr("Build all-retained device inventory (including traffic)")
             enabled: panel.intelligence.configured && !panel.intelligence.busy
             onClicked: panel.intelligence.startCatalog(true)
+        }
+        Controls.Button {
+            Layout.fillWidth: true
+            text: qsTr("Build detailed historical traffic breakdown")
+            enabled: panel.intelligence.configured && !panel.intelligence.busy
+            onClicked: panel.intelligence.startTrafficDetails(windowPicker.minutes, exactAddress.text)
         }
         Controls.TextField {
             Layout.fillWidth: true
@@ -316,6 +328,12 @@ ColumnLayout {
             text: qsTr("Traffic totals for selected address (all matching scopes)")
             enabled: panel.intelligence.selectedAddress.length > 0 && !panel.intelligence.trafficBusy
             onClicked: panel.intelligence.refreshTraffic(windowPicker.minutes, panel.intelligence.selectedAddress)
+        }
+        Controls.Button {
+            Layout.fillWidth: true
+            text: qsTr("Detailed traffic history for selected address (all matching scopes)")
+            enabled: panel.intelligence.selectedAddress.length > 0 && !panel.intelligence.busy
+            onClicked: panel.intelligence.startTrafficDetails(windowPicker.minutes, panel.intelligence.selectedAddress)
         }
         Controls.Button {
             Layout.fillWidth: true

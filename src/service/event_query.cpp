@@ -100,6 +100,10 @@ bool valid_event_query(const EventQuery& q) noexcept {
         storage::valid_network_filter({q.network_kind, q.network_address}) &&
         (!(storage::NetworkFilter{q.network_kind, q.network_address}).enabled() || (q.mode == 4 &&
             (q.source.empty() || q.source == agent::network_source))) &&
+        (!q.materialized_catalog || (q.mode == 4 && q.outcome == -1 && !q.descending && !q.traffic_window &&
+            q.source == agent::network_source && q.network_kind == storage::NetworkKind::Any && q.network_address.empty() &&
+            q.after <= network_intelligence::InventoryBuilder::max_assets)) &&
+        (!q.traffic_details || q.traffic_window.has_value()) &&
         (!q.traffic_window || (q.mode == 4 && q.outcome == -1 && q.descending && q.network_kind == storage::NetworkKind::Traffic &&
             q.traffic_window->from_ms > 0 && q.traffic_window->through_ms <= ceiling &&
             q.traffic_window->from_ms <= q.traffic_window->through_ms &&
@@ -114,21 +118,23 @@ std::string encode_event_request(const EventQuery& q, std::string_view id) {
         std::to_string(q.after) + " " + std::to_string(q.revision) + " " + (q.session.empty() ? "-" : q.session);
     if ((storage::NetworkFilter{q.network_kind, q.network_address}).enabled())
         result += " " + std::to_string(static_cast<unsigned>(q.network_kind)) + " " + (q.network_address.empty() ? "-" : q.network_address);
-    if (q.traffic_window) result += " R " + std::to_string(q.traffic_window->from_ms) + " " + std::to_string(q.traffic_window->through_ms);
+    if (q.traffic_window) result += std::string(q.traffic_details ? " H " : " R ") + std::to_string(q.traffic_window->from_ms) + " " + std::to_string(q.traffic_window->through_ms);
+    if (q.materialized_catalog) result += " C";
     return result + "\n";
 }
 std::optional<EventQuery> decode_event_request(std::string_view payload, std::string_view id) {
     if (!hex(id, 16) || payload.empty() || payload.size() > max_event_request || !payload.ends_with('\n')) { return {}; }
     payload.remove_suffix(1);
     std::array<std::string_view, 10> f{}; EventQuery q;
+    if (payload.ends_with(" C")) { q.materialized_catalog = true; payload.remove_suffix(2); }
     if (!fields(payload, f)) {
         std::array<std::string_view, 12> extended{};
         if (!fields(payload, extended)) {
             std::array<std::string_view, 15> rollup{};
             ReceiverWindow window;
-            if (!fields(payload, rollup) || rollup[12] != "R" || !number(rollup[13], window.from_ms) ||
+            if (!fields(payload, rollup) || (rollup[12] != "R" && rollup[12] != "H") || !number(rollup[13], window.from_ms) ||
                 !number(rollup[14], window.through_ms)) return {};
-            std::copy_n(rollup.begin(), extended.size(), extended.begin()); q.traffic_window = window;
+            std::copy_n(rollup.begin(), extended.size(), extended.begin()); q.traffic_window = window; q.traffic_details = rollup[12] == "H";
         }
         if (extended[10].size() != 1 || extended[10].front() < '0' || extended[10].front() > '4') return {};
         std::copy_n(extended.begin(), f.size(), f.begin());
@@ -148,7 +154,7 @@ std::optional<EventQuery> decode_event_request(std::string_view payload, std::st
 namespace {
 template<class Store>
 std::string query_events_impl(const Store* store, std::string_view session, const EventQuery& q, std::string_view id) {
-    if (!valid_event_query(q) || !hex(id, 16) || !hex(session, 32)) { return {}; }
+    if (!valid_event_query(q) || q.materialized_catalog || !hex(id, 16) || !hex(session, 32)) { return {}; }
     storage::SearchPage page;
     if (!store) { page.status = StoreStatus::Unavailable; }
     else if (!q.session.empty() && q.session != session) { page.status = StoreStatus::Stale; }
@@ -160,16 +166,16 @@ std::string query_events_impl(const Store* store, std::string_view session, cons
         query.status_id = outcome(q.outcome);
         query.network = {q.network_kind, q.network_address};
         if (q.traffic_window) {
-            query.limit = storage::EventStore::max_page;
+            if (!q.traffic_details) query.limit = storage::EventStore::max_page;
             query.received_from_ms = q.traffic_window->from_ms; query.received_through_ms = q.traffic_window->through_ms;
         }
         page = store->search(query);
     }
     const bool ok = page.status == StoreStatus::Ok;
-    if (page.events.size() > (q.traffic_window ? storage::EventStore::max_page : event_page_size)) { return {}; }
+    if (page.events.size() > (q.traffic_window && !q.traffic_details ? storage::EventStore::max_page : event_page_size)) { return {}; }
     std::string result = "KSIPC/1 EVENTS " + std::string(id) + " " + code(page.status) + " " + std::string(session) + " " +
         std::to_string(ok ? page.revision : 0) + " " + (ok && page.more ? "1" : "0") + "\n";
-    if (ok && q.traffic_window) {
+    if (ok && q.traffic_window && !q.traffic_details) {
         // Aggregate exactly one verified bounded store page; continuation
         // uses the ordinary revision/session/global-ID contract. No writes.
         if (std::ranges::any_of(page.events, [&](const auto& e) {
@@ -207,6 +213,48 @@ std::string query_events(const storage::EventStore* store, std::string_view sess
 std::string query_events(const storage::SplitStoreOwner& store, std::string_view session, const EventQuery& q, std::string_view id) {
     return query_events_impl(&store, session, q, id);
 }
+std::string query_catalog(network_intelligence::MaterializedCatalog& catalog, std::string_view session,
+    const EventQuery& q, std::string_view id, network_intelligence::MaterializedCatalog::Clock::time_point now, std::uint64_t receiver_ms) {
+    if (!valid_event_query(q) || !q.materialized_catalog || !hex(id, 16) || !hex(session, 32)) return {};
+    const auto* snapshot = q.session.empty() || q.session == session ? catalog.read(now, q.revision, receiver_ms) : nullptr;
+    const auto header = "KSIPC/1 EVENTS " + std::string(id) + " ";
+    if (!snapshot) return header + (q.after ? "STALE " : "UNAVAILABLE ") + std::string(session) + " 0 0\n";
+    const auto& view = snapshot->view;
+    const auto size = view.assets.size();
+    if (q.after > size || (q.after != 0 && q.after == size)) return header + "STALE " + std::string(session) + " 0 0\n";
+    const auto count = std::min(catalog_page_size, size - static_cast<std::size_t>(q.after));
+    auto result = header + "OK " + std::string(session) + " " + std::to_string(snapshot->revision) + " " +
+        (q.after + count < size ? "1" : "0") + "\nC " + std::to_string(view.records) + " " +
+        std::to_string(snapshot->receiver_ms) + " " + std::to_string(size) + " " + (view.more ? "0" : "1") + "\n";
+    auto it = view.assets.begin(); std::advance(it, static_cast<std::ptrdiff_t>(q.after));
+    for (std::size_t i = 0; i < count; ++i, ++it) {
+        const auto& [key, a] = *it;
+        const unsigned flags = (a.source_seen ? 1U : 0U) | (a.target_only ? 2U : 0U) | (a.discovery_seen ? 4U : 0U) |
+            (a.neighbor_seen ? 8U : 0U) | (a.mac_conflict ? 16U : 0U);
+        if (a.evidence.empty()) return {};
+        result += "A " + encode_hex(key.segment) + " " + key.address + " " + (key.local ? "1" : "0") + " " +
+            std::to_string(flags) + " " + std::to_string(a.mac) + " " + std::to_string(a.first_ms) + " " +
+            std::to_string(a.last_ms) + " " + std::to_string(a.sent.packets) + " " + std::to_string(a.sent.bytes) + " " +
+            std::to_string(a.received.packets) + " " + std::to_string(a.received.bytes) + " " +
+            std::to_string(a.evidence.front()) + " " + std::to_string(a.services.size()) + " " +
+            std::to_string(a.related_addresses.size()) + "\n";
+        // Keep full state in the materialization; the summary carries bounded
+        // latest service evidence and candidate examples, not a silent truncation.
+        std::vector<network_intelligence::Service> services;
+        for (const auto& [port, item] : a.services) { (void)port; services.push_back(item); }
+        std::ranges::sort(services, std::greater{}, &network_intelligence::Service::id);
+        for (std::size_t j = 0; j < std::min(catalog_service_sample, services.size()); ++j) {
+            const auto& item = services.at(j);
+            result += "S " + std::to_string(item.port) + " " + (item.open ? "1" : "0") + " " +
+                std::to_string(static_cast<unsigned>(item.signature)) + " " + std::to_string(item.id) + " " + std::to_string(item.received_ms) + "\n";
+        }
+        for (std::size_t j = 0; j < std::min(catalog_candidate_sample, a.related_addresses.size()); ++j) {
+            const auto& peer = a.related_addresses.at(j);
+            result += "L " + encode_hex(peer.segment) + " " + peer.address + "\n";
+        }
+    }
+    return result.size() <= max_event_response ? result : std::string{};
+}
 std::optional<EventPage> decode_event_page(std::string_view payload, std::string_view id, const EventQuery& q) {
     if (!valid_event_query(q) || !hex(id, 16) || payload.empty() || payload.size() > max_event_response || !payload.ends_with('\n')) { return {}; }
     const auto end = payload.find('\n'); std::array<std::string_view, 7> h{}; EventPage result;
@@ -220,7 +268,70 @@ std::optional<EventPage> decode_event_page(std::string_view payload, std::string
         return result;
     }
     if (result.page.revision == 0 || (q.revision && (q.revision != result.page.revision || q.session != result.session))) { return {}; }
-    if (q.traffic_window) {
+    if (q.materialized_catalog) {
+        CatalogPage c;
+        const auto line_end = payload.find('\n'); std::array<std::string_view, 5> f{};
+        if (line_end == payload.npos || !fields(payload.substr(0, line_end), f) || f[0] != "C" ||
+            !number(f[1], c.records) || !number(f[2], c.receiver_ms) || c.receiver_ms == 0 ||
+            !number(f[3], c.total) || c.total > network_intelligence::InventoryBuilder::max_assets || q.after > c.total ||
+            (q.after != 0 && q.after == c.total) || (f[4] != "0" && f[4] != "1")) return {};
+        c.caught_up = f[4] == "1"; payload.remove_prefix(line_end + 1);
+        const auto count = std::min<std::uint64_t>(catalog_page_size, c.total - q.after);
+        if (result.page.more != (q.after + count < c.total)) return {};
+        while (!payload.empty()) {
+            const auto newline = payload.find('\n'); std::array<std::string_view, 15> fields_a{};
+            if (newline == payload.npos || c.entries.size() >= count || !fields(payload.substr(0, newline), fields_a) || fields_a[0] != "A") return {};
+            const auto domain = decode_hex(fields_a[1]);
+            if (!domain || domain->size() > 192 || !std::ranges::all_of(*domain, [](char ch) { return ch >= ' ' && ch <= '~'; }) ||
+                fields_a[2].empty() || !storage::valid_network_filter({storage::NetworkKind::Any, fields_a[2]}) ||
+                (fields_a[3] != "0" && fields_a[3] != "1")) return {};
+            std::array<std::uint64_t, 11> n{};
+            for (std::size_t i = 0; i < n.size(); ++i) if (!number(fields_a[i + 4], n[i])) return {};
+            const auto traffic_ok = [&](std::uint64_t packets, std::uint64_t bytes) {
+                return packets <= c.records && (packets == 0 ? bytes == 0 : bytes / packets >= 20 &&
+                    (bytes / packets < 65575U || (bytes / packets == 65575U && bytes % packets == 0)));
+            };
+            if (n[0] == 0 || n[0] > 31 || n[1] > 0xffffffffffffULL || (n[1] & 0x010000000000ULL) != 0 ||
+                ((n[0] & 16U) != 0 && n[1] == 0) || n[2] == 0 || n[2] > n[3] || n[8] == 0 ||
+                n[9] > 65535 || n[9] > c.records || n[10] > 15 ||
+                (n[10] != 0 && (n[1] == 0 || (n[0] & 16U) != 0 || fields_a[3] != "1")) ||
+                !traffic_ok(n[4], n[5]) || !traffic_ok(n[6], n[7])) return {};
+            CatalogEntry e;
+            e.key = {*domain, std::string(fields_a[2]), fields_a[3] == "1"};
+            if (!c.entries.empty() && !(c.entries.back().key < e.key)) return {};
+            auto& a = e.asset;
+            a.source_seen = (n[0] & 1U) != 0; a.target_only = (n[0] & 2U) != 0;
+            a.discovery_seen = (n[0] & 4U) != 0; a.neighbor_seen = (n[0] & 8U) != 0; a.mac_conflict = (n[0] & 16U) != 0;
+            a.mac = n[1]; a.first_ms = n[2]; a.last_ms = n[3]; a.sent = {n[4], n[5]}; a.received = {n[6], n[7]};
+            a.evidence.push_back(n[8]); e.service_count = n[9]; e.candidate_count = n[10]; payload.remove_prefix(newline + 1);
+            std::uint64_t last_service{};
+            for (std::uint64_t j = 0; j < std::min<std::uint64_t>(catalog_service_sample, e.service_count); ++j) {
+                const auto end_s = payload.find('\n'); std::array<std::string_view, 6> f_s{}; std::array<std::uint64_t, 5> v{};
+                if (end_s == payload.npos || !fields(payload.substr(0, end_s), f_s) || f_s[0] != "S") return {};
+                for (std::size_t k = 0; k < v.size(); ++k) if (!number(f_s[k + 1], v[k])) return {};
+                if (v[0] == 0 || v[0] > 65535 || v[1] > 1 || v[2] > 9 || (!v[1] && v[2]) ||
+                    v[3] == 0 || v[3] > n[8] || (last_service && v[3] >= last_service) || v[4] < a.first_ms || v[4] > a.last_ms) return {};
+                const auto port = static_cast<std::uint16_t>(v[0]);
+                if (!a.services.emplace(port, network_intelligence::Service{port, v[1] != 0,
+                    static_cast<agent::live_packet::ServiceSignature>(v[2]), v[3], v[4]}).second) return {};
+                last_service = v[3]; payload.remove_prefix(end_s + 1);
+            }
+            for (std::uint64_t j = 0; j < std::min<std::uint64_t>(catalog_candidate_sample, e.candidate_count); ++j) {
+                const auto end_l = payload.find('\n'); std::array<std::string_view, 3> f_l{};
+                if (end_l == payload.npos || !fields(payload.substr(0, end_l), f_l) || f_l[0] != "L" ||
+                    !storage::valid_network_filter({storage::NetworkKind::Any, f_l[2]})) return {};
+                const auto link = decode_hex(f_l[1]);
+                if (!link || link->size() > 192 || !std::ranges::all_of(*link, [](char ch) { return ch >= ' ' && ch <= '~'; })) return {};
+                network_intelligence::AddressKey peer{*link, std::string(f_l[2]), true};
+                if (peer == e.key || (!a.related_addresses.empty() && !(a.related_addresses.back() < peer))) return {};
+                a.related_addresses.push_back(std::move(peer)); payload.remove_prefix(end_l + 1);
+            }
+            c.entries.push_back(std::move(e));
+        }
+        if (c.entries.size() != count || (c.total != 0 && c.records == 0)) return {};
+        result.catalog = std::move(c); return result;
+    }
+    if (q.traffic_window && !q.traffic_details) {
         std::array<std::string_view, 9> f{}; TrafficRollupPage r;
         if (payload.empty() || !payload.ends_with('\n')) return {};
         payload.remove_suffix(1);
@@ -272,7 +383,8 @@ std::optional<EventPage> decode_event_page(std::string_view payload, std::string
             e.network = agent::parse_network_evidence(*wire);
             if (!e.network || e.network->packet.observed_ms != e.time_ms) return {};
         } else if (!metadata.empty()) return {};
-        if (!storage::matches_network_filter({q.network_kind, q.network_address}, e.network)) return {};
+        if (!storage::matches_network_filter({q.network_kind, q.network_address}, e.network) ||
+            (q.traffic_window && (e.received_ms < q.traffic_window->from_ms || e.received_ms > q.traffic_window->through_ms))) return {};
         result.page.events.push_back(std::move(e)); previous = n[0]; payload.remove_prefix(newline + 1);
     }
     if (result.page.more && result.page.events.size() != event_page_size) { return {}; }

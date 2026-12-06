@@ -158,7 +158,8 @@ def main():
                 native = invoke(probe, '--client-network', ipc)
                 require(native.returncode == 0 and b'LIVE9 actual typed network IPC transport and native client: PASS' in native.stdout and
                         b'LIVE10 actual indexed network query and accounting IPC: PASS' in native.stdout and
-                        b'LIVE10 actual inventory attribution, rollup and rate IPC: PASS' in native.stdout,
+                        b'LIVE10 actual inventory attribution, rollup and rate IPC: PASS' in native.stdout and
+                        b'LIVE10 actual manager catalog and detailed history IPC: PASS' in native.stdout,
                         'typed network native client failed: ' + native.stderr.decode(errors='replace')[:200])
                 if DROP:
                     require(query(ipc / 'manager.sock', frame(network_request), False) == b'', 'foreign UID network history accepted')
@@ -169,6 +170,7 @@ def main():
             print('LIVE9 actual typed network IPC transport and native client: PASS')
             print('LIVE10 actual indexed network query and accounting IPC: PASS')
             print('LIVE10 actual inventory attribution, rollup and rate IPC: PASS')
+            print('LIVE10 actual manager catalog and detailed history IPC: PASS')
             index_dir = private(base / 'index-store')
             index_db = index_dir / db.name
             require(invoke(probe, '--seed-index', index_dir).returncode == 0, 'index fixture seed')

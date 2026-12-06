@@ -294,6 +294,7 @@ bool LocalIpcServer::process_split(AuditLog& audit) noexcept {
     if (!split_index_ || !audit.persistent()) return false;
     try {
         const auto degraded = [&](bool value) {
+            if (value) catalog_.invalidate();
             split_degraded_ = value;
             if (value == split_degraded_audited_) return true;
             if (!audit.record(value ? AuditEvent::StorageUnavailable : AuditEvent::StorageRecovered)) return false;
@@ -362,10 +363,12 @@ bool LocalIpcServer::process_split(AuditLog& audit) noexcept {
             next_retention_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
             if (audit_failed) return false;
             if (result.status != StoreStatus::Ok) {
+                catalog_.invalidate();
                 if ((authorized || retention_status_ != 5U) && !audit.record(AuditEvent::RetentionRefused)) return false;
                 retention_status_ = 5U;
                 static_cast<void>(volume_store_->active());
             } else if (result.reclaimed != 0) {
+                catalog_.invalidate(); // Never publish evidence removed by retention.
                 retention_status_ = 3U;
                 if (!audit.record(AuditEvent::RetentionReclaimed)) return false;
                 return true;
@@ -803,7 +806,18 @@ void LocalIpcServer::handle_client(int client, const Lifecycle& lifecycle,
             }
             if (!audit.record(AuditEvent::EventsAuthorized, actor)) { return; }
             const std::string_view session(event_session_.data(), event_session_.size());
-            const auto response = split_events_ ? query_events(*split_events_, session, *query, id) :
+            std::string response;
+            if (query->materialized_catalog) {
+                const bool first_request = !catalog_requested_;
+                catalog_requested_ = split_events_ != nullptr;
+                if (first_request && catalog_requested_ && !network_) {
+                    catalog_.step(*split_events_, std::chrono::steady_clock::now());
+                    next_catalog_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+                }
+                const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                response = query_catalog(catalog_, session, *query, id, std::chrono::steady_clock::now(),
+                    wall > 0 ? static_cast<std::uint64_t>(wall) : 0U);
+            } else response = split_events_ ? query_events(*split_events_, session, *query, id) :
                 query_events(event_store_, session, *query, id);
             if (!send_frame(client, response, max_event_response)) { report(HealthError::Transport, AuditEvent::TransportFailed); }
         } catch (...) { report(HealthError::Sampling, AuditEvent::SamplingFailed); }
@@ -921,7 +935,7 @@ bool LocalIpcServer::serve(const Lifecycle& lifecycle, HealthTracker& health, Au
         std::array<struct pollfd, 2> ready{{
             {signal_fd_, POLLIN, 0}, {listen_fd_, POLLIN, 0}
         }};
-        const int rc = ::poll(ready.data(), ready.size(), (ingress_ || device_ || network_) ? 20 : ((index_store_ || split_index_ || !detection_identity_.empty()) ? index_interval_ms : -1));
+        const int rc = ::poll(ready.data(), ready.size(), (ingress_ || device_ || network_ || catalog_requested_) ? 20 : ((index_store_ || split_index_ || !detection_identity_.empty()) ? index_interval_ms : -1));
         if (rc < 0 && errno == EINTR) { continue; }
         if (rc < 0 || (ready[0].revents & (POLLERR | POLLNVAL | POLLHUP)) != 0 ||
             (ready[1].revents & (POLLERR | POLLNVAL | POLLHUP)) != 0) { break; }
@@ -962,6 +976,12 @@ bool LocalIpcServer::serve(const Lifecycle& lifecycle, HealthTracker& health, Au
             const bool discovery_was_active = network_->discovery_active();
             if (!network_->step()) { break; }
             if ((was_active && !network_->active()) || (discovery_was_active && network_->discovery_withdrawn())) health.record(HealthError::Sampling);
+        }
+        if (split_events_ && (network_ || catalog_requested_) && Clock::now() >= next_catalog_) {
+            // Catalog is advisory and bounded. Failure must not take down capture.
+            try { catalog_.step(*split_events_, Clock::now()); }
+            catch (...) { catalog_.invalidate(); }
+            next_catalog_ = Clock::now() + std::chrono::milliseconds(500);
         }
         if ((ready[1].revents & POLLIN) != 0) {
             const int client = ::accept4(listen_fd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);

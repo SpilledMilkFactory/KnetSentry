@@ -241,6 +241,83 @@ void live8_query_contract() {
     require(fetch(store, rollup).traffic->local_bytes == 160, "LIVE10 exact address receiver aggregate");
     require(!decode_event_page("KSIPC/1 EVENTS 0123456789abcdef OK 0123456789abcdef0123456789abcdef 1 0\nR 1 1 0 1 0 0 1 80\n", request_id, rollup),
         "LIVE10 malformed aggregate refusal");
+    auto detail = query; detail.descending = true; detail.network_kind = NetworkKind::Traffic;
+    detail.traffic_window = ReceiverWindow{100, 200}; detail.traffic_details = true;
+    ni::InventoryBuilder history(true);
+    for (;;) {
+        const auto batch = fetch(store, detail);
+        require(!batch.traffic && history.append(batch.page.events, batch.page.more), "LIVE10 detailed receiver window page");
+        if (!batch.page.more) break;
+        detail.after = batch.page.events.back().id; detail.revision = batch.page.revision; detail.session = batch.session;
+    }
+    const auto full_history = history.snapshot();
+    require(full_history && full_history->records == 78 && full_history->east_west.bytes == 6200 &&
+        full_history->protocols.at(17).packets == 78 && full_history->minutes.at(0).bytes == 6200 &&
+        full_history->conversations.size() == 4 && std::ranges::any_of(full_history->conversations, [](const auto& entry) {
+            return entry.second.packets == 75 && entry.second.bytes == 6000;
+        }), "LIVE10 detailed cumulative conversation/protocol/port/minute totals");
+    detail.after = 0; detail.revision = 0; detail.session.clear(); detail.traffic_window = ReceiverWindow{200, 200};
+    auto wrong_window = detail; wrong_window.traffic_window = ReceiverWindow{100, 100};
+    require(!decode_event_page(response_for(store, detail), request_id, wrong_window), "LIVE10 detailed receiver window refusal");
+    detail.traffic_window.reset(); require(encode_event_request(detail, request_id).empty(), "LIVE10 detailed window required");
+    ni::InventoryBuilder incremental(false, true);
+    require(incremental.append(richer.page.events, false) && incremental.snapshot()->records == 8, "LIVE10 initial materialization");
+    auto newer = query; newer.after = 8; newer.revision = fetch(store, query).page.revision; newer.session = session;
+    const auto later = fetch(store, newer);
+    require(incremental.append(later.page.events, later.page.more) && incremental.snapshot()->records == 16 &&
+        !incremental.append(later.page.events, false) && !incremental.snapshot(), "LIVE10 incremental admission and replay refusal");
+    std::cout << "LIVE10 detailed retained traffic and incremental catalog contracts: PASS\n";
+    struct DeltaFixture final : SplitStoreOwner {
+        std::vector<EventSummary> rows;
+        mutable EventId requested{};
+        std::uint64_t epoch{};
+        bool waiting{};
+        bool failed{};
+        ReadResult<SplitCapacity> capacity() const override { return {}; }
+        AppendResult append(const RawInput&) override { return {}; }
+        IndexResult index(EventId) override { return {}; }
+        SearchPage search(const SearchQuery&) const override { return {}; }
+        PendingPage pending(EventId, std::optional<std::uint64_t>, std::size_t) const override { return {}; }
+        CatalogDelta catalog_delta(EventId after) const override {
+            requested = after;
+            CatalogDelta result;
+            result.expired_indexes = epoch;
+            result.pending = waiting;
+            result.page.status = failed ? StoreStatus::Unavailable : waiting ? StoreStatus::IndexPending : StoreStatus::Ok;
+            if (!waiting && !failed) {
+                for (const auto& row : rows) if (row.id > after) result.page.events.push_back(row);
+            }
+            return result;
+        }
+    } source;
+    source.rows = richer.page.events;
+    ni::MaterializedCatalog materialized;
+    const auto now = ni::MaterializedCatalog::Clock::time_point{std::chrono::seconds(100)};
+    materialized.step(source, now);
+    const auto* published = materialized.read(now, 0, 100);
+    require(published && published->view.records == 8 && source.requested == 0, "LIVE10 initial catalog publication");
+    const auto rev = published->revision;
+    source.rows.push_back(later.page.events.front());
+    materialized.step(source, now + std::chrono::seconds(1));
+    published = materialized.read(now + std::chrono::seconds(1), rev, 101);
+    require(source.requested == 8 && published && published->view.records == 8, "LIVE10 stable publication during new admissions");
+    const auto next = now + std::chrono::seconds(31);
+    materialized.step(source, next);
+    require(!materialized.read(next, rev, 131), "LIVE10 expired publication refusal");
+    published = materialized.read(next, 0, 131);
+    require(published && published->view.records == 9 && published->revision != rev && source.requested == 9, "LIVE10 next publication includes admission");
+    source.waiting = true; materialized.step(source, next);
+    require(!materialized.read(next, 0, 131), "LIVE10 pending index publication refusal");
+    source.waiting = false; source.epoch = 1; source.rows.erase(source.rows.begin());
+    materialized.step(source, next);
+    require(!materialized.read(next, 0, 131), "LIVE10 index expiry invalidates publication");
+    materialized.step(source, next);
+    published = materialized.read(next, 0, 131);
+    require(source.requested == 0 && published && published->view.records == 8, "LIVE10 catalog rebuild after expiry");
+    source.failed = true; materialized.step(source, next);
+    require(!materialized.read(next, 0, 131), "LIVE10 unavailable owner invalidates catalog");
+    std::cout << "LIVE10 materialized catalog publication and expiry invalidation: PASS\n";
+
     rollup.traffic_window = ReceiverWindow{100, 86400100};
     require(encode_event_request(rollup, request_id).empty(), "LIVE10 oversized receiver window refusal");
     ni::RollingTraffic rate; rate.start(100);
@@ -363,6 +440,34 @@ void client_network_check(std::string_view dir) {
     const auto rollup = client_page(dir, q);
     require(rollup.traffic && rollup.traffic->records == 3 && rollup.traffic->local_bytes == 220 && !rollup.page.more && rollup.page.events.empty(),
         "LIVE10 actual receiver-time traffic rollup");
+    q = {}; q.mode = 4; q.source = network_source; q.materialized_catalog = true;
+    auto materialized = client_page(dir, q);
+    const auto catalog_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!materialized.catalog && std::chrono::steady_clock::now() < catalog_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100)); materialized = client_page(dir, q);
+    }
+    require(materialized.catalog && materialized.catalog->caught_up && materialized.catalog->records == 9 &&
+        materialized.catalog->total >= materialized.catalog->entries.size(), "LIVE10 actual manager materialized catalog");
+    const auto total_assets = materialized.catalog->total;
+    std::size_t seen = materialized.catalog->entries.size();
+    bool service_seen = std::ranges::any_of(materialized.catalog->entries, [](const auto& e) { return std::ranges::any_of(e.asset.services, [](const auto& svc) { return svc.second.signature == live_packet::ServiceSignature::Ssh2; }); });
+    bool candidate_seen = std::ranges::any_of(materialized.catalog->entries, [](const auto& e) { return !e.asset.related_addresses.empty(); });
+    while (materialized.page.more) {
+        q.after = seen; q.revision = materialized.page.revision; q.session = materialized.session;
+        materialized = client_page(dir, q);
+        require(materialized.catalog && materialized.catalog->records == 9 && materialized.catalog->total == total_assets, "LIVE10 materialized publication continuation");
+        seen += materialized.catalog->entries.size();
+        service_seen |= std::ranges::any_of(materialized.catalog->entries, [](const auto& e) { return std::ranges::any_of(e.asset.services, [](const auto& svc) { return svc.second.signature == live_packet::ServiceSignature::Ssh2; }); });
+        candidate_seen |= std::ranges::any_of(materialized.catalog->entries, [](const auto& e) { return !e.asset.related_addresses.empty(); });
+    }
+    require(seen == total_assets && service_seen && candidate_seen, "LIVE10 complete materialized catalog and service counts");
+    q.after = 1; q.revision = materialized.page.revision; q.session = std::string(32, 'f');
+    require(client_page(dir, q).page.status == StoreStatus::Stale, "LIVE10 catalog stale session refusal");
+    q = {}; q.mode = 4; q.source = network_source; q.descending = true; q.network_kind = NetworkKind::Traffic;
+    q.traffic_window = ReceiverWindow{100, 100}; q.traffic_details = true;
+    const auto detail = client_page(dir, q);
+    require(detail.page.events.size() == 3 && !detail.traffic && !detail.page.more, "LIVE10 actual detailed history IPC");
+    std::cout << "LIVE10 actual manager catalog and detailed history IPC: PASS\n";
     for (const auto kind : {NetworkRead::Capture, NetworkRead::Ports, NetworkRead::Hosts, NetworkRead::Rates}) {
         HealthClient client; client.begin_network(dir, request_id, kind);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);

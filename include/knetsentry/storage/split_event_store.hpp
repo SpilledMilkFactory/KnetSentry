@@ -49,6 +49,14 @@ struct SplitCapacity {
     bool admission_full{};
 };
 // Common serialized manager interface; both owners preserve raw-first ACKs.
+// Trusted serialized inventory consumer only. A cursor may advance across
+// append-only revisions only when all admitted rows are indexed. Index expiry
+// invalidates the entire materialized view; it is never a retention exemption.
+struct CatalogDelta {
+    SearchPage page;
+    std::uint64_t expired_indexes{};
+    bool pending{};
+};
 class SplitStoreOwner {
 public:
     virtual ~SplitStoreOwner() = default;
@@ -56,6 +64,7 @@ public:
     [[nodiscard]] virtual AppendResult append(const RawInput& input) = 0;
     [[nodiscard]] virtual IndexResult index(EventId id) = 0;
     [[nodiscard]] virtual SearchPage search(const SearchQuery& query) const = 0;
+    [[nodiscard]] virtual CatalogDelta catalog_delta(EventId after) const { (void)after; return {}; }
     [[nodiscard]] virtual PendingPage pending(EventId after, std::optional<std::uint64_t> revision,
         std::size_t limit) const = 0;
 };
@@ -75,6 +84,7 @@ public:
     [[nodiscard]] IndexResult index(EventId id) override;
     [[nodiscard]] ReadResult<RawEvidence> raw(EventId id) const;
     [[nodiscard]] SearchPage search(const SearchQuery& query) const override;
+    [[nodiscard]] CatalogDelta catalog_delta(EventId after) const override;
     [[nodiscard]] PendingPage pending(EventId after, std::optional<std::uint64_t> revision,
         std::size_t limit) const override;
 private:
@@ -264,6 +274,7 @@ public:
     [[nodiscard]] IndexResult index(EventId id) override;
     [[nodiscard]] ReadResult<RawEvidence> raw(EventId id) const;
     [[nodiscard]] SearchPage search(const SearchQuery& query) const override;
+    [[nodiscard]] CatalogDelta catalog_delta(EventId after) const override;
     [[nodiscard]] PendingPage pending(EventId after, std::optional<std::uint64_t> revision,
         std::size_t limit) const override;
     // Enumerate eligible slot numbers in wraparound order; caller must verify
@@ -271,6 +282,7 @@ public:
     [[nodiscard]] static std::vector<std::size_t> circular_order(std::size_t active,
         std::size_t count);
 private:
+    [[nodiscard]] SearchPage search_impl(const SearchQuery& query, CatalogDelta* catalog) const;
     [[nodiscard]] StoreStatus relocate_index(std::size_t slot, const std::string& parent, bool missing_index = false);
     [[nodiscard]] AppendResult append_direct(const RawInput& input);
     struct Impl;

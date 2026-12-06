@@ -67,7 +67,8 @@ NetworkIntelligenceModel::NetworkIntelligenceModel(const QString& directory, QOb
     connect(&refresh_, &QTimer::timeout, this, [this] { refresh(); refreshCoverage(); if (!traffic_busy_ && !traffic_more_) refreshTraffic(1, QString{}); });
     connect(&expiry_, &QTimer::timeout, this, [this] { discard(tr("Stored network snapshot expired. Refresh to view evidence.")); });
     connect(&deadline_, &QTimer::timeout, this, [this] {
-        if (catalog_mode_ && catalog_.records() != 0) publish(true, false);
+        if (materialized_mode_ && materialized_header_ && !materialized_view_.assets.empty()) publish(true, false);
+        else if (catalog_mode_ && catalog_.records() != 0) publish(true, false);
         else if (!pending_.empty()) publish(true, false);
         else discard(tr("Network snapshot query deadline exceeded."));
     });
@@ -79,12 +80,13 @@ void NetworkIntelligenceModel::setDirectory(const QString& directory) {
 }
 void NetworkIntelligenceModel::discard(const QString& reason) {
     client_.cancel(); exchange_.stop(); expiry_.stop(); deadline_.stop(); pending_.clear();
-    catalog_ = {}; catalog_pages_ = 0;
+    catalog_ = ni::InventoryBuilder(detail_window_.has_value()); catalog_pages_ = 0;
+    materialized_view_ = {}; materialized_services_.clear(); materialized_candidates_.clear(); materialized_header_.reset();
     query_ = {}; snapshot_.reset(); keys_.clear(); peer_keys_.clear(); labels_.clear(); peer_labels_.clear(); peer_links_.clear(); minute_labels_.clear(); minute_bytes_.clear();
     selected_ = -1; detail_.clear(); busy_ = false; older_ = false; summary_ = reason; Q_EMIT changed();
 }
 void NetworkIntelligenceModel::clear() {
-    automatic_ = false; catalog_mode_ = false; refresh_.stop(); filter_.clear(); address_.clear(); kind_ = storage::NetworkKind::Any; selection_.reset();
+    automatic_ = false; catalog_mode_ = false; materialized_mode_ = false; detail_window_.reset(); refresh_.stop(); filter_.clear(); address_.clear(); kind_ = storage::NetworkKind::Any; selection_.reset();
     coverage_client_.cancel(); coverage_exchange_.stop(); coverage_expiry_.stop(); coverage_kind_ = service::NetworkRead::None;
     coverage_ = tr("Live capture and discovery accounting not requested.");
     finishTraffic(tr("No traffic window requested."));
@@ -103,6 +105,8 @@ void NetworkIntelligenceModel::refresh() {
     discard(tr("Reading audited indexed network evidence…"));
     query_.mode = 4; query_.source = std::string(agent::network_source); query_.descending = true;
     query_.network_kind = kind_; query_.network_address = address_.toUtf8().toStdString();
+    query_.traffic_window = detail_window_; query_.traffic_details = detail_window_.has_value();
+    if (materialized_mode_) { query_.materialized_catalog = true; query_.descending = false; }
     busy_ = true; deadline_.start(); request(); Q_EMIT changed();
 }
 QString NetworkIntelligenceModel::selectedAddress() const {
@@ -115,12 +119,30 @@ void NetworkIntelligenceModel::setQuery(int kind, const QString& address) {
     if (!storage::valid_network_filter({requested, numeric})) {
         discard(tr("Invalid exact IPv4 or canonical IPv6 address.")); return;
     }
-    catalog_mode_ = false; kind_ = requested; address_ = address; filter_.clear(); selection_.reset(); refresh();
+    catalog_mode_ = false; materialized_mode_ = false; detail_window_.reset(); kind_ = requested; address_ = address; filter_.clear(); selection_.reset(); refresh();
 }
 void NetworkIntelligenceModel::startCatalog(bool includeTraffic) {
     if (!configured() || busy_) return;
-    automatic_ = false; refresh_.stop(); catalog_mode_ = true;
+    automatic_ = false; refresh_.stop(); catalog_mode_ = true; materialized_mode_ = false; detail_window_.reset();
     kind_ = includeTraffic ? storage::NetworkKind::Any : storage::NetworkKind::Inventory;
+    address_.clear(); filter_.clear(); selection_.reset(); refresh();
+}
+void NetworkIntelligenceModel::startTrafficDetails(int minutes, const QString& address) {
+    if (!configured() || busy_ || (minutes != 1 && minutes != 15 && minutes != 60 && minutes != 1440) || address.size() > 45) return;
+    if (!storage::valid_network_filter({storage::NetworkKind::Traffic, address.toUtf8().toStdString()})) {
+        discard(tr("Invalid exact address for detailed traffic window.")); return;
+    }
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    const auto duration = static_cast<qint64>(minutes) * 60000;
+    if (now <= duration) { discard(tr("Invalid receiver clock.")); return; }
+    automatic_ = false; refresh_.stop(); catalog_mode_ = true; materialized_mode_ = false;
+    detail_window_ = service::ReceiverWindow{static_cast<std::uint64_t>(now - duration), static_cast<std::uint64_t>(now - 1)};
+    kind_ = storage::NetworkKind::Traffic; address_ = address; filter_.clear(); selection_.reset(); refresh();
+}
+void NetworkIntelligenceModel::startMaterializedCatalog() {
+    if (!configured() || busy_) return;
+    automatic_ = false; refresh_.stop(); catalog_mode_ = true; materialized_mode_ = true;
+    detail_window_.reset(); kind_ = storage::NetworkKind::Any;
     address_.clear(); filter_.clear(); selection_.reset(); refresh();
 }
 void NetworkIntelligenceModel::older() {
@@ -286,6 +308,36 @@ void NetworkIntelligenceModel::advance() {
     if (client_.state() != service::HealthQueryState::Available || !response) {
         discard(tr("Network evidence query unavailable or rejected.")); return;
     }
+    if (materialized_mode_) {
+        if (response->page.status != storage::StoreStatus::Ok || !response->catalog ||
+            (!query_.session.empty() && (response->session != query_.session || response->page.revision != query_.revision))) {
+            discard(tr("Manager catalog unavailable, rebuilding, or snapshot expired. Refresh to retry.")); return;
+        }
+        const auto& page = *response->catalog;
+        if (materialized_header_ && (materialized_header_->records != page.records || materialized_header_->receiver_ms != page.receiver_ms ||
+            materialized_header_->total != page.total || materialized_header_->caught_up != page.caught_up)) {
+            discard(tr("Inconsistent manager catalog publication.")); return;
+        }
+        if (!materialized_header_) {
+            materialized_header_ = page; materialized_header_->entries.clear();
+            materialized_view_.records = static_cast<std::size_t>(page.records);
+        }
+        for (const auto& entry : page.entries) {
+            if ((!materialized_view_.assets.empty() && !(materialized_view_.assets.rbegin()->first < entry.key)) ||
+                !materialized_view_.assets.emplace(entry.key, entry.asset).second) {
+                discard(tr("Duplicate or unordered manager catalog entry.")); return;
+            }
+            materialized_services_.emplace(entry.key, entry.service_count);
+            materialized_candidates_.emplace(entry.key, entry.candidate_count);
+        }
+        if (materialized_view_.assets.size() > page.total || (!response->page.more && materialized_view_.assets.size() != page.total)) {
+            discard(tr("Invalid manager catalog page extent.")); return;
+        }
+        query_.session = response->session; query_.revision = response->page.revision;
+        query_.after = materialized_view_.assets.size(); ++catalog_pages_;
+        if (!response->page.more || catalog_pages_ == 64) { publish(response->page.more, false); return; }
+        client_.cancel(); request(); return;
+    }
     if (catalog_mode_) {
         if (response->page.status != storage::StoreStatus::Ok ||
             (!query_.session.empty() && (response->session != query_.session || response->page.revision != query_.revision)) ||
@@ -316,18 +368,29 @@ void NetworkIntelligenceModel::advance() {
 }
 void NetworkIntelligenceModel::publish(bool more, bool changed_revision) {
     if (!pending_.empty()) query_.after = pending_.back().id;
-    snapshot_ = catalog_mode_ ? catalog_.snapshot() : ni::project(pending_, more);
+    snapshot_ = materialized_mode_ ? std::optional<Projection>(materialized_view_) : catalog_mode_ ? catalog_.snapshot() : ni::project(pending_, more);
     client_.cancel(); exchange_.stop(); deadline_.stop(); pending_.clear(); busy_ = false;
     if (!snapshot_) { discard(tr("Invalid network snapshot; no attribution displayed.")); return; }
     const auto& s = *snapshot_;
     const auto local = std::count_if(s.assets.begin(), s.assets.end(), [](const auto& entry) { return entry.first.local; });
+    if (materialized_mode_ && materialized_header_) {
+        const auto& h = *materialized_header_;
+        summary_ = tr("Manager-maintained catalog · %1 of %2 scoped address entries · %3 local entries shown\n%4 indexed observations processed · published %5")
+            .arg(number(s.assets.size()), number(h.total), number(static_cast<std::uint64_t>(local)), number(h.records), timestamp(h.receiver_ms));
+        summary_ += h.caught_up ? tr("\nCaught up at publication; newer admissions may follow.") : tr("\nBackfill in progress at publication; incomplete catalog.");
+        if (more) summary_ += tr("\nMore address entries in this immutable publication; continue before it expires.");
+        summary_ += tr("\nRetained evidence only. Latest evidence reference, bounded service and candidate summaries per address; use indexed history for full details. No authenticated identity asserted.");
+        older_ = more; expiry_.start(); rebuild(selection_); return;
+    }
     summary_ = tr("%1 indexed network records · %2 scoped LAN address entries · %3 directed conversations\nInbound: %4\nOutbound: %5\nEast-west: %6")
         .arg(number(s.records), number(static_cast<std::uint64_t>(local)), number(s.conversations.size()), traffic(s.inbound), traffic(s.outbound), traffic(s.east_west));
     if (s.records != 0) summary_ += tr("\nReceiver time range: %1 – %2").arg(timestamp(s.first_ms), timestamp(s.last_ms));
     summary_ += changed_revision ? tr("\nStorage changed during paging; first coherent page only.") : more ? tr("\nOlder records omitted by the bounded view; use Older indexed records.") : tr("\nEnd of returned indexed history.");
     if (catalog_mode_) summary_ += more ? tr("\nPartial retained catalog: continue older indexed records to accumulate the same revision.") :
         tr("\nComplete matching retained catalog. Subject to index retention; only observed/discovered addresses, not proof of all physical hosts.");
-    if (catalog_mode_) summary_ += tr("\nCatalog limits: 4,096 scoped addresses, 32,768 distinct address/service pairs, latest 16 evidence IDs per address; use traffic history for conversation details.");
+    if (detail_window_) summary_ += tr("\nDetailed traffic window %1 – %2: %3. Up to 8,192 distinct directed port/protocol conversations and 32,768 address/minute pairs; no silent clipping.")
+        .arg(timestamp(detail_window_->from_ms), timestamp(detail_window_->through_ms), more ? tr("partial") : tr("complete matching retained history"));
+    if (catalog_mode_ && !detail_window_) summary_ += tr("\nCatalog limits: 4,096 scoped addresses, 32,768 distinct address/service pairs, latest 16 evidence IDs per address; use traffic history for conversation details.");
     if (kind_ == storage::NetworkKind::Inventory)
         summary_ += tr("\nDurably indexed discovery and address-resolution evidence, independent of packet volume; subject to index retention. Target mentions are not confirmed devices.");
     summary_ += tr("\nNot a physical network inventory guarantee or link bandwidth measurement; duplicate observations across sensors are not deduplicated.");
@@ -374,18 +437,38 @@ void NetworkIntelligenceModel::inspect(const Key& key) {
     for (const auto& related : a.related_addresses)
         detail_ += tr("\nCandidate same-link address (matching unauthenticated MAC claim): %1").arg(label(related));
     detail_ += tr("\nFirst/last in returned evidence: %1 – %2\nSent: %3\nReceived: %4").arg(timestamp(a.first_ms), timestamp(a.last_ms), traffic(a.sent), traffic(a.received));
+    if (materialized_mode_) {
+        detail_ += tr("\nDiscovered service entries: %1 (%2 newest shown). Candidate addresses: %3 (%4 shown). Use indexed history for complete details.")
+            .arg(number(materialized_services_.at(key)), number(a.services.size()), number(materialized_candidates_.at(key)), number(a.related_addresses.size()));
+    }
     for (const auto& [port, observed] : a.services) {
         detail_ += tr("\nTCP %1: %2 · greeting %3 · evidence #%4 at %5").arg(number(port), observed.open ? tr("open observed") : tr("refused observed"),
             signature(observed.signature), number(observed.id), timestamp(observed.received_ms));
     }
     struct Links { ni::Traffic sent, received; };
     std::map<Key, Links> links;
+    std::map<std::uint16_t, Links> protocols;
+    std::map<std::pair<std::uint16_t, std::uint16_t>, Links> ports;
+    const auto accumulate = [](ni::Traffic& into, const ni::Traffic& from) {
+        into.packets += from.packets; into.bytes += from.bytes;
+    };
     for (const auto& [conversation, total] : snapshot_->conversations) {
         if (conversation.source != key && conversation.destination != key) continue;
         const bool outgoing = conversation.source == key;
         const auto& peer = outgoing ? conversation.destination : conversation.source;
         auto& aggregate = outgoing ? links[peer].sent : links[peer].received;
-        aggregate.packets += total.packets; aggregate.bytes += total.bytes;
+        accumulate(aggregate, total);
+        auto& by_protocol = protocols[conversation.protocol];
+        accumulate(outgoing ? by_protocol.sent : by_protocol.received, total);
+        if (conversation.protocol == 6 || conversation.protocol == 17) {
+            auto& by_port = ports[{conversation.protocol, outgoing ? conversation.source_port : conversation.destination_port}];
+            accumulate(outgoing ? by_port.sent : by_port.received, total);
+        }
+        if (conversation.source == key && conversation.destination == key) {
+            accumulate(links[peer].received, total); accumulate(by_protocol.received, total);
+            if (conversation.protocol == 6 || conversation.protocol == 17)
+                accumulate(ports[{conversation.protocol, conversation.destination_port}].received, total);
+        }
         detail_ += tr("\n%1 %2 %3:%4 → %5:%6 · %7").arg(outgoing ? tr("Sent") : tr("Received"), protocol(conversation.protocol),
             QString::fromStdString(conversation.source.address), number(conversation.source_port),
             QString::fromStdString(conversation.destination.address), number(conversation.destination_port), traffic(total));
@@ -394,14 +477,21 @@ void NetworkIntelligenceModel::inspect(const Key& key) {
         peer_keys_.push_back(peer); peer_labels_.push_back(label(peer));
         peer_links_.push_back(tr("→ %1 packets · ← %2 packets").arg(number(totals.sent.packets), number(totals.received.packets)));
     }
+    for (const auto& [id, totals] : protocols)
+        detail_ += tr("\nProtocol %1 · sent %2 · received %3").arg(protocol(id), traffic(totals.sent), traffic(totals.received));
+    for (const auto& [id, totals] : ports)
+        detail_ += tr("\nLocal endpoint %1 port %2 · sent %3 · received %4").arg(protocol(id.first), number(id.second), traffic(totals.sent), traffic(totals.received));
     detail_ += tr("\nObserved IP bytes by receiver minute (partial buckets, not bandwidth):");
     const auto skip = a.minutes.size() > 6 ? a.minutes.size() - 6 : 0;
     std::size_t index{};
+    bool chart_safe = true;
     for (const auto& [minute, total] : a.minutes) {
         if (index++ < skip) continue;
         minute_labels_.push_back(timestamp(minute * 60000U));
-        minute_bytes_.push_back(static_cast<int>(total.bytes));
+        if (total.bytes > static_cast<std::uint64_t>(std::numeric_limits<int>::max() / 6)) chart_safe = false;
+        else minute_bytes_.push_back(static_cast<int>(total.bytes));
     }
+    if (!chart_safe) { minute_labels_.clear(); minute_bytes_.clear(); detail_ += tr("\nChart range exceeded; exact minute totals listed below."); }
     for (const auto& [minute, total] : a.minutes) detail_ += tr("\n%1 · %2").arg(timestamp(minute * 60000U), traffic(total));
     QStringList ids; for (auto id : a.evidence) ids.push_back(number(id));
     detail_ += tr("\nEvidence IDs (latest admission first): %1").arg(ids.join(QStringLiteral(", ")));

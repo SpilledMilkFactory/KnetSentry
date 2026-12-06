@@ -1263,6 +1263,9 @@ void live8_network_contract() {
             owner->index(ndp_id).durability == Durability::Durable && owner->index(service_id).durability == Durability::Durable &&
             owner->index(neighbor_id).durability == Durability::Durable, "LIVE9 typed evidence admission");
         require(owner->search(query).events.size() == 9, "LIVE8 active search");
+        const auto delta = owner->catalog_delta(0);
+        require(delta.page.status == StoreStatus::Ok && !delta.pending && delta.expired_indexes == 0 &&
+            delta.page.events.size() == 9 && delta.page.events.back().id == neighbor_id, "LIVE10 verified catalog backfill");
         require(owner->rotate_slots(1, 1) == StoreStatus::Ok && owner->backfill_sealed_receipts(0) == StoreStatus::Ok &&
             owner->prepare_sealed_index(0) == StoreStatus::Ok, "LIVE8 sealed index");
         const RetentionAgePolicy ages{100, 100, 1};
@@ -1303,6 +1306,23 @@ void live8_network_contract() {
             !owner->raw(arp_id).value && push(*owner, arp, 500).id == arp_id &&
             !owner->raw(discovery_id).value && push(*owner, discovery, 500).id == discovery_id &&
             !owner->raw(vlan_id).value && push(*owner, vlan, 500).id == vlan_id, "LIVE8 expired receipt proof");
+        const auto retained_delta = owner->catalog_delta(0);
+        require(retained_delta.page.status == StoreStatus::Ok && retained_delta.expired_indexes == 0 &&
+            retained_delta.page.events.size() == 9, "LIVE10 catalog reads independently retained indexes");
+        const auto new_wire = a::encode_network_evidence(10, binding, packet);
+        const auto new_id = push(*owner, new_wire, 300).id;
+        require(new_id > neighbor_id && owner->catalog_delta(neighbor_id).page.status == StoreStatus::IndexPending,
+            "LIVE10 no high-water advancement across pending publication");
+        require(owner->index(new_id).durability == Durability::Durable, "LIVE10 pending catalog publication fixture");
+        const auto incremental = owner->catalog_delta(neighbor_id);
+        require(incremental.page.status == StoreStatus::Ok && incremental.page.events.size() == 1 &&
+            incremental.page.events.front().id == new_id, "LIVE10 catalog continuation across admission revisions");
+        const RetentionAgePolicy ages{100, 100, 1};
+        require(owner->set_expiration_authority(0, 1, 2, 2, 2, 500, ages) == StoreStatus::Ok &&
+            owner->reclaim_generation(0, 2, 2, 500, ages) == StoreStatus::Ok, "LIVE10 index expiry fixture");
+        const auto expired = owner->catalog_delta(0);
+        require(expired.page.status == StoreStatus::Ok && expired.expired_indexes == 1 &&
+            expired.page.events.size() == 1 && expired.page.events.front().id == new_id, "LIVE10 expiry epoch and retained catalog exclusion");
     }
     std::cout << "LIVE8 mixed durable evidence, rollover, raw expiry, independent index and receipt continuity: PASS\n";
     const auto mirror_metadata = a::parse_network_evidence(second);
@@ -1317,6 +1337,7 @@ void live8_network_contract() {
     std::cout << "LIVE9 NDP, IPv6 service and neighbor durable evidence recovery: PASS\n";
     std::cout << "LIVE10 sealed index exact address and discovery filtering: PASS\n";
     std::cout << "LIVE10 retained inventory and receiver-time filter: PASS\n";
+    std::cout << "LIVE10 verified catalog delta, pending barrier and index expiry: PASS\n";
 }
 void reclamation_contract(bool direct) {
     Fixture first, spare;

@@ -174,10 +174,18 @@ std::optional<Projection> project(std::span<const storage::EventSummary> rows, b
     return out;
 }
 bool InventoryBuilder::append(std::span<const storage::EventSummary> rows, bool more) {
-    if (!valid_ || complete_ || (last_id_ != 0 && !rows.empty() && rows.front().id >= last_id_)) {
+    if (!valid_ || (!incremental_ && complete_) || (last_id_ != 0 && !rows.empty() &&
+        (incremental_ ? rows.front().id <= last_id_ : rows.front().id >= last_id_))) {
         valid_ = false; return false;
     }
-    const auto page = project(rows, more);
+    // Reuse the strict typed projection in newest-first order. An incremental
+    // consumer accepts only ascending unique global IDs, even across pages.
+    std::vector<storage::EventSummary> reversed;
+    if (incremental_) {
+        if (rows.size() > max_records) { valid_ = false; return false; }
+        reversed.assign(rows.rbegin(), rows.rend());
+    }
+    const auto page = project(incremental_ ? std::span<const storage::EventSummary>(reversed) : rows, more);
     if (!page || page->records > std::numeric_limits<std::size_t>::max() - view_.records) {
         valid_ = false; return false;
     }
@@ -205,15 +213,41 @@ bool InventoryBuilder::append(std::span<const storage::EventSummary> rows, bool 
             }
         }
         for (const auto& [port, service] : source.services) {
-            if (dest.services.contains(port)) continue; // Newest admission wins.
+            if (const auto existing = dest.services.find(port); existing != dest.services.end()) {
+                if (service.id > existing->second.id) existing->second = service;
+                continue; // Newest admission wins in either scan direction.
+            }
             if (services_ == max_services) { valid_ = false; return false; }
             dest.services.emplace(port, service); ++services_;
         }
-        for (const auto id : source.evidence) {
+        if (incremental_) {
+            dest.evidence.insert(dest.evidence.begin(), source.evidence.begin(), source.evidence.end());
+            if (dest.evidence.size() > evidence_per_asset) dest.evidence.resize(evidence_per_asset);
+        } else for (const auto id : source.evidence) {
             if (dest.evidence.size() == evidence_per_asset) break;
             dest.evidence.push_back(id);
         }
         if (!add_traffic(dest.sent, source.sent) || !add_traffic(dest.received, source.received)) { valid_ = false; return false; }
+        if (detailed_) for (const auto& [minute, total] : source.minutes) {
+            if (!dest.minutes.contains(minute)) {
+                if (asset_minutes_ == max_asset_minutes) { valid_ = false; return false; }
+                ++asset_minutes_;
+            }
+            if (!add_traffic(dest.minutes[minute], total)) { valid_ = false; return false; }
+        }
+    }
+    if (detailed_) {
+        const auto merge = [](auto& into, const auto& from, std::size_t bound) {
+            for (const auto& [key, total] : from) {
+                if (!into.contains(key) && into.size() == bound) return false;
+                if (!add_traffic(into[key], total)) return false;
+            }
+            return true;
+        };
+        if (!merge(view_.conversations, page->conversations, max_conversations) ||
+            !merge(view_.protocols, page->protocols, 4) || !merge(view_.minutes, page->minutes, max_minutes)) {
+            valid_ = false; return false;
+        }
     }
     if (!add_traffic(view_.inbound, page->inbound) || !add_traffic(view_.outbound, page->outbound) ||
         !add_traffic(view_.east_west, page->east_west)) { valid_ = false; return false; }
@@ -228,5 +262,39 @@ bool InventoryBuilder::append(std::span<const storage::EventSummary> rows, bool 
 std::optional<Projection> InventoryBuilder::snapshot() const {
     if (!valid_ || (view_.records == 0 && !complete_)) return {};
     auto copy = view_; associate(copy); return copy;
+}
+void MaterializedCatalog::invalidate() noexcept {
+    builder_ = InventoryBuilder(false, true); published_.reset(); epoch_.reset();
+    verified_until_ = {}; after_ = 0; available_ = false; blocked_ = false;
+}
+void MaterializedCatalog::step(const storage::SplitStoreOwner& store, Clock::time_point now) {
+    const auto delta = store.catalog_delta(after_);
+    if (delta.page.status != storage::StoreStatus::Ok && delta.page.status != storage::StoreStatus::IndexPending) {
+        invalidate(); return;
+    }
+    if (epoch_ && *epoch_ != delta.expired_indexes) {
+        invalidate(); epoch_ = delta.expired_indexes; return; // Restart at zero, never reuse old rows.
+    }
+    epoch_ = delta.expired_indexes;
+    if (delta.pending || delta.page.status == storage::StoreStatus::IndexPending) {
+        published_.reset(); available_ = false; return;
+    }
+    if (blocked_) return;
+    if (!builder_.append(delta.page.events, delta.page.more)) {
+        published_.reset(); available_ = false; blocked_ = true; return;
+    }
+    if (!delta.page.events.empty()) after_ = delta.page.events.back().id;
+    available_ = true; verified_until_ = now + std::chrono::seconds(5);
+}
+const MaterializedCatalog::Publication* MaterializedCatalog::read(Clock::time_point now, std::uint64_t revision, std::uint64_t receiver_ms) {
+    if (!available_ || now >= verified_until_ || receiver_ms == 0) return nullptr;
+    if (published_ && now < published_->until) {
+        return revision == 0 || revision == published_->revision ? &*published_ : nullptr;
+    }
+    if (revision != 0 || publication_revision_ == static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) return nullptr;
+    auto view = builder_.snapshot();
+    if (!view) return nullptr;
+    published_ = Publication{std::move(*view), ++publication_revision_, receiver_ms, now + std::chrono::seconds(30)};
+    return &*published_;
 }
 } // namespace knetsentry::service::network_intelligence

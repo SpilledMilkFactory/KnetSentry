@@ -1479,6 +1479,20 @@ SearchPage SplitEventStore::search(const SearchQuery& query) const try {
     auto raw = impl_->load(); static_cast<void>(impl_->read_index(*raw));
     impl_->raw_location.verify(); return raw->reference.search(query);
 } catch (const Failure& e) { SearchPage result; result.status = e.status; return result; }
+CatalogDelta SplitEventStore::catalog_delta(EventId after) const try {
+    auto raw = impl_->load(); const auto ids = impl_->read_index(*raw);
+    impl_->raw_location.verify();
+    CatalogDelta out;
+    out.pending = ids.size() != raw->records.size();
+    if (out.pending) { out.page.status = StoreStatus::IndexPending; return out; }
+    SearchQuery query;
+    query.source_mode = agent::JournalMode::NetworkObservation;
+    query.source_unit = agent::network_source;
+    query.after = after; query.limit = EventStore::max_page;
+    query.revision = std::uint64_t{1} + raw->records.size() + ids.size();
+    out.page = raw->reference.search(query);
+    return out;
+} catch (const Failure& e) { CatalogDelta out; out.page.status = e.status; return out; }
 PendingPage SplitEventStore::pending(EventId after, std::optional<std::uint64_t> revision, std::size_t limit) const try {
     auto raw = impl_->load(); static_cast<void>(impl_->read_index(*raw));
     impl_->raw_location.verify(); return raw->reference.pending(after, revision, limit);
@@ -4564,7 +4578,25 @@ ReadResult<RawEvidence> VolumeEventStore::raw(EventId id) const try {
     return result;
 } catch (const Failure& e) { return {e.status, std::nullopt}; }
   catch (const std::runtime_error&) { return {StoreStatus::Unavailable, std::nullopt}; }
-SearchPage VolumeEventStore::search(const SearchQuery& query) const try {
+SearchPage VolumeEventStore::search(const SearchQuery& query) const {
+    return search_impl(query, nullptr);
+}
+CatalogDelta VolumeEventStore::catalog_delta(EventId after) const {
+    CatalogDelta out;
+    SearchQuery query;
+    query.source_mode = agent::JournalMode::NetworkObservation;
+    query.source_unit = agent::network_source;
+    query.after = after; query.limit = EventStore::max_page;
+    // Internal-only continuation. The local generation queries below still
+    // use their exact validated revisions; public search retains strict paging.
+    query.revision = 1;
+    out.page = search_impl(query, &out);
+    if (out.pending && out.page.status == StoreStatus::Ok) {
+        out.page.status = StoreStatus::IndexPending; out.page.events.clear(); out.page.more = false;
+    }
+    return out;
+}
+SearchPage VolumeEventStore::search_impl(const SearchQuery& query, CatalogDelta* catalog) const try {
     impl_->require_ready();
     if (!valid_search_query(query)) return {};
     SearchPage result; result.revision = impl_->entries.size(); result.status = StoreStatus::Ok;
@@ -4578,6 +4610,7 @@ SearchPage VolumeEventStore::search(const SearchQuery& query) const try {
             historical_count += count;
             const auto local_revision = std::uint64_t{1} + 2 * count;
             const auto delta = local_revision + ((retained.reclamation.expired & 2U) != 0 ? 1U : 0U);
+            if (catalog && (retained.reclamation.expired & 2U) != 0) ++catalog->expired_indexes;
             require(result.revision <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) - delta, StoreStatus::Exhausted);
             result.revision += delta;
             if (result.more || (retained.reclamation.expired & 2U) != 0) continue;
@@ -4602,6 +4635,7 @@ SearchPage VolumeEventStore::search(const SearchQuery& query) const try {
         const auto ids = store->impl_->read_index(*raw);
         store->impl_->raw_location.verify();
         const auto local_revision = std::uint64_t{1} + raw->records.size() + ids.size();
+        if (catalog && raw->records.size() != ids.size()) catalog->pending = true;
         require(result.revision <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) - local_revision, StoreStatus::Exhausted);
         result.revision += local_revision;
         if (n + 1 < impl_->entries.size()) historical_count += raw->committed;
@@ -4630,7 +4664,7 @@ SearchPage VolumeEventStore::search(const SearchQuery& query) const try {
     }
     if (impl_->entries.size() > 1 && !impl_->entries.at(impl_->entries.size() - 2).receipt_root.empty())
         require(historical_count == impl_->entries.at(impl_->entries.size() - 2).receipt_count);
-    if (query.revision && *query.revision != result.revision) { result.status = StoreStatus::Stale; result.events.clear(); result.more = false; }
+    if (!catalog && query.revision && *query.revision != result.revision) { result.status = StoreStatus::Stale; result.events.clear(); result.more = false; }
     return result;
 } catch (const Failure& e) { SearchPage result; result.status = e.status; return result; }
   catch (const std::runtime_error&) { SearchPage result; result.status = StoreStatus::Unavailable; return result; }

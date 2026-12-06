@@ -6,6 +6,8 @@
 #include <array>
 #include <map>
 #include <span>
+#include <chrono>
+#include <knetsentry/storage/split_event_store.hpp>
 
 namespace knetsentry::service::network_intelligence {
 // Bounded views of one audited retained-index revision. Neither view is
@@ -84,13 +86,38 @@ struct Projection final {
 class InventoryBuilder final {
 public:
     static constexpr std::size_t max_assets = 4096, max_services = 32768, evidence_per_asset = 16;
+    // Detailed history is optional to keep the ordinary catalog small. Bounds
+    // apply to distinct aggregate keys, not the number of scanned observations.
+    static constexpr std::size_t max_conversations = 8192, max_asset_minutes = 32768, max_minutes = 1441;
+    explicit InventoryBuilder(bool detailed = false, bool incremental = false) noexcept : detailed_(detailed), incremental_(incremental) {}
     [[nodiscard]] bool append(std::span<const storage::EventSummary> rows, bool more);
     [[nodiscard]] std::optional<Projection> snapshot() const;
     [[nodiscard]] std::size_t records() const noexcept { return view_.records; }
 private:
     Projection view_;
     std::uint64_t last_id_{};
-    std::size_t services_{};
-    bool valid_{true}, complete_{};
+    std::size_t services_{}, asset_minutes_{};
+    bool valid_{true}, complete_{}, detailed_{}, incremental_{};
+};
+// One materialization per serialized manager/store. A published immutable
+// snapshot is leased for bounded pagination; expiry or loss invalidates it.
+class MaterializedCatalog final {
+public:
+    using Clock = std::chrono::steady_clock;
+    void invalidate() noexcept;
+    void step(const storage::SplitStoreOwner& store, Clock::time_point now);
+    struct Publication {
+        Projection view;
+        std::uint64_t revision{}, receiver_ms{};
+        Clock::time_point until;
+    };
+    [[nodiscard]] const Publication* read(Clock::time_point now, std::uint64_t revision, std::uint64_t receiver_ms);
+private:
+    InventoryBuilder builder_{false, true};
+    std::optional<Publication> published_;
+    std::optional<std::uint64_t> epoch_;
+    Clock::time_point verified_until_{};
+    std::uint64_t after_{}, publication_revision_{};
+    bool available_{}, blocked_{};
 };
 } // namespace knetsentry::service::network_intelligence

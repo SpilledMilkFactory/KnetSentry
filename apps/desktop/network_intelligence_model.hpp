@@ -64,6 +64,8 @@ public:
     Q_INVOKABLE void older();
     Q_INVOKABLE void setQuery(int kind, const QString& address);
     Q_INVOKABLE void startCatalog(bool includeTraffic);
+    Q_INVOKABLE void startTrafficDetails(int minutes, const QString& address);
+    Q_INVOKABLE void startMaterializedCatalog();
     Q_INVOKABLE void refreshCoverage();
     Q_INVOKABLE void clear();
     Q_INVOKABLE void setAutomatic(bool enabled);
@@ -104,6 +106,11 @@ private:
     std::optional<Projection> snapshot_;
     service::network_intelligence::InventoryBuilder catalog_;
     bool catalog_mode_{};
+    std::optional<service::ReceiverWindow> detail_window_;
+    bool materialized_mode_{};
+    Projection materialized_view_;
+    std::map<Key, std::uint64_t> materialized_services_, materialized_candidates_;
+    std::optional<service::CatalogPage> materialized_header_;
     unsigned catalog_pages_{};
     std::vector<Key> keys_, peer_keys_;
     QStringList labels_, peer_labels_, peer_links_, minute_labels_;
