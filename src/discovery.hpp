@@ -43,7 +43,7 @@ public:
     void stop();
     bool running() const { return running_; }
     std::function<void(Target, Outcome)> observed;
-    std::function<void(const Neighbor&)> neighbor;
+    std::function<void(const std::vector<Neighbor>&)> neighbors;
     std::function<void(std::size_t, std::size_t)> progress;
     std::function<void(bool, const QString&)> finished;
 private:

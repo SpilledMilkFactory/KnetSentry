@@ -4,6 +4,8 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <map>
+#include <istream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,9 +24,23 @@ struct Scope {
     bool operator==(const Scope&) const = default;
 };
 struct Target { Ip address; std::uint16_t port; };
-inline constexpr std::array<std::uint16_t, 6> ports{22, 80, 443, 445, 631, 9100};
+inline constexpr std::array<std::uint16_t, 11> ports{22, 80, 443, 445, 631, 9100, 53, 139, 554, 3389, 8080};
 std::vector<Target> plan(const Scope& scope);
 enum class Outcome { unknown, open, refused };
+enum class RefreshMark { normal, added, missing };
+RefreshMark refresh_mark(bool refresh, bool existed, bool local, bool tcp, bool cache, bool previously_tcp);
+std::optional<std::string> normalize_mac(std::string_view text);
+std::optional<std::uint32_t> manufacturer_prefix(std::string_view mac);
+// Offline IEEE MA-L text registry. Bounded input; no network requests.
+class Manufacturers {
+public:
+    bool load(std::istream& input);
+    std::string lookup(std::string_view mac) const;
+    std::size_t size() const { return entries_.size(); }
+private:
+    std::map<std::uint32_t, std::string> entries_;
+};
+std::string_view port_hint(std::uint16_t port);
 struct Neighbor { Ip address; std::string mac; };
 std::optional<Neighbor> parse_linux_neighbor(std::string_view line, std::string_view interface, const Scope& scope);
 }
