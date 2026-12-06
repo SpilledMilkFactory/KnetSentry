@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "window.hpp"
+#include "cve_page.hpp"
 #include <QApplication>
 #include <QVariant>
 #include <QImage>
@@ -15,7 +16,9 @@
 #include <QThread>
 #include <QEventLoop>
 #include <QFileInfo>
+#include <QFile>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QScreen>
 #include <QGraphicsScene>
 #include <cstdint>
@@ -31,7 +34,7 @@ struct WindowTest {
         check(w.width() <= 1920 && w.height() <= 1080);
         if (w.screen() && w.screen()->availableGeometry().width() >= 1944 && w.screen()->availableGeometry().height() >= 1144) check(w.size() == QSize(1920, 1080));
         auto* tabs = qobject_cast<QTabWidget*>(w.centralWidget());
-        check(tabs && tabs->count() == 5 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Alerts") && tabs->tabText(4) == QStringLiteral("Settings"));
+        check(tabs && tabs->count() == 6 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Alerts") && tabs->tabText(4) == QStringLiteral("Intelligence") && tabs->tabText(5) == QStringLiteral("Settings"));
         auto* history = w.findChild<QTableWidget*>(QStringLiteral("packetHistory"));
         check(history && history->rowCount() == 0 && history->columnCount() == 10);
         tabs->setCurrentIndex(1);
@@ -222,6 +225,26 @@ struct WindowTest {
         check(history->item(0, 5)->text() == QStringLiteral("23") && history->currentRow() == 0);
         analysis_scope->setText(QStringLiteral("invalid")); check(findings->rowCount() == 0 && !inspect->isEnabled());
         std::cout << "Actual indexed TCP finding, scope invalidation and evidence navigation: PASS\n";
+        // No network access or production portable database in the fixture.
+        QTemporaryDir intel; check(intel.isValid());
+        const auto json_path=intel.filePath(QStringLiteral("page.json"));
+        QFile fixture(json_path); check(fixture.open(QIODevice::WriteOnly));
+        const QByteArray json=R"JSON({"format":"NVD_CVE","version":"2.0","startIndex":0,"resultsPerPage":1,"totalResults":1,"vulnerabilities":[{"cve":{"id":"CVE-2025-99999","published":"2025-01-01T00:00:00.000","lastModified":"2025-01-02T00:00:00.000","vulnStatus":"Analyzed","descriptions":[{"lang":"en","value":"Synthetic offline fixture only"}]}}]})JSON";
+        check(fixture.write(json)==json.size()); fixture.close();
+        CvePage cves(intel.filePath(QStringLiteral("cve.sqlite")));
+        auto* catalog=cves.findChild<QTableWidget*>(QStringLiteral("cveCatalog"));
+        auto* import=cves.findChild<QPushButton*>(QStringLiteral("importCvePage"));
+        auto* detail=cves.findChild<QPlainTextEdit*>(QStringLiteral("cveDetail"));
+        auto* bulk=cves.findChild<QPushButton*>(QStringLiteral("downloadCveCatalog"));
+        check(catalog&&import&&detail&&bulk&&bulk->isEnabled()&&catalog->rowCount()==0);
+        cves.import_file(json_path);
+        QElapsedTimer cve_timeout; cve_timeout.start();
+        while(!import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+        check(import->isEnabled()&&catalog->rowCount()==1&&catalog->item(0,0)->text()==QStringLiteral("CVE-2025-99999"));
+        catalog->setCurrentCell(0,0); cve_timeout.restart();
+        while(!import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+        check(import->isEnabled()&&detail->toPlainText().contains(QStringLiteral("Synthetic offline fixture only")));
+        std::cout << "Offline CVE JSON import and local intelligence GUI: PASS\n";
 
     }
 };
