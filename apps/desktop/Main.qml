@@ -72,6 +72,7 @@ Kirigami.ApplicationWindow {
     required property ServiceHealthModel healthModel
     required property AlertModel alertModel
     required property EventExplorerModel eventModel
+    required property NetworkIntelligenceModel networkIntelligenceModel
     required property DaemonControl daemonControl
     required property LiveLanModel liveLanModel
     function openLocalLan(): void {
@@ -331,7 +332,11 @@ Kirigami.ApplicationWindow {
         if (window.storageModel)
             window.storageModel.setCapacityVisible(window.visible && window.activeSection === "settings")
     }
-    onVisibleChanged: window.updateCapacityVisibility()
+    onVisibleChanged: {
+        window.updateCapacityVisibility()
+        if (!window.visible && window.networkIntelligenceModel)
+            window.networkIntelligenceModel.clear()
+    }
     onActiveSectionChanged: {
         window.updateCapacityVisibility()
         if (window.timelineModel && activeSection !== "investigations")
@@ -340,6 +345,8 @@ Kirigami.ApplicationWindow {
             window.dashboardModel.clear()
         if (window.alertModel && activeSection !== "alerts")
             window.alertModel.clear()
+        if (window.networkIntelligenceModel && activeSection !== "assets" && activeSection !== "dashboard")
+            window.networkIntelligenceModel.clear()
         if (window.eventModel && activeSection !== "events")
             window.eventModel.clear()
     }
@@ -487,6 +494,7 @@ Kirigami.ApplicationWindow {
             dashboardModel: window.dashboardModel
             healthModel: window.healthModel
             eventModel: window.eventModel
+        networkIntelligenceModel: window.networkIntelligenceModel
             alertModel: window.alertModel
             searchViews: savedSearchViews
             textScale: window.effectiveTextScale
@@ -516,6 +524,7 @@ Kirigami.ApplicationWindow {
         dashboardModel: window.dashboardModel
         healthModel: window.healthModel
         eventModel: window.eventModel
+        networkIntelligenceModel: window.networkIntelligenceModel
         alertModel: window.alertModel
     }
 

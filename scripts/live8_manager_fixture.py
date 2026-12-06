@@ -43,6 +43,21 @@ def audit_snapshot(directory, credentials):
     return data, session, {row['event'] for row in rows}
 
 
+def require_unregistered_rates(socket_path, credentials):
+    # A manager launched without capture/discovery consent does not register
+    # accounting. Prove refusal on a real connection: a failed connect,
+    # timeout or truncated frame is not evidence of refusal.
+    refused_query = ('import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(3); '
+                     's.connect(sys.argv[1]); b=b"KSIPC/1 NETWORK_RATES 0123456789abcdef\\n"; '
+                     's.sendall(len(b).to_bytes(4,"big")+b); '
+                     'sys.stdout.buffer.write(s.recv(1))')
+    result = subprocess.run(['/usr/bin/python3', '-I', '-c', refused_query, str(socket_path)],
+                            **credentials, capture_output=True, timeout=5)
+    require(result.returncode == 0 and result.stdout == b'',
+            f'unregistered rates not refused: exit={result.returncode}, '
+            f'reply_bytes={len(result.stdout)}, error={result.stderr.decode(errors="replace")[-240:]}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manager', required=True, type=Path)
@@ -124,6 +139,20 @@ def main():
             counts = tuple(map(int, fields[4:]))
             require(counts[1] == sum(counts[2:5]) and counts[6] <= counts[5] and
                     counts[8] <= counts[7] <= counts[2], 'inconsistent accounting reply')
+            return fields[3], counts
+        rate_query = query.replace('EVENTS 0123456789abcdef A 4 - lan-packet 0 0 -',
+                                   'NETWORK_RATES 0123456789abcdef')
+        def rates():
+            result = subprocess.run(['/usr/bin/python3', '-I', '-c', rate_query, str(base/'ipc/manager.sock')],
+                                    **credentials, capture_output=True, timeout=5)
+            if result.returncode != 0:
+                return None
+            fields = result.stdout.split()
+            require(len(fields) == 11 and fields[:3] == [b'KSIPC/1', b'NETWORK_RATES', b'0123456789abcdef'],
+                    'bad admission rate reply')
+            counts = tuple(map(int, fields[4:]))
+            require(fields[3] in (b'ACTIVE', b'STARTING', b'INACTIVE', b'WITHDRAWN') and
+                    (1 <= counts[0] <= 60 if fields[3] == b'ACTIVE' else not any(counts)), 'invalid rate window')
             return fields[3], counts
         last_query_error = "no historical query attempted"
         def fetch():
@@ -209,6 +238,8 @@ def main():
         try:
             wait_for(lambda: memberships(1) and (base/'ipc/manager.sock').exists(), proc, 'sensor readiness')
             wait_for(lambda: accounting() and accounting()[0] == b'ACTIVE', proc, 'sensor active barrier')
+            if args.multi:
+                wait_for(lambda: rates() and rates()[0] == b'ACTIVE', proc, 'complete rate window readiness')
             with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800)) as sender:
                 sender.bind((PEER, 0))
                 for src, dst, port in [('192.168.251.20', '192.168.251.30', 41001),
@@ -269,6 +300,14 @@ def main():
             require(state == b'ACTIVE' and counts[2] == expected_count and counts[7:9] == (expected_count, expected_count),
                     'manager durable accounting mismatch')
             if args.multi:
+                ipv4_bytes = len(frame('192.168.251.20', '192.168.251.30', '020000000099', 41001)) - 14
+                expected_rates = (0, 0, 1, ipv4_bytes, 5, 4 * ipv4_bytes + 60)
+                def completed_rates():
+                    value = rates()
+                    if value and value[0] == b'ACTIVE' and value[1][1:] == expected_rates:
+                        return value
+                    return None
+                wait_for(completed_rates, proc, 'complete confirmed indexed admission rates')
                 # Sustained bounded bursts on the unsupported-header path.
                 # No payload is retained and no extra durable evidence is written.
                 start = time.monotonic()
@@ -289,6 +328,7 @@ def main():
                 require(pressure[7:9] == (expected_count, expected_count) and fetch() == first,
                         'unsupported burst produced durable payload or changed evidence')
                 require(time.monotonic() - start < 20, 'bounded burst deadline exceeded')
+                require(completed_rates(), 'unsupported burst changed transport rates')
                 print(f'LIVE9 bounded burst accounting: packets={pressure[5]-before[5]}, drops={pressure[6]-before[6]}, unsupported={pressure[3]-before[3]}')
             # In mirror mode, gaining an address revokes the explicitly
             # addressless approval without needing to bring the interface down.
@@ -303,6 +343,8 @@ def main():
                 return value if value and value[0] == b'WITHDRAWN' else None
             state, after = wait_for(withdrawn, proc, 'withdrawn accounting')
             require(state == b'WITHDRAWN' and after[7:9] == (expected_count, expected_count), 'withdrawal accounting changed')
+            if args.multi:
+                require(rates() == (b'WITHDRAWN', (0,) * 7), 'withdrawn rates remained available')
         finally:
             stop(proc)
         require(proc.returncode == 0, f'first manager shutdown failed ({proc.returncode})')
@@ -314,6 +356,8 @@ def main():
         try:
             require(wait_for(lambda: fetch(), proc, 'restart query') == first, 'restart changed historical metadata or IDs')
             require(memberships(0), 'unrequested sensor rearm')
+            if args.multi:
+                require_unregistered_rates(base/'ipc/manager.sock', credentials)
         finally:
             stop(proc)
         require(proc.returncode == 0, f'restarted manager shutdown failed ({proc.returncode})')
@@ -321,6 +365,9 @@ def main():
         require(restart_bytes and restart_session != first_session, 'audit session reused on restart')
         require('events_authorized' in restart_events and not any(event.startswith('network_observation_')
                 for event in restart_events), 'restart audit indicates unexpected sensor activity')
+        if args.multi:
+            require('request_rejected' in restart_events and 'network_accounting_authorized' not in restart_events,
+                    'restart did not audit unregistered accounting refusal')
         require(audit_snapshot(first_audit, credentials)[0] == first_bytes, 'first audit session modified on restart')
         isolated(interfaces)
     print('LIVE8 actual manager packet admission, historical query, withdrawal and restart: PASS')
@@ -328,6 +375,7 @@ def main():
     if args.multi:
         print('LIVE9 actual coordinated sensor group, distinct provenance and group withdrawal: PASS')
         print('LIVE9 actual VLAN, scoped NDP and bounded burst accounting: PASS')
+        print('LIVE10 actual confirmed admission rates, unsupported exclusion and withdrawal: PASS')
     if args.addressless:
         print('LIVE9 actual addressless observation, durable provenance and address-change withdrawal: PASS')
 

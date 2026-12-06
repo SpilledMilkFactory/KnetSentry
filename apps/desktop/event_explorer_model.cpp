@@ -96,6 +96,14 @@ void EventExplorerModel::search(const QString& source, int mode, int outcome, bo
     if (!service::valid_event_query(query_)) { status_ = QStringLiteral("Invalid search filters."); Q_EMIT changed(); return; }
     request();
 }
+void EventExplorerModel::searchNetwork(const QString& address, int kind, int outcome, bool descending) {
+    discard(); query_ = {};
+    if (address.size() > 45 || kind < 0 || kind > 4) { status_ = tr("Invalid network filter."); Q_EMIT changed(); return; }
+    query_.source = std::string(agent::network_source); query_.mode = 4; query_.outcome = outcome; query_.descending = descending;
+    query_.network_kind = static_cast<storage::NetworkKind>(kind); query_.network_address = address.toUtf8().toStdString();
+    if (!service::valid_event_query(query_)) { status_ = tr("Invalid numeric address or record class."); Q_EMIT changed(); return; }
+    request();
+}
 void EventExplorerModel::next() {
     if (busy_ || !more_ || rows_.empty()) { return; }
     query_.after = rows_.back().id;

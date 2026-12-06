@@ -212,7 +212,8 @@ qualification targets, not measured results.
 - [LIVE6D.6 — Unified operational integration (accepted scope)](development/LIVE_UNIFIED_OPERATION_LIVE6D6.md)
 - [LIVE7 — Authorized LAN packet metadata acquisition (accepted)](development/LIVE_LAN_PACKET_METADATA_LIVE7.md)
 - [LIVE8 — Operational network evidence admission and indexing (accepted)](development/LIVE_NETWORK_EVIDENCE_LIVE8.md)
-- [LIVE9 — Expanded network visibility and capture accounting (in progress)](development/LIVE_NETWORK_VISIBILITY_LIVE9.md)
+- [LIVE9 — Expanded network visibility and capture accounting](development/LIVE_NETWORK_VISIBILITY_LIVE9.md)
+- [LIVE10 — Device attribution and live traffic intelligence (in progress)](development/LIVE_DEVICE_INTELLIGENCE_LIVE10.md)
 
 ## Governance and contributing
 

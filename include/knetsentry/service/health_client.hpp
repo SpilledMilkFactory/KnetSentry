@@ -39,6 +39,16 @@ struct VolumeStatus {
     std::string_view id, bool rotation) noexcept;
 [[nodiscard]] std::optional<VolumeStatus> decode_volume_log(std::string_view payload, std::string_view id, std::int64_t after) noexcept;
 
+enum class NetworkRead : std::uint8_t { None, Capture, Ports, Hosts, Rates };
+enum class NetworkReadState : std::uint8_t { Inactive, Starting, Active, Complete, Stopped, Withdrawn };
+struct NetworkAccounting final {
+    NetworkRead kind{NetworkRead::None};
+    NetworkReadState state{NetworkReadState::Inactive};
+    std::array<std::uint64_t, 9> counts{};
+};
+[[nodiscard]] std::optional<NetworkAccounting> decode_network_accounting(std::string_view payload,
+    std::string_view id, NetworkRead kind) noexcept;
+
 enum class HealthQueryState { Idle, Pending, Available, Unavailable, Invalid };
 
 // One nonblocking Unix-domain exchange. No worker threads, network sockets,
@@ -53,6 +63,8 @@ public:
     void begin_operational(std::string_view directory, std::string_view request_id) noexcept;
     [[nodiscard]] const std::optional<OperationalSnapshot>& operational() const noexcept { return operational_; }
     void begin_agents(std::string_view directory, std::string_view request_id) noexcept;
+    void begin_network(std::string_view directory, std::string_view id, NetworkRead kind) noexcept;
+    [[nodiscard]] const std::optional<NetworkAccounting>& network() const noexcept { return network_; }
     void begin_events(std::string_view directory, std::string_view request_id, const EventQuery& query) noexcept;
     [[nodiscard]] const std::optional<EventPage>& events() const noexcept { return events_; }
     void begin_alerts(std::string_view directory, std::string_view request_id, const AlertQuery& query) noexcept;
@@ -66,7 +78,7 @@ public:
     [[nodiscard]] const std::optional<HealthSnapshot>& snapshot() const noexcept { return snapshot_; }
     [[nodiscard]] const std::optional<enrollment::Roster>& roster() const noexcept { return roster_; }
 private:
-    void begin_query(std::string_view directory, std::string_view request_id, bool agents, const EventQuery* query = nullptr, const AlertQuery* alert = nullptr, bool operational = false, const VolumeRequest* volume = nullptr) noexcept;
+    void begin_query(std::string_view directory, std::string_view request_id, bool agents, const EventQuery* query = nullptr, const AlertQuery* alert = nullptr, bool operational = false, const VolumeRequest* volume = nullptr, NetworkRead network = NetworkRead::None) noexcept;
     void finish(HealthQueryState state) noexcept;
     [[nodiscard]] bool verify_peer() const noexcept;
     enum class Phase { Connect, Send, Receive };
@@ -84,6 +96,8 @@ private:
     std::optional<HealthSnapshot> snapshot_{};
     std::optional<enrollment::Roster> roster_{};
     bool agents_{};
+    NetworkRead network_request_{NetworkRead::None};
+    std::optional<NetworkAccounting> network_;
     bool volume_request_{}, volume_rotation_{};
     std::optional<VolumeStatus> volumes_;
     VolumeRequest volume_target_;

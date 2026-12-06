@@ -96,6 +96,9 @@ private:
     ManagerIngress* ingress_{};
     ManagerDevice* device_{};
     ManagerNetwork* network_{};
+    network_intelligence::MaterializedCatalog catalog_;
+    bool catalog_requested_{};
+    std::chrono::steady_clock::time_point next_catalog_{};
     std::array<char, 32> event_session_{};
     int enrollment_fd_{-1};
     int listen_fd_{-1};
