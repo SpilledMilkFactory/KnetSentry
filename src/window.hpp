@@ -22,6 +22,7 @@
 #include <deque>
 
 namespace ks {
+class TrafficPage;
 class MapView final : public QGraphicsView {
 public:
     explicit MapView(QGraphicsScene* scene, QWidget* parent = nullptr);
@@ -99,6 +100,7 @@ private:
     QString system_style_;
     QComboBox* theme_selector_{};
     Storage storage_;
+    TrafficPage* traffic_page_{};
     QTimer save_tick_;
     bool dirty_{}, restoring_{};
     QJsonArray last_traffic_;

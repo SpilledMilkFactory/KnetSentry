@@ -20,7 +20,7 @@ public:
                      const QString& settings_file = {}, bool portable_defaults = false);
     ~Storage();
     std::vector<Volume> raw, indexed;
-    bool record{}, full_packets{};
+    bool record{}, full_packets{}, auto_index{true};
     Theme theme{Theme::system};
     QString settings_status;
     QString settings_path() const { return settings_.fileName(); }
@@ -29,6 +29,7 @@ public:
     QString raw_status, index_status;
     quint64 missed{}, interrupted{}, written_packets{}, completed_segments{};
     QString recording_summary() const;
+    std::function<void(const QString&)> completed_capture;
     void persist();
     bool add(std::vector<Volume>& pool, const QString& path);
     QString status(const Volume& volume, bool is_raw) const;
