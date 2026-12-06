@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "discovery.hpp"
+#include "capture.hpp"
+#include <QGraphicsLineItem>
 #include <QMainWindow>
 #include <QDateTime>
 #include <QGraphicsView>
@@ -28,7 +30,7 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
 };
 struct Device {
-    bool local{}, gateway{}, responded{}, cached{}, ever_tcp{};
+    bool local{}, gateway{}, responded{}, cached{}, ever_tcp{}, passive{}, passive_source{};
     RefreshMark mark{RefreshMark::normal};
     QString mac, hostname, manufacturer;
     QDateTime last_response;
@@ -41,6 +43,9 @@ public:
     void paint(QPainter* painter, const QStyleOptionGraphicsItem*, QWidget*) override;
     void update_device(const Device& device);
     Ip address() const { return address_; }
+    std::function<void()> moved;
+protected:
+    QVariant itemChange(GraphicsItemChange change, const QVariant& value) override;
 private:
     Ip address_;
     QString state_, hostname_, manufacturer_, mac_;
@@ -68,7 +73,13 @@ private:
     void stop_hostnames();
     void approve();
     void start_scan();
-    void cancel();
+    void cancel(bool stop_traffic = true);
+    void start_capture();
+    void stop_capture(const QString& reason);
+    void poll_capture();
+    void render_traffic(const Traffic& traffic, std::uint64_t now);
+    void clear_links();
+    void update_links();
     void reset_map();
     Device& ensure(Ip address);
     void sync_device(Ip address);
@@ -77,6 +88,10 @@ private:
     void update_inspector();
     void update_summary();
     Scanner scanner_;
+    Capture capture_;
+    QTimer capture_tick_;
+    std::map<Link, QGraphicsLineItem*> links_;
+    std::uint64_t last_render_ms_{};
     QTimer repeat_;
     std::vector<Lan> lans_;
     std::optional<Lan> approved_, displayed_lan_;
@@ -90,9 +105,9 @@ private:
     std::map<Ip, DeviceNode*> nodes_;
     std::map<Ip, QListWidgetItem*> rows_;
     QComboBox *interfaces_{}, *map_layout_{};
-    QPushButton *scan_{}, *stop_{};
-    QCheckBox *auto_scan_{}, *resolve_names_{};
-    QLabel *status_{}, *summary_{}, *scope_label_{}, *vendor_status_{}, *gateway_status_{};
+    QPushButton *scan_{}, *stop_{}, *capture_start_{}, *capture_stop_{};
+    QCheckBox *auto_scan_{}, *resolve_names_{}, *promiscuous_{};
+    QLabel *status_{}, *summary_{}, *scope_label_{}, *vendor_status_{}, *gateway_status_{}, *capture_status_{};
     QProgressBar* progress_{};
     QGraphicsScene* scene_{};
     MapView* view_{};
