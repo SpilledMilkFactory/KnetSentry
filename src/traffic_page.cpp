@@ -199,6 +199,14 @@ void TrafficPage::select_address(Ip address) {
     address_->setText(QString::fromStdString(ipv4(address))); protocol_->setCurrentIndex(0); port_->clear();
     refresh_locations(); show_page(false);
 }
+void TrafficPage::select_evidence(const QString& path, Ip address, std::int64_t id) {
+    refresh_locations();
+    const int found = locations_->findData(path);
+    if (found < 0) { table_->setRowCount(0); older_->setEnabled(false); query_status_->setText(QStringLiteral("Finding index is no longer available.")); return; }
+    { const QSignalBlocker block(locations_); locations_->setCurrentIndex(found); }
+    address_->setText(QString::fromStdString(ipv4(address))); protocol_->setCurrentIndex(0); port_->clear();
+    show_page(false, id);
+}
 void TrafficPage::locations_changed() {
     // A job uses a copied configuration. Stop it at the next packet boundary;
     // completed commits remain valid, then start a fresh pass if enabled.
@@ -234,6 +242,7 @@ void TrafficPage::finished() {
     stop_.reset(); start_->setEnabled(true); cancel_->setEnabled(false);
     const auto old_path = locations_->currentData().toString(); refresh_locations();
     if (!older_page_ || old_path != locations_->currentData().toString() || storage_.index_days > 0) show_page(false);
+    if (index_changed) index_changed();
     arm();
 }
 void TrafficPage::refresh_locations() {
@@ -245,14 +254,15 @@ void TrafficPage::refresh_locations() {
     }
     const int n = locations_->findData(previous); if (n >= 0) locations_->setCurrentIndex(n);
 }
-void TrafficPage::show_page(bool older) {
-    older_page_ = older; older_->setEnabled(false); table_->setRowCount(0);
+void TrafficPage::show_page(bool older, std::int64_t anchor) {
+    older_page_ = older || anchor > 0; older_->setEnabled(false); table_->setRowCount(0);
     const auto path = locations_->currentData().toString();
     bool valid = false;
     for (const auto& loc : locations(storage_, false)) if (available(loc) && path == database(loc) && QFileInfo(path).isFile() && !QFileInfo(path).isSymLink()) valid = true;
     if (!valid) { query_status_->setText(QStringLiteral("No available packet index. Index saved captures first.")); return; }
     if (!older) {
         query_ = {}; query_.cutoff_us = cutoff(storage_.index_days); query_path_ = path;
+        if (anchor > 0 && anchor < std::numeric_limits<std::int64_t>::max()) query_.before = anchor + 1;
         if (!address_->text().trimmed().isEmpty()) {
             query_.address = parse_ipv4(address_->text().trimmed().toStdString());
             if (!query_.address) { query_status_->setText(QStringLiteral("Enter a numeric IPv4 address.")); return; }
@@ -276,12 +286,16 @@ void TrafficPage::show_page(bool older) {
                           QStringLiteral(".%1").arg(static_cast<qlonglong>(p.time_us % 1000000), 6, 10, QLatin1Char('0'));
         const QStringList fields{time, QString::fromStdString(ipv4(p.source)), QString::fromStdString(ipv4(p.destination)), protocol_name(p.protocol), port(p.source_port), port(p.destination_port), QString::number(p.ip_bytes), QString::number(p.captured_bytes), QString::number(p.wire_bytes), QString::fromStdString(p.segment) + QStringLiteral(" / ") + QString::number(static_cast<qlonglong>(p.ordinal))};
         for (int col = 0; col < fields.size(); ++col) {
-            auto* item = new QTableWidgetItem(fields[col]); item->setToolTip(fields[col]); table_->setItem(row, col, item);
+            auto* item = new QTableWidgetItem(fields[col]); item->setToolTip(fields[col] + QStringLiteral(" · Packet ID %1").arg(static_cast<qlonglong>(p.id))); table_->setItem(row, col, item);
         }
         ++row;
     }
     if (!rows->empty()) next_before_ = rows->back().id;
     older_->setEnabled(rows->size() == 200);
     query_status_->setText(QStringLiteral("%1 rows · newest imported first (not capture-time order) · one indexed location · %2").arg(row).arg(path));
+    if (anchor > 0) {
+        if (!rows->empty() && rows->front().id == anchor) { table_->selectRow(0); query_status_->setText(query_status_->text() + QStringLiteral(" · Example packet ID %1 selected").arg(static_cast<qlonglong>(anchor))); }
+        else query_status_->setText(query_status_->text() + QStringLiteral(" · Example packet is no longer retained; showing older related rows if available."));
+    }
 }
 }

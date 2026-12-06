@@ -1,0 +1,85 @@
+// SPDX-FileCopyrightText: 2026 Chris Sutton
+// SPDX-License-Identifier: MIT
+#include "findings.hpp"
+#include <sqlite3.h>
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <memory>
+namespace {
+void check(bool value, const char* expression, int line) { if (!value) throw std::runtime_error(std::string("findings line ") + std::to_string(line) + ": " + expression); }
+#define CHECK(x) check(static_cast<bool>(x), #x, __LINE__)
+struct Temp {
+    std::filesystem::path path;
+    Temp() { path = std::filesystem::temp_directory_path() / ("ks-findings-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())); CHECK(std::filesystem::create_directory(path)); }
+    ~Temp() { std::error_code ec; std::filesystem::remove_all(path, ec); }
+};
+using namespace ks;
+Ip ip(const char* s) { return *parse_ipv4(s); }
+void sql(sqlite3* db, const char* command) { CHECK(sqlite3_exec(db, command, nullptr, nullptr, nullptr) == SQLITE_OK); }
+void run() {
+    Temp tmp; const auto path = (tmp.path / "traffic.sqlite").string();
+    sqlite3* raw = nullptr; CHECK(sqlite3_open(path.c_str(), &raw) == SQLITE_OK);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    sql(raw, "CREATE TABLE packets(id INTEGER PRIMARY KEY, time_us INTEGER, source INTEGER, destination INTEGER, protocol INTEGER, destination_port INTEGER); CREATE INDEX packets_time ON packets(time_us)");
+    const auto scope = *Scope::create(ip("192.168.1.35"), 24);
+    std::atomic_bool stop{false}; std::string error;
+    auto report = analyze_findings(path, scope, 0, stop, error);
+    CHECK(report && !report->has_data && report->findings.empty());
+    sqlite3_stmt* statement = nullptr;
+    CHECK(sqlite3_prepare_v2(raw, "INSERT INTO packets(time_us,source,destination,protocol,destination_port) VALUES(?,?,?,?,?)", -1, &statement, nullptr) == SQLITE_OK);
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> insert(statement, sqlite3_finalize);
+    const auto row = [&](std::int64_t us, Ip src, Ip dst, unsigned protocol, std::optional<unsigned> port) {
+        CHECK(sqlite3_bind_int64(statement, 1, us) == SQLITE_OK); CHECK(sqlite3_bind_int64(statement, 2, src) == SQLITE_OK);
+        CHECK(sqlite3_bind_int64(statement, 3, dst) == SQLITE_OK); CHECK(sqlite3_bind_int64(statement, 4, protocol) == SQLITE_OK);
+        CHECK((port ? sqlite3_bind_int64(statement, 5, *port) : sqlite3_bind_null(statement, 5)) == SQLITE_OK);
+        CHECK(sqlite3_step(statement) == SQLITE_DONE); CHECK(sqlite3_reset(statement) == SQLITE_OK);
+    };
+    const auto a = ip("192.168.1.2"), b = ip("192.168.1.10"), c = ip("192.168.1.3"), external = ip("203.0.113.5");
+    constexpr std::int64_t now = 1000000000;
+    sql(raw, "BEGIN");
+    for (unsigned n = 0; n < 12; ++n) row(now, a, b, 6, 2000+n);
+    for (unsigned n = 0; n < 50; ++n) row(now, a, b, 6, 2000); // repeats do not inflate distinct count
+    for (unsigned n = 0; n < 8; ++n) row(now, c, ip("192.168.1.40")+n, 6, 80);
+    row(now, a, b, 6, 23); row(now, a, external, 6, 445);
+    row(now, a, b, 17, 23); row(now, a, b, 6, {}); row(now, external, ip("198.51.100.2"), 6, 445);
+    row(now, a, scope.broadcast, 6, 23); row(now, a, ip("224.0.0.1"), 6, 23);
+    for (unsigned n = 0; n < 20; ++n) { row(now, scope.local, b, 6, 3000+n); row(now, b, scope.local, 6, 3000+n); }
+    // Separate minutes cannot be combined to manufacture a fan-out finding.
+    for (unsigned n = 0; n < 6; ++n) { row(900000000, b, a, 6, 4000+n); row(960000000, b, a, 6, 4010+n); }
+    row(1000000, a, b, 6, 21); // outside latest 15 minutes
+    sql(raw, "COMMIT");
+    report = analyze_findings(path, scope, 0, stop, error);
+    CHECK(report && report->has_data && !report->row_limit && report->total_findings == 4 && report->findings.size() == 4);
+    CHECK(report->start_us == now - 900000000 && report->end_us == now);
+    for (const auto& f : report->findings) {
+        CHECK(f.example_id > 0 && f.first_us == now && f.last_us == now);
+        if (f.kind == FindingKind::port_fanout) CHECK(f.source == a && f.destination == b && f.count == 13);
+        if (f.kind == FindingKind::peer_fanout) CHECK(f.source == c && f.port == 80 && f.count == 8);
+        if (f.kind == FindingKind::legacy_port) CHECK(f.port == 23 && f.count == 1);
+        if (f.kind == FindingKind::external_smb) CHECK(f.destination == external && f.count == 1);
+    }
+    report = analyze_findings(path, scope, now+1, stop, error); CHECK(report && !report->has_data);
+    const auto other = *Scope::create(ip("10.1.1.2"), 24);
+    report = analyze_findings(path, other, 0, stop, error); CHECK(report && report->scoped == 0 && report->findings.empty());
+    auto forged = scope; forged.broadcast = 0; CHECK(!analyze_findings(path, forged, 0, stop, error));
+    stop = true; CHECK(!analyze_findings(path, scope, 0, stop, error)); stop = false;
+    sql(raw, "BEGIN");
+    for (unsigned n = 0; n < 20001; ++n) row(now+1000000, a, b, 17, 53);
+    sql(raw, "COMMIT");
+    report = analyze_findings(path, scope, 0, stop, error); CHECK(report && report->row_limit && report->examined == findings_row_limit && report->findings.empty());
+    // Limit displayed results independently of scanned rows.
+    sql(raw, "DELETE FROM packets; BEGIN");
+    for (unsigned n = 0; n < 200; ++n) row(now, a, ip("192.168.1.40")+n, 6, 23);
+    sql(raw, "COMMIT");
+    report = analyze_findings(path, scope, 0, stop, error); CHECK(report && report->total_findings == 201 && report->findings.size() == findings_display_limit);
+    sql(raw, "INSERT INTO packets(time_us,source,destination,protocol,destination_port) VALUES(1000000001,'bad',1,6,23)");
+    CHECK(!analyze_findings(path, scope, 0, stop, error));
+    CHECK(!analyze_findings((tmp.path / "absent.sqlite").string(), scope, 0, stop, error));
+    CHECK(!std::filesystem::exists(tmp.path / "absent.sqlite"));
+    std::cout << "Read-only defensive findings, distinct counts, minute boundaries, scope, retention, bounds and invalid-row refusal: PASS\n";
+}
+}
+int main() { try { run(); } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; } }

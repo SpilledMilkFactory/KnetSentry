@@ -101,3 +101,21 @@ SELECT protocol, COUNT(*) AS packets, SUM(ip_bytes) AS ip_bytes FROM packets GRO
 ```
 
 Use DB Browser for SQLite or `sqlite3 -readonly /path/to/traffic.sqlite`. Do not publish your actual captures or databases.
+
+
+## Defensive findings
+
+The **Alerts** tab reviews actual completed, indexed packet metadata. It does not generate network traffic, start capture, read application payloads, or create a separate alerts database. Choose an indexed location, check the **Monitor IPv4/prefix** (e.g. `192.168.1.35/24`), and click **Analyze saved traffic**. The selected Network interface pre-fills the field; it is editable for offline use. Earlier PCAPs lack interface/subnet provenance, so this setting defines the interpretation rather than proving where capture occurred. Changing the scope or storage choice clears the previous results. Opening Alerts or returning to Dashboard triggers analysis; completed index passes refresh it while either page is active, otherwise the previous result is invalidated. Dashboard labels the status as the last saved-traffic analysis, not current threat status.
+
+| Finding | Level | Observed condition |
+| --- | --- | --- |
+| Many TCP destination ports | Review | At least 12 distinct TCP destination ports to a single LAN address in a fixed UTC minute |
+| Many LAN destinations on one TCP port | Review | At least 8 distinct LAN destinations for one TCP destination port from the same source in a fixed UTC minute |
+| Legacy service-port traffic | Info | Observed TCP destination port 21, 23, 110 or 143 |
+| SMB-port traffic across subnet boundary | Review | Observed TCP destination port 445 with one endpoint inside and one outside the selected subnet |
+
+Both fan-out rules exclude traffic involving the entered monitor address to reduce noise from KnetSentry's own discovery. Counts are distinct ports/peers or packet observations, not verified connections. Rules group by endpoints/port, and fan-out by fixed UTC minute (not sliding window); repeated packets do not inflate distinct counts. Normal software, administration and ordinary LAN traffic can trigger a finding. Ports are not proof of a particular service, encryption state or compromise. Traffic outside the selected subnet need not be Internet traffic. These rules do not identify TCP SYNs, application contents or confirmed exploits.
+
+Select a finding to read its explanation and sample packet ID. **Inspect example in Traffic** selects the same indexed location, anchors the source-address history at the example ID, and selects the supporting row if retained. If the packet is no longer present, Traffic says so and may show older related rows. No findings are persisted separately; raw retention is independent, and expired indexed metadata disappears from a refreshed review. Analysis uses the latest 15 minutes relative to the latest retained capture timestamp (not wall-clock now), up to 20,000 rows, and displays at most 128 grouped findings. It labels a row-budget-limited sample as partial and uses a short execution budget. No data, no matching endpoints, no rule matches, unavailable storage and partial analysis are distinct states. An empty result is not a guarantee of a safe network. Coverage is limited to what the capture/index actually retained; one selected indexed location at a time. Active `.pcap.partial` files are not analyzed. No automatic containment, blocking, or external intelligence is performed.
+
+The initial window targets a 1920 × 1080 logical-pixel client area; the available screen work area and a small decoration allowance reduce it when necessary. The window remains resizable and is not forced into fullscreen or maximized mode.

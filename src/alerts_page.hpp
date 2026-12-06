@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Chris Sutton
+// SPDX-License-Identifier: MIT
+#pragma once
+#include "findings.hpp"
+#include "storage.hpp"
+#include <QWidget>
+#include <QTimer>
+#include <future>
+#include <memory>
+class QComboBox;
+class QLabel;
+class QLineEdit;
+class QPushButton;
+class QTableWidget;
+namespace ks {
+class AlertsPage final : public QWidget {
+public:
+    explicit AlertsPage(Storage& storage, QWidget* parent = nullptr);
+    ~AlertsPage() override;
+    void use_lan(const std::optional<Scope>& scope);
+    void refresh();
+    void invalidate();
+    std::function<void(const QString&, Ip, std::int64_t)> inspect;
+    std::function<void(const QString&)> summary;
+private:
+    struct Result { std::optional<FindingsReport> report; std::string error; };
+    void locations();
+    void begin();
+    void finish();
+    void selection();
+    bool available_path(const QString& path) const;
+    void set_status(const QString& text);
+    Storage& storage_;
+    QComboBox* location_{};
+    QLineEdit* scope_{};
+    QLabel *status_{}, *details_{};
+    QPushButton *run_{}, *evidence_{};
+    QTableWidget* table_{};
+    QTimer poll_;
+    std::future<Result> job_;
+    std::shared_ptr<std::atomic_bool> stop_;
+    bool invalidated_{}, pending_{};
+    QString job_path_, report_path_;
+    std::vector<Finding> findings_;
+};
+}

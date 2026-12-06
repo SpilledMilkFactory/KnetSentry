@@ -23,6 +23,7 @@
 
 namespace ks {
 class TrafficPage;
+class AlertsPage;
 class MapView final : public QGraphicsView {
 public:
     explicit MapView(QGraphicsScene* scene, QWidget* parent = nullptr);
@@ -101,6 +102,8 @@ private:
     QComboBox* theme_selector_{};
     Storage storage_;
     TrafficPage* traffic_page_{};
+    AlertsPage* alerts_page_{};
+    void update_alert_scope();
     QTimer save_tick_;
     bool dirty_{}, restoring_{};
     QJsonArray last_traffic_;

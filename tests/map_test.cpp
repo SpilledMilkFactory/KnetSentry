@@ -15,6 +15,8 @@
 #include <QThread>
 #include <QEventLoop>
 #include <QFileInfo>
+#include <QLineEdit>
+#include <QScreen>
 #include <QGraphicsScene>
 #include <cstdint>
 #include <cstdlib>
@@ -26,8 +28,10 @@ struct WindowTest {
     static void run() {
         const auto system_base = QApplication::palette().color(QPalette::Base);
         Window w(true);
+        check(w.width() <= 1920 && w.height() <= 1080);
+        if (w.screen() && w.screen()->availableGeometry().width() >= 1944 && w.screen()->availableGeometry().height() >= 1144) check(w.size() == QSize(1920, 1080));
         auto* tabs = qobject_cast<QTabWidget*>(w.centralWidget());
-        check(tabs && tabs->count() == 4 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Settings"));
+        check(tabs && tabs->count() == 5 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Alerts") && tabs->tabText(4) == QStringLiteral("Settings"));
         auto* history = w.findChild<QTableWidget*>(QStringLiteral("packetHistory"));
         check(history && history->rowCount() == 0 && history->columnCount() == 10);
         tabs->setCurrentIndex(1);
@@ -110,7 +114,7 @@ struct WindowTest {
         check(w.links_.size() == 1);
         const Link key{a, passive_address};
         // Theme controls repaint the existing map and edges without altering selection or layout.
-        tabs->setCurrentIndex(3);
+        tabs->setCurrentIndex(4);
         auto* theme = w.findChild<QComboBox*>(QStringLiteral("themeSelector"));
         check(theme && theme->count() == 3 && theme->currentText() == QStringLiteral("System Default"));
         const auto saved_position = w.nodes_.at(a)->pos();
@@ -191,6 +195,33 @@ struct WindowTest {
         check(raw.remove(completed.front()));
         index_location->setCurrentIndex(0); check(history->rowCount() == 1);
         std::cout << "Actual PCAP writer, background index, partial exclusion, fallback and GUI history: PASS\n";
+        // Actual TCP metadata from the writer, not a prepopulated finding.
+        const auto legacy = QByteArray::fromHex("0000000000000000000000000800450000280000000040060000c0a80102c0a8010a04d2001700000000");
+        check(legacy.size() == 42);
+        w.storage_.start_recording(); w.storage_.packet(legacy, 54, 102, 1); w.storage_.stop_recording();
+        run_index();
+        auto* analysis_scope = w.findChild<QLineEdit*>(QStringLiteral("findingsScope"));
+        auto* analyze = w.findChild<QPushButton*>(QStringLiteral("analyzeFindings"));
+        auto* findings = w.findChild<QTableWidget*>(QStringLiteral("findingsTable"));
+        auto* inspect = w.findChild<QPushButton*>(QStringLiteral("inspectFinding"));
+        auto* finding_status = w.findChild<QLabel*>(QStringLiteral("findingsStatus"));
+        check(analysis_scope && analyze && findings && inspect && finding_status);
+        check(findings->rowCount() == 0);
+        analysis_scope->setText(QStringLiteral("192.168.1.35/24"));
+        tabs->setCurrentIndex(3); // starts background analysis
+        QElapsedTimer analysis_timeout; analysis_timeout.start();
+        while (!analyze->isEnabled() && analysis_timeout.elapsed() < 5000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 25); QThread::msleep(10);
+        }
+        if (findings->rowCount() != 1) std::cerr << finding_status->text().toStdString() << '\n';
+        check(analyze->isEnabled() && findings->rowCount() == 1);
+        check(findings->item(0, 1)->text() == QStringLiteral("Legacy service-port traffic"));
+        check(findings->item(0, 4)->text() == QStringLiteral("23"));
+        findings->selectRow(0); check(inspect->isEnabled()); inspect->click();
+        check(tabs->currentIndex() == 2 && history->rowCount() >= 1);
+        check(history->item(0, 5)->text() == QStringLiteral("23") && history->currentRow() == 0);
+        analysis_scope->setText(QStringLiteral("invalid")); check(findings->rowCount() == 0 && !inspect->isEnabled());
+        std::cout << "Actual indexed TCP finding, scope invalidation and evidence navigation: PASS\n";
 
     }
 };

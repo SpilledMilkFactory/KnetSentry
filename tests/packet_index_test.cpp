@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "packet_index.hpp"
+#include "findings.hpp"
 #include <sqlite3.h>
 #include <array>
 #include <chrono>
@@ -107,6 +108,16 @@ int main() try {
     CHECK(ks::prune_packets(db, 201000000, error)); CHECK(scalar(db, "SELECT count(*) FROM packets") == 240);
     CHECK(scalar(db, "SELECT count(*) FROM pragma_foreign_key_check") == 0);
     CHECK(scalar(db, "SELECT count(*) FROM pragma_integrity_check WHERE integrity_check='ok'") == 1);
+    // End-to-end native PCAP -> index -> rule match -> exact supporting packet.
+    { std::ofstream f(temp.path / name(9), std::ios::binary); header(f); auto legacy = frame(); legacy[36] = 0; legacy[37] = 23; packet(f, legacy, 550); }
+    CHECK(import(9) == ks::ImportStatus::imported && result.indexed == 1);
+    const auto scope = *ks::Scope::create(*ks::parse_ipv4("192.168.1.35"), 24);
+    auto findings = ks::analyze_findings(db, scope, 0, stop, error);
+    CHECK(findings && findings->findings.size() == 1 && findings->findings.front().kind == ks::FindingKind::legacy_port);
+    query = {}; query.before = findings->findings.front().example_id + 1; query.address = findings->findings.front().source;
+    rows = ks::query_packets(db, query, error); CHECK(rows && !rows->empty() && rows->front().id == findings->findings.front().example_id && rows->front().destination_port == 23);
+    CHECK(ks::prune_packets(db, 551000000, error)); findings = ks::analyze_findings(db, scope, 0, stop, error); CHECK(findings && !findings->has_data);
+    std::cout << "Actual PCAP import to defensive finding and supporting indexed packet: PASS\n";
     std::cout << "Classic PCAP relational indexing, rollback, duplicate refusal, filters, pagination and retention: PASS\n";
     return 0;
 } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

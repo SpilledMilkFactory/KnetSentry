@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 #include "window.hpp"
 #include "traffic_page.hpp"
+#include "alerts_page.hpp"
+#include <QScreen>
 #include <QApplication>
 #include <QGraphicsScene>
 #include <QHBoxLayout>
@@ -179,7 +181,10 @@ void DeviceNode::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) {
 Window::Window(bool temporary) : storage_(temporary) {
     system_style_ = QApplication::style()->objectName();
     setWindowTitle(QStringLiteral("KnetSentry"));
-    resize(1100, 680);
+    // Default 1080p window; leave room for decorations on smaller displays.
+    const auto available = screen() ? screen()->availableGeometry().size() : QSize(1920, 1080);
+    resize(std::min(1920, std::max(320, available.width() - 24)),
+           std::min(1080, std::max(240, available.height() - 64)));
     auto* root = new QWidget(this);
     auto* layout = new QVBoxLayout(root);
     auto* title = new QLabel(QStringLiteral("Network map"), root);
@@ -261,7 +266,9 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* dashboard = new QWidget(tabs); auto* dash = new QVBoxLayout(dashboard);
     auto* heading = new QLabel(QStringLiteral("Network overview"), dashboard); auto heading_font = heading->font(); heading_font.setPointSize(heading_font.pointSize()+6); heading_font.setBold(true); heading->setFont(heading_font); dash->addWidget(heading);
     for (auto** label : {&dashboard_summary_, &dashboard_discovery_, &dashboard_capture_, &dashboard_storage_}) { *label = new QLabel(dashboard); (*label)->setTextFormat(Qt::PlainText); (*label)->setWordWrap(true); (*label)->setTextInteractionFlags(Qt::TextSelectableByMouse); dash->addWidget(*label); }
-    auto* go = new QPushButton(QStringLiteral("Open Network"), dashboard); dash->addWidget(go); dash->addStretch();
+    auto* go = new QPushButton(QStringLiteral("Open Network"), dashboard); dash->addWidget(go);
+    auto* findings_status = new QLabel(QStringLiteral("Saved traffic findings: not analyzed yet"), dashboard); findings_status->setTextFormat(Qt::PlainText); findings_status->setWordWrap(true); dash->addWidget(findings_status);
+    auto* go_alerts = new QPushButton(QStringLiteral("Open Alerts"), dashboard); dash->addWidget(go_alerts); dash->addStretch();
     tabs->addTab(dashboard, QStringLiteral("Dashboard")); tabs->addTab(root, QStringLiteral("Network"));
     auto* scroll = new QScrollArea(tabs); scroll->setWidgetResizable(true);
     auto* settings_page = new QWidget(scroll);
@@ -276,7 +283,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     theme_label->setBuddy(theme_selector_);
     appearance->addWidget(theme_label); appearance->addWidget(theme_selector_); appearance->addStretch();
     settings_layout->addWidget(accessibility);
-    settings_layout->addWidget(storage_panel(storage_, settings_page, [this] { storage_.flush(); if (traffic_page_) traffic_page_->locations_changed(); update_dashboard(); }));
+    settings_layout->addWidget(storage_panel(storage_, settings_page, [this] { storage_.flush(); if (traffic_page_) traffic_page_->locations_changed(); if (alerts_page_) alerts_page_->invalidate(); update_dashboard(); }));
     scroll->setWidget(settings_page);
     connect(theme_selector_, &QComboBox::currentIndexChanged, this, [this](int index) {
         if (index < 0 || index > 2) return;
@@ -285,6 +292,13 @@ Window::Window(bool temporary) : storage_(temporary) {
     tabs->addTab(scroll, QStringLiteral("Settings"));
     traffic_page_ = new TrafficPage(storage_, temporary, tabs);
     tabs->insertTab(2, traffic_page_, QStringLiteral("Traffic"));
+    alerts_page_ = new AlertsPage(storage_, tabs);
+    tabs->insertTab(3, alerts_page_, QStringLiteral("Alerts"));
+    alerts_page_->summary = [findings_status](const QString& text) { findings_status->setText(QStringLiteral("Saved traffic findings (last analysis): ") + text); };
+    alerts_page_->inspect = [this, tabs](const QString& path, Ip address, std::int64_t id) { tabs->setCurrentWidget(traffic_page_); traffic_page_->select_evidence(path, address, id); };
+    traffic_page_->index_changed = [this, tabs] { if (alerts_page_ && (tabs->currentWidget() == alerts_page_ || tabs->currentIndex() == 0)) alerts_page_->refresh(); else if (alerts_page_) alerts_page_->invalidate(); };
+    connect(go_alerts, &QPushButton::clicked, this, [this, tabs] { tabs->setCurrentWidget(alerts_page_); });
+    connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](int) { if (alerts_page_ && (tabs->currentWidget() == alerts_page_ || tabs->currentIndex() == 0)) alerts_page_->refresh(); });
     connect(saved_traffic, &QPushButton::clicked, this, [this, tabs] {
         if (selected_) { tabs->setCurrentWidget(traffic_page_); traffic_page_->select_address(*selected_); }
     });
@@ -300,13 +314,13 @@ Window::Window(bool temporary) : storage_(temporary) {
             if (it != lans_.end()) {
                 const QSignalBlocker blocker(interfaces_);
                 interfaces_->setCurrentIndex(static_cast<int>(std::distance(lans_.begin(), it)));
-                return;
+                update_alert_scope(); return;
             }
         }
-        cancel(); reset_map(); restore_inventory();
+        cancel(); reset_map(); restore_inventory(); update_alert_scope();
         if (lans_.empty()) status_->setText(QStringLiteral("No supported private IPv4 interface found."));
     });
-    connect(interfaces_, &QComboBox::currentIndexChanged, this, [this](int) { cancel(); reset_map(); restore_inventory(); });
+    connect(interfaces_, &QComboBox::currentIndexChanged, this, [this](int) { cancel(); reset_map(); restore_inventory(); update_alert_scope(); });
     connect(scan_, &QPushButton::clicked, this, [this] { approve(); });
     connect(stop_, &QPushButton::clicked, this, [this] { cancel(); });
     connect(auto_scan_, &QCheckBox::toggled, this, [this](bool checked) {
@@ -365,7 +379,7 @@ Window::Window(bool temporary) : storage_(temporary) {
         stop_->setEnabled(approved_.has_value() || capture_.active()); update_dashboard();
     };
     if (storage_.theme != Theme::system) apply_theme();
-    reload_lans(); if (!temporary) restore_inventory(); update_summary(); update_inspector(); update_dashboard();
+    reload_lans(); update_alert_scope(); if (!temporary) restore_inventory(); update_summary(); update_inspector(); update_dashboard();
     for (const auto& path : {QStringLiteral("/usr/share/ieee-data/oui.txt"), QStringLiteral("/usr/share/misc/oui.txt")}) {
         if (QFileInfo(path).isFile()) { load_manufacturers(path); if (manufacturers_.size()) break; }
     }
@@ -422,8 +436,12 @@ void Window::changeEvent(QEvent* event) {
     if (event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
         refresh_map_palette();
 }
-Window::~Window() { storage_.completed_capture = {}; delete traffic_page_; traffic_page_ = nullptr; capture_tick_.stop(); save_inventory(); storage_.stop_recording(); capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop(); }
+Window::~Window() { storage_.completed_capture = {}; traffic_page_->index_changed = {}; auto* alerts = alerts_page_; alerts_page_ = nullptr; delete alerts; delete traffic_page_; traffic_page_ = nullptr; capture_tick_.stop(); save_inventory(); storage_.stop_recording(); capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop(); }
 bool Window::empty_on_start() const { return devices_.empty() && nodes_.empty() && !approved_ && !scanner_.running() && !capture_.active() && links_.empty(); }
+void Window::update_alert_scope() {
+    const int index = interfaces_->currentIndex();
+    if (alerts_page_) alerts_page_->use_lan(index >= 0 && static_cast<std::size_t>(index) < lans_.size() ? std::optional<Scope>(lans_[static_cast<std::size_t>(index)].scope) : std::nullopt);
+}
 void Window::reload_lans() {
     const QSignalBlocker blocker(interfaces_);
     lans_ = available_lans(); interfaces_->clear();

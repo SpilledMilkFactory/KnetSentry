@@ -23,13 +23,15 @@ public:
     void schedule(const QString& path = {});
     void select_address(Ip address);
     void locations_changed();
+    void select_evidence(const QString& path, Ip address, std::int64_t id);
+    std::function<void()> index_changed;
 private:
     struct JobResult { QString message; };
     void begin();
     void arm();
     void finished();
     void refresh_locations();
-    void show_page(bool older);
+    void show_page(bool older, std::int64_t anchor = 0);
     Storage& storage_;
     QTimer delay_, poll_, retention_;
     std::future<JobResult> job_;
