@@ -4,6 +4,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
+#include <QTimeZone>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
@@ -270,7 +271,9 @@ void TrafficPage::show_page(bool older) {
     if (!rows) { query_status_->setText(QStringLiteral("Query unavailable: ") + QString::fromStdString(error)); return; }
     table_->setRowCount(static_cast<int>(rows->size())); int row = 0;
     for (const auto& p : *rows) {
-        const auto time = QDateTime::fromSecsSinceEpoch(p.time_us / 1000000, Qt::UTC).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) + QStringLiteral(".%1").arg(static_cast<qlonglong>(p.time_us % 1000000), 6, 10, QLatin1Char('0'));
+        const auto time = QDateTime::fromSecsSinceEpoch(p.time_us / 1000000, QTimeZone::utc())
+                              .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) +
+                          QStringLiteral(".%1").arg(static_cast<qlonglong>(p.time_us % 1000000), 6, 10, QLatin1Char('0'));
         const QStringList fields{time, QString::fromStdString(ipv4(p.source)), QString::fromStdString(ipv4(p.destination)), protocol_name(p.protocol), port(p.source_port), port(p.destination_port), QString::number(p.ip_bytes), QString::number(p.captured_bytes), QString::number(p.wire_bytes), QString::fromStdString(p.segment) + QStringLiteral(" / ") + QString::number(static_cast<qlonglong>(p.ordinal))};
         for (int col = 0; col < fields.size(); ++col) {
             auto* item = new QTableWidgetItem(fields[col]); item->setToolTip(fields[col]); table_->setItem(row, col, item);

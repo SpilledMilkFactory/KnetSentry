@@ -174,6 +174,8 @@ struct WindowTest {
             check(index_status->text().contains(QStringLiteral("Failed files/operations 0")));
         };
         run_index(); check(history->rowCount() == 1 && index_location->count() == 1);
+        // The PCAP fixture timestamp is 100 seconds + 1 microsecond since the Unix epoch.
+        check(history->item(0, 0)->text() == QStringLiteral("1970-01-01 00:01:40.000001"));
         check(history->item(0, 1)->text() == QStringLiteral("192.168.1.2"));
         check(history->item(0, 3)->text() == QStringLiteral("UDP") && history->item(0, 5)->text() == QStringLiteral("53"));
         run_index(); check(history->rowCount() == 1 && index_status->text().contains(QStringLiteral("Already indexed 1")));
