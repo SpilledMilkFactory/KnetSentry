@@ -3,6 +3,9 @@
 #include "window.hpp"
 #include <QApplication>
 #include <QVariant>
+#include <QImage>
+#include <QPainter>
+#include <QGraphicsScene>
 #include <cstdlib>
 #include <iostream>
 
@@ -49,13 +52,44 @@ struct WindowTest {
         w.ensure(b).responded = true;
         w.complete_refresh();
         check(w.devices_.at(b).mark == RefreshMark::normal);
+        // A configured gateway is route evidence, not a TCP response.
+        w.devices_.at(b).gateway = true;
+        w.devices_.at(a).hostname = QStringLiteral("Office-Printer.local");
+        w.devices_.at(a).ports[631] = Outcome::open;
+        w.update_device(a); w.update_device(b);
+        check(w.nodes_.at(a)->toolTip().contains(QStringLiteral("Printer hint")));
+        check(w.nodes_.at(b)->toolTip().contains(QStringLiteral("Default gateway")));
+        w.map_layout_->setCurrentIndex(1);
+        check(w.nodes_.at(b)->pos().y() < w.nodes_.at(a)->pos().y());
+        check(w.nodes_.at(a)->pos().x() < w.nodes_.at(d)->pos().x());
+        check(w.list_->item(0)->data(Qt::UserRole).toUInt() == a);
+        w.select(b);
+        check(w.inspector_->toPlainText().contains(QStringLiteral("not proof of physical topology")));
+        w.view_->scale(1.5, 1.5); w.nodes_.at(b)->setPos(500, 500);
+        w.view_->reset_layout();
+        check(w.nodes_.at(b)->pos().y() == 14 && w.view_->transform().isIdentity());
+        check(w.selected_ == b);
+        w.map_layout_->setCurrentIndex(0);
+        check(w.nodes_.at(a)->pos() == QPointF(14, 14));
+        QImage image(730, 450, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter painter(&image); w.scene_->render(&painter); painter.end();
+        const auto gateway_only = *parse_ipv4("192.168.1.1");
+        w.begin_refresh(); w.devices_.at(b).gateway = false; w.ensure(gateway_only).gateway = true;
+        w.update_device(gateway_only); w.complete_refresh();
+        check(!w.devices_.at(gateway_only).responded && !w.devices_.at(gateway_only).cached);
+        check(w.devices_.at(gateway_only).mark == RefreshMark::normal);
+        check(w.summary_->text().contains(QStringLiteral("1 route-only")));
+        w.select(gateway_only);
+        check(w.inspector_->toPlainText().contains(QStringLiteral("Configured route only; not confirmed")));
         w.reset_map();
         check(w.empty_on_start());
+        check(w.gateway_status_->text() == QStringLiteral("Gateway: unknown"));
     }
 };
 }
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     ks::WindowTest::run();
-    std::cout << "Numeric map ordering, reset and completed sweep changes: PASS\n";
+    std::cout << "Numeric map ordering, reset, gateway layout and completed sweep changes: PASS\n";
 }

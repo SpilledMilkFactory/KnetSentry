@@ -19,6 +19,7 @@ struct Lan {
 };
 std::vector<Lan> available_lans();
 bool still_available(const Lan& lan);
+std::optional<Ip> default_gateway(const Lan& lan);
 
 // A single nonblocking, source-bound TCP connection. Sends no application data.
 class TcpProbe final : public QObject {

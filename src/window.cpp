@@ -63,16 +63,68 @@ DeviceNode::DeviceNode(Ip address) : address_(address) {
     setFlags(ItemIsMovable | ItemIsSelectable);
     setCursor(Qt::OpenHandCursor);
 }
-QRectF DeviceNode::boundingRect() const { return {-3, -3, 172, 118}; }
+namespace {
+constexpr qreal card_width = 212, card_height = 152, step_x = 228, step_y = 168, margin = 14;
+constexpr std::size_t columns = 3;
+QString kind_text(DeviceKind kind) {
+    const auto text = device_kind_name(kind);
+    return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
+}
+DeviceKind kind_of(const Device& d) {
+    return device_kind(d.local, d.gateway, d.hostname.toStdString(), d.ports);
+}
+// Original vector glyphs, drawn once per paint; no icon pack or runtime dependency.
+void draw_device_icon(QPainter* p, DeviceKind kind, const QColor& color) {
+    p->save(); p->translate(12, 12); p->setPen(QPen(color, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p->setBrush(Qt::NoBrush);
+    const auto line = [&](qreal x, qreal y, qreal x2, qreal y2) { p->drawLine(QPointF(x, y), QPointF(x2, y2)); };
+    const auto box = [&](qreal x, qreal y, qreal w, qreal h) { p->drawRoundedRect(QRectF(x, y, w, h), 3, 3); };
+    switch (kind) {
+    case DeviceKind::gateway:
+        box(2, 21, 32, 12); line(8, 21, 8, 7); line(28, 21, 28, 7);
+        p->drawArc(QRectF(10, 1, 16, 15), 30 * 16, 120 * 16);
+        for (int x : {9, 15, 21, 27}) line(x, 27, x+1, 27);
+        break;
+    case DeviceKind::local: case DeviceKind::computer: case DeviceKind::media:
+        box(2, 3, 32, 23); line(18, 26, 18, 32); line(10, 32, 26, 32);
+        if (kind == DeviceKind::media) { line(14, 9, 24, 14); line(24, 14, 14, 19); line(14, 19, 14, 9); }
+        break;
+    case DeviceKind::printer:
+        box(8, 2, 20, 12); box(2, 13, 32, 16); box(8, 23, 20, 12);
+        line(12, 28, 24, 28); line(12, 32, 24, 32); line(27, 18, 30, 18); break;
+    case DeviceKind::mobile:
+        box(8, 1, 20, 34); line(13, 5, 23, 5); line(16, 30, 20, 30); break;
+    case DeviceKind::storage:
+        box(2, 3, 32, 30); box(6, 7, 10, 22); box(20, 7, 10, 22);
+        line(9, 24, 13, 24); line(23, 24, 27, 24); break;
+    case DeviceKind::server:
+        for (int y : {2, 14, 26}) { box(3, y, 30, 9); line(8, y+4, 10, y+4); line(17, y+4, 28, y+4); }
+        break;
+    case DeviceKind::single_board:
+        box(2, 3, 32, 30); box(10, 10, 16, 16);
+        for (int x : {7, 14, 21, 28}) line(x, 3, x, 7);
+        for (int y : {12, 19, 26}) line(26, y, 32, y);
+        break;
+    default:
+        box(3, 3, 30, 30); p->drawText(QRectF(3, 3, 30, 30), Qt::AlignCenter, QStringLiteral("?")); break;
+    }
+    p->restore();
+}
+}
+QRectF DeviceNode::boundingRect() const { return {-3, -3, card_width + 6, card_height + 6}; }
 void DeviceNode::update_device(const Device& device) {
     confirmed_ = device.local || device.responded;
     mark_ = device.mark;
     hostname_ = device.hostname;
     manufacturer_ = device.manufacturer;
+    mac_ = device.mac;
+    kind_ = kind_of(device);
+    open_ports_ = static_cast<unsigned>(std::count_if(device.ports.begin(), device.ports.end(),
+        [](const auto& entry) { return entry.second == Outcome::open; }));
     state_ = device.local ? QStringLiteral("This computer") :
         mark_ == RefreshMark::missing ? QStringLiteral("Not confirmed this sweep") :
         device.responded ? QStringLiteral("TCP response observed") :
-        device.cached ? QStringLiteral("Cached ARP hint") : QStringLiteral("Awaiting observation");
+        device.cached ? QStringLiteral("Cached ARP hint") : device.gateway ? QStringLiteral("Route only · unconfirmed") : QStringLiteral("Awaiting observation");
     update();
 }
 void DeviceNode::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) {
@@ -84,24 +136,31 @@ void DeviceNode::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) {
         isSelected() ? accent : pal.color(QPalette::Mid);
     p->setPen(QPen(border, mark_ != RefreshMark::normal ? 3 : isSelected() ? 2 : 1));
     p->setBrush(pal.color(QPalette::AlternateBase));
-    p->drawRoundedRect(QRectF(0, 0, 166, 112), 8, 8);
+    p->drawRoundedRect(QRectF(0, 0, card_width, card_height), 9, 9);
     if (isSelected() && mark_ != RefreshMark::normal) {
         p->setPen(QPen(accent, 1)); p->setBrush(Qt::NoBrush);
-        p->drawRoundedRect(QRectF(4, 4, 158, 104), 6, 6);
+        p->drawRoundedRect(QRectF(4, 4, card_width - 8, card_height - 8), 7, 7);
     }
-    p->setPen(QPen(confirmed_ ? accent : fg, 2));
-    p->setBrush(Qt::NoBrush);
-    p->drawRoundedRect(QRectF(12, 12, 30, 22), 3, 3);
-    p->drawLine(QPointF(27, 34), QPointF(27, 41));
-    p->drawLine(QPointF(19, 41), QPointF(35, 41));
+    draw_device_icon(p, kind_, confirmed_ ? accent : fg);
     p->setPen(fg);
     auto font = p->font(); font.setBold(true); p->setFont(font);
-    p->drawText(QRectF(50, 8, 110, 32), Qt::AlignVCenter | Qt::AlignLeft, ip_text(address_));
+    QFontMetrics bold(font);
+    p->drawText(QRectF(57, 9, 145, 23), Qt::AlignVCenter | Qt::AlignLeft,
+                bold.elidedText(ip_text(address_), Qt::ElideRight, 145));
     font.setBold(false); p->setFont(font);
     const QFontMetrics metrics(font);
-    p->drawText(QRectF(10, 46, 146, 22), Qt::AlignCenter,
-                metrics.elidedText(!hostname_.isEmpty() ? hostname_ : !manufacturer_.isEmpty() ? manufacturer_ : QStringLiteral("Unknown hostname"), Qt::ElideRight, 146));
-    p->drawText(QRectF(10, 70, 146, 36), static_cast<int>(Qt::AlignCenter) | static_cast<int>(Qt::TextWordWrap), state_);
+    p->drawText(QRectF(57, 31, 145, 23), Qt::AlignVCenter | Qt::AlignLeft,
+                metrics.elidedText(kind_text(kind_), Qt::ElideRight, 145));
+    p->setPen(pal.color(QPalette::Mid)); p->drawLine(QPointF(12, 57), QPointF(card_width - 12, 57));
+    p->setPen(fg);
+    p->drawText(QRectF(12, 60, 188, 21), Qt::AlignVCenter | Qt::AlignLeft,
+                metrics.elidedText(hostname_.isEmpty() ? QStringLiteral("Unknown hostname") : hostname_, Qt::ElideRight, 188));
+    p->drawText(QRectF(12, 82, 188, 21), Qt::AlignVCenter | Qt::AlignLeft,
+                metrics.elidedText(!manufacturer_.isEmpty() ? manufacturer_ : !mac_.isEmpty() ? mac_ : QStringLiteral("Unknown MAC / registrant"), Qt::ElideRight, 188));
+    p->drawText(QRectF(12, 104, 188, 21), Qt::AlignVCenter | Qt::AlignLeft,
+                metrics.elidedText(state_, Qt::ElideRight, 188));
+    p->drawText(QRectF(12, 125, 188, 21), Qt::AlignVCenter | Qt::AlignLeft,
+                metrics.elidedText(QStringLiteral("%1 open TCP ports observed").arg(open_ports_), Qt::ElideRight, 188));
 }
 Window::Window() {
     setWindowTitle(QStringLiteral("KnetSentry — Network map"));
@@ -128,7 +187,7 @@ Window::Window() {
     resolve_names_->setToolTip(QStringLiteral("Uses your system resolver; queries can leave the LAN."));
     options->addWidget(auto_scan_); options->addWidget(resolve_names_); options->addStretch(); options->addWidget(scope_label_);
     layout->addLayout(options);
-    summary_ = new QLabel(root); layout->addWidget(summary_);
+    summary_ = new QLabel(root); summary_->setWordWrap(true); layout->addWidget(summary_);
     status_ = new QLabel(QStringLiteral("Choose your LAN and select Discover LAN. No network traffic is generated until you approve."), root);
     status_->setWordWrap(true); layout->addWidget(status_);
     progress_ = new QProgressBar(root); progress_->setRange(0, 1); progress_->setValue(0); layout->addWidget(progress_);
@@ -140,9 +199,17 @@ Window::Window() {
     legend->setToolTip(QStringLiteral("Grey does not prove a device is offline. Right-click blank map space to reset."));
     map_toolbar->addWidget(legend);
     map_toolbar->addStretch();
+    map_layout_ = new QComboBox(map_panel);
+    map_layout_->addItem(QStringLiteral("IP order"));
+    map_layout_->addItem(QStringLiteral("Gateway first"));
+    map_layout_->setToolTip(QStringLiteral("Gateway first groups the configured route separately; it does not imply physical links or observed traffic."));
+    map_toolbar->addWidget(map_layout_);
     auto* fit = new QPushButton(QStringLiteral("Fit map"), map_panel); map_toolbar->addWidget(fit); map_layout->addLayout(map_toolbar);
-    scene_ = new QGraphicsScene(this); scene_->setSceneRect(0, 0, 720, 420);
+    scene_ = new QGraphicsScene(this); scene_->setSceneRect(0, 0, 710, 420);
     view_ = new MapView(scene_, map_panel); view_->reset_layout = [this] { layout_map(true); }; map_layout->addWidget(view_, 1);
+    gateway_status_ = new QLabel(QStringLiteral("Gateway: unknown"), map_panel);
+    gateway_status_->setWordWrap(true); map_layout->addWidget(gateway_status_);
+    connect(map_layout_, &QComboBox::currentIndexChanged, this, [this](int) { layout_map(true); });
     auto* right = new QWidget(split);
     auto* right_layout = new QVBoxLayout(right); right_layout->setContentsMargins(0, 0, 0, 0);
     right_layout->addWidget(new QLabel(QStringLiteral("Addresses"), right));
@@ -223,7 +290,7 @@ Window::Window() {
         scan_->setEnabled(interfaces_->count() > 0); status_->setText(reason);
         if (complete) {
             complete_refresh();
-            status_->setText(QStringLiteral("Sweep finished. Map sorted by IP. Grey addresses were not confirmed; names may still be resolving."));
+            status_->setText(QStringLiteral("Sweep finished. Map arranged by selected layout; addresses sorted by IP. Grey addresses were not confirmed; names may still be resolving."));
         }
         if (complete && approved_ && auto_scan_->isChecked()) repeat_.start();
         else if (!complete) {
@@ -263,6 +330,7 @@ void Window::start_scan() {
     if (!approved_) return;
     begin_refresh();
     if (!scanner_.start(*approved_)) { cancel(); status_->setText(QStringLiteral("Selected interface is no longer available. Refresh interfaces and approve again.")); return; }
+    refresh_gateway();
     auto& self = ensure(approved_->scope.local); self.local = true; set_mac(approved_->scope.local, approved_->mac);
     self.hostname = QHostInfo::localHostName().left(253); update_device(approved_->scope.local);
     scope_label_->setText(scope_text(approved_->scope));
@@ -280,8 +348,9 @@ void Window::cancel() {
 void Window::reset_map() {
     stop_hostnames(); displayed_lan_.reset(); completed_sweep_ = false; before_sweep_.clear();
     changing_selection_ = true; selected_.reset(); nodes_.clear(); rows_.clear(); devices_.clear(); scene_->clear(); list_->clear();
-    scene_->setSceneRect(0, 0, 720, 420); view_->reset_camera(); changing_selection_ = false;
+    scene_->setSceneRect(0, 0, 710, 420); view_->reset_camera(); changing_selection_ = false;
     scope_label_->setText(QStringLiteral("No network approved"));
+    gateway_status_->setText(QStringLiteral("Gateway: unknown"));
     scan_->setText(QStringLiteral("Discover LAN"));
     update_summary(); update_inspector();
 }
@@ -291,7 +360,10 @@ Device& Window::ensure(Ip address) {
         if (completed_sweep_ && !before_sweep_.contains(address)) it->second.mark = RefreshMark::added;
         auto* node = new DeviceNode(address);
         const auto index = nodes_.size();
-        node->setPos(14 + static_cast<qreal>(index % 4) * 180, 14 + static_cast<qreal>(index / 4) * 124);
+        node->setPos(margin + static_cast<qreal>(index % columns) * step_x, margin + static_cast<qreal>(index / columns) * step_y);
+        // Append below an already grouped or manually moved map rather than overlap a card.
+        if (!nodes_.empty() && !scene_->items(node->sceneBoundingRect()).empty())
+            node->setPos(margin, scene_->itemsBoundingRect().bottom() + margin);
         scene_->addItem(node); nodes_.emplace(address, node);
         scene_->setSceneRect(scene_->sceneRect().united(scene_->itemsBoundingRect().adjusted(-12, -12, 12, 12)));
         auto* row = new QListWidgetItem(ip_text(address)); row->setData(Qt::UserRole, address);
@@ -304,10 +376,13 @@ void Window::sync_device(Ip address) {
     const auto& d = devices_.at(address);
     nodes_.at(address)->update_device(d);
     auto label = ip_text(address);
+    if (kind_of(d) != DeviceKind::unknown) label += QStringLiteral(" — ") + kind_text(kind_of(d));
     if (!d.hostname.isEmpty()) label += QStringLiteral(" — ") + d.hostname;
     if (d.mark == RefreshMark::added) label += QStringLiteral(" [new]");
     else if (d.mark == RefreshMark::missing) label += QStringLiteral(" [not confirmed]");
     rows_.at(address)->setText(label);
+    const auto tooltip = kind_text(kind_of(d)) + QStringLiteral("\n") + ip_text(address) + QStringLiteral("\n") + d.hostname;
+    rows_.at(address)->setToolTip(tooltip); nodes_.at(address)->setToolTip(tooltip);
 }
 void Window::update_device(Ip address) {
     sync_device(address);
@@ -321,18 +396,30 @@ void Window::select(Ip address) {
     changing_selection_ = false; update_inspector();
 }
 void Window::update_summary() {
-    std::size_t responsive = 0, cached = 0, missing = 0;
-    for (const auto& [address, d] : devices_) { (void)address; if (d.mark == RefreshMark::missing) ++missing; else if (d.responded) ++responsive; else if (d.cached) ++cached; }
-    summary_->setText(QStringLiteral("%1 known addresses  |  %2 TCP responses  |  %3 cache-only hints  |  %4 not confirmed").arg(static_cast<qulonglong>(devices_.size())).arg(static_cast<qulonglong>(responsive)).arg(static_cast<qulonglong>(cached)).arg(static_cast<qulonglong>(missing)));
+    std::size_t responsive = 0, cached = 0, missing = 0, route_only = 0, local = 0;
+    for (const auto& [address, d] : devices_) {
+        (void)address;
+        if (d.local) ++local;
+        else if (d.mark == RefreshMark::missing) ++missing;
+        else if (d.responded) ++responsive;
+        else if (d.cached) ++cached;
+        else if (d.gateway) ++route_only;
+    }
+    summary_->setText(QStringLiteral("%1 known addresses  |  %2 TCP responses  |  %3 cache-only hints  |  %4 not confirmed  |  %5 local  |  %6 route-only")
+        .arg(static_cast<qulonglong>(devices_.size())).arg(static_cast<qulonglong>(responsive)).arg(static_cast<qulonglong>(cached))
+        .arg(static_cast<qulonglong>(missing)).arg(static_cast<qulonglong>(local)).arg(static_cast<qulonglong>(route_only)));
 }
 void Window::update_inspector() {
     if (!selected_) { inspector_->setPlainText(QStringLiteral("Select a discovered address to inspect its evidence.")); return; }
     const auto& d = devices_.at(*selected_);
     QString text = QStringLiteral("Address: %1\nLast resolved hostname: %2\nEvidence: %3\nLast observed MAC: %4\nMAC registrant: %5\nLast TCP response: %6\n\n")
         .arg(ip_text(*selected_), d.hostname.isEmpty() ? QStringLiteral("Unknown") : d.hostname,
-             d.local ? QStringLiteral("Local interface") : d.mark == RefreshMark::missing ? QStringLiteral("Not confirmed on latest completed sweep") : d.responded ? QStringLiteral("TCP response observed") : d.cached ? QStringLiteral("Cached ARP hint (may be stale)") : QStringLiteral("Awaiting observation"),
+             d.local ? QStringLiteral("Local interface") : d.mark == RefreshMark::missing ? QStringLiteral("Not confirmed on latest completed sweep") : d.responded ? QStringLiteral("TCP response observed") : d.cached ? QStringLiteral("Cached ARP hint (may be stale)") : d.gateway ? QStringLiteral("Configured route only; not confirmed") : QStringLiteral("Awaiting observation"),
              d.mac.isEmpty() ? QStringLiteral("Unknown") : d.mac, d.manufacturer.isEmpty() ? QStringLiteral("Unknown / not assigned") : d.manufacturer,
              d.last_response.isValid() ? d.last_response.toString(Qt::ISODate) : QStringLiteral("None"));
+    text += QStringLiteral("Role: %1\n%2\n\n").arg(kind_text(kind_of(d)), d.gateway ?
+        QStringLiteral("From selected-interface default IPv4 route; not proof of physical topology or reachability.") :
+        d.local ? QStringLiteral("From the local interface.") : QStringLiteral("Role inferred from hostname and observed open-port hints; not a verified device type."));
     QStringList open, refused;
     for (const auto& [port, outcome] : d.ports) {
         if (outcome == Outcome::open) {
@@ -359,6 +446,7 @@ void Window::complete_refresh() {
     for (auto& [address, d] : devices_) {
         d.mark = refresh_mark(completed_sweep_, before_sweep_.contains(address), d.local,
                               d.responded, d.cached, d.ever_tcp);
+        if (d.gateway && !d.responded && !d.cached && !before_sweep_.contains(address) && !d.ever_tcp) d.mark = RefreshMark::normal;
         sync_device(address);
     }
     before_sweep_.clear();
@@ -370,14 +458,35 @@ void Window::complete_refresh() {
 }
 void Window::layout_map(bool reset_camera) {
     std::size_t index = 0;
+    qreal top = margin;
+    std::optional<Ip> first;
+    if (map_layout_->currentIndex() == 1) {
+        for (const auto& [address, device] : devices_) if (device.gateway) { first = address; break; }
+        if (first) {
+            nodes_.at(*first)->setPos(margin + step_x, margin);
+            top += step_y + 12;
+        }
+    }
     for (const auto& [address, node] : nodes_) {
-        (void)address;
-        node->setPos(14 + static_cast<qreal>(index % 4) * 180, 14 + static_cast<qreal>(index / 4) * 124);
+        if (first == address) continue;
+        node->setPos(margin + static_cast<qreal>(index % columns) * step_x, top + static_cast<qreal>(index / columns) * step_y);
         ++index;
     }
-    const auto rows = (index + 3) / 4;
-    scene_->setSceneRect(0, 0, 720, std::max(420.0, 28.0 + static_cast<qreal>(rows) * 124));
+    scene_->setSceneRect(nodes_.empty() ? QRectF(0, 0, 710, 420) :
+        QRectF(0, 0, 710, 420).united(scene_->itemsBoundingRect().adjusted(-margin, -margin, margin, margin)));
     if (reset_camera) view_->reset_camera();
+}
+void Window::refresh_gateway() {
+    const auto gateway = approved_ ? default_gateway(*approved_) : std::nullopt;
+    for (auto& [address, d] : devices_) {
+        if (d.gateway && gateway != address) { d.gateway = false; sync_device(address); }
+    }
+    if (gateway) {
+        ensure(*gateway).gateway = true; update_device(*gateway);
+        gateway_status_->setText(QStringLiteral("Gateway at sweep start: %1 (selected-interface route; no traffic links inferred)").arg(ip_text(*gateway)));
+    } else {
+        gateway_status_->setText(QStringLiteral("Gateway: unknown or unavailable"));
+    }
 }
 void Window::set_mac(Ip address, const QString& mac) {
     const auto normalized = normalize_mac(mac.toStdString());

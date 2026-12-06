@@ -6,6 +6,7 @@
 #include <QNetworkProxy>
 #include <algorithm>
 #include <utility>
+#include <fstream>
 
 namespace ks {
 std::vector<Lan> available_lans() {
@@ -29,6 +30,16 @@ std::vector<Lan> available_lans() {
 bool still_available(const Lan& lan) {
     const auto current = available_lans();
     return std::find(current.begin(), current.end(), lan) != current.end();
+}
+std::optional<Ip> default_gateway(const Lan& lan) {
+#ifdef Q_OS_LINUX
+    if (!still_available(lan)) return {};
+    std::ifstream routes("/proc/net/route");
+    if (routes) return linux_default_gateway(routes, lan.name.toStdString(), lan.scope);
+#else
+    (void)lan;
+#endif
+    return {};
 }
 TcpProbe::TcpProbe(QObject* parent) : QObject(parent) {
     socket_.setProxy(QNetworkProxy(QNetworkProxy::NoProxy));
