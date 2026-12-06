@@ -92,3 +92,7 @@ KnetSentry-data/
 *.pcap.partial
 KnetSentry-*-raw/
 KnetSentry-*-indexed/
+
+# Packet index rollback journals and local processing hints.
+*.sqlite-journal
+.capture-*.pcap.indexed

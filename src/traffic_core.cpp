@@ -15,7 +15,7 @@ bool scoped(const Packet& packet, const Scope& scope) {
         (scope.contains(packet.source) || scope.contains(packet.destination));
 }
 }
-std::optional<Packet> ipv4_packet(std::span<const std::uint8_t> frame, std::size_t wire_bytes, const Scope& scope) {
+std::optional<PacketMetadata> ethernet_ipv4(std::span<const std::uint8_t> frame, std::size_t wire_bytes) {
     constexpr std::size_t ethernet = 14;
     if (frame.size() < ethernet + 20 || frame.size() > wire_bytes || frame[12] != 0x08 || frame[13] != 0x00) return {};
     const auto ip = frame.subspan(ethernet);
@@ -27,9 +27,17 @@ std::optional<Packet> ipv4_packet(std::span<const std::uint8_t> frame, std::size
         for (std::size_t n = 0; n < 4; ++n) value = (value << 8) | ip[offset + n];
         return value;
     };
-    Packet result{address(12), address(16), length, ip[9]};
-    if (!scoped(result, scope)) return {};
+    PacketMetadata result{{address(12), address(16), length, ip[9]}, {}, {}};
+    const auto be16 = [&](std::size_t offset) { return (static_cast<unsigned>(ip[offset]) << 8) | ip[offset + 1]; };
+    if ((result.packet.protocol == 6 || result.packet.protocol == 17) && (be16(6) & 0x1fffu) == 0 && ip.size() >= ihl + 4 && length >= ihl + 4) {
+        result.source_port = be16(ihl); result.destination_port = be16(ihl + 2);
+    }
     return result;
+}
+std::optional<Packet> ipv4_packet(std::span<const std::uint8_t> frame, std::size_t wire_bytes, const Scope& scope) {
+    const auto metadata = ethernet_ipv4(frame, wire_bytes);
+    if (!metadata || !scoped(metadata->packet, scope)) return {};
+    return metadata->packet;
 }
 std::string capture_filter(const Scope& scope) {
     const auto checked = Scope::create(scope.local, scope.prefix);

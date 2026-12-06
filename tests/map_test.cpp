@@ -8,6 +8,13 @@
 #include <QPalette>
 #include <QStyle>
 #include <QTabWidget>
+#include <QTableWidget>
+#include <QTemporaryDir>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QThread>
+#include <QEventLoop>
+#include <QFileInfo>
 #include <QGraphicsScene>
 #include <cstdint>
 #include <cstdlib>
@@ -20,7 +27,9 @@ struct WindowTest {
         const auto system_base = QApplication::palette().color(QPalette::Base);
         Window w(true);
         auto* tabs = qobject_cast<QTabWidget*>(w.centralWidget());
-        check(tabs && tabs->count() == 3 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Settings"));
+        check(tabs && tabs->count() == 4 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Settings"));
+        auto* history = w.findChild<QTableWidget*>(QStringLiteral("packetHistory"));
+        check(history && history->rowCount() == 0 && history->columnCount() == 10);
         tabs->setCurrentIndex(1);
         const auto a = *parse_ipv4("192.168.1.2");
         const auto b = *parse_ipv4("192.168.1.10");
@@ -101,7 +110,7 @@ struct WindowTest {
         check(w.links_.size() == 1);
         const Link key{a, passive_address};
         // Theme controls repaint the existing map and edges without altering selection or layout.
-        tabs->setCurrentIndex(2);
+        tabs->setCurrentIndex(3);
         auto* theme = w.findChild<QComboBox*>(QStringLiteral("themeSelector"));
         check(theme && theme->count() == 3 && theme->currentText() == QStringLiteral("System Default"));
         const auto saved_position = w.nodes_.at(a)->pos();
@@ -135,6 +144,54 @@ struct WindowTest {
         w.reset_map();
         check(w.empty_on_start());
         check(w.gateway_status_->text() == QStringLiteral("Gateway: unknown"));
+        // Actual portable writer -> completed PCAP -> background SQLite job -> GUI rows.
+        QTemporaryDir index_fixture; check(index_fixture.isValid()); QDir dirs(index_fixture.path());
+        check(dirs.mkdir(QStringLiteral("raw")) && dirs.mkdir(QStringLiteral("indexed")) && dirs.mkdir(QStringLiteral("fallback")));
+        check(w.storage_.add(w.storage_.raw, dirs.filePath(QStringLiteral("raw"))));
+        check(w.storage_.add(w.storage_.indexed, dirs.filePath(QStringLiteral("indexed"))));
+        check(w.storage_.add(w.storage_.indexed, dirs.filePath(QStringLiteral("fallback"))));
+        w.storage_.reserve_mib = 0; w.storage_.record = true;
+        const auto packet = QByteArray::fromHex("00000000000000000000000008004500001c0000000040110000c0a80102c0a8010a04d2003500080000");
+        check(packet.size() == 42);
+        w.storage_.start_recording(); w.storage_.packet(packet, 42, 100, 1); w.storage_.stop_recording();
+        QDir raw(w.storage_.output_path(w.storage_.raw.front(), true));
+        const auto completed = raw.entryList({QStringLiteral("*.pcap")}, QDir::Files); check(completed.size() == 1);
+        w.storage_.start_recording(); w.storage_.packet(packet, 42, 101, 1); w.storage_.flush();
+        check(raw.entryList({QStringLiteral("*.pcap.partial")}, QDir::Files).size() == 1);
+        tabs->setCurrentIndex(2);
+        auto* start_index = w.findChild<QPushButton*>(QStringLiteral("indexSavedCaptures"));
+        auto* index_status = w.findChild<QLabel*>(QStringLiteral("indexStatus"));
+        auto* index_location = w.findChild<QComboBox*>(QStringLiteral("packetIndexLocation"));
+        check(start_index && index_status && index_location);
+        const auto run_index = [&] {
+            start_index->click(); QElapsedTimer timeout; timeout.start();
+            while (!start_index->isEnabled() && timeout.elapsed() < 5000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 25); QThread::msleep(10);
+            }
+            if (!start_index->isEnabled()) std::cerr << "Index job timed out\n";
+            check(start_index->isEnabled());
+            if (!index_status->text().contains(QStringLiteral("Failed files/operations 0"))) std::cerr << index_status->text().toStdString() << '\n';
+            check(index_status->text().contains(QStringLiteral("Failed files/operations 0")));
+        };
+        run_index(); check(history->rowCount() == 1 && index_location->count() == 1);
+        // The PCAP fixture timestamp is 100 seconds + 1 microsecond since the Unix epoch.
+        check(history->item(0, 0)->text() == QStringLiteral("1970-01-01 00:01:40.000001"));
+        check(history->item(0, 1)->text() == QStringLiteral("192.168.1.2"));
+        check(history->item(0, 3)->text() == QStringLiteral("UDP") && history->item(0, 5)->text() == QStringLiteral("53"));
+        run_index(); check(history->rowCount() == 1 && index_status->text().contains(QStringLiteral("Already indexed 1")));
+        // The original file remains present while its indexed drive is absent.
+        // Its small processing hint prevents a duplicate on the fallback.
+        w.storage_.stop_recording();
+        check(dirs.rename(QStringLiteral("indexed"), QStringLiteral("disconnected")));
+        run_index(); check(history->rowCount() == 1 && index_location->count() == 1);
+        check(index_location->currentData().toString().contains(QStringLiteral("fallback")));
+        check(index_status->text().contains(QStringLiteral("Previously indexed / offline 1")));
+        check(dirs.rename(QStringLiteral("disconnected"), QStringLiteral("indexed")));
+        run_index(); check(index_location->count() == 2 && history->rowCount() == 1);
+        check(raw.remove(completed.front()));
+        index_location->setCurrentIndex(0); check(history->rowCount() == 1);
+        std::cout << "Actual PCAP writer, background index, partial exclusion, fallback and GUI history: PASS\n";
+
     }
 };
 }

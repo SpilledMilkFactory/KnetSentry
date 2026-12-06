@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "window.hpp"
+#include "traffic_page.hpp"
 #include <QApplication>
 #include <QGraphicsScene>
 #include <QHBoxLayout>
@@ -251,6 +252,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     });
     right_layout->addWidget(new QLabel(QStringLiteral("Selected device"), right));
     inspector_ = new QPlainTextEdit(right); inspector_->setReadOnly(true); right_layout->addWidget(inspector_, 1);
+    auto* saved_traffic = new QPushButton(QStringLiteral("Show saved traffic"), right); right_layout->addWidget(saved_traffic);
     split->addWidget(map_panel); split->addWidget(right); split->setStretchFactor(0, 3); split->setStretchFactor(1, 1);
     split->setSizes({750, 280}); layout->addWidget(split, 1);
     auto* footer = new QLabel(QStringLiteral("IPv4 discovery · TCP responses, Linux ARP hints and optional hostnames · Traffic links show recent observed IPv4 communications, not physical topology."), root);
@@ -274,13 +276,20 @@ Window::Window(bool temporary) : storage_(temporary) {
     theme_label->setBuddy(theme_selector_);
     appearance->addWidget(theme_label); appearance->addWidget(theme_selector_); appearance->addStretch();
     settings_layout->addWidget(accessibility);
-    settings_layout->addWidget(storage_panel(storage_, settings_page, [this] { storage_.flush(); update_dashboard(); }));
+    settings_layout->addWidget(storage_panel(storage_, settings_page, [this] { storage_.flush(); if (traffic_page_) traffic_page_->locations_changed(); update_dashboard(); }));
     scroll->setWidget(settings_page);
     connect(theme_selector_, &QComboBox::currentIndexChanged, this, [this](int index) {
         if (index < 0 || index > 2) return;
         storage_.theme = static_cast<Theme>(index); apply_theme(); storage_.persist(); update_dashboard();
     });
-    tabs->addTab(scroll, QStringLiteral("Settings")); setCentralWidget(tabs);
+    tabs->addTab(scroll, QStringLiteral("Settings"));
+    traffic_page_ = new TrafficPage(storage_, temporary, tabs);
+    tabs->insertTab(2, traffic_page_, QStringLiteral("Traffic"));
+    connect(saved_traffic, &QPushButton::clicked, this, [this, tabs] {
+        if (selected_) { tabs->setCurrentWidget(traffic_page_); traffic_page_->select_address(*selected_); }
+    });
+    storage_.completed_capture = [this](const QString& path) { traffic_page_->schedule(path); };
+    setCentralWidget(tabs);
     connect(go, &QPushButton::clicked, tabs, [tabs] { tabs->setCurrentIndex(1); });
     save_tick_.setInterval(60000); connect(&save_tick_, &QTimer::timeout, this, [this] { save_inventory(); storage_.maintain(); update_dashboard(); });
     if (!temporary) save_tick_.start();
@@ -413,7 +422,7 @@ void Window::changeEvent(QEvent* event) {
     if (event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
         refresh_map_palette();
 }
-Window::~Window() { capture_tick_.stop(); save_inventory(); storage_.stop_recording(); capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop(); }
+Window::~Window() { storage_.completed_capture = {}; delete traffic_page_; traffic_page_ = nullptr; capture_tick_.stop(); save_inventory(); storage_.stop_recording(); capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop(); }
 bool Window::empty_on_start() const { return devices_.empty() && nodes_.empty() && !approved_ && !scanner_.running() && !capture_.active() && links_.empty(); }
 void Window::reload_lans() {
     const QSignalBlocker blocker(interfaces_);

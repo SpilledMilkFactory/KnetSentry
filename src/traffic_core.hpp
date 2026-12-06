@@ -11,7 +11,14 @@ struct Packet {
     std::uint16_t bytes{}; // IPv4 total length, not Ethernet wire length
     std::uint8_t protocol{};
 };
-// Ethernet IPv4 only. No transport payload is inspected or retained.
+struct PacketMetadata {
+    Packet packet;
+    std::optional<unsigned> source_port, destination_port;
+};
+// Shared structural parser for live and recorded Ethernet IPv4 frames.
+// Ports are present only for initial TCP/UDP fragments with captured port bytes.
+std::optional<PacketMetadata> ethernet_ipv4(std::span<const std::uint8_t> header, std::size_t wire_bytes);
+// Live path additionally enforces the approved subnet. No application payload is inspected.
 std::optional<Packet> ipv4_packet(std::span<const std::uint8_t> header, std::size_t wire_bytes, const Scope& scope);
 std::string capture_filter(const Scope& scope);
 struct Count {

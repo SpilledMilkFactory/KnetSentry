@@ -32,6 +32,13 @@ QByteArray header(quint32 snaplen) {
     QByteArray b; le(b, 0xa1b2c3d4); le(b, 2, 2); le(b, 4, 2); le(b, 0); le(b, 0); le(b, snaplen); le(b, 1); return b;
 }
 QString unique_name() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+bool remove_capture(const QFileInfo& file) {
+    if (!QFile::remove(file.absoluteFilePath())) return false;
+    // The tiny indexing hint is optional bookkeeping, never packet evidence.
+    const auto marker = QDir(file.absolutePath()).filePath(QStringLiteral(".") + file.fileName() + QStringLiteral(".indexed"));
+    if (QFileInfo(marker).isFile() && !QFileInfo(marker).isSymLink()) QFile::remove(marker);
+    return true;
+}
 QString db_path(const QString& dir) { return QDir(dir).filePath(QStringLiteral("inventory.sqlite")); }
 QString portable_root() {
     QDir dir(QCoreApplication::applicationDirPath());
@@ -87,6 +94,7 @@ Storage::Storage(bool temporary, qint64 segment_limit, const QString& settings_f
     restore(QStringLiteral("raw"), raw, true); restore(QStringLiteral("indexed"), indexed, false);
     full_packets = settings_.value(QStringLiteral("fullPackets"), false).toBool();
     record = settings_.value(QStringLiteral("record"), false).toBool();
+    auto_index = settings_.value(QStringLiteral("autoIndex"), true).toBool();
     const auto stored_theme = settings_.value(QStringLiteral("theme"), QStringLiteral("system")).toString();
     theme = stored_theme == QStringLiteral("light") ? Theme::light : stored_theme == QStringLiteral("dark") ? Theme::dark : Theme::system;
     raw_days = std::clamp(settings_.value(QStringLiteral("rawDays"), 0).toInt(), 0, 3650);
@@ -132,7 +140,7 @@ void Storage::persist() {
     };
     settings_.setValue(QStringLiteral("id"), namespace_); store(QStringLiteral("raw"), raw); store(QStringLiteral("indexed"), indexed);
     settings_.setValue(QStringLiteral("theme"), theme == Theme::light ? QStringLiteral("light") : theme == Theme::dark ? QStringLiteral("dark") : QStringLiteral("system"));
-    settings_.setValue(QStringLiteral("record"), record); settings_.setValue(QStringLiteral("fullPackets"), full_packets); settings_.setValue(QStringLiteral("rawDays"), raw_days);
+    settings_.setValue(QStringLiteral("autoIndex"), auto_index); settings_.setValue(QStringLiteral("record"), record); settings_.setValue(QStringLiteral("fullPackets"), full_packets); settings_.setValue(QStringLiteral("rawDays"), raw_days);
     settings_.setValue(QStringLiteral("indexDays"), index_days); settings_.setValue(QStringLiteral("reserve"), reserve_mib); settings_.setValue(QStringLiteral("pressureDays"), pressure_days); settings_.sync();
     if (settings_.status() != QSettings::NoError) settings_status = QStringLiteral("Portable settings could not be saved");
     else {
@@ -179,7 +187,7 @@ void Storage::prune(const Volume& v, const QString& dir) {
     unsigned removed = 0;
     for (const auto& f : files) {
         if (removed >= 32) break;
-        if (!QUuid(f.completeBaseName().mid(8)).isNull() && f.lastModified() < cutoff && available(v, 0) && f.canonicalPath() == dir && QFile::remove(f.absoluteFilePath())) ++removed;
+        if (!QUuid(f.completeBaseName().mid(8)).isNull() && f.lastModified() < cutoff && available(v, 0) && f.canonicalPath() == dir && remove_capture(f)) ++removed;
     }
 }
 void Storage::start_recording() {
@@ -206,7 +214,7 @@ void Storage::close_segment() {
     const auto name = file_.fileName(); const bool ok = file_.flush(); file_.close();
     if (ok && current_ && available(*current_, 0) && !folder(*current_, true, false).isEmpty()) {
         if (!QFile::rename(name, name.chopped(8))) { ++interrupted; raw_status = QStringLiteral("Capture retained as partial: final rename failed"); }
-        else { ++completed_segments; last_capture_path_ = name.chopped(8); }
+        else { ++completed_segments; last_capture_path_ = name.chopped(8); if (completed_capture) completed_capture(last_capture_path_); }
     } else { ++interrupted; raw_status = QStringLiteral("Capture retained as partial: volume unavailable or flush failed"); }
     current_.reset();
 }
@@ -230,7 +238,7 @@ void Storage::flush_batch(bool open_empty) {
             unsigned removed = 0;
             for (const auto& f : files) {
                 if (available(v, needed) || removed >= 16 || !available(v, 0)) break;
-                if (!QUuid(f.completeBaseName().mid(8)).isNull() && f.lastModified() < cutoff && f.canonicalPath() == dir && QFile::remove(f.absoluteFilePath())) ++removed;
+                if (!QUuid(f.completeBaseName().mid(8)).isNull() && f.lastModified() < cutoff && f.canonicalPath() == dir && remove_capture(f)) ++removed;
             }
         }
         if (!available(v, needed)) continue;
@@ -321,16 +329,16 @@ QWidget* storage_panel(Storage& s, QWidget* parent, std::function<void()> change
     QObject::connect(full, &QCheckBox::toggled, panel, [&s, changed](bool value) { s.full_packets = value; s.persist(); changed(); });
     auto spin = [&](const QString& title, int value, int min, int max) { auto* row = new QHBoxLayout; row->addWidget(new QLabel(title, panel)); auto* field = new QSpinBox(panel); field->setRange(min,max); field->setValue(value); row->addWidget(field); layout->addLayout(row); return field; };
     auto* raw_age = spin(QStringLiteral("Raw retention days (0 = keep)"), s.raw_days, 0, 3650);
-    auto* index_age = spin(QStringLiteral("Indexed inventory retention days (0 = keep)"), s.index_days, 0, 3650);
+    auto* index_age = spin(QStringLiteral("Indexed retention days (0 = keep)"), s.index_days, 0, 3650);
     auto* pressure = spin(QStringLiteral("Raw pressure minimum age (days; 0 = disabled)"), s.pressure_days, 0, 3650);
     auto* reserve = spin(QStringLiteral("Reserve free space (MiB)"), s.reserve_mib,16,65536);
     auto* apply = new QPushButton(QStringLiteral("Apply retention and space policy"), panel); layout->addWidget(apply);
     QObject::connect(apply, &QPushButton::clicked, panel, [&s, panel, raw_age, index_age, pressure, reserve, changed] {
-        if ((raw_age->value() > 0 || index_age->value() > 0 || pressure->value() > 0) && QMessageBox::question(panel, QStringLiteral("Apply retention"), QStringLiteral("Enabled retention can permanently delete expired application captures or saved inventory snapshots. Apply these settings?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+        if ((raw_age->value() > 0 || index_age->value() > 0 || pressure->value() > 0) && QMessageBox::question(panel, QStringLiteral("Apply retention"), QStringLiteral("Enabled retention can permanently delete expired application captures, inventory snapshots or indexed packet rows. Apply these settings?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
         s.raw_days = raw_age->value(); s.index_days = index_age->value(); s.pressure_days = pressure->value(); s.reserve_mib = reserve->value(); s.persist(); s.maintain(); changed();
     });
     auto* live = new QLabel(panel); live->setTextFormat(Qt::PlainText); live->setWordWrap(true); layout->addWidget(live);
     auto* timer = new QTimer(panel); QObject::connect(timer, &QTimer::timeout, panel, [&s, live, config_status] { if (live->isVisible()) { config_status(); live->setText(QStringLiteral("Raw writer: %1\nSQLite writer: %2").arg(s.recording_summary(), s.index_status)); } }); timer->start(1000);
-    auto* note = new QLabel(QStringLiteral("Recording uses rotated PCAP files (96-byte snapshots by default); even short snapshots can contain payload bytes. Age deletion is irreversible and applies only to completed captures in this installation’s own folder. Pressure reclamation, if enabled, deletes eligible oldest completed raw files only after trying all fallbacks. If all locations are unavailable, recording pauses; live monitoring continues. SQLite stores latest inventory snapshots, not a packet index yet."),panel); note->setWordWrap(true); layout->addWidget(note); layout->addStretch(); return panel;
+    auto* note = new QLabel(QStringLiteral("Recording uses rotated PCAP files (96-byte snapshots by default); even short snapshots can contain payload bytes. Age deletion is irreversible and applies only to completed captures in this installation’s own folder. Pressure reclamation, if enabled, deletes eligible oldest completed raw files only after trying all fallbacks. If all locations are unavailable, recording pauses; live monitoring continues. The Traffic page indexes completed captures into traffic.sqlite in the indexed pool; inventory.sqlite remains separate."),panel); note->setWordWrap(true); layout->addWidget(note); layout->addStretch(); return panel;
 }
 }
