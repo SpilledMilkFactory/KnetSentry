@@ -182,7 +182,20 @@ void Storage::prune(const Volume& v, const QString& dir) {
         if (!QUuid(f.completeBaseName().mid(8)).isNull() && f.lastModified() < cutoff && available(v, 0) && f.canonicalPath() == dir && QFile::remove(f.absoluteFilePath())) ++removed;
     }
 }
-void Storage::start_recording() { stop_recording(); missed = interrupted = 0; recording_ = record; snaplen_ = full_packets ? 65535u : 96u; raw_status = recording_ ? QStringLiteral("Waiting for packets") : QStringLiteral("Recording disabled"); }
+void Storage::start_recording() {
+    stop_recording(); missed = interrupted = written_packets = completed_segments = 0;
+    last_capture_path_.clear(); recording_ = record; snaplen_ = full_packets ? 65535u : 96u;
+    raw_status = recording_ ? QStringLiteral("Waiting for packets") : QStringLiteral("Recording disabled for this session");
+    // Open a real PCAP header immediately, even before the first accepted frame.
+    // An empty completed PCAP is valid and explicitly reported as zero packets.
+    if (recording_) flush_batch(true);
+}
+QString Storage::recording_summary() const {
+    return QStringLiteral("%1 · Flushed packets: %2 · Unsaved packets: %3 · Completed files: %4 · Partial segments: %5%6")
+        .arg(raw_status.isEmpty() ? QStringLiteral("Not recording") : raw_status)
+        .arg(written_packets).arg(missed).arg(completed_segments).arg(interrupted)
+        .arg(last_capture_path_.isEmpty() ? QString{} : QStringLiteral("\nLast capture file: ") + last_capture_path_);
+}
 void Storage::packet(const QByteArray& data, quint32 wire, quint32 sec, quint32 usec) {
     if (!recording_ || data.isEmpty() || data.size() > static_cast<qsizetype>(snaplen_) || wire < static_cast<quint32>(data.size()) || usec >= 1000000) return;
     le(batch_, sec); le(batch_, usec); le(batch_, static_cast<quint32>(data.size())); le(batch_, wire); batch_.append(data); ++batch_packets_;
@@ -193,19 +206,21 @@ void Storage::close_segment() {
     const auto name = file_.fileName(); const bool ok = file_.flush(); file_.close();
     if (ok && current_ && available(*current_, 0) && !folder(*current_, true, false).isEmpty()) {
         if (!QFile::rename(name, name.chopped(8))) { ++interrupted; raw_status = QStringLiteral("Capture retained as partial: final rename failed"); }
+        else { ++completed_segments; last_capture_path_ = name.chopped(8); }
     } else { ++interrupted; raw_status = QStringLiteral("Capture retained as partial: volume unavailable or flush failed"); }
     current_.reset();
 }
-void Storage::flush() {
-    if (batch_.isEmpty()) return;
+void Storage::flush() { flush_batch(false); }
+void Storage::flush_batch(bool open_empty) {
+    if (batch_.isEmpty() && (!open_empty || file_.isOpen())) return;
     const qint64 needed = static_cast<qint64>(reserve_mib) * 1024 * 1024 + batch_.size() + 24;
     if (current_ && (!available(*current_, needed) || folder(*current_, true, false).isEmpty() || file_.size() + batch_.size() > segment_limit_ || raw.empty() || std::none_of(raw.begin(), raw.end(), [&](const Volume& v) { return v.path == current_->path; }) || (current_->path != raw.front().path && available(raw.front(), needed) && !folder(raw.front(), true, false).isEmpty()))) close_segment();
     if (file_.isOpen() && file_.write(batch_) == batch_.size() && file_.flush()) {
-        batch_.clear(); batch_packets_ = 0; return;
+        written_packets += batch_packets_; batch_.clear(); batch_packets_ = 0; return;
     }
     QString failed;
     if (file_.isOpen()) { failed = current_->path; ++interrupted; file_.close(); current_.reset(); } // incomplete segment remains .partial
-    for (int pass = 0; pass < (pressure_days > 0 ? 2 : 1); ++pass) for (const auto& v : raw) {
+    for (int pass = 0; pass < (pressure_days > 0 && !batch_.isEmpty() ? 2 : 1); ++pass) for (const auto& v : raw) {
         if (v.path == failed) continue;
         const auto dir = folder(v, true, false); if (dir.isEmpty()) continue;
         prune(v, dir);
@@ -221,16 +236,17 @@ void Storage::flush() {
         if (!available(v, needed)) continue;
         file_.setFileName(QDir(dir).filePath(QStringLiteral("capture-") + unique_name() + QStringLiteral(".pcap.partial")));
         if (!file_.open(QIODevice::WriteOnly | QIODevice::NewOnly)) continue;
+        last_capture_path_ = file_.fileName();
         file_.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
         const auto h = header(snaplen_);
-        if (file_.write(h) == h.size() && file_.write(batch_) == batch_.size() && file_.flush()) {
-            current_ = v; raw_status = QStringLiteral("Recording: ") + v.path; batch_.clear(); batch_packets_ = 0; return;
+        if (file_.write(h) == h.size() && (batch_.isEmpty() || file_.write(batch_) == batch_.size()) && file_.flush()) {
+            current_ = v; raw_status = QStringLiteral("Recording: ") + v.path; written_packets += batch_packets_; batch_.clear(); batch_packets_ = 0; return;
         }
         ++interrupted; file_.close();
     }
-    missed += batch_packets_; batch_.clear(); batch_packets_ = 0; raw_status = QStringLiteral("Recording paused: no writable pool location; packets not saved");
+    missed += batch_packets_; batch_.clear(); batch_packets_ = 0; raw_status = QStringLiteral("Recording paused: no writable pool location; check volume status and reserve");
 }
-void Storage::stop_recording() { const bool was = recording_; flush(); close_segment(); recording_ = false; if (was) raw_status = QStringLiteral("Stopped · ") + raw_status; }
+void Storage::stop_recording() { const bool was = recording_; flush(); close_segment(); recording_ = false; if (was) raw_status = QStringLiteral("Stopped · ") + raw_status + (written_packets == 0 ? QStringLiteral(" · No packets written") : QString{}); }
 void Storage::maintain() {
     if (raw_days > 0) for (const auto& v : raw) { const auto dir = folder(v, true, false); if (!dir.isEmpty()) prune(v, dir); }
     if (index_days > 0) for (const auto& v : indexed) {
@@ -269,7 +285,7 @@ QWidget* storage_panel(Storage& s, QWidget* parent, std::function<void()> change
     auto* panel = new QWidget(parent); auto* layout = new QVBoxLayout(panel);
     auto* intro = new QLabel(QStringLiteral("Storage locations · Choose existing writable folders on mounted drives. Preferred primary is tried first; fallback locations are tried in order. Removing a location never deletes its files."), panel); intro->setWordWrap(true); layout->addWidget(intro);
     auto* config = new QLabel(panel); config->setTextFormat(Qt::PlainText); config->setWordWrap(true); config->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(config);
-    auto config_status = [&s, config] { config->setText(QStringLiteral("Portable settings: %1%2").arg(s.settings_path(), s.settings_status.isEmpty() ? QString{} : QStringLiteral("\n") + s.settings_status)); };
+    auto config_status = [&s, config] { config->setText(QStringLiteral("Running executable: %1\nPortable settings: %2%3").arg(QCoreApplication::applicationFilePath(), s.settings_path(), s.settings_status.isEmpty() ? QString{} : QStringLiteral("\n") + s.settings_status)); };
     config_status();
     auto pool_ui = [&](const QString& title, std::vector<Volume>& pool) {
         auto* group = new QGroupBox(title, panel); auto* box = new QVBoxLayout(group);
@@ -299,7 +315,7 @@ QWidget* storage_panel(Storage& s, QWidget* parent, std::function<void()> change
         auto* refresh_button = new QPushButton(QStringLiteral("Refresh space / status"), group); box->addWidget(refresh_button); QObject::connect(refresh_button, &QPushButton::clicked, group, refresh); refresh(); layout->addWidget(group);
     };
     pool_ui(QStringLiteral("Raw packet captures"), s.raw); pool_ui(QStringLiteral("Processed / indexed SQLite storage"), s.indexed);
-    auto* record = new QCheckBox(QStringLiteral("Save raw PCAP files when capture is approved (next capture session)"), panel); record->setChecked(s.record); layout->addWidget(record);
+    auto* record = new QCheckBox(QStringLiteral("Save raw PCAP files (enable before starting capture)"), panel); record->setChecked(s.record); layout->addWidget(record);
     QObject::connect(record, &QCheckBox::toggled, panel, [&s, changed](bool value) { s.record = value; s.persist(); changed(); });
     auto* full = new QCheckBox(QStringLiteral("Save full captured frames (up to 65,535 bytes; more disk use and sensitive payloads)"), panel); full->setChecked(s.full_packets); layout->addWidget(full);
     QObject::connect(full, &QCheckBox::toggled, panel, [&s, changed](bool value) { s.full_packets = value; s.persist(); changed(); });
@@ -314,7 +330,7 @@ QWidget* storage_panel(Storage& s, QWidget* parent, std::function<void()> change
         s.raw_days = raw_age->value(); s.index_days = index_age->value(); s.pressure_days = pressure->value(); s.reserve_mib = reserve->value(); s.persist(); s.maintain(); changed();
     });
     auto* live = new QLabel(panel); live->setTextFormat(Qt::PlainText); live->setWordWrap(true); layout->addWidget(live);
-    auto* timer = new QTimer(panel); QObject::connect(timer, &QTimer::timeout, panel, [&s, live, config_status] { if (live->isVisible()) { config_status(); live->setText(QStringLiteral("Raw writer: %1\nSQLite writer: %2").arg(s.raw_status, s.index_status)); } }); timer->start(1000);
+    auto* timer = new QTimer(panel); QObject::connect(timer, &QTimer::timeout, panel, [&s, live, config_status] { if (live->isVisible()) { config_status(); live->setText(QStringLiteral("Raw writer: %1\nSQLite writer: %2").arg(s.recording_summary(), s.index_status)); } }); timer->start(1000);
     auto* note = new QLabel(QStringLiteral("Recording uses rotated PCAP files (96-byte snapshots by default); even short snapshots can contain payload bytes. Age deletion is irreversible and applies only to completed captures in this installation’s own folder. Pressure reclamation, if enabled, deletes eligible oldest completed raw files only after trying all fallbacks. If all locations are unavailable, recording pauses; live monitoring continues. SQLite stores latest inventory snapshots, not a packet index yet."),panel); note->setWordWrap(true); layout->addWidget(note); layout->addStretch(); return panel;
 }
 }

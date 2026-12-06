@@ -209,7 +209,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     traffic_controls->addWidget(capture_start_); traffic_controls->addWidget(capture_stop_);
     traffic_controls->addWidget(promiscuous_); traffic_controls->addStretch(); layout->addLayout(traffic_controls);
     capture_status_ = new QLabel(QStringLiteral("Capture stopped · no traffic measured"), root);
-    capture_status_->setWordWrap(true); layout->addWidget(capture_status_);
+    capture_status_->setTextFormat(Qt::PlainText); capture_status_->setWordWrap(true); layout->addWidget(capture_status_);
     capture_tick_.setInterval(100);
     connect(&capture_tick_, &QTimer::timeout, this, [this] { poll_capture(); });
     connect(capture_start_, &QPushButton::clicked, this, [this] { start_capture(); });
@@ -475,13 +475,13 @@ void Window::start_capture() {
     scope_label_->setText(scope_text(lan.scope));
     auto& self = ensure(lan.scope.local); self.local = true; set_mac(lan.scope.local, lan.mac); self.hostname = QHostInfo::localHostName().left(253); update_device(lan.scope.local);
     capture_start_->setEnabled(false); capture_stop_->setEnabled(true); promiscuous_->setEnabled(false); stop_->setEnabled(true);
-    last_render_ms_ = 0; capture_status_->setText(QStringLiteral("Capture active · waiting for first measurement")); capture_tick_.start(); update_dashboard();
+    last_render_ms_ = 0; capture_status_->setText(QStringLiteral("Capture active · waiting for first measurement\nRaw: ") + storage_.recording_summary()); capture_tick_.start(); update_dashboard();
 }
 void Window::stop_capture(const QString& reason) {
     capture_tick_.stop(); if (capture_.active()) { dirty_ = true; save_inventory(); } storage_.stop_recording(); capture_.recorded = {}; capture_.stop(); clear_links();
     for (auto& [address, device] : devices_) if (device.passive) { device.passive = device.passive_source = false; sync_device(address); }
     capture_start_->setEnabled(interfaces_->count() > 0); capture_stop_->setEnabled(false); promiscuous_->setEnabled(true);
-    capture_status_->setText(reason); update_dashboard(); stop_->setEnabled(approved_.has_value());
+    capture_status_->setText(reason + QStringLiteral("\nRaw: ") + storage_.recording_summary()); update_dashboard(); stop_->setEnabled(approved_.has_value());
     if (!approved_ && displayed_lan_) scope_label_->setText(QStringLiteral("Snapshot: ") + scope_text(displayed_lan_->scope));
     update_summary(); update_inspector();
 }
@@ -501,7 +501,7 @@ void Window::poll_capture() {
         .arg(static_cast<qulonglong>(traffic.protocols[0].packets)).arg(static_cast<qulonglong>(traffic.protocols[1].packets))
         .arg(static_cast<qulonglong>(traffic.protocols[2].packets)).arg(static_cast<qulonglong>(traffic.protocols[3].packets))
         .arg(static_cast<qulonglong>(stats.full_batches)));
-    capture_status_->setText(capture_status_->text() + QStringLiteral("\nRaw: %1 · Unsaved packets: %2 · Partial segments: %3").arg(storage_.raw_status).arg(static_cast<qulonglong>(storage_.missed)).arg(static_cast<qulonglong>(storage_.interrupted)));
+    capture_status_->setText(capture_status_->text() + QStringLiteral("\nRaw: ") + storage_.recording_summary());
     update_dashboard();
 }
 void Window::clear_links() {
@@ -765,7 +765,7 @@ void Window::update_dashboard() {
     if (!dashboard_summary_) return;
     dashboard_summary_->setText(summary_->text()); dashboard_capture_->setText(capture_status_->text());
     dashboard_discovery_->setText(status_->text());
-    dashboard_storage_->setText(QStringLiteral("Raw: %1 · Unsaved packets: %2 · Partial segments: %3\nSQLite: %4").arg(storage_.raw_status.isEmpty() ? QStringLiteral("Not recording") : storage_.raw_status).arg(static_cast<qulonglong>(storage_.missed)).arg(static_cast<qulonglong>(storage_.interrupted)).arg(storage_.index_status.isEmpty() ? QStringLiteral("No saved inventory yet") : storage_.index_status));
+    dashboard_storage_->setText(QStringLiteral("Raw: %1\nSQLite: %2").arg(storage_.recording_summary(), storage_.index_status.isEmpty() ? QStringLiteral("No saved inventory yet") : storage_.index_status));
     if (!storage_.settings_status.isEmpty()) dashboard_storage_->setText(dashboard_storage_->text() + QStringLiteral("\n") + storage_.settings_status);
     if (!capture_.active() && last_traffic_.size() == 4) dashboard_capture_->setText(dashboard_capture_->text() + QStringLiteral("\nLast saved capture totals (not live): In %1 B | Out %2 B | LAN %3 B · %4").arg(last_traffic_[0].toString(), last_traffic_[1].toString(), last_traffic_[2].toString(), last_traffic_[3].toString()));
 }

@@ -5,6 +5,8 @@
 #include <iostream>
 #include <cstdlib>
 #include <chrono>
+#include <sqlite3.h>
+#include <string_view>
 namespace {
 void check(bool value) { if (!value) std::abort(); }
 }
@@ -28,6 +30,17 @@ int main() {
     check(ks::prune_snapshots(db, 350, error));
     check(!ks::load_snapshot(db, "a", error));
     check(ks::load_snapshot(db, "c", error).has_value());
+    sqlite3* readonly = nullptr;
+    check(sqlite3_open_v2(db.c_str(), &readonly, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+    sqlite3_stmt* integrity = nullptr;
+    check(sqlite3_prepare_v2(readonly, "PRAGMA integrity_check", -1, &integrity, nullptr) == SQLITE_OK);
+    check(sqlite3_step(integrity) == SQLITE_ROW);
+    const auto* result = sqlite3_column_text(integrity, 0);
+    check(result && std::string_view(reinterpret_cast<const char*>(result)) == "ok");
+    check(sqlite3_step(integrity) == SQLITE_DONE);
+    check(sqlite3_finalize(integrity) == SQLITE_OK);
+    check(sqlite3_close(readonly) == SQLITE_OK);
+    std::cout << "SQLite read-only integrity_check: ok\n";
     fs::remove_all(path);
     std::cout << "SQLite snapshot persistence, monotonic replacement, retention and write refusal: PASS\n";
 }

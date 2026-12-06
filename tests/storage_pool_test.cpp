@@ -58,6 +58,41 @@ int main(int argc, char** argv) try {
     const auto unrelated = primary_raw.filePath(QStringLiteral("unrelated.pcap")); QFile unrelated_file(unrelated); CHECK(unrelated_file.open(QIODevice::WriteOnly)); unrelated_file.close();
     storage.raw_days = 1; storage.maintain(); CHECK(!QFileInfo(old).exists() && QFileInfo(unrelated).exists());
     storage.reserve_mib = 2147483647; storage.start_recording(); storage.packet(QByteArray(42, 'e'), 42, 5, 1); storage.flush(); CHECK(storage.missed == 1); storage.stop_recording();
+    // A session with recording disabled must not create a file. An explicitly
+    // enabled idle session creates only a real PCAP header, not synthetic traffic.
+    {
+        CHECK(root.mkdir(QStringLiteral("idle-recording")));
+        ks::Storage idle(true, 128, root.filePath(QStringLiteral("idle.ini")));
+        idle.reserve_mib = 0;
+        CHECK(idle.add(idle.raw, root.filePath(QStringLiteral("idle-recording"))));
+        QDir output(idle.output_path(idle.raw.front(), true));
+        idle.start_recording(); idle.stop_recording();
+        CHECK(output.entryList(QDir::Files).isEmpty());
+        idle.record = true;
+        idle.start_recording();
+        const auto partial = output.entryList({QStringLiteral("*.pcap.partial")}, QDir::Files);
+        CHECK(partial.size() == 1);
+        CHECK(QFileInfo(output.filePath(partial.front())).size() == 24);
+        CHECK(idle.recording_summary().contains(output.filePath(partial.front())));
+        CHECK(idle.written_packets == 0 && idle.missed == 0);
+        idle.stop_recording();
+        const auto complete = output.entryList({QStringLiteral("*.pcap")}, QDir::Files);
+        CHECK(complete.size() == 1 && output.entryList({QStringLiteral("*.pcap.partial")}, QDir::Files).isEmpty());
+        QFile empty_capture(output.filePath(complete.front()));
+        CHECK(empty_capture.open(QIODevice::ReadOnly));
+        CHECK(empty_capture.readAll().toHex() == "d4c3b2a10200040000000000000000006000000001000000");
+        CHECK(idle.completed_segments == 1 && idle.written_packets == 0);
+        CHECK(idle.recording_summary().contains(QStringLiteral("No packets written")));
+        CHECK(idle.recording_summary().contains(empty_capture.fileName()));
+        idle.start_recording(); idle.packet(QByteArray(42, 'x'), 42, 8, 1); idle.stop_recording();
+        CHECK(idle.written_packets == 1 && idle.missed == 0 && idle.completed_segments == 1);
+        CHECK(output.entryList({QStringLiteral("*.pcap")}, QDir::Files).size() == 2);
+        idle.reserve_mib = 2147483647; idle.start_recording();
+        CHECK(idle.raw_status.contains(QStringLiteral("no writable pool location")));
+        CHECK(idle.completed_segments == 0 && idle.written_packets == 0);
+        idle.stop_recording();
+    }
+    std::cout << "PCAP session start, empty header, disabled recording and storage refusal: PASS\n";
     // Round-trip against an explicit INI path, not global QSettings format/path
     // overrides: the organization/application constructor uses NativeFormat.
     CHECK(!QFileInfo::exists(settings_file)); // Temporary mode never persists.

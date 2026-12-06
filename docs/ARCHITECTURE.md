@@ -32,3 +32,5 @@ Retention is off by default. Raw age retention deletes only completed, UUID-name
 ## Appearance
 
 The Settings Accessibility group stores System Default, Light or Dark in the same portable INI. The forced themes use Qt Fusion and explicit palette roles, while System Default removes the overrides and requests the original Qt style. Existing map cards, background and observed links repaint without resetting layout or capture. The OS may still control native window decorations and file dialogs. No new GUI dependency.
+
+Recording-enabled capture sessions attempt to open a standard PCAP header immediately on usable configured storage. A completed 24-byte file explicitly means zero recorded packets, not synthetic observations. Flushed packet counts and completed file counts are distinct from capture throughput and power-loss durability. The GUI reports the latest actual output path. The application derives default storage exclusively from its executable location (outside the signed bundle on macOS); a private portable staging directory is recommended for Linux capture development.

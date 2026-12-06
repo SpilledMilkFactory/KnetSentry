@@ -27,7 +27,8 @@ public:
     QString output_path(const Volume& v, bool is_raw) const { return folder(v, is_raw, false); }
     int raw_days{}, index_days{}, pressure_days{}, reserve_mib{128};
     QString raw_status, index_status;
-    quint64 missed{}, interrupted{};
+    quint64 missed{}, interrupted{}, written_packets{}, completed_segments{};
+    QString recording_summary() const;
     void persist();
     bool add(std::vector<Volume>& pool, const QString& path);
     QString status(const Volume& volume, bool is_raw) const;
@@ -44,6 +45,8 @@ private:
     bool available(const Volume& v, qint64 needed) const;
     void prune(const Volume& v, const QString& dir);
     void close_segment();
+    void flush_batch(bool open_empty);
+    QString last_capture_path_;
     QString default_path(bool is_raw) const;
     bool portable_ready() const;
     QString portable_root_;
