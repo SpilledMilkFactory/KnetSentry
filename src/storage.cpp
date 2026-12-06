@@ -32,7 +32,11 @@ QByteArray header(quint32 snaplen) {
 QString unique_name() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 QString db_path(const QString& dir) { return QDir(dir).filePath(QStringLiteral("inventory.sqlite")); }
 }
-Storage::Storage(bool temporary, qint64 segment_limit) : settings_(QStringLiteral("KnetSentry"), QStringLiteral("Storage")), temporary_(temporary), segment_limit_(segment_limit) {
+Storage::Storage(bool temporary, qint64 segment_limit, const QString& settings_file)
+    : settings_(settings_file.isEmpty()
+                    ? QSettings(QStringLiteral("KnetSentry"), QStringLiteral("Storage"))
+                    : QSettings(settings_file, QSettings::IniFormat)),
+      temporary_(temporary), segment_limit_(segment_limit) {
     settings_.setFallbacksEnabled(false);
     namespace_ = temporary ? unique_name() : settings_.value(QStringLiteral("id")).toString();
     if (QUuid(namespace_).isNull()) namespace_ = unique_name();
@@ -52,7 +56,9 @@ Storage::Storage(bool temporary, qint64 segment_limit) : settings_(QStringLitera
     pressure_days = std::clamp(settings_.value(QStringLiteral("pressureDays"), 0).toInt(), 0, 3650);
     reserve_mib = std::clamp(settings_.value(QStringLiteral("reserve"), 128).toInt(), 16, 65536);
     if (!settings_.contains(QStringLiteral("id"))) {
-        const auto base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        // An isolated settings file must not create real application-data folders.
+        const auto base = settings_file.isEmpty()
+            ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) : QString{};
         if (!base.isEmpty() && QDir().mkpath(base)) {
             add(raw, base); add(indexed, base);
         }

@@ -14,7 +14,9 @@ namespace ks {
 struct Volume { QString path, root; QByteArray device; };
 class Storage {
 public:
-    explicit Storage(bool temporary = false, qint64 segment_limit = 8 * 1024 * 1024);
+    // An explicit INI path lets tests exercise persistence without opening user settings.
+    explicit Storage(bool temporary = false, qint64 segment_limit = 8 * 1024 * 1024,
+                     const QString& settings_file = {});
     ~Storage();
     std::vector<Volume> raw, indexed;
     bool record{}, full_packets{};
