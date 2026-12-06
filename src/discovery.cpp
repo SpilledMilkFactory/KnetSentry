@@ -121,12 +121,14 @@ void Scanner::read_neighbors() {
     QFile cache(QStringLiteral("/proc/net/arp"));
     if (!cache.open(QIODevice::ReadOnly)) return;
     const auto name = lan_.name.toStdString();
+    std::vector<Neighbor> snapshot;
     for (unsigned n = 0; n < 4096; ++n) {
         const auto line = cache.readLine(258);
         if (line.isEmpty() || !line.endsWith('\n')) break;
         const auto parsed = parse_linux_neighbor(std::string_view(line.constData(), static_cast<std::size_t>(line.size())), name, lan_.scope);
-        if (parsed && neighbor) neighbor(*parsed);
+        if (parsed) snapshot.push_back(*parsed);
     }
+    if (neighbors) neighbors(snapshot);
 #endif
 }
 }

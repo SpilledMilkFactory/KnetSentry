@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <set>
+#include <sstream>
 static void check(bool value) { if (!value) std::abort(); }
 int main() {
     using namespace ks;
@@ -41,5 +42,34 @@ int main() {
     check(!parse_linux_neighbor("192.168.1.3 0x1 0x2 02:aa:bb:01:02:03 * eth1", "eth0", *scope));
     check(!parse_linux_neighbor("192.168.1.3 0x1 0x2 01:aa:bb:01:02:03 * eth0", "eth0", *scope));
     check(!parse_linux_neighbor("192.168.1.3 0x1 0x2 00:00:00:00:00:00 * eth0", "eth0", *scope));
+    check(normalize_mac("00:11:22:AB:cd:EF") == "00:11:22:ab:cd:ef");
+    check(!normalize_mac("00:11:22:ab:cd:+1"));
+    check(!manufacturer_prefix("02:11:22:ab:cd:ef"));
+    Manufacturers manufacturers;
+    std::istringstream registry("OUI registry fixture\n00-11-22   (hex)   Example Registrant\n"
+                                "001122 (base 16) Example Registrant\n02-11-22 (hex) Ignored local prefix\n");
+    check(manufacturers.load(registry));
+    check(manufacturers.size() == 1);
+    check(manufacturers.lookup("00:11:22:aa:bb:cc") == "Example Registrant");
+    check(manufacturers.lookup("02:11:22:aa:bb:cc").empty());
+    check(manufacturers.lookup("00:11:23:aa:bb:cc").empty());
+    std::istringstream conflict("00-11-22 (hex) First\n00-11-22 (hex) Second\n00-11-23 (hex) Other Registrant");
+    check(manufacturers.load(conflict));
+    check(manufacturers.lookup("00:11:22:aa:bb:cc").empty());
+    check(manufacturers.lookup("00:11:23:aa:bb:cc") == "Other Registrant");
+    std::istringstream oversized(std::string(2049, 'x') + "\n");
+    check(!manufacturers.load(oversized));
+    check(manufacturers.lookup("00:11:23:aa:bb:cc") == "Other Registrant");
+    check(port_hint(3389) == "Remote desktop" && port_hint(65535).empty());
+    using Mark = RefreshMark;
+    check(refresh_mark(false, false, false, true, false, true) == Mark::normal);
+    check(refresh_mark(true, false, false, true, false, true) == Mark::added);
+    check(refresh_mark(true, false, false, false, true, false) == Mark::added);
+    check(refresh_mark(true, true, false, false, false, false) == Mark::missing);
+    check(refresh_mark(true, true, false, false, true, true) == Mark::missing);
+    check(refresh_mark(true, true, false, false, true, false) == Mark::normal);
+    check(refresh_mark(true, true, false, true, false, true) == Mark::normal);
+    check(refresh_mark(true, true, true, false, false, false) == Mark::normal);
+    std::cout << "Offline manufacturer and refresh classification: PASS\n";
     std::cout << "Scoped IPv4 plan and neighbor validation: PASS\n";
 }

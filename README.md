@@ -4,7 +4,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 -->
 # KnetSentry
 
-KnetSentry is a local-first desktop network discovery and defensive monitoring project for home and small-business LANs. The first portable baseline focuses on a real device map, without a required daemon or installed endpoint agents.
+KnetSentry is a local-first desktop network discovery and defensive monitoring project for home and small-business LANs. The portable desktop focuses on a real device map, without a required daemon or installed endpoint agents.
 
 ## Build and run
 
@@ -18,11 +18,13 @@ ctest --preset release
 ./build/reboot-release/knetsentry
 ```
 
-The desktop itself runs as an ordinary user. Select your actual private IPv4 LAN, click **Discover LAN**, and approve only a network you are authorized to assess. The map fills as TCP responses and, on Linux, completed local ARP cache entries are observed. Select nodes or list entries for details; drag nodes, pan the background, zoom with the wheel and use Fit map. Stop revokes the in-memory approval; selecting another interface or exiting also stops discovery.
+The desktop itself runs as an ordinary user. Select your actual private IPv4 LAN, click **Discover LAN**, and approve only a network you are authorized to assess. The map fills as TCP responses and, on Linux, completed local ARP cache entries are observed. Select nodes or list entries for details; drag nodes, pan the background, zoom with the wheel and use Fit map. Right-click blank map space and choose **Reset map layout and view** to restore the numeric IP grid and default camera. After the first completed sweep, **Refresh LAN** retains the map. New addresses have yellow outlines; grey outlines indicate addresses not confirmed on a completed sweep, not proven offline. Stop revokes the in-memory approval; selecting another interface or exiting also stops discovery.
 
 ## Current scope
 
-The baseline enumerates live interfaces, runs bounded asynchronous TCP checks on six common ports, and shows discovered IPv4 addresses and observed port states. Cached ARP entries may be stale. A response is not authenticated device identity. Unanswered hosts are unknown. The map does not invent traffic links or device types. No network data is saved to disk or uploaded by this baseline. No traffic capture, persistent inventory, IPv6 discovery, threat intelligence or detection is yet implemented.
+The desktop enumerates live interfaces, runs bounded asynchronous TCP checks on eleven common ports, and shows IPv4 addresses, hostname and MAC hints, observed port states and conventional port names. Optional reverse DNS uses the system resolver after explicit approval; it may send private address queries outside the LAN. Uncheck **Resolve hostnames** before approval to disable it. Remote MAC hints currently come from Linux ARP cache snapshots; other platforms still need native remote-neighbor integration. Cached entries may be stale. A response is not authenticated device identity. Unanswered hosts are unknown. The map does not invent traffic links or device types. No discovery data is persisted by the application.
+
+For offline manufacturer hints on Debian, Ubuntu or Raspberry Pi OS, optionally install `ieee-data` (`sudo apt install ieee-data`). The app automatically reads `/usr/share/ieee-data/oui.txt` when present. Alternatively choose **Load manufacturer list…** and select a local IEEE MA-L `oui.txt` file. No vendor API is used, and no registry is bundled. The MAC registrant is a hint, not necessarily the device manufacturer; locally administered/randomized or unrecognized prefixes remain unknown. No traffic capture, persistent inventory, IPv6 discovery, threat intelligence or detection is yet implemented.
 
 ## Targets
 
