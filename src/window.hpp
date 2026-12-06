@@ -28,7 +28,7 @@ protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
 };
 struct Device {
-    bool local{}, responded{}, cached{}, ever_tcp{};
+    bool local{}, gateway{}, responded{}, cached{}, ever_tcp{};
     RefreshMark mark{RefreshMark::normal};
     QString mac, hostname, manufacturer;
     QDateTime last_response;
@@ -43,7 +43,9 @@ public:
     Ip address() const { return address_; }
 private:
     Ip address_;
-    QString state_, hostname_, manufacturer_;
+    QString state_, hostname_, manufacturer_, mac_;
+    DeviceKind kind_{DeviceKind::unknown};
+    unsigned open_ports_{};
     RefreshMark mark_{RefreshMark::normal};
     bool confirmed_{};
 };
@@ -58,6 +60,7 @@ private:
     void begin_refresh();
     void complete_refresh();
     void layout_map(bool reset_camera);
+    void refresh_gateway();
     void set_mac(Ip address, const QString& mac);
     void load_manufacturers(const QString& path);
     void queue_hostname(Ip address);
@@ -86,10 +89,10 @@ private:
     std::map<Ip, Device> devices_;
     std::map<Ip, DeviceNode*> nodes_;
     std::map<Ip, QListWidgetItem*> rows_;
-    QComboBox* interfaces_{};
+    QComboBox *interfaces_{}, *map_layout_{};
     QPushButton *scan_{}, *stop_{};
     QCheckBox *auto_scan_{}, *resolve_names_{};
-    QLabel *status_{}, *summary_{}, *scope_label_{}, *vendor_status_{};
+    QLabel *status_{}, *summary_{}, *scope_label_{}, *vendor_status_{}, *gateway_status_{};
     QProgressBar* progress_{};
     QGraphicsScene* scene_{};
     MapView* view_{};

@@ -152,4 +152,97 @@ std::string_view port_hint(std::uint16_t port) {
     default: return {};
     }
 }
+std::optional<Ip> linux_default_gateway(std::istream& input, std::string_view interface, const Scope& scope) {
+    const auto valid_scope = Scope::create(scope.local, scope.prefix);
+    if (!valid_scope || *valid_scope != scope || interface.empty()) return {};
+    std::optional<Ip> best;
+    std::uint32_t best_metric = 0;
+    bool ambiguous = false;
+    std::string line;
+    unsigned rows = 0;
+    std::size_t bytes = 0;
+    const auto number = [](std::string_view value, int base) -> std::optional<std::uint32_t> {
+        std::uint32_t n{};
+        const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), n, base);
+        if (ec != std::errc{} || end != value.data() + value.size()) return {};
+        return n;
+    };
+    const auto record = [&] {
+        std::istringstream row(line);
+        std::string dev, destination, gateway, flags, ref, use, metric, mask, mtu, window, irtt, extra;
+        if (!(row >> dev >> destination >> gateway >> flags >> ref >> use >> metric >> mask >> mtu >> window >> irtt) || row >> extra ||
+            dev != interface || destination != "00000000" || mask != "00000000" || gateway.size() != 8) return;
+        const auto g = number(gateway, 16), f = number(flags, 16), m = number(metric, 10);
+        if (!g || !f || !m || (*f & 3u) != 3u || (*f & 0x200u)) return;
+        // /proc/net/route presents IPv4 addresses as little-endian hexadecimal octets.
+        const Ip address = ((*g & 0xffu) << 24) | ((*g & 0xff00u) << 8) |
+                           ((*g >> 8) & 0xff00u) | (*g >> 24);
+        if (!scope.contains(address) || address == scope.local) return;
+        if (!best || *m < best_metric) { best = address; best_metric = *m; ambiguous = false; }
+        else if (*m == best_metric && address != *best) ambiguous = true;
+    };
+    for (char c; input.get(c);) {
+        if (++bytes > 1024u * 1024u) return {};
+        if (c != '\n') { if (line.size() >= 512) return {}; line.push_back(c); continue; }
+        if (++rows > 4096) return {};
+        record(); line.clear();
+    }
+    if (input.bad() || !input.eof()) return {};
+    if (!line.empty()) { if (++rows > 4096) return {}; record(); }
+    return ambiguous ? std::nullopt : best;
+}
+DeviceKind device_kind(bool local, bool gateway, std::string_view hostname,
+                       const std::map<std::uint16_t, Outcome>& observed_ports) {
+    if (local) return DeviceKind::local;
+    if (gateway) return DeviceKind::gateway;
+    DeviceKind hint = DeviceKind::unknown;
+    bool conflict = false;
+    const auto add = [&](DeviceKind kind) {
+        if (hint != DeviceKind::unknown && hint != kind) conflict = true;
+        else hint = kind;
+    };
+    const auto open = [&](std::uint16_t port) {
+        const auto found = observed_ports.find(port);
+        return found != observed_ports.end() && found->second == Outcome::open;
+    };
+    if (open(631) || open(9100)) add(DeviceKind::printer);
+    if (open(554)) add(DeviceKind::media);
+    if (open(3389)) add(DeviceKind::computer);
+    // Explicit hostname tokens only; no manufacturer or generic HTTP/SSH/SMB guesses.
+    if (hostname.size() <= 253) {
+        std::string token;
+        const auto consume = [&] {
+            if (token == "printer" || token == "print") add(DeviceKind::printer);
+            else if (token == "camera" || token == "cam" || token == "tv") add(DeviceKind::media);
+            else if (token == "phone" || token == "iphone" || token == "ipad" || token == "tablet" || token == "android") add(DeviceKind::mobile);
+            else if (token == "nas") add(DeviceKind::storage);
+            else if (token == "server") add(DeviceKind::server);
+            else if (token == "raspberrypi" || token == "raspberry" || token == "rpi") add(DeviceKind::single_board);
+            else if (token == "laptop" || token == "desktop" || token == "workstation" || token == "pc") add(DeviceKind::computer);
+            token.clear();
+        };
+        // Only the host label, not the DNS suffix, contributes a hint.
+        for (const unsigned char c : hostname.substr(0, hostname.find('.'))) {
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) token.push_back(static_cast<char>(std::tolower(c)));
+            else consume();
+        }
+        consume();
+    }
+    return conflict ? DeviceKind::unknown : hint;
+}
+std::string_view device_kind_name(DeviceKind kind) {
+    switch (kind) {
+    case DeviceKind::local: return "This computer";
+    case DeviceKind::gateway: return "Default gateway";
+    case DeviceKind::computer: return "Computer hint";
+    case DeviceKind::printer: return "Printer hint";
+    case DeviceKind::media: return "Media / camera hint";
+    case DeviceKind::mobile: return "Phone / tablet hint";
+    case DeviceKind::storage: return "NAS / storage hint";
+    case DeviceKind::server: return "Server hint";
+    case DeviceKind::single_board: return "Single-board PC hint";
+    default: return "Unknown device";
+    }
+}
+
 }

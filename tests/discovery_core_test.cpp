@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "discovery_core.hpp"
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <set>
@@ -70,6 +71,41 @@ int main() {
     check(refresh_mark(true, true, false, false, true, false) == Mark::normal);
     check(refresh_mark(true, true, false, true, false, true) == Mark::normal);
     check(refresh_mark(true, true, true, false, false, false) == Mark::normal);
+    const std::string header = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n";
+    const auto route = [&](const std::string& rows) {
+        std::istringstream input(header + rows);
+        return linux_default_gateway(input, "eth0", *scope);
+    };
+    const std::string valid = "eth0 00000000 0101A8C0 0003 0 0 100 00000000 0 0 0\n";
+    check(route(valid) == parse_ipv4("192.168.1.1"));
+    check(route(valid + "eth0 00000000 0201A8C0 0003 0 0 200 00000000 0 0 0\n") == parse_ipv4("192.168.1.1"));
+    check(route(valid + "eth0 00000000 0201A8C0 0003 0 0 10 00000000 0 0 0\n") == parse_ipv4("192.168.1.2"));
+    check(!route(valid + "eth0 00000000 0201A8C0 0003 0 0 100 00000000 0 0 0\n"));
+    check(route(valid + valid) == parse_ipv4("192.168.1.1"));
+    check(!route("eth1 00000000 0101A8C0 0003 0 0 100 00000000 0 0 0\n"));
+    check(!route("eth0 00000000 0102A8C0 0003 0 0 100 00000000 0 0 0\n"));
+    check(!route("eth0 00000000 0001A8C0 0003 0 0 100 00000000 0 0 0\n"));
+    check(!route("eth0 00000000 FF01A8C0 0003 0 0 100 00000000 0 0 0\n"));
+    check(!route("eth0 00000000 0C01A8C0 0003 0 0 100 00000000 0 0 0\n"));
+    check(!route("eth0 00000000 0101A8C0 0203 0 0 100 00000000 0 0 0\n"));
+    check(!route("eth0 00000000 0101A8C0 0001 0 0 100 00000000 0 0 0\n"));
+    check(!route("eth0 00000000 0101A8C0 0003 0 0 -1 00000000 0 0 0\n"));
+    check(!route(valid + std::string(513, 'x')));
+    using Kind = DeviceKind;
+    // Give pair constructors the exact map key type (MSVC /W4 /WX).
+    check(device_kind(true, false, "printer", {}) == Kind::local);
+    check(device_kind(false, true, "printer", {}) == Kind::gateway);
+    check(device_kind(false, false, "", {{std::uint16_t{631}, Outcome::open}}) == Kind::printer);
+    check(device_kind(false, false, "", {{std::uint16_t{631}, Outcome::refused}}) == Kind::unknown);
+    check(device_kind(false, false, "", {{std::uint16_t{631}, Outcome::open}, {std::uint16_t{554}, Outcome::open}}) == Kind::unknown);
+    check(device_kind(false, false, "Office-Printer.local", {{std::uint16_t{9100}, Outcome::open}}) == Kind::printer);
+    check(device_kind(false, false, "laptop.local", {{std::uint16_t{631}, Outcome::open}}) == Kind::unknown);
+    check(device_kind(false, false, "iphone12.local", {}) == Kind::mobile);
+    check(device_kind(false, false, "raspberrypi.local", {}) == Kind::single_board);
+    check(device_kind(false, false, "nas.local", {}) == Kind::storage);
+    check(device_kind(false, false, "server.local", {}) == Kind::server);
+    check(device_kind(false, false, "unknown.printer.local", {{std::uint16_t{80}, Outcome::open}, {std::uint16_t{22}, Outcome::open}}) == Kind::unknown);
+    std::cout << "Scoped default gateway and conservative device role hints: PASS\n";
     std::cout << "Offline manufacturer and refresh classification: PASS\n";
     std::cout << "Scoped IPv4 plan and neighbor validation: PASS\n";
 }

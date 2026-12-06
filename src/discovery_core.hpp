@@ -41,6 +41,12 @@ private:
     std::map<std::uint32_t, std::string> entries_;
 };
 std::string_view port_hint(std::uint16_t port);
+// Read-only selected-interface default route hint. Ambiguous equal-cost routes are unknown.
+std::optional<Ip> linux_default_gateway(std::istream& input, std::string_view interface, const Scope& scope);
+enum class DeviceKind { unknown, local, gateway, computer, printer, media, mobile, storage, server, single_board };
+DeviceKind device_kind(bool local, bool gateway, std::string_view hostname,
+                       const std::map<std::uint16_t, Outcome>& observed_ports);
+std::string_view device_kind_name(DeviceKind kind);
 struct Neighbor { Ip address; std::string mac; };
 std::optional<Neighbor> parse_linux_neighbor(std::string_view line, std::string_view interface, const Scope& scope);
 }
