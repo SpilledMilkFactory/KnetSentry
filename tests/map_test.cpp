@@ -6,6 +6,7 @@
 #include <QImage>
 #include <QPainter>
 #include <QGraphicsScene>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 
@@ -55,7 +56,7 @@ struct WindowTest {
         // A configured gateway is route evidence, not a TCP response.
         w.devices_.at(b).gateway = true;
         w.devices_.at(a).hostname = QStringLiteral("Office-Printer.local");
-        w.devices_.at(a).ports[631] = Outcome::open;
+        w.devices_.at(a).ports[std::uint16_t{631}] = Outcome::open;
         w.update_device(a); w.update_device(b);
         check(w.nodes_.at(a)->toolTip().contains(QStringLiteral("Printer hint")));
         check(w.nodes_.at(b)->toolTip().contains(QStringLiteral("Default gateway")));
