@@ -26,7 +26,7 @@ body:
     id: milestone
     attributes:
       label: Related issue or milestone
-      placeholder: "M0.8, M6.10, or link to an existing issue"
+      placeholder: "Link to an existing issue, if applicable"
   - type: textarea
     id: tests
     attributes:

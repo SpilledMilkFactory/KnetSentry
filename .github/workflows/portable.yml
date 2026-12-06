@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2026 Chris Sutton
+# SPDX-License-Identifier: MIT
+name: Portable baseline
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: knetsentry-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    name: Debian 12 desktop (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    container: debian:12
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - name: Install baseline dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git g++ cmake ninja-build qt6-base-dev qt6-qpa-plugins
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cmake --preset release && cmake --build --preset release --parallel 2 && ctest --preset release
+  sanitizer:
+    name: Linux sanitizers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y qt6-base-dev qt6-qpa-plugins ninja-build
+      - run: cmake --preset sanitize && cmake --build --preset sanitize --parallel 2 && ctest --preset sanitize
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: halt_on_error=1
+  portable-core:
+    name: Portable core (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-11-arm, macos-15-intel, macos-15]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cmake -S . -B build/ci -DKNETSENTRY_BUILD_DESKTOP=OFF -DBUILD_TESTING=ON
+      - run: cmake --build build/ci --config Release --parallel 2
+      - run: ctest --test-dir build/ci -C Release --output-on-failure

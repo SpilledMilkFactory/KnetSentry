@@ -35,7 +35,7 @@ body:
     id: environment
     attributes:
       label: Revision and environment
-      placeholder: "Commit hash; Ubuntu 26.04 AMD64; documentation or future release"
+      placeholder: "Commit hash; OS and architecture; Qt version"
     validations:
       required: true
   - type: checkboxes
