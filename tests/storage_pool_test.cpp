@@ -88,6 +88,68 @@ int main(int argc, char** argv) try {
         CHECK(restored.indexed.front().path == QFileInfo(primary).canonicalFilePath());
         CHECK(restored.raw.front().device == restored.indexed.front().device);
     }
+    // The built-in paths are portable, while an explicitly chosen fallback retains
+    // its absolute path and mount identity. Moving the folder must retain the UUID.
+    const auto portable = root.filePath(QStringLiteral("portable"));
+    const auto portable_ini = QDir(portable).filePath(QStringLiteral("settings.ini"));
+    QString old_raw_name, old_index_name;
+    {
+        ks::Storage local(false, 128, portable_ini, true);
+        CHECK(local.settings_status.isEmpty());
+        CHECK(local.settings_path() == portable_ini);
+        CHECK(local.raw.size() == 1 && local.indexed.size() == 1);
+        CHECK(local.raw.front().portable_default && local.indexed.front().portable_default);
+        CHECK(local.raw.front().path == QDir(portable).filePath(QStringLiteral("raw")));
+        CHECK(local.indexed.front().path == QDir(portable).filePath(QStringLiteral("indexed")));
+        CHECK(local.add(local.raw, primary));
+        CHECK(!local.raw.back().portable_default);
+        local.reserve_mib = 0;
+        local.theme = ks::Theme::dark; local.record = true; local.persist();
+        CHECK(local.settings_status.isEmpty());
+        CHECK(local.save(QStringLiteral("portable-scope"), QByteArray("portable snapshot")));
+        local.start_recording(); local.packet(QByteArray(42, 'p'), 42, 6, 1); local.stop_recording();
+        CHECK(local.missed == 0);
+        old_raw_name = QFileInfo(local.output_path(local.raw.front(), true)).fileName();
+        old_index_name = QFileInfo(local.output_path(local.indexed.front(), false)).fileName();
+        CHECK(!old_raw_name.isEmpty() && !old_index_name.isEmpty());
+    }
+    CHECK(root.rename(QStringLiteral("portable"), QStringLiteral("relocated")));
+    const auto moved = root.filePath(QStringLiteral("relocated"));
+    const auto moved_ini = QDir(moved).filePath(QStringLiteral("settings.ini"));
+    {
+        ks::Storage local(false, 128, moved_ini, true);
+        CHECK(local.theme == ks::Theme::dark);
+        CHECK(local.raw.size() == 2 && local.indexed.size() == 1);
+        CHECK(local.raw.front().path == QDir(moved).filePath(QStringLiteral("raw")));
+        CHECK(local.indexed.front().path == QDir(moved).filePath(QStringLiteral("indexed")));
+        CHECK(local.raw.back().path == QFileInfo(primary).canonicalFilePath());
+        const auto raw_path = local.output_path(local.raw.front(), true);
+        const auto index_path = local.output_path(local.indexed.front(), false);
+        CHECK(QFileInfo(raw_path).fileName() == old_raw_name);
+        CHECK(QFileInfo(index_path).fileName() == old_index_name);
+        CHECK(QDir(raw_path).entryList({QStringLiteral("*.pcap")}, QDir::Files).size() == 1);
+        const auto snapshot = local.load(QStringLiteral("portable-scope"));
+        CHECK(snapshot && snapshot->data == "portable snapshot");
+        local.theme = ks::Theme::light; local.persist();
+    }
+    CHECK(QDir(moved).rename(QStringLiteral("raw"), QStringLiteral("raw-missing")));
+    {
+        ks::Storage local(false, 128, moved_ini, true);
+        CHECK(local.theme == ks::Theme::light);
+        CHECK(local.raw.size() == 2 && local.output_path(local.raw.front(), true).isEmpty());
+        CHECK(!QFileInfo(QDir(moved).filePath(QStringLiteral("raw"))).exists());
+        CHECK(!local.output_path(local.raw.back(), true).isEmpty());
+    }
+    // A non-directory portable root must not fall back to home or temporary storage.
+    const auto blocked = root.filePath(QStringLiteral("not-a-directory"));
+    QFile blocker(blocked); CHECK(blocker.open(QIODevice::WriteOnly)); blocker.close();
+    {
+        ks::Storage local(false, 128, QDir(blocked).filePath(QStringLiteral("settings.ini")), true);
+        CHECK(!local.settings_status.isEmpty());
+        CHECK(local.raw.empty() && local.indexed.empty());
+        local.persist(); CHECK(!local.settings_status.isEmpty());
+    }
+    std::cout << "Portable settings, default path relocation and missing-root refusal: PASS\n";
     std::cout << "Isolated storage settings round trip: PASS\n";
     std::cout << "Independent storage pools, PCAP rotation, fallback, all-unavailable and reconnect: PASS\n";
 } catch (const std::exception& error) {

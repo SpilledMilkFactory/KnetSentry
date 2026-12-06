@@ -11,6 +11,8 @@
 #include <QWheelEvent>
 #include <QSignalBlocker>
 #include <QStyle>
+#include <QEvent>
+#include <QGroupBox>
 #include <QFont>
 #include <QStringList>
 #include <QVariant>
@@ -174,6 +176,7 @@ void DeviceNode::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) {
                 metrics.elidedText(QStringLiteral("%1 open TCP ports observed").arg(open_ports_), Qt::ElideRight, 188));
 }
 Window::Window(bool temporary) : storage_(temporary) {
+    system_style_ = QApplication::style()->objectName();
     setWindowTitle(QStringLiteral("KnetSentry"));
     resize(1100, 680);
     auto* root = new QWidget(this);
@@ -259,7 +262,24 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* go = new QPushButton(QStringLiteral("Open Network"), dashboard); dash->addWidget(go); dash->addStretch();
     tabs->addTab(dashboard, QStringLiteral("Dashboard")); tabs->addTab(root, QStringLiteral("Network"));
     auto* scroll = new QScrollArea(tabs); scroll->setWidgetResizable(true);
-    scroll->setWidget(storage_panel(storage_, scroll, [this] { storage_.flush(); update_dashboard(); }));
+    auto* settings_page = new QWidget(scroll);
+    auto* settings_layout = new QVBoxLayout(settings_page);
+    auto* accessibility = new QGroupBox(QStringLiteral("Accessibility"), settings_page);
+    auto* appearance = new QHBoxLayout(accessibility);
+    auto* theme_label = new QLabel(QStringLiteral("Theme"), accessibility);
+    theme_selector_ = new QComboBox(accessibility);
+    theme_selector_->setObjectName(QStringLiteral("themeSelector"));
+    theme_selector_->addItems({QStringLiteral("System Default"), QStringLiteral("Light"), QStringLiteral("Dark")});
+    theme_selector_->setCurrentIndex(static_cast<int>(storage_.theme));
+    theme_label->setBuddy(theme_selector_);
+    appearance->addWidget(theme_label); appearance->addWidget(theme_selector_); appearance->addStretch();
+    settings_layout->addWidget(accessibility);
+    settings_layout->addWidget(storage_panel(storage_, settings_page, [this] { storage_.flush(); update_dashboard(); }));
+    scroll->setWidget(settings_page);
+    connect(theme_selector_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        if (index < 0 || index > 2) return;
+        storage_.theme = static_cast<Theme>(index); apply_theme(); storage_.persist(); update_dashboard();
+    });
     tabs->addTab(scroll, QStringLiteral("Settings")); setCentralWidget(tabs);
     connect(go, &QPushButton::clicked, tabs, [tabs] { tabs->setCurrentIndex(1); });
     save_tick_.setInterval(60000); connect(&save_tick_, &QTimer::timeout, this, [this] { save_inventory(); storage_.maintain(); update_dashboard(); });
@@ -335,10 +355,63 @@ Window::Window(bool temporary) : storage_(temporary) {
         }
         stop_->setEnabled(approved_.has_value() || capture_.active()); update_dashboard();
     };
+    if (storage_.theme != Theme::system) apply_theme();
     reload_lans(); if (!temporary) restore_inventory(); update_summary(); update_inspector(); update_dashboard();
     for (const auto& path : {QStringLiteral("/usr/share/ieee-data/oui.txt"), QStringLiteral("/usr/share/misc/oui.txt")}) {
         if (QFileInfo(path).isFile()) { load_manufacturers(path); if (manufacturers_.size()) break; }
     }
+}
+void Window::apply_theme() {
+    if (storage_.theme == Theme::system) {
+        // An empty resolve mask removes our overrides and lets Qt resolve the platform palette.
+        QApplication::setStyle(system_style_);
+        QPalette system;
+        system.setResolveMask(0);
+        QApplication::setPalette(system);
+    } else {
+        // Some native styles ignore palette roles. Fusion makes explicit themes consistent.
+        QApplication::setStyle(QStringLiteral("Fusion"));
+        const bool dark = storage_.theme == Theme::dark;
+        QPalette pal;
+        const QColor window = dark ? QColor(38, 41, 47) : QColor(244, 246, 248);
+        const QColor base = dark ? QColor(25, 28, 33) : QColor(255, 255, 255);
+        const QColor alternate = dark ? QColor(44, 48, 55) : QColor(237, 241, 246);
+        const QColor text = dark ? QColor(237, 240, 244) : QColor(27, 32, 39);
+        const QColor button = dark ? QColor(54, 59, 67) : QColor(232, 236, 241);
+        const QColor highlight = dark ? QColor(110, 180, 255) : QColor(0, 85, 170);
+        pal.setColor(QPalette::Window, window); pal.setColor(QPalette::WindowText, text);
+        pal.setColor(QPalette::Base, base); pal.setColor(QPalette::AlternateBase, alternate);
+        pal.setColor(QPalette::Text, text); pal.setColor(QPalette::Button, button); pal.setColor(QPalette::ButtonText, text);
+        pal.setColor(QPalette::ToolTipBase, alternate); pal.setColor(QPalette::ToolTipText, text);
+        pal.setColor(QPalette::Highlight, highlight); pal.setColor(QPalette::HighlightedText, dark ? Qt::black : Qt::white);
+        pal.setColor(QPalette::Link, highlight); pal.setColor(QPalette::LinkVisited, dark ? QColor(208, 168, 255) : QColor(100, 50, 150));
+        pal.setColor(QPalette::BrightText, dark ? Qt::white : Qt::black);
+        pal.setColor(QPalette::Light, button.lighter(125)); pal.setColor(QPalette::Midlight, button.lighter(110));
+        pal.setColor(QPalette::Mid, dark ? QColor(103, 110, 120) : QColor(156, 167, 181));
+        pal.setColor(QPalette::Dark, button.darker(140)); pal.setColor(QPalette::Shadow, button.darker(180));
+        const QColor muted = dark ? QColor(157, 164, 174) : QColor(99, 108, 120);
+        pal.setColor(QPalette::PlaceholderText, muted);
+        for (auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText, QPalette::ToolTipText})
+            pal.setColor(QPalette::Disabled, role, muted);
+        pal.setColor(QPalette::Disabled, QPalette::Highlight, button);
+        pal.setColor(QPalette::Disabled, QPalette::HighlightedText, muted);
+        QApplication::setPalette(pal);
+    }
+    refresh_map_palette();
+}
+void Window::refresh_map_palette() {
+    if (!view_ || !scene_) return;
+    const auto pal = QApplication::palette();
+    view_->setBackgroundBrush(pal.brush(QPalette::Base));
+    for (const auto& entry : links_) {
+        auto* item = entry.second; auto pen = item->pen(); pen.setColor(pal.color(QPalette::Highlight)); item->setPen(pen);
+    }
+    scene_->update(); view_->viewport()->update();
+}
+void Window::changeEvent(QEvent* event) {
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
+        refresh_map_palette();
 }
 Window::~Window() { capture_tick_.stop(); save_inventory(); storage_.stop_recording(); capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop(); }
 bool Window::empty_on_start() const { return devices_.empty() && nodes_.empty() && !approved_ && !scanner_.running() && !capture_.active() && links_.empty(); }
@@ -693,6 +766,7 @@ void Window::update_dashboard() {
     dashboard_summary_->setText(summary_->text()); dashboard_capture_->setText(capture_status_->text());
     dashboard_discovery_->setText(status_->text());
     dashboard_storage_->setText(QStringLiteral("Raw: %1 · Unsaved packets: %2 · Partial segments: %3\nSQLite: %4").arg(storage_.raw_status.isEmpty() ? QStringLiteral("Not recording") : storage_.raw_status).arg(static_cast<qulonglong>(storage_.missed)).arg(static_cast<qulonglong>(storage_.interrupted)).arg(storage_.index_status.isEmpty() ? QStringLiteral("No saved inventory yet") : storage_.index_status));
+    if (!storage_.settings_status.isEmpty()) dashboard_storage_->setText(dashboard_storage_->text() + QStringLiteral("\n") + storage_.settings_status);
     if (!capture_.active() && last_traffic_.size() == 4) dashboard_capture_->setText(dashboard_capture_->text() + QStringLiteral("\nLast saved capture totals (not live): In %1 B | Out %2 B | LAN %3 B · %4").arg(last_traffic_[0].toString(), last_traffic_[1].toString(), last_traffic_[2].toString(), last_traffic_[3].toString()));
 }
 void Window::save_inventory() {

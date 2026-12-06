@@ -5,7 +5,9 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QStorageInfo>
-#include <QStandardPaths>
+#include <QCoreApplication>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QUuid>
 #include <QVariant>
 #include <QVBoxLayout>
@@ -31,58 +33,122 @@ QByteArray header(quint32 snaplen) {
 }
 QString unique_name() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 QString db_path(const QString& dir) { return QDir(dir).filePath(QStringLiteral("inventory.sqlite")); }
+QString portable_root() {
+    QDir dir(QCoreApplication::applicationDirPath());
+#ifdef Q_OS_MACOS
+    // Do not modify the signed .app bundle; put data alongside the bundle.
+    QDir bundle(dir);
+    if (dir.dirName() == QStringLiteral("MacOS") && bundle.cdUp() &&
+        bundle.dirName() == QStringLiteral("Contents") && bundle.cdUp() &&
+        bundle.dirName().endsWith(QStringLiteral(".app"), Qt::CaseInsensitive) && bundle.cdUp())
+        dir = bundle;
+#endif
+    const auto canonical = dir.canonicalPath();
+    return QDir(canonical.isEmpty() ? dir.absolutePath() : canonical).filePath(QStringLiteral("KnetSentry-data"));
 }
-Storage::Storage(bool temporary, qint64 segment_limit, const QString& settings_file)
-    : settings_(settings_file.isEmpty()
-                    ? QSettings(QStringLiteral("KnetSentry"), QStringLiteral("Storage"))
-                    : QSettings(settings_file, QSettings::IniFormat)),
+
+}
+Storage::Storage(bool temporary, qint64 segment_limit, const QString& settings_file, bool portable_defaults)
+    : portable_root_(settings_file.isEmpty() ? portable_root() :
+                     portable_defaults ? QFileInfo(settings_file).absolutePath() : QString{}),
+      settings_(settings_file.isEmpty() ? QDir(portable_root_).filePath(QStringLiteral("settings.ini")) : settings_file,
+                QSettings::IniFormat),
       temporary_(temporary), segment_limit_(segment_limit) {
     settings_.setFallbacksEnabled(false);
-    namespace_ = temporary ? unique_name() : settings_.value(QStringLiteral("id")).toString();
+    if (temporary_) { namespace_ = unique_name(); return; }
+    if (!portable_root_.isEmpty()) {
+        const bool existed = QFileInfo::exists(portable_root_);
+        if ((!existed && !QDir().mkpath(portable_root_)) || !portable_ready()) {
+            settings_status = QStringLiteral("Portable data folder is unavailable or not writable. Use a writable installation folder; no alternate location is used.");
+            return;
+        }
+        if (!existed) QFile::setPermissions(portable_root_, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    }
+    namespace_ = settings_.value(QStringLiteral("id")).toString();
     if (QUuid(namespace_).isNull()) namespace_ = unique_name();
-    if (temporary_) return;
-    auto restore = [this](const QString& key, std::vector<Volume>& pool) {
+    auto restore = [this](const QString& key, std::vector<Volume>& pool, bool is_raw) {
         for (const auto& item : settings_.value(key).toList()) {
             const auto m = item.toMap();
-            const auto path = m.value(QStringLiteral("path")).toString();
-            if (QDir::isAbsolutePath(path)) pool.push_back({path, m.value(QStringLiteral("root")).toString(), m.value(QStringLiteral("device")).toByteArray()});
+            if (m.value(QStringLiteral("portableDefault")).toBool()) {
+                // Only the built-in relative locations rebind when the entire portable folder moves.
+                // Existing role directories must survive the move; do not recreate a missing mount.
+                if (portable_root_.isEmpty()) continue;
+                const auto path = default_path(is_raw);
+                const QStorageInfo v(path), base(portable_root_);
+                Volume candidate{path, v.rootPath(), v.device(), true};
+                if (v.device() != base.device() || v.rootPath() != base.rootPath() || folder(candidate, is_raw, false).isEmpty()) { candidate.root.clear(); candidate.device.clear(); }
+                pool.push_back(std::move(candidate));
+            } else {
+                const auto path = m.value(QStringLiteral("path")).toString();
+                if (QDir::isAbsolutePath(path)) pool.push_back({path, m.value(QStringLiteral("root")).toString(), m.value(QStringLiteral("device")).toByteArray()});
+            }
         }
     };
-    restore(QStringLiteral("raw"), raw); restore(QStringLiteral("indexed"), indexed);
+    restore(QStringLiteral("raw"), raw, true); restore(QStringLiteral("indexed"), indexed, false);
     full_packets = settings_.value(QStringLiteral("fullPackets"), false).toBool();
     record = settings_.value(QStringLiteral("record"), false).toBool();
+    const auto stored_theme = settings_.value(QStringLiteral("theme"), QStringLiteral("system")).toString();
+    theme = stored_theme == QStringLiteral("light") ? Theme::light : stored_theme == QStringLiteral("dark") ? Theme::dark : Theme::system;
     raw_days = std::clamp(settings_.value(QStringLiteral("rawDays"), 0).toInt(), 0, 3650);
     index_days = std::clamp(settings_.value(QStringLiteral("indexDays"), 0).toInt(), 0, 3650);
     pressure_days = std::clamp(settings_.value(QStringLiteral("pressureDays"), 0).toInt(), 0, 3650);
     reserve_mib = std::clamp(settings_.value(QStringLiteral("reserve"), 128).toInt(), 16, 65536);
     if (!settings_.contains(QStringLiteral("id"))) {
-        // An isolated settings file must not create real application-data folders.
-        const auto base = settings_file.isEmpty()
-            ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) : QString{};
-        if (!base.isEmpty() && QDir().mkpath(base)) {
-            add(raw, base); add(indexed, base);
+        // Explicit settings fixtures without portable defaults remain empty.
+        if (!portable_root_.isEmpty()) {
+            for (auto* pool : {&raw, &indexed}) {
+                const auto path = default_path(pool == &raw);
+                if (QDir().mkpath(path) && QFileInfo(path).canonicalFilePath() == path) add(*pool, path);
+            }
         }
         persist();
+    } else if (!settings_.isWritable() || settings_.status() != QSettings::NoError) {
+        settings_status = QStringLiteral("Portable settings cannot be saved; check installation folder permissions.");
     }
+}
+QString Storage::default_path(bool is_raw) const {
+    return QDir(portable_root_).filePath(is_raw ? QStringLiteral("raw") : QStringLiteral("indexed"));
+}
+bool Storage::portable_ready() const {
+    if (portable_root_.isEmpty()) return true;
+    const QFileInfo root(portable_root_), file(settings_.fileName());
+    return root.isDir() && root.isWritable() && !root.isSymLink() && root.canonicalFilePath() == portable_root_ && !file.isSymLink();
 }
 Storage::~Storage() { stop_recording(); }
 void Storage::persist() {
     if (temporary_) return;
+    if (!portable_ready() || !settings_.isWritable()) {
+        settings_status = QStringLiteral("Portable settings cannot be saved; check installation folder permissions.");
+        return;
+    }
+    if (QUuid(namespace_).isNull()) namespace_ = unique_name();
     auto store = [this](const QString& key, const std::vector<Volume>& pool) {
         QVariantList list;
-        for (const auto& v : pool) list.append(QVariantMap{{QStringLiteral("path"), v.path}, {QStringLiteral("root"), v.root}, {QStringLiteral("device"), v.device}});
+        for (const auto& v : pool) {
+            if (v.portable_default) list.append(QVariantMap{{QStringLiteral("portableDefault"), true}});
+            else list.append(QVariantMap{{QStringLiteral("path"), v.path}, {QStringLiteral("root"), v.root}, {QStringLiteral("device"), v.device}});
+        }
         settings_.setValue(key, list);
     };
     settings_.setValue(QStringLiteral("id"), namespace_); store(QStringLiteral("raw"), raw); store(QStringLiteral("indexed"), indexed);
+    settings_.setValue(QStringLiteral("theme"), theme == Theme::light ? QStringLiteral("light") : theme == Theme::dark ? QStringLiteral("dark") : QStringLiteral("system"));
     settings_.setValue(QStringLiteral("record"), record); settings_.setValue(QStringLiteral("fullPackets"), full_packets); settings_.setValue(QStringLiteral("rawDays"), raw_days);
     settings_.setValue(QStringLiteral("indexDays"), index_days); settings_.setValue(QStringLiteral("reserve"), reserve_mib); settings_.setValue(QStringLiteral("pressureDays"), pressure_days); settings_.sync();
-    if (settings_.status() != QSettings::NoError) index_status = QStringLiteral("Storage settings could not be saved");
+    if (settings_.status() != QSettings::NoError) settings_status = QStringLiteral("Portable settings could not be saved");
+    else {
+        QFile::setPermissions(settings_.fileName(), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        settings_status.clear();
+    }
 }
 bool Storage::add(std::vector<Volume>& pool, const QString& path) {
     const QFileInfo info(path); const auto canonical = info.canonicalFilePath(); QStorageInfo volume(canonical);
     if (canonical.isEmpty() || !info.isDir() || !info.isWritable() || !volume.isValid() || !volume.isReady() || volume.isReadOnly() || volume.device().isEmpty()) return false;
     if (std::any_of(pool.begin(), pool.end(), [&](const Volume& v) { return v.path == canonical; })) return false;
-    Volume v{canonical, volume.rootPath(), volume.device()};
+    if (QUuid(namespace_).isNull()) namespace_ = unique_name();
+    const QStorageInfo base(portable_root_);
+    const bool relative = !portable_root_.isEmpty() && canonical == default_path(&pool == &raw) &&
+        volume.device() == base.device() && volume.rootPath() == base.rootPath();
+    Volume v{canonical, volume.rootPath(), volume.device(), relative};
     if (folder(v, &pool == &raw, true).isEmpty()) return false;
     pool.push_back(std::move(v)); return true;
 }
@@ -202,18 +268,31 @@ std::optional<Snapshot> Storage::load(const QString& scope) {
 QWidget* storage_panel(Storage& s, QWidget* parent, std::function<void()> changed) {
     auto* panel = new QWidget(parent); auto* layout = new QVBoxLayout(panel);
     auto* intro = new QLabel(QStringLiteral("Storage locations · Choose existing writable folders on mounted drives. Preferred primary is tried first; fallback locations are tried in order. Removing a location never deletes its files."), panel); intro->setWordWrap(true); layout->addWidget(intro);
+    auto* config = new QLabel(panel); config->setTextFormat(Qt::PlainText); config->setWordWrap(true); config->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(config);
+    auto config_status = [&s, config] { config->setText(QStringLiteral("Portable settings: %1%2").arg(s.settings_path(), s.settings_status.isEmpty() ? QString{} : QStringLiteral("\n") + s.settings_status)); };
+    config_status();
     auto pool_ui = [&](const QString& title, std::vector<Volume>& pool) {
         auto* group = new QGroupBox(title, panel); auto* box = new QVBoxLayout(group);
         auto* list = new QListWidget(group); list->setViewMode(QListView::IconMode); list->setFlow(QListView::LeftToRight); list->setWrapping(true); list->setResizeMode(QListView::Adjust); list->setIconSize(QSize(36,36)); list->setMaximumHeight(115); box->addWidget(list);
-        auto* detail = new QLabel(group); detail->setTextFormat(Qt::PlainText); detail->setWordWrap(true); box->addWidget(detail);
-        auto* buttons = new QHBoxLayout; auto* add = new QPushButton(QStringLiteral("+ Add location…"), group); auto* primary = new QPushButton(QStringLiteral("Make primary"), group); auto* remove = new QPushButton(QStringLiteral("Remove"), group); buttons->addWidget(add); buttons->addWidget(primary); buttons->addWidget(remove); buttons->addStretch(); box->addLayout(buttons);
-        auto refresh = [&s, &pool, list, detail, primary, remove] {
+        auto* detail = new QLabel(group); detail->setTextFormat(Qt::PlainText); detail->setWordWrap(true); detail->setTextInteractionFlags(Qt::TextSelectableByMouse); box->addWidget(detail);
+        auto* buttons = new QHBoxLayout; auto* add = new QPushButton(QStringLiteral("+ Add location…"), group); auto* primary = new QPushButton(QStringLiteral("Make primary"), group); auto* remove = new QPushButton(QStringLiteral("Remove"), group); buttons->addWidget(add); buttons->addWidget(primary); buttons->addWidget(remove); auto* open = new QPushButton(QStringLiteral("Open data folder"), group); buttons->addWidget(open); buttons->addStretch(); box->addLayout(buttons);
+        auto refresh = [&s, &pool, list, detail, primary, remove, open] {
             const int n = list->currentRow(); list->clear();
             for (std::size_t i = 0; i < pool.size(); ++i) { const auto& v = pool[i]; auto* item = new QListWidgetItem(list->style()->standardIcon(QStyle::SP_DriveHDIcon), QString::number(static_cast<qulonglong>(i)) + (i == 0 ? QStringLiteral(" · Primary") : QStringLiteral(" · Fallback")), list); item->setToolTip(v.path + '\n' + s.status(v, &pool == &s.raw)); }
             if (!pool.empty()) list->setCurrentRow(std::clamp(n, 0, static_cast<int>(pool.size())-1));
-            else { detail->setText(QStringLiteral("No location configured")); primary->setEnabled(false); remove->setEnabled(false); }
+            else { detail->setText(QStringLiteral("No location configured")); primary->setEnabled(false); remove->setEnabled(false); open->setEnabled(false); }
         };
-        QObject::connect(list, &QListWidget::currentRowChanged, group, [&s, &pool, detail, primary, remove](int n) { const bool valid = n >= 0 && static_cast<std::size_t>(n) < pool.size(); primary->setEnabled(valid && n != 0); remove->setEnabled(valid); if (valid) { const auto& v = pool[static_cast<std::size_t>(n)]; detail->setText(v.path + QStringLiteral("\n") + s.status(v, &pool == &s.raw)); } });
+        QObject::connect(list, &QListWidget::currentRowChanged, group, [&s, &pool, detail, primary, remove, open](int n) {
+            const bool valid = n >= 0 && static_cast<std::size_t>(n) < pool.size(); primary->setEnabled(valid && n != 0); remove->setEnabled(valid); open->setEnabled(false);
+            if (valid) { const auto& v = pool[static_cast<std::size_t>(n)]; const auto path = s.output_path(v, &pool == &s.raw);
+                detail->setText(QStringLiteral("Location: %1\nData folder: %2\n%3").arg(v.path, path.isEmpty() ? QStringLiteral("Unavailable") : path, s.status(v, &pool == &s.raw))); open->setEnabled(!path.isEmpty()); }
+        });
+        QObject::connect(open, &QPushButton::clicked, group, [&s, &pool, list, group] {
+            const int n = list->currentRow(); if (n < 0 || static_cast<std::size_t>(n) >= pool.size()) return;
+            const auto path = s.output_path(pool[static_cast<std::size_t>(n)], &pool == &s.raw);
+            if (path.isEmpty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
+                QMessageBox::warning(group, QStringLiteral("Data folder unavailable"), QStringLiteral("The selected data folder could not be opened."));
+        });
         QObject::connect(add, &QPushButton::clicked, group, [&s, &pool, group, refresh, changed] { const auto path = QFileDialog::getExistingDirectory(group, QStringLiteral("Choose storage folder")); if (path.isEmpty()) return; if (!s.add(pool, path)) { QMessageBox::warning(group, QStringLiteral("Location unavailable"), QStringLiteral("Choose a distinct existing writable folder on a mounted drive.")); return; } s.persist(); changed(); refresh(); });
         QObject::connect(primary, &QPushButton::clicked, group, [&s, &pool, list, refresh, changed] { const int n = list->currentRow(); if (n <= 0 || static_cast<std::size_t>(n) >= pool.size()) return; std::rotate(pool.begin(), pool.begin()+n, pool.begin()+n+1); s.persist(); changed(); refresh(); list->setCurrentRow(0); });
         QObject::connect(remove, &QPushButton::clicked, group, [&s, &pool, list, refresh, changed] { const int n = list->currentRow(); if (n < 0 || static_cast<std::size_t>(n) >= pool.size()) return; pool.erase(pool.begin()+n); s.persist(); changed(); refresh(); });
@@ -235,7 +314,7 @@ QWidget* storage_panel(Storage& s, QWidget* parent, std::function<void()> change
         s.raw_days = raw_age->value(); s.index_days = index_age->value(); s.pressure_days = pressure->value(); s.reserve_mib = reserve->value(); s.persist(); s.maintain(); changed();
     });
     auto* live = new QLabel(panel); live->setTextFormat(Qt::PlainText); live->setWordWrap(true); layout->addWidget(live);
-    auto* timer = new QTimer(panel); QObject::connect(timer, &QTimer::timeout, panel, [&s, live] { if (live->isVisible()) live->setText(QStringLiteral("Raw writer: %1\nSQLite writer: %2").arg(s.raw_status, s.index_status)); }); timer->start(1000);
+    auto* timer = new QTimer(panel); QObject::connect(timer, &QTimer::timeout, panel, [&s, live, config_status] { if (live->isVisible()) { config_status(); live->setText(QStringLiteral("Raw writer: %1\nSQLite writer: %2").arg(s.raw_status, s.index_status)); } }); timer->start(1000);
     auto* note = new QLabel(QStringLiteral("Recording uses rotated PCAP files (96-byte snapshots by default); even short snapshots can contain payload bytes. Age deletion is irreversible and applies only to completed captures in this installation’s own folder. Pressure reclamation, if enabled, deletes eligible oldest completed raw files only after trying all fallbacks. If all locations are unavailable, recording pauses; live monitoring continues. SQLite stores latest inventory snapshots, not a packet index yet."),panel); note->setWordWrap(true); layout->addWidget(note); layout->addStretch(); return panel;
 }
 }

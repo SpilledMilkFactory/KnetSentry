@@ -11,15 +11,20 @@
 #include <functional>
 class QWidget;
 namespace ks {
-struct Volume { QString path, root; QByteArray device; };
+enum class Theme { system, light, dark };
+struct Volume { QString path, root; QByteArray device; bool portable_default{}; };
 class Storage {
 public:
-    // An explicit INI path lets tests exercise persistence without opening user settings.
+    // Explicit settings files isolate fixtures; opt in to portable defaults for relocation tests.
     explicit Storage(bool temporary = false, qint64 segment_limit = 8 * 1024 * 1024,
-                     const QString& settings_file = {});
+                     const QString& settings_file = {}, bool portable_defaults = false);
     ~Storage();
     std::vector<Volume> raw, indexed;
     bool record{}, full_packets{};
+    Theme theme{Theme::system};
+    QString settings_status;
+    QString settings_path() const { return settings_.fileName(); }
+    QString output_path(const Volume& v, bool is_raw) const { return folder(v, is_raw, false); }
     int raw_days{}, index_days{}, pressure_days{}, reserve_mib{128};
     QString raw_status, index_status;
     quint64 missed{}, interrupted{};
@@ -39,6 +44,9 @@ private:
     bool available(const Volume& v, qint64 needed) const;
     void prune(const Volume& v, const QString& dir);
     void close_segment();
+    QString default_path(bool is_raw) const;
+    bool portable_ready() const;
+    QString portable_root_;
     QSettings settings_;
     QString namespace_;
     bool temporary_{}, recording_{};

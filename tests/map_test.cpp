@@ -5,6 +5,8 @@
 #include <QVariant>
 #include <QImage>
 #include <QPainter>
+#include <QPalette>
+#include <QStyle>
 #include <QTabWidget>
 #include <QGraphicsScene>
 #include <cstdint>
@@ -15,6 +17,7 @@ namespace ks {
 struct WindowTest {
     static void check(bool value) { if (!value) std::abort(); }
     static void run() {
+        const auto system_base = QApplication::palette().color(QPalette::Base);
         Window w(true);
         auto* tabs = qobject_cast<QTabWidget*>(w.centralWidget());
         check(tabs && tabs->count() == 3 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Settings"));
@@ -97,6 +100,30 @@ struct WindowTest {
         check(w.devices_.at(a).passive_source && w.devices_.at(passive_address).passive && !w.devices_.at(passive_address).passive_source);
         check(w.links_.size() == 1);
         const Link key{a, passive_address};
+        // Theme controls repaint the existing map and edges without altering selection or layout.
+        tabs->setCurrentIndex(2);
+        auto* theme = w.findChild<QComboBox*>(QStringLiteral("themeSelector"));
+        check(theme && theme->count() == 3 && theme->currentText() == QStringLiteral("System Default"));
+        const auto saved_position = w.nodes_.at(a)->pos();
+        const auto saved_selection = w.selected_;
+        theme->setCurrentIndex(2);
+        check(w.storage_.theme == Theme::dark);
+        check(QApplication::palette().color(QPalette::Base).lightness() < 80);
+        check(QApplication::palette().color(QPalette::Text).lightness() > 180);
+        check(w.view_->backgroundBrush().color() == QApplication::palette().color(QPalette::Base));
+        check(w.links_.at(key)->pen().color() == QApplication::palette().color(QPalette::Highlight));
+        theme->setCurrentIndex(1);
+        check(w.storage_.theme == Theme::light);
+        check(QApplication::palette().color(QPalette::Base).lightness() > 220);
+        check(QApplication::palette().color(QPalette::Text).lightness() < 80);
+        check(w.view_->backgroundBrush().color() == QApplication::palette().color(QPalette::Base));
+        check(w.links_.at(key)->pen().color() == QApplication::palette().color(QPalette::Highlight));
+        theme->setCurrentIndex(0);
+        check(w.storage_.theme == Theme::system);
+        check(QApplication::palette().color(QPalette::Base) == system_base);
+        check(w.view_->backgroundBrush().color() == system_base);
+        check(w.nodes_.at(a)->pos() == saved_position && w.selected_ == saved_selection);
+        tabs->setCurrentIndex(1);
         w.nodes_.at(a)->setPos(910, 420);
         check(w.links_.at(key)->line().p1() == w.nodes_.at(a)->sceneBoundingRect().center());
         w.view_->reset_layout();

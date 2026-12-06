@@ -61,6 +61,8 @@ public:
     explicit Window(bool temporary = false);
     ~Window() override;
     bool empty_on_start() const;
+protected:
+    void changeEvent(QEvent* event) override;
 private:
     friend struct WindowTest;
     void reload_lans();
@@ -92,6 +94,10 @@ private:
     void save_inventory();
     void restore_inventory();
     void update_dashboard();
+    void apply_theme();
+    void refresh_map_palette();
+    QString system_style_;
+    QComboBox* theme_selector_{};
     Storage storage_;
     QTimer save_tick_;
     bool dirty_{}, restoring_{};
