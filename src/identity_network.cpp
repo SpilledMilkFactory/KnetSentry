@@ -21,7 +21,7 @@ void LocalNameProbe::request(identity::NameProtocol protocol,bool multicast) {
     timer_.stop(); socket_.close(); protocol_=protocol; multicast_=multicast;
     id_=static_cast<quint16>(QRandomGenerator::global()->bounded(1,65536));
     if(!socket_.bind(source_,0,QAbstractSocket::DontShareAddress)) {finish({}); return;}
-    const auto request=QByteArray::fromStdString(identity::name_query(protocol_,target_,id_));
+    const auto query_bytes=QByteArray::fromStdString(identity::name_query(protocol_,target_,id_));
     const quint16 port=protocol_==identity::NameProtocol::mdns?5353:137;
     if(multicast) {
         const auto iface=QNetworkInterface::interfaceFromIndex(interface_index_);
@@ -30,7 +30,7 @@ void LocalNameProbe::request(identity::NameProtocol protocol,bool multicast) {
         socket_.setSocketOption(QAbstractSocket::MulticastTtlOption,255);
         if(socket_.multicastInterface().index()!=interface_index_) {request(identity::NameProtocol::netbios); return;}
     }
-    socket_.writeDatagram(request,multicast?QHostAddress(QStringLiteral("224.0.0.251")):QHostAddress(target_),port); timer_.start(650);
+    socket_.writeDatagram(query_bytes,multicast?QHostAddress(QStringLiteral("224.0.0.251")):QHostAddress(target_),port); timer_.start(650);
 }
 void LocalNameProbe::receive() {
     for(int i=0;i<32&&result_&&socket_.hasPendingDatagrams();++i) {
