@@ -5,6 +5,7 @@
 #include "alerts_page.hpp"
 #include "cve_page.hpp"
 #include "attack_page.hpp"
+#include "service_dialog.hpp"
 #include <QScreen>
 #include <QApplication>
 #include <QGraphicsScene>
@@ -206,7 +207,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     scope_label_ = new QLabel(QStringLiteral("No network approved"), root);
     resolve_names_ = new QCheckBox(QStringLiteral("Resolve hostnames"), root);
     resolve_names_->setChecked(true);
-    resolve_names_->setToolTip(QStringLiteral("Uses your system resolver; queries can leave the LAN."));
+    resolve_names_->setToolTip(QStringLiteral("Uses the system resolver (queries can leave the LAN), then direct and link-local multicast mDNS PTR and NetBIOS node status for unnamed addresses."));
     options->addWidget(auto_scan_); options->addWidget(resolve_names_); options->addStretch(); options->addWidget(scope_label_);
     layout->addLayout(options);
     auto* traffic_controls = new QHBoxLayout;
@@ -259,6 +260,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     });
     right_layout->addWidget(new QLabel(QStringLiteral("Selected device"), right));
     inspector_ = new QPlainTextEdit(right); inspector_->setReadOnly(true); right_layout->addWidget(inspector_, 1);
+    inspect_services_ = new QPushButton(QStringLiteral("Inspect services and CVEs…"), right); inspect_services_->setObjectName(QStringLiteral("inspectDeviceServices")); right_layout->addWidget(inspect_services_);
     auto* saved_traffic = new QPushButton(QStringLiteral("Show saved traffic"), right); right_layout->addWidget(saved_traffic);
     split->addWidget(map_panel); split->addWidget(right); split->setStretchFactor(0, 3); split->setStretchFactor(1, 1);
     split->setSizes({750, 280}); layout->addWidget(split, 1);
@@ -297,7 +299,9 @@ Window::Window(bool temporary) : storage_(temporary) {
     alerts_page_ = new AlertsPage(storage_, tabs);
     tabs->insertTab(3, alerts_page_, QStringLiteral("Alerts"));
     auto* intel = new QTabWidget(tabs);
-    intel->addTab(new CvePage(storage_.intelligence_path(), intel), QStringLiteral("CVE"));
+    auto* cve = new CvePage(storage_.intelligence_path(), intel);
+    intel->addTab(cve, QStringLiteral("CVE"));
+    connect(inspect_services_, &QPushButton::clicked, this, [this,tabs,intel,cve] { const auto id=inspect_services(); if(!id.isEmpty()) { tabs->setCurrentWidget(intel); intel->setCurrentWidget(cve); if(!cve->show_cve(id)) QMessageBox::information(this,QStringLiteral("Local CVE research"),QStringLiteral("Catalog busy or unavailable. Search locally for %1 when available.").arg(id)); } });
     auto* attack = new AttackPage(storage_.attack_path(), intel);
     intel->addTab(attack, QStringLiteral("MITRE ATT&&CK")); // Escape Qt tab mnemonics.
     tabs->insertTab(4, intel, QStringLiteral("Intelligence"));
@@ -462,7 +466,7 @@ void Window::approve() {
     const int index = interfaces_->currentIndex();
     if (index < 0 || static_cast<std::size_t>(index) >= lans_.size()) return;
     const auto lan = lans_[static_cast<std::size_t>(index)];
-    const auto text = QStringLiteral("Discover devices on %1 using %2?\n\nKnetSentry will attempt TCP connections to eleven common ports on usable addresses in this private subnet, and read available local ARP cache hints. No application data is sent to the checked TCP ports. If hostname resolution is checked, the system resolver may send reverse DNS queries outside your LAN. Only approve a network you own or are authorized to assess.\n\nIf repeat is enabled, discovery runs again two minutes after each completed sweep, until Stop or application exit.")
+    const auto text = QStringLiteral("Discover devices on %1 using %2?\n\nKnetSentry will attempt TCP connections to eleven common ports on usable addresses in this private subnet, and read available local ARP cache hints. No application data is sent to the checked TCP ports. If hostname resolution is checked, the system resolver may send reverse DNS queries outside your LAN; unresolved addresses may receive direct and link-local multicast mDNS PTR (UDP 5353) and NetBIOS name-status (UDP 137) queries on this LAN. Only approve a network you own or are authorized to assess.\n\nIf repeat is enabled, discovery runs again two minutes after each completed sweep, until Stop or application exit.")
         .arg(scope_text(lan.scope), lan.label);
     if (QMessageBox::question(this, QStringLiteral("Approve LAN discovery"), text, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
     cancel(!displayed_lan_ || *displayed_lan_ != lan);
@@ -477,7 +481,7 @@ void Window::start_scan() {
     if (!scanner_.start(*approved_)) { cancel(); status_->setText(QStringLiteral("Selected interface is no longer available. Refresh interfaces and approve again.")); return; }
     refresh_gateway();
     auto& self = ensure(approved_->scope.local); self.local = true; set_mac(approved_->scope.local, approved_->mac);
-    self.hostname = QHostInfo::localHostName().left(253); update_device(approved_->scope.local);
+    self.hostname = QHostInfo::localHostName().left(253); self.hostname_source=QStringLiteral("Local OS"); update_device(approved_->scope.local);
     scope_label_->setText(scope_text(approved_->scope));
     scan_->setEnabled(false); stop_->setEnabled(true);
     status_->setText(QStringLiteral("Discovering authorized LAN… devices appear as evidence arrives.")); update_dashboard();
@@ -508,7 +512,7 @@ void Window::start_capture() {
     storage_.start_recording();
     if (storage_.recording()) capture_.recorded = [this](const QByteArray& data, quint32 wire, quint32 sec, quint32 usec) { storage_.packet(data, wire, sec, usec); };
     scope_label_->setText(scope_text(lan.scope));
-    auto& self = ensure(lan.scope.local); self.local = true; set_mac(lan.scope.local, lan.mac); self.hostname = QHostInfo::localHostName().left(253); update_device(lan.scope.local);
+    auto& self = ensure(lan.scope.local); self.local = true; set_mac(lan.scope.local, lan.mac); self.hostname = QHostInfo::localHostName().left(253); self.hostname_source=QStringLiteral("Local OS"); update_device(lan.scope.local);
     capture_start_->setEnabled(false); capture_stop_->setEnabled(true); promiscuous_->setEnabled(false); stop_->setEnabled(true);
     last_render_ms_ = 0; capture_status_->setText(QStringLiteral("Capture active · waiting for first measurement\nRaw: ") + storage_.recording_summary()); capture_tick_.start(); update_dashboard();
 }
@@ -645,6 +649,7 @@ void Window::update_summary() {
     update_dashboard();
 }
 void Window::update_inspector() {
+    if (inspect_services_) inspect_services_->setEnabled(selected_.has_value() && displayed_lan_.has_value() && displayed_lan_->scope.contains(*selected_));
     if (!selected_) { inspector_->setPlainText(QStringLiteral("Select a discovered address to inspect its evidence.")); return; }
     const auto& d = devices_.at(*selected_);
     QString text = QStringLiteral("Address: %1\nLast resolved hostname: %2\nEvidence: %3\nLast observed MAC: %4\nMAC registrant: %5\nLast TCP response: %6\n\n")
@@ -652,6 +657,7 @@ void Window::update_inspector() {
              d.local ? QStringLiteral("Local interface") : d.mark == RefreshMark::missing ? QStringLiteral("Not confirmed on latest completed sweep") : d.responded ? QStringLiteral("TCP response observed") : d.cached ? QStringLiteral("Cached ARP hint (may be stale)") : d.historical ? QStringLiteral("Saved snapshot — not live") : d.gateway ? QStringLiteral("Configured route only; not confirmed") : QStringLiteral("Awaiting observation"),
              d.mac.isEmpty() ? QStringLiteral("Unknown") : d.mac, d.manufacturer.isEmpty() ? QStringLiteral("Unknown / not assigned") : d.manufacturer,
              d.last_response.isValid() ? d.last_response.toString(Qt::ISODate) : QStringLiteral("None"));
+    if (!d.hostname.isEmpty()) text += QStringLiteral("Hostname source: %1 (not authenticated)\n\n").arg(d.hostname_source.isEmpty()?QStringLiteral("Prior snapshot / unknown"):d.hostname_source);
     if (d.passive) text += d.passive_source ? QStringLiteral("IPv4 source observed in this capture session (not authenticated identity).\n\n") : QStringLiteral("IPv4 destination mentioned in this capture session; not a response.\n\n");
     text += QStringLiteral("Role: %1\n%2\n\n").arg(kind_text(kind_of(d)), d.gateway ?
         QStringLiteral("From selected-interface default IPv4 route; not proof of physical topology or reachability.") :
@@ -666,6 +672,14 @@ void Window::update_inspector() {
     }
     text += QStringLiteral("Open TCP ports (last available observation): %1\nRefused TCP ports (last available observation): %2\n\nPort names are conventional hints, not verified services. MAC registrants and hostnames are not authenticated device identities. No response does not establish that a device is offline.")
         .arg(open.isEmpty() ? QStringLiteral("None observed") : open.join(QStringLiteral(", ")), refused.isEmpty() ? QStringLiteral("None observed") : refused.join(QStringLiteral(", ")));
+    if (d.services_at.isValid()) {
+        text += QStringLiteral("\n\nSelected-device inspection (session only; UTC %1):\n").arg(d.services_at.toString(Qt::ISODate));
+        for (const auto& [port,obs]:d.services) if (obs.outcome==Outcome::open) {
+            text+=QString::number(port)+QStringLiteral(" open: ")+ (obs.service.protocol.empty()?QStringLiteral("Unknown service"):QString::fromStdString(obs.service.protocol));
+            if(obs.service.product) text+=QStringLiteral(" · ")+QString::fromStdString(obs.service.product->name+" "+obs.service.product->version)+QStringLiteral(" (reported)");
+            text+=QLatin1Char('\n');
+        }
+    }
     if (capture_.active()) {
         const auto it = capture_.traffic().addresses().find(*selected_);
         if (it != capture_.traffic().addresses().end()) {
@@ -676,6 +690,18 @@ void Window::update_inspector() {
         } else text += QStringLiteral("\n\nNo traffic for this address observed in the current capture session.");
     }
     inspector_->setPlainText(text);
+}
+QString Window::inspect_services() {
+    if(!selected_||!displayed_lan_||!displayed_lan_->scope.contains(*selected_)||!still_available(*displayed_lan_)) {
+        QMessageBox::information(this,QStringLiteral("Inspect services"),QStringLiteral("Select an address on the currently available LAN.")); return {};
+    }
+    const auto address=*selected_; const auto lan=*displayed_lan_; const auto mac=devices_.at(address).mac;
+    ServiceDialog dialog(lan,address,storage_.intelligence_path(),devices_.at(address).services,devices_.at(address).services_at,this);
+    dialog.exec();
+    if(displayed_lan_&&*displayed_lan_==lan&&devices_.contains(address)&&devices_.at(address).mac==mac&&still_available(lan)) {
+        devices_.at(address).services=dialog.observations(); devices_.at(address).services_at=dialog.observed_at(); update_inspector();
+    }
+    return dialog.research_id();
 }
 void Window::begin_refresh() {
     stop_hostnames();
@@ -738,7 +764,7 @@ void Window::set_mac(Ip address, const QString& mac) {
     if (!normalized) return;
     auto& d = devices_.at(address);
     const auto value = QString::fromStdString(*normalized);
-    if (!d.mac.isEmpty() && d.mac != value) d.hostname.clear();
+    if (!d.mac.isEmpty() && d.mac != value) { d.hostname.clear(); d.hostname_source.clear(); d.services.clear(); d.services_at={}; }
     d.mac = value;
     d.manufacturer = QString::fromStdString(manufacturers_.lookup(*normalized));
 }
@@ -765,31 +791,37 @@ void Window::queue_hostname(Ip address) {
 }
 void Window::pump_hostnames() {
     if (!approved_ || !approved_names_ || !still_available(*approved_)) { stop_hostnames(); return; }
-    while (name_lookups_.size() < 4 && !name_queue_.empty()) {
-        const auto address = name_queue_.front(); name_queue_.pop_front();
-        const auto epoch = name_epoch_;
-        const auto id = QHostInfo::lookupHost(ip_text(address), this, [this, address, epoch](const QHostInfo& info) {
-            if (epoch != name_epoch_) return;
+    while (name_lookups_.size()+name_probes_.size() < 4 && !name_queue_.empty()) {
+        const auto address=name_queue_.front(); name_queue_.pop_front();
+        const auto epoch=name_epoch_; const auto mac=devices_.at(address).mac;
+        const auto id=QHostInfo::lookupHost(ip_text(address),this,[this,address,epoch,mac](const QHostInfo& info) {
+            if(epoch!=name_epoch_) return;
             name_lookups_.erase(address);
-            if (approved_ && still_available(*approved_) && devices_.contains(address)) {
-                auto name = info.error() == QHostInfo::NoError ? info.hostName() : QString{};
-                bool valid = !name.isEmpty() && name.size() <= 253 && QHostAddress(name).isNull();
-                for (const auto ch : name) {
-                    const auto c = ch.unicode();
-                    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_')) valid = false;
+            const auto allowed=[this,address,epoch,mac]{return epoch==name_epoch_&&approved_&&approved_names_&&approved_->scope.contains(address)&&still_available(*approved_)&&devices_.contains(address)&&(mac.isEmpty()||devices_.at(address).mac==mac);};
+            if(allowed()) {
+                auto name=info.error()==QHostInfo::NoError?info.hostName():QString{};
+                if(name.endsWith(QLatin1Char('.'))) name.chop(1);
+                if(identity::valid_hostname(name.toStdString())) {auto& d=devices_.at(address); d.hostname=name; d.hostname_source=QStringLiteral("System resolver"); update_device(address);}
+                else {
+                    auto* probe=new LocalNameProbe(this); name_probes_[address]=probe;
+                    probe->start(QHostAddress(approved_->scope.local),address,approved_->index,[this,address,epoch,allowed,probe](NameEvidence evidence){
+                        if(epoch!=name_epoch_) return;
+                        name_probes_.erase(address); probe->deleteLater();
+                        if(allowed()) {auto& d=devices_.at(address); d.hostname=evidence.name; d.hostname_source=evidence.source; update_device(address);}
+                        QTimer::singleShot(0,this,[this]{pump_hostnames();});
+                    },allowed);
                 }
-                devices_.at(address).hostname = valid ? name : QString{};
-                update_device(address);
             }
-            pump_hostnames();
+            QTimer::singleShot(0,this,[this]{pump_hostnames();});
         });
-        name_lookups_.emplace(address, id);
+        name_lookups_.emplace(address,id);
     }
 }
 void Window::stop_hostnames() {
     ++name_epoch_;
-    for (const auto& [address, id] : name_lookups_) { (void)address; QHostInfo::abortHostLookup(id); }
-    name_lookups_.clear(); name_queue_.clear(); requested_names_.clear();
+    for (const auto& [address,id]:name_lookups_) { (void)address; QHostInfo::abortHostLookup(id); }
+    for (const auto& [address,probe]:name_probes_) { (void)address; probe->cancel(); probe->deleteLater(); }
+    name_probes_.clear(); name_lookups_.clear(); name_queue_.clear(); requested_names_.clear();
 }
 namespace {
 QString inventory_key(const Lan& lan) {
@@ -810,7 +842,7 @@ void Window::save_inventory() {
     for (const auto& [ip, d] : devices_) {
         QJsonArray ports_json;
         for (const auto& [port, result] : d.ports) ports_json.append(QJsonArray{static_cast<int>(port), static_cast<int>(result)});
-        rows.append(QJsonObject{{QStringLiteral("ip"), ip_text(ip)}, {QStringLiteral("name"), d.hostname}, {QStringLiteral("mac"), d.mac}, {QStringLiteral("vendor"), d.manufacturer}, {QStringLiteral("last"), d.last_response.toString(Qt::ISODateWithMs)}, {QStringLiteral("ever"), d.ever_tcp}, {QStringLiteral("ports"), ports_json}});
+        rows.append(QJsonObject{{QStringLiteral("ip"), ip_text(ip)}, {QStringLiteral("name"), d.hostname}, {QStringLiteral("nameSource"), d.hostname_source}, {QStringLiteral("mac"), d.mac}, {QStringLiteral("vendor"), d.manufacturer}, {QStringLiteral("last"), d.last_response.toString(Qt::ISODateWithMs)}, {QStringLiteral("ever"), d.ever_tcp}, {QStringLiteral("ports"), ports_json}});
     }
     QJsonObject snapshot{{QStringLiteral("devices"), rows}};
     if (capture_.active()) { const auto& t = capture_.traffic(); last_traffic_ = QJsonArray{QString::number(static_cast<qulonglong>(t.inbound.bytes)), QString::number(static_cast<qulonglong>(t.outbound.bytes)), QString::number(static_cast<qulonglong>(t.local.bytes)), QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}; }
@@ -832,6 +864,7 @@ void Window::restore_inventory() {
         if (!ip || !lan.scope.contains(*ip) || devices_.contains(*ip)) continue;
         auto& device = ensure(*ip); device.historical = true; device.ever_tcp = d.value(QStringLiteral("ever")).toBool();
         device.hostname = d.value(QStringLiteral("name")).toString().left(253);
+        device.hostname_source = d.value(QStringLiteral("nameSource")).toString().left(80);
         const auto mac = normalize_mac(d.value(QStringLiteral("mac")).toString().toStdString()); if (mac) device.mac = QString::fromStdString(*mac);
         device.manufacturer = d.value(QStringLiteral("vendor")).toString().left(256);
         device.last_response = QDateTime::fromString(d.value(QStringLiteral("last")).toString(), Qt::ISODateWithMs);

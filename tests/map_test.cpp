@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "window.hpp"
+#include "service_dialog.hpp"
 #include "cve_page.hpp"
 #include "attack_page.hpp"
 #include <QApplication>
@@ -269,7 +270,7 @@ struct WindowTest {
         QTemporaryDir intel; check(intel.isValid());
         const auto json_path=intel.filePath(QStringLiteral("page.json"));
         QFile fixture(json_path); check(fixture.open(QIODevice::WriteOnly));
-        const QByteArray json=R"JSON({"format":"NVD_CVE","version":"2.0","startIndex":0,"resultsPerPage":1,"totalResults":1,"vulnerabilities":[{"cve":{"id":"CVE-2025-99999","published":"2025-01-01T00:00:00.000","lastModified":"2025-01-02T00:00:00.000","vulnStatus":"Analyzed","descriptions":[{"lang":"en","value":"Synthetic offline fixture only"}]}}]})JSON";
+        const QByteArray json=R"JSON({"format":"NVD_CVE","version":"2.0","startIndex":0,"resultsPerPage":1,"totalResults":1,"vulnerabilities":[{"cve":{"id":"CVE-2025-99999","published":"2025-01-01T00:00:00.000","lastModified":"2025-01-02T00:00:00.000","vulnStatus":"Analyzed","descriptions":[{"lang":"en","value":"Synthetic offline fixture only"}],"configurations":[{"nodes":[{"operator":"OR","cpeMatch":[{"criteria":"cpe:2.3:a:openbsd:openssh:9.2:p1:*:*:*:*:*:*","vulnerable":true}]}]}]}}]})JSON";
         check(fixture.write(json)==json.size()); fixture.close();
         CvePage cves(intel.filePath(QStringLiteral("cve.sqlite")));
         auto* catalog=cves.findChild<QTableWidget*>(QStringLiteral("cveCatalog"));
@@ -286,6 +287,27 @@ struct WindowTest {
         check(import->isEnabled()&&detail->toPlainText().contains(QStringLiteral("Synthetic offline fixture only")));
         check(catalog->item(0,5)->text()==QStringLiteral("Synthetic offline fixture only"));
         std::cout << "Offline CVE JSON import and local intelligence GUI: PASS\n";
+        // Cached server evidence is a fixture, never a production device or scan.
+        std::map<quint16,ServiceObservation> observed;
+        observed.emplace(static_cast<quint16>(22),ServiceObservation{Outcome::open,identity::identify(22,"SSH-2.0-OpenSSH_9.2p1 fixture\r\n")});
+        ServiceDialog services(Lan{},a,intel.filePath(QStringLiteral("cve.sqlite")),observed,QDateTime::currentDateTimeUtc());
+        auto* service_table=services.findChild<QTableWidget*>(QStringLiteral("serviceObservations"));
+        auto* candidate_table=services.findChild<QTableWidget*>(QStringLiteral("applicabilityResults"));
+        auto* assess=services.findChild<QPushButton*>(QStringLiteral("assessLocalCves"));
+        auto* inspect_button=w.findChild<QPushButton*>(QStringLiteral("inspectDeviceServices"));
+        auto* research=services.findChild<QPushButton*>(QStringLiteral("researchDeviceCve"));
+        check(inspect_button&&service_table&&candidate_table&&assess&&research&&service_table->rowCount()==1&&candidate_table->rowCount()==0);
+        service_table->setCurrentCell(0,0); service_table->cellClicked(0,0);
+        assess->click(); cve_timeout.restart();
+        while(!assess->isEnabled()&&cve_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
+        check(assess->isEnabled()&&candidate_table->rowCount()==1&&candidate_table->item(0,0)->text()==QStringLiteral("CVE-2025-99999")&&candidate_table->item(0,1)->text().contains(QStringLiteral("Potential")));
+        candidate_table->setCurrentCell(0,0); check(research->isEnabled()); research->click();
+        check(services.research_id()==QStringLiteral("CVE-2025-99999"));
+        check(cves.show_cve(services.research_id())); cve_timeout.restart();
+        while(!import->isEnabled()&&cve_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
+        check(import->isEnabled()&&catalog->rowCount()==1&&catalog->item(0,0)->text()==QStringLiteral("CVE-2025-99999"));
+        std::cout << "Offline selected-service applicability and local CVE navigation: PASS\n";
+
         // Exercise production retry scheduling and Stop without issuing a network request.
         cves.bulk_=true; cves.bulk_offset_=0; cves.bulk_count_=500; cves.set_busy(true);
         check(cves.retry_bulk_page(true,true,0,QStringLiteral("Synthetic timeout")));

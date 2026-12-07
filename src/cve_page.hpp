@@ -22,6 +22,7 @@ public:
     explicit CvePage(const QString& path, QWidget* parent = nullptr);
     ~CvePage() override;
     void import_file(const QString& filename);
+    bool show_cve(const QString& id);
 private:
     friend struct WindowTest;
     struct Result {

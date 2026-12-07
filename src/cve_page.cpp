@@ -72,7 +72,7 @@ CvePage::CvePage(const QString& path, QWidget* parent) : QWidget(parent), path_(
     table_->setHorizontalHeaderLabels({QStringLiteral("CVE ID"), QStringLiteral("Status"), QStringLiteral("Published (UTC)"), QStringLiteral("Modified (UTC)"), QStringLiteral("CVSS / source"), QStringLiteral("Description (excerpt)")});
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::SingleSelection); table_->horizontalHeader()->setStretchLastSection(true); table_->setWordWrap(false);
     layout->addWidget(table_, 2);
-    detail_ = new QPlainTextEdit(this); detail_->setObjectName(QStringLiteral("cveDetail")); detail_->setReadOnly(true); detail_->setPlaceholderText(QStringLiteral("Select a CVE to view its source record, including available metrics, references and CPE configuration. These are not evaluated against LAN devices.")); layout->addWidget(detail_, 1);
+    detail_ = new QPlainTextEdit(this); detail_->setObjectName(QStringLiteral("cveDetail")); detail_->setReadOnly(true); detail_->setPlaceholderText(QStringLiteral("Select a CVE to view its source record, including available metrics, references and CPE configuration. This catalog view is research only; use Network → Inspect services and CVEs for a bounded product/version assessment.")); layout->addWidget(detail_, 1);
     auto* attribution = new QLabel(QStringLiteral("This product uses data from the NVD API but is not endorsed or certified by the NVD. Source records are retained as imported; CVSS is not a device-specific risk score."), this); attribution->setWordWrap(true); layout->addWidget(attribution);
     network_ = new QNetworkAccessManager(this);
     connect(import_, &QPushButton::clicked, this, [this] { const auto file=QFileDialog::getOpenFileName(this,QStringLiteral("Import saved NVD CVE API 2.0 JSON page"),{},QStringLiteral("JSON (*.json);;All files (*)")); if(!file.isEmpty()) import_file(file); });
@@ -132,6 +132,10 @@ void CvePage::start_import(QByteArray bytes, int offset, int count) {
     if(!usable_for_import()) { if(bulk_) end_bulk(QStringLiteral("Storage unavailable")); else set_busy(false); return; }
     set_busy(true); status_->setText(QStringLiteral("Importing downloaded NVD JSON page…"));
     job_=std::async(std::launch::async,[path=path_.toStdString(),bytes=std::move(bytes),offset,count] { Result r; r.kind=Result::Kind::imported; r.imported=cve::import_page(path,bytes.toStdString(),offset,count); return r; }); poll_.start();
+}
+bool CvePage::show_cve(const QString& id) {
+    if(busy_||bulk_||path_.isEmpty()||!QFileInfo::exists(path_)) return false;
+    term_->setText(id); start_search(false); return true;
 }
 void CvePage::start_search(bool next) {
     if(busy_||bulk_||path_.isEmpty()) return;
