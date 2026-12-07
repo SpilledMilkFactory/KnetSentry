@@ -22,6 +22,7 @@ public:
     void invalidate();
     std::function<void(const QString&, Ip, std::int64_t)> inspect;
     std::function<void(const QString&)> summary;
+    std::function<void(const QString&)> inspect_attack;
 private:
     struct Result { std::optional<FindingsReport> report; std::string error; };
     void locations();
@@ -34,7 +35,7 @@ private:
     QComboBox* location_{};
     QLineEdit* scope_{};
     QLabel *status_{}, *details_{};
-    QPushButton *run_{}, *evidence_{};
+    QPushButton *run_{}, *evidence_{}, *attack_{};
     QTableWidget* table_{};
     QTimer poll_;
     std::future<Result> job_;

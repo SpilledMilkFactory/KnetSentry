@@ -51,7 +51,7 @@ private:
     QNetworkAccessManager* network_{};
     QNetworkReply* reply_{};
     QByteArray received_;
-    bool too_large_{}, more_{}, busy_{};
+    bool timed_out_{}, too_large_{}, more_{}, busy_{};
     QElapsedTimer request_clock_;
     QTimer bulk_timer_;
     bool bulk_{}, stopping_{}, modified_{};

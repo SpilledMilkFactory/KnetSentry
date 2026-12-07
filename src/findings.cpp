@@ -19,6 +19,9 @@ bool endpoint(Ip ip, const Scope& scope) {
     return ip != scope.network && ip != scope.broadcast && (ip >> 24) != 0 && (ip >> 24) != 127 && (ip >> 24) < 224;
 }
 }
+const char* finding_attack(FindingKind kind) {
+    return kind == FindingKind::port_fanout || kind == FindingKind::peer_fanout ? "T1046" : "";
+}
 const char* finding_title(FindingKind kind) {
     switch (kind) {
     case FindingKind::port_fanout: return "Many TCP destination ports";

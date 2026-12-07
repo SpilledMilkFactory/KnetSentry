@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "window.hpp"
 #include "cve_page.hpp"
+#include "attack_page.hpp"
 #include <QApplication>
 #include <QVariant>
 #include <QImage>
@@ -222,6 +223,8 @@ struct WindowTest {
         check(findings->item(0, 4)->text() == QStringLiteral("23"));
         findings->selectRow(0); check(inspect->isEnabled()); inspect->click();
         check(tabs->currentIndex() == 2 && history->rowCount() >= 1);
+        auto* attack_button=w.findChild<QPushButton*>(QStringLiteral("inspectAttack"));
+        check(attack_button && !attack_button->isEnabled()); // legacy port is not a technique match
         check(history->item(0, 5)->text() == QStringLiteral("23") && history->currentRow() == 0);
         analysis_scope->setText(QStringLiteral("invalid")); check(findings->rowCount() == 0 && !inspect->isEnabled());
         std::cout << "Actual indexed TCP finding, scope invalidation and evidence navigation: PASS\n";
@@ -244,7 +247,27 @@ struct WindowTest {
         catalog->setCurrentCell(0,0); cve_timeout.restart();
         while(!import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
         check(import->isEnabled()&&detail->toPlainText().contains(QStringLiteral("Synthetic offline fixture only")));
+        check(catalog->item(0,5)->text()==QStringLiteral("Synthetic offline fixture only"));
         std::cout << "Offline CVE JSON import and local intelligence GUI: PASS\n";
+        const auto stix_path=intel.filePath(QStringLiteral("attack.json"));
+        QFile stix(stix_path); check(stix.open(QIODevice::WriteOnly));
+        const QByteArray bundle=R"JSON({"type":"bundle","id":"bundle--fixture","objects":[{"type":"x-mitre-collection","spec_version":"2.1","id":"x-mitre-collection--fixture","name":"Enterprise ATT&CK","x_mitre_version":"20.1","x_mitre_contents":[{"object_ref":"attack-pattern--fixture"}]},{"type":"attack-pattern","spec_version":"2.1","id":"attack-pattern--fixture","name":"Synthetic network discovery","description":"Offline ATT&CK fixture only","external_references":[{"source_name":"mitre-attack","external_id":"T1046"}]}]})JSON";
+        check(stix.write(bundle)==bundle.size()); stix.close();
+        AttackPage attack(intel.filePath(QStringLiteral("attack.sqlite")));
+        auto* attack_table=attack.findChild<QTableWidget*>(QStringLiteral("attackCatalog"));
+        auto* attack_import=attack.findChild<QPushButton*>(QStringLiteral("importAttack"));
+        auto* attack_detail=attack.findChild<QPlainTextEdit*>(QStringLiteral("attackDetail"));
+        check(attack_table&&attack_import&&attack_detail&&attack_import->isEnabled());
+        attack.import_file(stix_path); cve_timeout.restart();
+        while(!attack_import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+        check(attack_import->isEnabled()&&attack_table->rowCount()==1&&attack_table->item(0,0)->text()==QStringLiteral("T1046"));
+        attack.show_technique(QStringLiteral("T1046")); cve_timeout.restart();
+        while(!attack_import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+        check(attack_import->isEnabled()&&attack_table->rowCount()==1);
+        attack_table->setCurrentCell(0,0); cve_timeout.restart();
+        while(!attack_import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+        check(attack_import->isEnabled()&&attack_detail->toPlainText().contains(QStringLiteral("Offline ATT&CK fixture only")));
+        std::cout << "Offline ATT&CK collection import and technique research GUI: PASS\n";
 
     }
 };

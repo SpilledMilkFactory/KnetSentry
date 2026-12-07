@@ -24,7 +24,11 @@ int main() {
         if(!r.error.empty()) throw std::runtime_error(r.error);
         check(r.changed==1 && r.received==1 && r.next==1,"import");
         auto s=search(path,"widget"); check(s.error.empty()&&s.rows.size()==1&&s.rows[0].score=="CVSS 3.1 / 7.5 / test@example.invalid","search/score");
-        check(search(path,"synthetic").rows.size()==1,"description search");
+        check(search(path,"synthetic").rows.size()==1&&search(path,"synthetic").rows[0].description=="Example product synthetic test","description search and extraction");
+        // Previous releases could store an empty description despite retaining the source JSON.
+        sqlite3* legacy=nullptr; check(sqlite3_open(path.c_str(),&legacy)==SQLITE_OK,"legacy fixture open");
+        check(sqlite3_exec(legacy,"UPDATE cves SET description=''",nullptr,nullptr,nullptr)==SQLITE_OK,"legacy fixture update"); sqlite3_close(legacy);
+        check(search(path,"cve-2025-90001").rows[0].description=="Example product synthetic test","read-only legacy description recovery");
         check(search(path,"cve-2025-90001").rows.size()==1,"exact ID search");
         check(search(path,"' OR 1=1 --").rows.empty(),"literal search");
         check(import_page(path,page(record("CVE-2025-90001","2025-01-02T00:00:00.000"),1)).changed==0,"repeat");

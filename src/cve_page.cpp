@@ -185,17 +185,17 @@ void CvePage::request_page(const QUrl& url, int offset, int count) {
     QNetworkRequest request(url); request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
     request.setAttribute(QNetworkRequest::CookieLoadControlAttribute,QNetworkRequest::Manual); request.setAttribute(QNetworkRequest::CookieSaveControlAttribute,QNetworkRequest::Manual);
     request.setRawHeader("Accept","application/json");
-    received_.clear(); too_large_=false; set_busy(true); status_->setText(QStringLiteral("Fetching NVD page at offset %1 over HTTPS…").arg(offset));
+    received_.clear(); too_large_=false; timed_out_=false; set_busy(true); status_->setText(QStringLiteral("Fetching NVD page at offset %1 over HTTPS…").arg(offset));
     request_clock_.start();
     auto* reply=network_->get(request); reply_=reply; reply->setReadBufferSize(limit+1);
-    auto drain=[this,reply] { if(too_large_) return; received_+=reply->read(limit+1-received_.size()); if(received_.size()>limit) { too_large_=true; reply->abort(); } };
+    auto drain=[this,reply] { if(too_large_||!reply->isOpen()||reply->error()!=QNetworkReply::NoError||reply->bytesAvailable()==0) return; received_+=reply->read(limit+1-received_.size()); if(received_.size()>limit) { too_large_=true; reply->abort(); } };
     connect(reply,&QNetworkReply::readyRead,this,drain);
-    QTimer::singleShot(30000,reply,[reply] { if(reply->isRunning()) reply->abort(); });
+    QTimer::singleShot(30000,reply,[this,reply] { if(reply_==reply&&reply->isRunning()) {timed_out_=true; reply->abort();} });
     connect(reply,&QNetworkReply::finished,this,[this,reply,drain,offset,count] {
         drain(); reply_=nullptr;
         const auto http=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const bool ok=!too_large_&&reply->error()==QNetworkReply::NoError&&http==200;
-        const auto error=too_large_?QStringLiteral("NVD page exceeded 16 MiB"):QStringLiteral("NVD request failed (HTTP %1): %2. No automatic retry.").arg(http).arg(reply->errorString());
+        const auto error=too_large_?QStringLiteral("NVD page exceeded 16 MiB"):timed_out_?QStringLiteral("NVD request exceeded the 30-second deadline. No automatic retry."):QStringLiteral("NVD request failed (HTTP %1): %2. No automatic retry.").arg(http).arg(reply->errorString());
         reply->deleteLater();
         if(!ok || stopping_) {
             received_.clear();

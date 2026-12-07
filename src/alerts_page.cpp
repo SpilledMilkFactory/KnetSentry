@@ -46,6 +46,8 @@ AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), sto
     table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(1, 270); table_->setColumnWidth(2, 130); table_->setColumnWidth(3, 130); layout->addWidget(table_, 1);
     details_ = new QLabel(this); details_->setWordWrap(true); details_->setTextFormat(Qt::PlainText); details_->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(details_);
     evidence_ = new QPushButton(QStringLiteral("Inspect example in Traffic"), this); evidence_->setObjectName(QStringLiteral("inspectFinding")); evidence_->setEnabled(false); layout->addWidget(evidence_);
+    attack_ = new QPushButton(QStringLiteral("Research possible ATT&CK technique"), this); attack_->setObjectName(QStringLiteral("inspectAttack")); attack_->setEnabled(false); layout->addWidget(attack_);
+    connect(attack_, &QPushButton::clicked, this, [this] { const int row=table_->currentRow(); if(inspect_attack && row>=0 && static_cast<std::size_t>(row)<findings_.size()) {const auto* id=finding_attack(findings_[static_cast<std::size_t>(row)].kind); if(*id) inspect_attack(QString::fromLatin1(id));} });
     connect(run_, &QPushButton::clicked, this, [this] { refresh(); });
     connect(reload, &QPushButton::clicked, this, [this] { refresh(); });
     connect(location_, &QComboBox::currentIndexChanged, this, [this] { invalidate(); });
@@ -64,7 +66,7 @@ AlertsPage::~AlertsPage() { poll_.stop(); if (stop_) stop_->store(true); if (job
 void AlertsPage::set_status(const QString& text) { status_->setText(text); if (summary) summary(text); }
 void AlertsPage::invalidate() {
     pending_ = false; invalidated_ = true; if (stop_) stop_->store(true);
-    findings_.clear(); report_path_.clear(); table_->setRowCount(0); details_->clear(); evidence_->setEnabled(false);
+    findings_.clear(); report_path_.clear(); table_->setRowCount(0); details_->clear(); evidence_->setEnabled(false); attack_->setEnabled(false);
     set_status(QStringLiteral("Analysis needs refresh for the current scope or storage selection."));
 }
 void AlertsPage::use_lan(const std::optional<Scope>& scope) {
@@ -137,8 +139,13 @@ void AlertsPage::finish() {
 }
 void AlertsPage::selection() {
     const int row = table_->currentRow(); evidence_->setEnabled(!table_->selectedItems().isEmpty() && row >= 0 && static_cast<std::size_t>(row) < findings_.size());
+    attack_->setEnabled(false);
     if (!evidence_->isEnabled()) { details_->clear(); return; }
     const auto& f = findings_[static_cast<std::size_t>(row)];
     details_->setText(QStringLiteral("%1\nFirst observed: %2 · Example packet ID: %3 (this index only). Counts are %4, not connection counts.").arg(QString::fromLatin1(finding_detail(f.kind)), utc(f.first_us), number_text(static_cast<std::uint64_t>(f.example_id)), f.kind == FindingKind::port_fanout ? QStringLiteral("distinct ports") : f.kind == FindingKind::peer_fanout ? QStringLiteral("distinct destinations") : QStringLiteral("observed packets")));
+    if (*finding_attack(f.kind)) {
+        details_->setText(details_->text() + QStringLiteral("\nPossible ATT&CK Enterprise association: T1046 (Network Service Discovery). Metadata-only pattern; no confirmed adversary behavior or technique detection claim."));
+        attack_->setEnabled(true);
+    } else details_->setText(details_->text() + QStringLiteral("\nNo supported ATT&CK association for this observation."));
 }
 }
