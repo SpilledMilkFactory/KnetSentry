@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "storage.hpp"
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
@@ -131,6 +132,37 @@ QString Storage::attack_path() const {
     return QDir(portable_root_).filePath(QStringLiteral("attack.sqlite"));
 }
 Storage::~Storage() { stop_recording(); }
+namespace {
+QString alias_setting(const QString& key) {
+    return QStringLiteral("deviceAliases/")+QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(),QCryptographicHash::Sha256).toHex());
+}
+bool valid_alias(const QString& value) {
+    // Plain single-line text; reject controls, format/bidi characters and markup delimiters.
+    if(value.size()>80) return false;
+    for(const auto c:value) if(!c.isPrint()||c.category()==QChar::Separator_Line||c.category()==QChar::Separator_Paragraph||c==QLatin1Char('<')||c==QLatin1Char('>')) return false;
+    return true;
+}
+}
+QString Storage::device_alias(const QString& key) const {
+    if(temporary_||key.isEmpty()||key.size()>128||!portable_ready()) return {};
+    const auto value=settings_.value(alias_setting(key)).toString();
+    return valid_alias(value)?value:QString{};
+}
+bool Storage::set_device_alias(const QString& key,const QString& alias) {
+    const auto value=alias.trimmed();
+    if(temporary_||key.isEmpty()||key.size()>128||!valid_alias(alias)||!portable_ready()||!settings_.isWritable()) return false;
+    const auto setting=alias_setting(key);
+    if(!value.isEmpty()&&!settings_.contains(setting)) {
+        settings_.beginGroup(QStringLiteral("deviceAliases")); const auto count=settings_.childKeys().size(); settings_.endGroup();
+        if(count>=1024) return false;
+    }
+    const auto previous=settings_.value(setting);
+    if(value.isEmpty()) settings_.remove(setting); else settings_.setValue(setting,value);
+    settings_.sync();
+    if(settings_.status()!=QSettings::NoError) {if(previous.isValid()) settings_.setValue(setting,previous); else settings_.remove(setting); settings_status=QStringLiteral("Device alias could not be saved"); return false;}
+    QFile::setPermissions(settings_.fileName(),QFileDevice::ReadOwner|QFileDevice::WriteOwner);
+    return true;
+}
 void Storage::persist() {
     if (temporary_) return;
     if (!portable_ready() || !settings_.isWritable()) {

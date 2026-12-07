@@ -50,6 +50,9 @@ int main(int argc, char** argv) {
     ks::LocalNameProbe name; bool refused=false;
     name.start(QHostAddress::LocalHost,0x7f000001u,0,[&](ks::NameEvidence result){refused=result.name.isEmpty();},[]{return false;});
     check(refused);
+    ks::ServiceBrowse browse; bool denied=false;
+    browse.start(QHostAddress::LocalHost,0x7f000001u,0,[&](QStringList rows,bool complete){denied=rows.isEmpty()&&!complete;},[]{return false;});
+    check(denied); browse.cancel();
     std::cout << "Actual loopback server greeting, cancellation and refused name scope: PASS\n";
     ks::Scanner scanner;
     check(!scanner.start(ks::Lan{}));

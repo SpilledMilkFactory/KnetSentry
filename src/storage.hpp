@@ -33,6 +33,8 @@ public:
     QString recording_summary() const;
     std::function<void(const QString&)> completed_capture;
     void persist();
+    QString device_alias(const QString& key) const;
+    bool set_device_alias(const QString& key,const QString& alias);
     bool add(std::vector<Volume>& pool, const QString& path);
     QString status(const Volume& volume, bool is_raw) const;
     void start_recording();

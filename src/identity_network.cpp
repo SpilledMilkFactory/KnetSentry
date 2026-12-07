@@ -42,6 +42,47 @@ void LocalNameProbe::receive() {
 }
 void LocalNameProbe::finish(NameEvidence evidence) {auto callback=std::move(result_); result_={}; timer_.stop(); socket_.close(); if(callback) callback(std::move(evidence));}
 void LocalNameProbe::cancel() {result_={}; allowed_={}; timer_.stop(); socket_.close();}
+ServiceBrowse::ServiceBrowse(QObject* parent):QObject(parent) {
+    socket_.setProxy(QNetworkProxy(QNetworkProxy::NoProxy)); timer_.setSingleShot(true);
+    connect(&timer_,&QTimer::timeout,this,[this]{next();});
+    connect(&socket_,&QUdpSocket::readyRead,this,[this]{receive();});
+}
+void ServiceBrowse::start(const QHostAddress& source,Ip target,int interface_index,Result result,std::function<bool()> allowed) {
+    cancel(); source_=source; target_=target; interface_index_=interface_index; result_=std::move(result); allowed_=std::move(allowed); next_=0; limited_=false; rows_.clear(); next();
+}
+void ServiceBrowse::next() {
+    if(!result_) return;
+    timer_.stop(); socket_.close();
+    if(!allowed_||!allowed_()) {finish(false); return;}
+    if(next_==identity::browse_types.size()) {finish(!limited_); return;}
+    const auto iface=QNetworkInterface::interfaceFromIndex(interface_index_);
+    if(!iface.isValid()||!socket_.bind(source_,0,QAbstractSocket::DontShareAddress)||socket_.localPort()==5353) {finish(false); return;}
+    socket_.setMulticastInterface(iface); socket_.setSocketOption(QAbstractSocket::MulticastTtlOption,255);
+    if(socket_.multicastInterface().index()!=interface_index_) {finish(false); return;}
+    id_=static_cast<quint16>(QRandomGenerator::global()->bounded(1,65536)); datagrams_=0;
+    const auto bytes=QByteArray::fromStdString(identity::browse_query(identity::browse_types[next_++],id_));
+    if(socket_.writeDatagram(bytes,QHostAddress(QStringLiteral("224.0.0.251")),5353)!=bytes.size()) {finish(false); return;}
+    timer_.start(650);
+}
+void ServiceBrowse::receive() {
+    if(!result_||!next_) return;
+    if(!allowed_||!allowed_()) {finish(false); return;}
+    const auto type=identity::browse_types[next_-1];
+    while(socket_.hasPendingDatagrams()&&datagrams_<64) {
+        ++datagrams_; const auto size=socket_.pendingDatagramSize(); const auto d=socket_.receiveDatagram(4096);
+        if(size<12||size>4096||d.senderAddress()!=QHostAddress(target_)||d.senderPort()!=5353||(d.interfaceIndex()!=0&&d.interfaceIndex()!=static_cast<uint>(interface_index_))) continue;
+        const auto bytes=d.data(); const auto parsed=identity::browse_reply(type,id_,std::string_view(bytes.constData(),static_cast<std::size_t>(bytes.size())));
+        if(!parsed) continue;
+        for(const auto& instance:*parsed) {
+            const auto row=QString::fromStdString(instance+" — "+std::string(type));
+            if(rows_.contains(row,Qt::CaseInsensitive)) continue;
+            if(rows_.size()>=64) {limited_=true; break;} rows_.append(row);
+        }
+    }
+    if(datagrams_>=64) {limited_=true; socket_.close();}
+}
+void ServiceBrowse::finish(bool complete) {auto cb=std::move(result_); result_={}; timer_.stop(); socket_.close(); if(cb) cb(rows_,complete);}
+void ServiceBrowse::cancel() {result_={}; allowed_={}; timer_.stop(); socket_.close();}
 ServiceProbe::ServiceProbe(QObject* parent):QObject(parent) {
     socket_.setProxy(QNetworkProxy(QNetworkProxy::NoProxy)); socket_.setReadBufferSize(4097); timer_.setSingleShot(true);
     connect(&timer_,&QTimer::timeout,this,[this]{finish(connected_?Outcome::open:Outcome::unknown);});

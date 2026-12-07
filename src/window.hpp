@@ -38,7 +38,7 @@ protected:
 struct Device {
     bool local{}, gateway{}, responded{}, cached{}, ever_tcp{}, passive{}, passive_source{}, historical{};
     RefreshMark mark{RefreshMark::normal};
-    QString mac, hostname, manufacturer, hostname_source;
+    QString mac, hostname, manufacturer, hostname_source, alias;
     std::map<quint16,ServiceObservation> services;
     QDateTime services_at;
     QDateTime last_response;
@@ -97,6 +97,8 @@ private:
     void select(Ip address);
     void update_inspector();
     QString inspect_services();
+    void edit_alias();
+    QString alias_key_for(const Device& device) const;
     void update_summary();
     void save_inventory();
     void restore_inventory();
@@ -141,6 +143,7 @@ private:
     QListWidget* list_{};
     QPlainTextEdit* inspector_{};
     QPushButton* inspect_services_{};
+    QPushButton* alias_button_{};
     std::optional<Ip> selected_;
     bool changing_selection_{};
 };

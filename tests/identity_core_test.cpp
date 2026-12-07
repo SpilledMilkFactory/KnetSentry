@@ -41,6 +41,36 @@ int main(){
         const auto nb=answer(NameProtocol::netbios,ip,id,names);
         check(name_reply(NameProtocol::netbios,ip,id,nb)=="OFFICE-PC","NetBIOS unique active workstation name, not group");
         names[1+18+16]=static_cast<char>(0x84); check(!name_reply(NameProtocol::netbios,ip,id,answer(NameProtocol::netbios,ip,id,names)),"group-only refusal");
+        check(identify(80,"HTTP/1.1 200 OK\r\nServer: Caddy/2.10.0\r\n\r\n").product==Product{"caddyserver","caddy","2.10.0"},"Caddy literal version");
+        check(identify(8080,"HTTP/1.0 200 OK\r\nServer: Werkzeug/3.1.0 Python/3.12.0\r\n\r\n").product==Product{"palletsprojects","werkzeug","3.1.0"},"Werkzeug literal version");
+        check(identify(80,"HTTP/1.1 200 OK\r\nServer: Jetty(12.0.24)\r\n\r\n").product==Product{"eclipse","jetty","12.0.24"},"Jetty literal version");
+        check(!identify(80,"HTTP/1.1 200 OK\r\nServer: Caddy\r\n\r\n").product,"version absent");
+        check(identify(25,"220 mx.example ESMTP Postfix\r\n").protocol=="SMTP"&&!identify(25,"220 mx.example ESMTP Postfix\r\n").product,"SMTP hint only");
+        check(identify(25,"220 generic\r\n").protocol.empty()&&identify(110,"+OK ready\r\n").protocol=="POP3"&&identify(143,"* OK ready\r\n").protocol=="IMAP","mail greetings");
+        check(identify(5900,"RFB 003.008\n").protocol=="RFB"&&!identify(5900,"RFB 003.008\n").product&&identify(5900,"RFB 00x.008\n").protocol.empty(),"RFB protocol version is not software version");
+        const auto type=browse_types.front();
+        auto browse=browse_query(type,id); check(!browse.empty()&&browse_query("example.org",id).empty()&&browse_query(type,0).empty(),"bounded browse types");
+        browse[2]=static_cast<char>(0x84); browse[7]=2;
+        const auto append_ptr=[&](std::string_view instance,unsigned ttl){
+            put(browse,0xc00c); put(browse,12); put(browse,1); put(browse,0); put(browse,ttl);
+            put(browse,static_cast<unsigned>(instance.size()+3)); browse.push_back(static_cast<char>(instance.size())); browse.append(instance); put(browse,0xc00c);
+        };
+        append_ptr("Office Printer",10); append_ptr("office printer",10);
+        const auto advertised=browse_reply(type,id,browse);
+        check(advertised&&advertised->size()==1&&advertised->front()=="Office Printer","compressed instance name and case-insensitive deduplication");
+        check(!browse_reply(type,id+1,browse)&&!browse_reply(browse_types[1],id,browse),"browse transaction and question checks");
+        for(std::size_t n=0;n<browse.size();++n) check(!browse_reply(type,id,std::string_view(browse).substr(0,n)),"truncated advertisement refused");
+        auto malformed=browse; malformed[2]=static_cast<char>(0x86); check(!browse_reply(type,id,malformed),"truncated flag refused");
+        malformed=browse; malformed.push_back('x'); check(!browse_reply(type,id,malformed),"trailing bytes refused");
+        malformed=browse; malformed[malformed.size()-2]=static_cast<char>(0xc0); malformed.back()=static_cast<char>(malformed.size()-2); check(!browse_reply(type,id,malformed),"compression self pointer refused");
+        browse=browse_query(type,id); browse[2]=static_cast<char>(0x84); browse[7]=1; append_ptr("Goodbye",0);
+        const auto goodbye=browse_reply(type,id,browse); check(goodbye&&goodbye->empty(),"zero TTL ignored");
+        browse=browse_query(type,id); browse[2]=static_cast<char>(0x84); browse[7]=1; append_ptr("Wrong.Label",10); check(!browse_reply(type,id,browse),"ambiguous embedded dot refused");
+        const auto scope=*ks::Scope::create(ip,24); const auto moved=*ks::Scope::create(ip+1,24); const auto other=*ks::Scope::create(ip+256,24);
+        const auto key=alias_key(scope,"02:00:00:00:00:01","02:AB:00:00:00:02");
+        check(key&&key==alias_key(moved,"02:00:00:00:00:01","02:ab:00:00:00:02"),"alias survives same subnet address change");
+        check(key!=alias_key(other,"02:00:00:00:00:01","02:ab:00:00:00:02")&&key!=alias_key(scope,"02:00:00:00:00:03","02:ab:00:00:00:02")&&key!=alias_key(scope,"02:00:00:00:00:01","02:ab:00:00:00:03"),"alias isolates subnet, interface and device");
+        check(!alias_key(scope,"","02:ab:00:00:00:02")&&!alias_key(scope,"02:00:00:00:00:01","00:00:00:00:00:00"),"no unknown MAC aliases");
         std::cout<<"Bounded service identification, literal products, mDNS and NetBIOS response parsing: PASS\n";
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n'; return 1;}
 }

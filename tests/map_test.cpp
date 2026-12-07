@@ -296,6 +296,10 @@ struct WindowTest {
         auto* assess=services.findChild<QPushButton*>(QStringLiteral("assessLocalCves"));
         auto* inspect_button=w.findChild<QPushButton*>(QStringLiteral("inspectDeviceServices"));
         auto* research=services.findChild<QPushButton*>(QStringLiteral("researchDeviceCve"));
+        auto* alias_button=w.findChild<QPushButton*>(QStringLiteral("editDeviceAlias"));
+        auto* browse_button=services.findChild<QPushButton*>(QStringLiteral("browseDeviceAdvertisements"));
+        auto* ads=services.findChild<QPlainTextEdit*>(QStringLiteral("deviceAdvertisements"));
+        check(alias_button&&browse_button&&ads&&ads->toPlainText().startsWith(QStringLiteral("No lookup performed")));
         check(inspect_button&&service_table&&candidate_table&&assess&&research&&service_table->rowCount()==1&&candidate_table->rowCount()==0);
         service_table->setCurrentCell(0,0); service_table->cellClicked(0,0);
         assess->click(); cve_timeout.restart();
