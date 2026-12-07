@@ -234,6 +234,37 @@ struct WindowTest {
         check(history->item(0, 5)->text() == QStringLiteral("23") && history->currentRow() == 0);
         analysis_scope->setText(QStringLiteral("invalid")); check(findings->rowCount() == 0 && !inspect->isEnabled());
         std::cout << "Actual indexed TCP finding, scope invalidation and evidence navigation: PASS\n";
+        // A single source contributes both qualified diversity rules. Use the
+        // real recording/indexing path and verify both constituent links.
+        auto* related=w.findChild<QPushButton*>(QStringLiteral("inspectRelatedFinding"));
+        check(related && !related->isEnabled());
+        w.storage_.start_recording();
+        for (unsigned i=0;i<12;++i) {
+            auto packet=legacy; packet[36]=static_cast<char>((22000+i)>>8); packet[37]=static_cast<char>((22000+i)&255);
+            w.storage_.packet(packet,54,104,static_cast<unsigned>(i+1));
+        }
+        for (unsigned i=0;i<8;++i) {
+            auto packet=legacy; packet[33]=static_cast<char>(60+i); packet[36]=static_cast<char>(8443>>8); packet[37]=static_cast<char>(8443&255);
+            w.storage_.packet(packet,54,105,static_cast<unsigned>(i+1));
+        }
+        w.storage_.stop_recording(); run_index();
+        const auto select_correlation=[&] {
+            analysis_scope->setText(QStringLiteral("192.168.1.35/24")); tabs->setCurrentIndex(3);
+            QElapsedTimer wait; wait.start();
+            while (!analyze->isEnabled() && wait.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+            check(analyze->isEnabled() && findings->rowCount()==4);
+            for (int i=0;i<findings->rowCount();++i) if (findings->item(i,1)->text()==QStringLiteral("Correlated service-discovery patterns")) {
+                findings->selectRow(i); check(related->isEnabled() && inspect->isEnabled() && attack_button->isEnabled()); return;
+            }
+            check(false);
+        };
+        select_correlation(); inspect->click();
+        check(tabs->currentIndex()==2 && history->currentRow()==0 && history->item(0,5)->text()==QStringLiteral("8443"));
+        select_correlation(); related->click();
+        check(tabs->currentIndex()==2 && history->currentRow()==0 && history->item(0,5)->text()==QStringLiteral("22011"));
+        analysis_scope->setText(QStringLiteral("invalid")); check(!related->isEnabled());
+        std::cout << "Correlated discovery finding and both constituent evidence links: PASS\n";
+
         // No network access or production portable database in the fixture.
         QTemporaryDir intel; check(intel.isValid());
         const auto json_path=intel.filePath(QStringLiteral("page.json"));

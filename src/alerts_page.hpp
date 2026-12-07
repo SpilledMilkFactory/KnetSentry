@@ -35,7 +35,7 @@ private:
     QComboBox* location_{};
     QLineEdit* scope_{};
     QLabel *status_{}, *details_{};
-    QPushButton *run_{}, *evidence_{}, *attack_{};
+    QPushButton *run_{}, *evidence_{}, *related_{}, *attack_{};
     QTableWidget* table_{};
     QTimer poll_;
     std::future<Result> job_;

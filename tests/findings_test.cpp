@@ -75,7 +75,55 @@ void run() {
     for (unsigned n = 0; n < 200; ++n) row(now, a, ip("192.168.1.40")+n, 6, 23);
     sql(raw, "COMMIT");
     report = analyze_findings(path, scope, 0, stop, error); CHECK(report && report->total_findings == 201 && report->findings.size() == findings_display_limit);
-    sql(raw, "INSERT INTO packets(time_us,source,destination,protocol,destination_port) VALUES(1000000001,'bad',1,6,23)");
+    // Expanded rules: exact boundaries, deduplication, monitor/inbound exclusion,
+    // source separation, temporal separation, and two distinct example IDs.
+    sql(raw, "DELETE FROM packets; BEGIN");
+    constexpr std::int64_t m = 60000000, t = 1200000000;
+    const auto d = ip("192.168.1.4"), e = ip("192.168.1.5"), h = ip("192.168.1.6");
+    const auto x = ip("192.0.2.10");
+    for (unsigned i=0;i<12;++i) {
+        row(t,a,b,6,5000+i);
+        row(t,e,b,6,6000+i);
+        row(t,d,x+i,6,443);
+        row(t,scope.local,x+i,6,443);
+        row(t,x+i,d,6,443);
+        if (i<11) row(t,h,x+i,6,443);
+    }
+    for (unsigned i=0;i<8;++i) {
+        row(t+5*m,a,ip("192.168.1.40")+i,6,8443);
+        row(t+6*m,e,ip("192.168.1.60")+i,6,8443);
+        row(t+5*m,c,ip("192.168.1.80")+i,6,8443);
+    }
+    for (int i=0;i<5;++i) {
+        row(t+i*m,d,x,6,443); row(t+i*m,d,x,6,443);
+        row(t+i*m,scope.local,x,6,443);
+        if (i<4) row(t+i*m,h,x,6,443);
+    }
+    sql(raw,"COMMIT");
+    report=analyze_findings(path,scope,0,stop,error);
+    CHECK(report && report->total_findings==8 && report->correlations==1);
+    unsigned correlated=0, spread=0, recurring=0;
+    for (const auto& f:report->findings) {
+        if (f.kind==FindingKind::discovery_correlation) {
+            ++correlated; CHECK(f.source==a && f.count==2 && f.correlated_ports==12 && f.correlated_peers==8 && f.last_us==t+5*m && f.related_example_id>0 && f.related_example_id!=f.example_id);
+            CHECK(std::string(finding_attack(f.kind))=="T1046");
+        } else if (f.kind==FindingKind::external_fanout) {
+            ++spread; CHECK(f.source==d && f.count==12 && !*finding_attack(f.kind));
+        } else if (f.kind==FindingKind::recurring_external) {
+            ++recurring; CHECK(f.source==d && f.destination==x && f.count==5 && !*finding_attack(f.kind));
+        }
+    }
+    CHECK(correlated==1 && spread==1 && recurring==1);
+    // Two groups can share the newest packet: pick a different constituent example.
+    sql(raw,"DELETE FROM packets; BEGIN");
+    for(unsigned i=0;i<11;++i) row(t,a,b,6,5000+i);
+    for(unsigned i=0;i<7;++i) row(t,a,ip("192.168.1.40")+i,6,8443);
+    row(t+1,a,b,6,8443);
+    sql(raw,"COMMIT");
+    report=analyze_findings(path,scope,0,stop,error);
+    CHECK(report && report->total_findings==3);
+    for(const auto& f:report->findings) if(f.kind==FindingKind::discovery_correlation) CHECK(f.related_example_id>0 && f.related_example_id!=f.example_id);
+    sql(raw, "INSERT INTO packets(time_us,source,destination,protocol,destination_port) VALUES(1200000002,'bad',1,6,23)");
     CHECK(!analyze_findings(path, scope, 0, stop, error));
     CHECK(!analyze_findings((tmp.path / "absent.sqlite").string(), scope, 0, stop, error));
     CHECK(!std::filesystem::exists(tmp.path / "absent.sqlite"));
