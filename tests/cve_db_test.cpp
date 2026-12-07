@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "cve_db.hpp"
+#include "cve_retry.hpp"
 #include <sqlite3.h>
 #include <chrono>
 #include <filesystem>
@@ -20,11 +21,29 @@ int main() {
     try {
         check(std::filesystem::create_directory(dir),"temporary directory"); const auto path=(dir/"cve.sqlite").string();
         using namespace ks::cve;
+        check(inactivity_ms==60000&&request_deadline_ms==120000&&request_spacing_ms==6500,"request budgets");
+        auto plan=retry_plan(0,500,true,true,0);
+        check(plan.count==250&&plan.delay_ms==15000,"timeout shrinks page at same offset");
+        plan=retry_plan(1,250,true,true,45);
+        check(plan.count==125&&plan.delay_ms==45000,"honor Retry-After above backoff");
+        plan=retry_plan(2,125,true,true,0);
+        check(plan.count==100&&plan.delay_ms==60000,"third retry and floor");
+        check(retry_plan(0,50,true,true,0).count==50,"do not increase previously reduced page");
+        check(retry_plan(3,100,true,true,0).delay_ms==0,"retry budget exhausted");
+        check(retry_plan(0,500,false,false,0).delay_ms==0,"permanent failure refusal");
+        check(retry_plan(0,500,false,true,-1).delay_ms==0&&retry_plan(0,500,false,true,301).delay_ms==0,"invalid or excessive Retry-After refusal");
+        check(retry_plan(0,500,false,true,300).delay_ms==300000&&retry_plan(0,500,false,true,0).count==500,"bounded server delay and preserve page on HTTP errors");
+        check(transient_http(408)&&transient_http(429)&&transient_http(500)&&transient_http(502)&&transient_http(503)&&transient_http(504)&&!transient_http(403)&&!transient_http(404)&&!transient_http(302),"transient HTTP allowlist");
+        std::cout<<"NVD bounded retry, adaptive pages and server cooldown policy: PASS\n";
         auto r=import_page(path,page(record("CVE-2025-90001","2025-01-02T00:00:00.000"),1));
         if(!r.error.empty()) throw std::runtime_error(r.error);
         check(r.changed==1 && r.received==1 && r.next==1,"import");
         auto s=search(path,"widget"); check(s.error.empty()&&s.rows.size()==1&&s.rows[0].score=="CVSS 3.1 / 7.5 / test@example.invalid","search/score");
-        check(search(path,"synthetic").rows.size()==1,"description search");
+        check(search(path,"synthetic").rows.size()==1&&search(path,"synthetic").rows[0].description=="Example product synthetic test","description search and extraction");
+        // Previous releases could store an empty description despite retaining the source JSON.
+        sqlite3* legacy=nullptr; check(sqlite3_open(path.c_str(),&legacy)==SQLITE_OK,"legacy fixture open");
+        check(sqlite3_exec(legacy,"UPDATE cves SET description=''",nullptr,nullptr,nullptr)==SQLITE_OK,"legacy fixture update"); sqlite3_close(legacy);
+        check(search(path,"cve-2025-90001").rows[0].description=="Example product synthetic test","read-only legacy description recovery");
         check(search(path,"cve-2025-90001").rows.size()==1,"exact ID search");
         check(search(path,"' OR 1=1 --").rows.empty(),"literal search");
         check(import_page(path,page(record("CVE-2025-90001","2025-01-02T00:00:00.000"),1)).changed==0,"repeat");

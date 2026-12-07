@@ -22,6 +22,7 @@ inline constexpr std::size_t findings_row_limit = 20000, findings_display_limit 
 // Scope is a user-supplied interpretation, not recorded capture provenance.
 std::optional<FindingsReport> analyze_findings(const std::string& db, const Scope& scope,
     std::int64_t cutoff_us, const std::atomic_bool& stop, std::string& error);
+const char* finding_attack(FindingKind kind); // contextual candidate only; empty if unsupported
 const char* finding_title(FindingKind kind);
 const char* finding_detail(FindingKind kind);
 }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "cve_page.hpp"
+#include "cve_retry.hpp"
 #include <QAbstractItemView>
 #include <QDateTime>
 #include <QFile>
@@ -59,7 +60,7 @@ CvePage::CvePage(const QString& path, QWidget* parent) : QWidget(parent), path_(
     update_button_ = new QPushButton(QStringLiteral("Update last 30 days…"), box);
     stop_button_ = new QPushButton(QStringLiteral("Stop download"), box);
     bulk_row->addWidget(bulk_button_); bulk_row->addWidget(update_button_); bulk_row->addWidget(stop_button_); bulk_row->addStretch(); controls->addLayout(bulk_row);
-    auto* bulk_note = new QLabel(QStringLiteral("Full download uses the Offset field (0 starts from the beginning). Record the next offset to resume later; NVD can change between requests, so a finished pass is not a verified point-in-time mirror. The 30-day update does not cover longer gaps."), box);
+    auto* bulk_note = new QLabel(QStringLiteral("Full download uses the Offset field (0 starts from the beginning). Record the next offset to resume later; NVD can change between requests, so a finished pass is not a verified point-in-time mirror. Temporary failures retry the same page with bounded backoff. The 30-day update does not cover longer gaps."), box);
     bulk_note->setWordWrap(true); controls->addWidget(bulk_note); layout->addWidget(box);
     status_ = new QLabel(QStringLiteral("No import performed in this session."), this); status_->setWordWrap(true); status_->setTextFormat(Qt::PlainText); layout->addWidget(status_);
     auto* local = new QHBoxLayout;
@@ -150,7 +151,7 @@ void CvePage::fetch() {
     if(busy_||bulk_||!usable_for_import()) return;
     const auto term=remote_term_->text().trimmed();
     if(term.isEmpty()) { status_->setText(QStringLiteral("Enter a public CVE ID or product keyword, or use Download full CVE catalog.")); return; }
-    if(request_clock_.isValid()&&request_clock_.elapsed()<6500) { status_->setText(QStringLiteral("Wait at least 6.5 seconds between NVD requests.")); return; }
+    if(const auto wait=request_wait_ms(); wait>0) { status_->setText(QStringLiteral("NVD request cooldown: wait %1 more seconds.").arg((wait+999)/1000)); return; }
     if(QMessageBox::question(this,QStringLiteral("Fetch public CVE intelligence"),QStringLiteral("Send only the entered public search term and page offset to services.nvd.nist.gov over HTTPS? Do not enter private hostnames, LAN addresses or secrets."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
     QUrl url(QStringLiteral("https://services.nvd.nist.gov/rest/json/cves/2.0")); QUrlQuery query;
     const bool exact=QRegularExpression(QStringLiteral("^CVE-[0-9]{4}-[0-9]{4,19}$")).match(term.toUpper()).hasMatch();
@@ -162,18 +163,34 @@ void CvePage::fetch() {
 void CvePage::begin_bulk(bool modified) {
     if(busy_||bulk_||!usable_for_import()) return;
     if(QMessageBox::question(this,QStringLiteral("Download public NVD data"), modified ? QStringLiteral("Fetch all CVE records modified in the last 30 days from NVD? Only public dates and pagination are sent.") : QStringLiteral("Download all NVD CVE pages starting at the displayed offset? This may require gigabytes of free space and many requests. Only public pagination is sent. You can stop after any page."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
-    bulk_=true; stopping_=false; modified_=modified; bulk_count_=500; bulk_offset_=modified?0:offset_->value();
+    bulk_=true; stopping_=false; modified_=modified; bulk_count_=500; bulk_retries_=0; bulk_offset_=modified?0:offset_->value();
     const auto now=QDateTime::currentDateTimeUtc(); modified_start_=now.addDays(-30).toString(Qt::ISODateWithMs); modified_end_=now.toString(Qt::ISODateWithMs);
-    set_busy(true); bulk_page();
+    set_busy(true);
+    if(const auto wait=request_wait_ms(); wait>0) status_->setText(QStringLiteral("Waiting %1 seconds for NVD request cooldown at offset %2…").arg((wait+999)/1000).arg(bulk_offset_));
+    bulk_page();
+}
+int CvePage::request_wait_ms() const {
+    const auto spacing=request_clock_.isValid()?std::max<qint64>(0,cve::request_spacing_ms-request_clock_.elapsed()):0;
+    const auto cooldown=retry_clock_.isValid()?std::max<qint64>(0,retry_delay_ms_-retry_clock_.elapsed()):0;
+    return static_cast<int>(std::max(spacing,cooldown));
 }
 void CvePage::bulk_page() {
     if(!bulk_||stopping_) return;
     if(!usable_for_import()) { end_bulk(QStringLiteral("Storage unavailable")); return; }
-    if(request_clock_.isValid()&&request_clock_.elapsed()<6500) { bulk_timer_.start(static_cast<int>(6500-request_clock_.elapsed()+10)); return; }
+    if(const auto wait=request_wait_ms(); wait>0) { bulk_timer_.start(wait+10); return; }
     QUrl url(QStringLiteral("https://services.nvd.nist.gov/rest/json/cves/2.0")); QUrlQuery query;
     if(modified_) { query.addQueryItem(QStringLiteral("lastModStartDate"),modified_start_); query.addQueryItem(QStringLiteral("lastModEndDate"),modified_end_); }
     query.addQueryItem(QStringLiteral("resultsPerPage"),QString::number(bulk_count_)); query.addQueryItem(QStringLiteral("startIndex"),QString::number(bulk_offset_)); url.setQuery(query);
     request_page(url,bulk_offset_,bulk_count_);
+}
+bool CvePage::retry_bulk_page(bool timeout, bool transient, qint64 retry_after, const QString& error) {
+    if(!bulk_||stopping_) return false;
+    const auto plan=cve::retry_plan(bulk_retries_,bulk_count_,timeout,transient,retry_after);
+    if(plan.delay_ms==0) return false;
+    ++bulk_retries_; bulk_count_=plan.count;
+    retry_delay_ms_=plan.delay_ms; retry_clock_.start();
+    status_->setText(error+QStringLiteral(" Retry %1/%2 in %3 seconds at offset %4 (%5 records per request). Committed pages retained.").arg(bulk_retries_).arg(cve::max_retries).arg(plan.delay_ms/1000).arg(bulk_offset_).arg(bulk_count_));
+    bulk_page(); return true;
 }
 void CvePage::end_bulk(const QString& message) {
     bulk_timer_.stop(); bulk_=false; stopping_=false;
@@ -185,24 +202,48 @@ void CvePage::request_page(const QUrl& url, int offset, int count) {
     QNetworkRequest request(url); request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
     request.setAttribute(QNetworkRequest::CookieLoadControlAttribute,QNetworkRequest::Manual); request.setAttribute(QNetworkRequest::CookieSaveControlAttribute,QNetworkRequest::Manual);
     request.setRawHeader("Accept","application/json");
-    received_.clear(); too_large_=false; set_busy(true); status_->setText(QStringLiteral("Fetching NVD page at offset %1 over HTTPS…").arg(offset));
+    received_.clear(); too_large_=false; timed_out_=false; set_busy(true); status_->setText(QStringLiteral("Fetching NVD page at offset %1 over HTTPS…").arg(offset));
     request_clock_.start();
     auto* reply=network_->get(request); reply_=reply; reply->setReadBufferSize(limit+1);
-    auto drain=[this,reply] { if(too_large_) return; received_+=reply->read(limit+1-received_.size()); if(received_.size()>limit) { too_large_=true; reply->abort(); } };
+    auto* idle=new QTimer(reply); idle->setSingleShot(true); idle->setTimerType(Qt::PreciseTimer);
+    auto deadline=[this,reply] { if(reply_==reply&&reply->isRunning()) { timed_out_=true; reply->abort(); } };
+    connect(idle,&QTimer::timeout,this,deadline);
+    auto drain=[this,reply,idle] {
+        if(too_large_||!reply->isOpen()||reply->error()!=QNetworkReply::NoError||reply->bytesAvailable()==0) return;
+        const auto bytes=reply->read(limit+1-received_.size());
+        if(!bytes.isEmpty()&&reply->isRunning()) idle->start(cve::inactivity_ms);
+        received_+=bytes;
+        if(received_.size()>limit) { too_large_=true; if(reply->isRunning()) reply->abort(); }
+    };
     connect(reply,&QNetworkReply::readyRead,this,drain);
-    QTimer::singleShot(30000,reply,[reply] { if(reply->isRunning()) reply->abort(); });
-    connect(reply,&QNetworkReply::finished,this,[this,reply,drain,offset,count] {
-        drain(); reply_=nullptr;
+    idle->start(cve::inactivity_ms);
+    QTimer::singleShot(cve::request_deadline_ms,Qt::PreciseTimer,reply,deadline);
+    connect(reply,&QNetworkReply::finished,this,[this,reply,idle,drain,offset,count] {
+        idle->stop(); drain(); reply_=nullptr;
         const auto http=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const bool ok=!too_large_&&reply->error()==QNetworkReply::NoError&&http==200;
-        const auto error=too_large_?QStringLiteral("NVD page exceeded 16 MiB"):QStringLiteral("NVD request failed (HTTP %1): %2. No automatic retry.").arg(http).arg(reply->errorString());
+        const auto network_error=reply->error();
+        const bool timeout=timed_out_||network_error==QNetworkReply::TimeoutError;
+        const bool ok=!too_large_&&!timeout&&network_error==QNetworkReply::NoError&&http==200;
+        const auto error=too_large_?QStringLiteral("NVD page exceeded 16 MiB"):timeout?QStringLiteral("NVD request exceeded its inactivity or total deadline."):QStringLiteral("NVD request failed (HTTP %1): %2.").arg(http).arg(reply->errorString());
+        const bool transient=cve::transient_http(http)||((http==0||http==200)&&(timeout||network_error==QNetworkReply::RemoteHostClosedError||network_error==QNetworkReply::TemporaryNetworkFailureError||network_error==QNetworkReply::ConnectionRefusedError));
+        qint64 retry_after=0;
+        if(reply->hasRawHeader("Retry-After")) {
+            const auto value=QString::fromLatin1(reply->rawHeader("Retry-After")).trimmed();
+            bool numeric=false; retry_after=value.toLongLong(&numeric);
+            if(!numeric) {
+                const auto date=QDateTime::fromString(value,Qt::RFC2822Date);
+                retry_after=date.isValid()?std::max<qint64>(0,(QDateTime::currentDateTimeUtc().msecsTo(date)+999)/1000):-1;
+            }
+        }
         reply->deleteLater();
         if(!ok || stopping_) {
             received_.clear();
             if(bulk_) {
                 if(too_large_&&!stopping_&&bulk_count_>1) { bulk_count_=std::max(1,bulk_count_/2); status_->setText(QStringLiteral("Large response; reducing page size at the same offset.")); bulk_page(); return; }
-                end_bulk(stopping_?QStringLiteral("Download stopped"):error);
-            } else { set_busy(false); status_->setText(error); }
+                if(retry_bulk_page(timeout,transient&&!too_large_,retry_after,error)) return;
+                const auto reason=retry_after<0||retry_after>cve::max_retry_after_seconds?QStringLiteral(" Server Retry-After is invalid or exceeds five minutes; respect the server delay before resuming."):bulk_retries_>=cve::max_retries?QStringLiteral(" Retry budget exhausted."):QStringLiteral(" No eligible automatic recovery.");
+                end_bulk(stopping_?QStringLiteral("Download stopped"):error+reason);
+            } else { set_busy(false); status_->setText(error+QStringLiteral(" No automatic retry for individual lookups.")); }
             return;
         }
         auto bytes=std::move(received_); start_import(std::move(bytes),offset,count);
@@ -230,6 +271,7 @@ void CvePage::complete() {
             if(bulk_) {
                 if(r.imported.next>std::numeric_limits<int>::max()) { end_bulk(QStringLiteral("NVD offset exceeded supported range")); return; }
                 bulk_offset_=static_cast<int>(r.imported.next);
+                bulk_retries_=0;
                 if(!modified_) offset_->setValue(bulk_offset_);
                 if(stopping_||r.imported.next>=r.imported.total) { end_bulk(stopping_?QStringLiteral("Download stopped"):QStringLiteral("NVD reported end of paginated results (not a verified snapshot)")); return; }
                 status_->setText(QStringLiteral("Committed through offset %1 of %2. Waiting for next NVD request…").arg(bulk_offset_).arg(static_cast<qlonglong>(r.imported.total)));

@@ -126,6 +126,10 @@ QString Storage::intelligence_path() const {
     if (temporary_ || portable_root_.isEmpty() || !portable_ready()) return {};
     return QDir(portable_root_).filePath(QStringLiteral("cve.sqlite"));
 }
+QString Storage::attack_path() const {
+    if (temporary_ || portable_root_.isEmpty() || !portable_ready()) return {};
+    return QDir(portable_root_).filePath(QStringLiteral("attack.sqlite"));
+}
 Storage::~Storage() { stop_recording(); }
 void Storage::persist() {
     if (temporary_) return;

@@ -23,6 +23,7 @@ public:
     ~CvePage() override;
     void import_file(const QString& filename);
 private:
+    friend struct WindowTest;
     struct Result {
         enum class Kind { imported, searched, detail } kind{Kind::searched};
         cve::Import imported;
@@ -37,6 +38,8 @@ private:
     void begin_bulk(bool modified);
     void request_page(const QUrl& url, int offset, int count);
     void bulk_page();
+    int request_wait_ms() const;
+    bool retry_bulk_page(bool timeout, bool transient, qint64 retry_after, const QString& error);
     void end_bulk(const QString& message);
     void complete();
     void show_search(const cve::Search& result);
@@ -51,11 +54,12 @@ private:
     QNetworkAccessManager* network_{};
     QNetworkReply* reply_{};
     QByteArray received_;
-    bool too_large_{}, more_{}, busy_{};
-    QElapsedTimer request_clock_;
+    bool timed_out_{}, too_large_{}, more_{}, busy_{};
+    QElapsedTimer request_clock_, retry_clock_;
+    int retry_delay_ms_{};
     QTimer bulk_timer_;
     bool bulk_{}, stopping_{}, modified_{};
-    int bulk_offset_{}, bulk_count_{500};
+    int bulk_offset_{}, bulk_count_{500}, bulk_retries_{};
     QString modified_start_, modified_end_;
     QString active_term_, cursor_;
     std::future<Result> job_;

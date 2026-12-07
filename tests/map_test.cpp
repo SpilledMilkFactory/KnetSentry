@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "window.hpp"
 #include "cve_page.hpp"
+#include "attack_page.hpp"
 #include <QApplication>
 #include <QVariant>
 #include <QImage>
@@ -9,6 +10,9 @@
 #include <QPalette>
 #include <QStyle>
 #include <QTabWidget>
+#include <QKeySequence>
+#include <QSpinBox>
+#include <QLabel>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QDir>
@@ -35,6 +39,9 @@ struct WindowTest {
         if (w.screen() && w.screen()->availableGeometry().width() >= 1944 && w.screen()->availableGeometry().height() >= 1144) check(w.size() == QSize(1920, 1080));
         auto* tabs = qobject_cast<QTabWidget*>(w.centralWidget());
         check(tabs && tabs->count() == 6 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Alerts") && tabs->tabText(4) == QStringLiteral("Intelligence") && tabs->tabText(5) == QStringLiteral("Settings"));
+        auto* intel_tabs = qobject_cast<QTabWidget*>(tabs->widget(4));
+        check(intel_tabs && intel_tabs->count() == 2 && intel_tabs->tabText(1) == QStringLiteral("MITRE ATT&&CK"));
+        check(QKeySequence::mnemonic(intel_tabs->tabText(1)).isEmpty());
         auto* history = w.findChild<QTableWidget*>(QStringLiteral("packetHistory"));
         check(history && history->rowCount() == 0 && history->columnCount() == 10);
         tabs->setCurrentIndex(1);
@@ -222,6 +229,8 @@ struct WindowTest {
         check(findings->item(0, 4)->text() == QStringLiteral("23"));
         findings->selectRow(0); check(inspect->isEnabled()); inspect->click();
         check(tabs->currentIndex() == 2 && history->rowCount() >= 1);
+        auto* attack_button=w.findChild<QPushButton*>(QStringLiteral("inspectAttack"));
+        check(attack_button && !attack_button->isEnabled()); // legacy port is not a technique match
         check(history->item(0, 5)->text() == QStringLiteral("23") && history->currentRow() == 0);
         analysis_scope->setText(QStringLiteral("invalid")); check(findings->rowCount() == 0 && !inspect->isEnabled());
         std::cout << "Actual indexed TCP finding, scope invalidation and evidence navigation: PASS\n";
@@ -244,7 +253,43 @@ struct WindowTest {
         catalog->setCurrentCell(0,0); cve_timeout.restart();
         while(!import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
         check(import->isEnabled()&&detail->toPlainText().contains(QStringLiteral("Synthetic offline fixture only")));
+        check(catalog->item(0,5)->text()==QStringLiteral("Synthetic offline fixture only"));
         std::cout << "Offline CVE JSON import and local intelligence GUI: PASS\n";
+        // Exercise production retry scheduling and Stop without issuing a network request.
+        cves.bulk_=true; cves.bulk_offset_=0; cves.bulk_count_=500; cves.set_busy(true);
+        check(cves.retry_bulk_page(true,true,0,QStringLiteral("Synthetic timeout")));
+        check(cves.bulk_timer_.isActive() && cves.reply_==nullptr && cves.bulk_offset_==0 && cves.bulk_count_==250 && cves.bulk_retries_==1 && cves.request_wait_ms()>0);
+        check(cves.status_->text().contains(QStringLiteral("Retry 1/3")));
+        cves.stop_button_->click();
+        check(!cves.bulk_ && !cves.bulk_timer_.isActive() && cves.reply_==nullptr && cves.offset_->value()==0 && cves.request_wait_ms()>0);
+        cve_timeout.restart();
+        while(!import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+        check(import->isEnabled() && catalog->rowCount()==1);
+        // Deliver an already-received page through the production import/commit path.
+        cves.bulk_=true; cves.bulk_offset_=0; cves.set_busy(true); cves.start_import(json,0,250);
+        cve_timeout.restart();
+        while(!import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+        check(import->isEnabled() && !cves.bulk_ && cves.bulk_retries_==0 && cves.offset_->value()==1 && catalog->rowCount()==1 && !cves.bulk_timer_.isActive());
+        std::cout << "Offline NVD retry scheduling, Stop, commit-only continuation and cooldown: PASS\n";
+        const auto stix_path=intel.filePath(QStringLiteral("attack.json"));
+        QFile stix(stix_path); check(stix.open(QIODevice::WriteOnly));
+        const QByteArray bundle=R"JSON({"type":"bundle","id":"bundle--fixture","objects":[{"type":"x-mitre-collection","spec_version":"2.1","id":"x-mitre-collection--fixture","name":"Enterprise ATT&CK","x_mitre_version":"20.1","x_mitre_contents":[{"object_ref":"attack-pattern--fixture"}]},{"type":"attack-pattern","spec_version":"2.1","id":"attack-pattern--fixture","name":"Synthetic network discovery","description":"Offline ATT&CK fixture only","external_references":[{"source_name":"mitre-attack","external_id":"T1046"}]}]})JSON";
+        check(stix.write(bundle)==bundle.size()); stix.close();
+        AttackPage attack(intel.filePath(QStringLiteral("attack.sqlite")));
+        auto* attack_table=attack.findChild<QTableWidget*>(QStringLiteral("attackCatalog"));
+        auto* attack_import=attack.findChild<QPushButton*>(QStringLiteral("importAttack"));
+        auto* attack_detail=attack.findChild<QPlainTextEdit*>(QStringLiteral("attackDetail"));
+        check(attack_table&&attack_import&&attack_detail&&attack_import->isEnabled());
+        attack.import_file(stix_path); cve_timeout.restart();
+        while(!attack_import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+        check(attack_import->isEnabled()&&attack_table->rowCount()==1&&attack_table->item(0,0)->text()==QStringLiteral("T1046"));
+        attack.show_technique(QStringLiteral("T1046")); cve_timeout.restart();
+        while(!attack_import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+        check(attack_import->isEnabled()&&attack_table->rowCount()==1);
+        attack_table->setCurrentCell(0,0); cve_timeout.restart();
+        while(!attack_import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+        check(attack_import->isEnabled()&&attack_detail->toPlainText().contains(QStringLiteral("Offline ATT&CK fixture only")));
+        std::cout << "Offline ATT&CK collection import and technique research GUI: PASS\n";
 
     }
 };
