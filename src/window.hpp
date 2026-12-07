@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "discovery.hpp"
+#include "identity_network.hpp"
 #include "capture.hpp"
 #include "storage.hpp"
 #include <QGraphicsLineItem>
@@ -24,6 +25,7 @@
 namespace ks {
 class TrafficPage;
 class AlertsPage;
+class CvePage;
 class MapView final : public QGraphicsView {
 public:
     explicit MapView(QGraphicsScene* scene, QWidget* parent = nullptr);
@@ -36,7 +38,9 @@ protected:
 struct Device {
     bool local{}, gateway{}, responded{}, cached{}, ever_tcp{}, passive{}, passive_source{}, historical{};
     RefreshMark mark{RefreshMark::normal};
-    QString mac, hostname, manufacturer;
+    QString mac, hostname, manufacturer, hostname_source;
+    std::map<quint16,ServiceObservation> services;
+    QDateTime services_at;
     QDateTime last_response;
     std::map<quint16, Outcome> ports;
 };
@@ -92,6 +96,7 @@ private:
     void update_device(Ip address);
     void select(Ip address);
     void update_inspector();
+    QString inspect_services();
     void update_summary();
     void save_inventory();
     void restore_inventory();
@@ -120,6 +125,7 @@ private:
     std::set<Ip> before_sweep_, requested_names_;
     std::deque<Ip> name_queue_;
     std::map<Ip, int> name_lookups_;
+    std::map<Ip, LocalNameProbe*> name_probes_;
     std::uint64_t name_epoch_{};
     bool completed_sweep_{}, approved_names_{};
     std::map<Ip, Device> devices_;
@@ -134,6 +140,7 @@ private:
     MapView* view_{};
     QListWidget* list_{};
     QPlainTextEdit* inspector_{};
+    QPushButton* inspect_services_{};
     std::optional<Ip> selected_;
     bool changing_selection_{};
 };

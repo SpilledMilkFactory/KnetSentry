@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: 2026 Chris Sutton
+// SPDX-License-Identifier: MIT
+#include "identity_network.hpp"
+#include <QNetworkProxy>
+#include <QNetworkInterface>
+#include <QNetworkDatagram>
+#include <QRandomGenerator>
+#include <utility>
+namespace ks {
+LocalNameProbe::LocalNameProbe(QObject* parent):QObject(parent) {
+    socket_.setProxy(QNetworkProxy(QNetworkProxy::NoProxy)); timer_.setSingleShot(true);
+    connect(&socket_,&QUdpSocket::readyRead,this,[this]{receive();});
+    connect(&timer_,&QTimer::timeout,this,[this]{if(protocol_==identity::NameProtocol::mdns&&!multicast_) request(identity::NameProtocol::mdns,true); else if(protocol_==identity::NameProtocol::mdns) request(identity::NameProtocol::netbios); else finish({});});
+}
+void LocalNameProbe::start(const QHostAddress& source,Ip target,int interface_index,std::function<void(NameEvidence)> result,std::function<bool()> allowed) {
+    cancel(); source_=source; target_=target; interface_index_=interface_index; result_=std::move(result); allowed_=std::move(allowed); request(identity::NameProtocol::mdns);
+}
+void LocalNameProbe::request(identity::NameProtocol protocol,bool multicast) {
+    if(!result_) return;
+    if(allowed_&&!allowed_()) {finish({}); return;}
+    timer_.stop(); socket_.close(); protocol_=protocol; multicast_=multicast;
+    id_=static_cast<quint16>(QRandomGenerator::global()->bounded(1,65536));
+    if(!socket_.bind(source_,0,QAbstractSocket::DontShareAddress)) {finish({}); return;}
+    const auto query_bytes=QByteArray::fromStdString(identity::name_query(protocol_,target_,id_));
+    const quint16 port=protocol_==identity::NameProtocol::mdns?5353:137;
+    if(multicast) {
+        const auto iface=QNetworkInterface::interfaceFromIndex(interface_index_);
+        if(!iface.isValid()) {request(identity::NameProtocol::netbios); return;}
+        socket_.setMulticastInterface(iface);
+        socket_.setSocketOption(QAbstractSocket::MulticastTtlOption,255);
+        if(socket_.multicastInterface().index()!=interface_index_) {request(identity::NameProtocol::netbios); return;}
+    }
+    socket_.writeDatagram(query_bytes,multicast?QHostAddress(QStringLiteral("224.0.0.251")):QHostAddress(target_),port); timer_.start(650);
+}
+void LocalNameProbe::receive() {
+    for(int i=0;i<32&&result_&&socket_.hasPendingDatagrams();++i) {
+        const auto size=socket_.pendingDatagramSize(); const auto datagram=socket_.receiveDatagram(4096);
+        if(size<12||size>4096||datagram.senderAddress()!=QHostAddress(target_)||datagram.senderPort()!=(protocol_==identity::NameProtocol::mdns?5353:137)) continue;
+        const auto b=datagram.data(); const auto name=identity::name_reply(protocol_,target_,id_,std::string_view(b.constData(),static_cast<std::size_t>(b.size())));
+        if(name) {finish({QString::fromStdString(*name),protocol_==identity::NameProtocol::mdns?(multicast_?QStringLiteral("Multicast mDNS PTR reply"):QStringLiteral("Direct mDNS PTR reply")):QStringLiteral("NetBIOS node-status reply")}); return;}
+    }
+}
+void LocalNameProbe::finish(NameEvidence evidence) {auto callback=std::move(result_); result_={}; timer_.stop(); socket_.close(); if(callback) callback(std::move(evidence));}
+void LocalNameProbe::cancel() {result_={}; allowed_={}; timer_.stop(); socket_.close();}
+ServiceProbe::ServiceProbe(QObject* parent):QObject(parent) {
+    socket_.setProxy(QNetworkProxy(QNetworkProxy::NoProxy)); socket_.setReadBufferSize(4097); timer_.setSingleShot(true);
+    connect(&timer_,&QTimer::timeout,this,[this]{finish(connected_?Outcome::open:Outcome::unknown);});
+    connect(&socket_,&QTcpSocket::connected,this,[this]{
+        if(!result_) return;
+        connected_=true; timer_.start(1000);
+        // Only a fixed read-only HTTP HEAD request on explicitly checked conventional HTTP ports.
+        if(port_==80||port_==8080||port_==8000||port_==8888) {
+            QByteArray request("HEAD / HTTP/1.0\r\nHost: "); request+=target_.toString().toLatin1(); request+="\r\nConnection: close\r\n\r\n"; socket_.write(request);
+        }
+    });
+    connect(&socket_,&QTcpSocket::readyRead,this,[this]{receive();});
+    connect(&socket_,&QTcpSocket::disconnected,this,[this]{if(result_) {receive(); if(result_) finish(connected_?Outcome::open:Outcome::unknown);}});
+    connect(&socket_,&QTcpSocket::errorOccurred,this,[this](QAbstractSocket::SocketError e){if(result_) {if(connected_) {receive(); if(result_) finish(Outcome::open);} else finish(e==QAbstractSocket::ConnectionRefusedError?Outcome::refused:Outcome::unknown);}});
+}
+void ServiceProbe::start(const QHostAddress& source,const QHostAddress& target,quint16 port,std::function<void(ServiceObservation)> result) {
+    cancel(); target_=target; port_=port; result_=std::move(result); connected_=false; bytes_.clear();
+    if(!socket_.bind(source,0)) {finish(Outcome::unknown); return;}
+    timer_.start(750); socket_.connectToHost(target,port,QIODevice::ReadWrite);
+}
+void ServiceProbe::receive() {
+    if(!result_) return;
+    if(socket_.bytesAvailable()>0&&socket_.isOpen()) bytes_+=socket_.read(4097-bytes_.size());
+    if(bytes_.size()>4096) {finish(Outcome::open); return;}
+    auto service=identity::identify(port_,std::string_view(bytes_.constData(),static_cast<std::size_t>(bytes_.size())));
+    if(!service.protocol.empty()) finish(Outcome::open,std::move(service));
+}
+void ServiceProbe::finish(Outcome outcome,identity::Service service) {auto callback=std::move(result_); result_={}; timer_.stop(); socket_.abort(); if(callback) callback({outcome,std::move(service)});}
+void ServiceProbe::cancel() {result_={}; timer_.stop(); socket_.abort(); bytes_.clear(); connected_=false;}
+}
