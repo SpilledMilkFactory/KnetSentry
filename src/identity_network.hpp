@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QStringList>
 #include <functional>
+#include <vector>
 namespace ks {
 struct NameEvidence { QString name, source; };
 class LocalNameProbe final : public QObject {
@@ -49,6 +50,9 @@ private:
     int interface_index_{};
     std::size_t next_{};
     quint16 id_{};
+    struct Instance { std::string type, name; QStringList srv, txt; };
+    std::vector<Instance> instances_;
+    std::size_t detail_next_{};
     QStringList rows_;
     bool limited_{};
     unsigned datagrams_{};

@@ -24,6 +24,13 @@ inline constexpr std::array<std::string_view, 10> browse_types{
     "_googlecast._tcp.local", "_workstation._tcp.local"};
 std::string browse_query(std::string_view type, std::uint16_t id);
 std::optional<std::vector<std::string>> browse_reply(std::string_view type, std::uint16_t id, std::string_view bytes);
+// Resolve only instances of fixed browse types; no advertised target is contacted.
+enum class DetailRecord : std::uint16_t { txt=16, srv=33 };
+struct ServiceDetails {
+    std::vector<std::string> rows; // safe, bounded printable evidence; not product identity
+};
+std::string detail_query(std::string_view type, std::string_view instance, DetailRecord record, std::uint16_t id);
+std::optional<ServiceDetails> detail_reply(std::string_view type, std::string_view instance, DetailRecord record, std::uint16_t id, std::string_view bytes);
 // Operator aliases use network/prefix and both normalized MACs, never an IP-only identity.
 std::optional<std::string> alias_key(const Scope& scope,std::string_view interface_mac,std::string_view device_mac);
 enum class NameProtocol { mdns, netbios };
