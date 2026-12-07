@@ -42,7 +42,7 @@ Open **Alerts** to analyze one configured indexed location. The selected monitor
 
 ## CVE intelligence
 
-Open **Intelligence** to search a portable `KnetSentry-data/cve.sqlite` catalog offline, import saved NVD CVE API 2.0 JSON pages, explicitly fetch an individual public CVE or keyword page, or request a full catalog download. Full downloads use bounded pages and can be stopped; a separate 30-day modification update is available. Nothing downloads automatically. No LAN data is automatically submitted to NVD. CVEs, CVSS and CPE statements are research data, not device-specific vulnerability determinations. No corpus is bundled in this development candidate. See [CVE intelligence](docs/USER_GUIDE.md#cve-intelligence).
+Open **Intelligence** to search a portable `KnetSentry-data/cve.sqlite` catalog offline, import saved NVD CVE API 2.0 JSON pages, explicitly fetch an individual public CVE or keyword page, or request a full catalog download. Full downloads use bounded pages, delayed retries for temporary failures, and can be stopped; a separate 30-day modification update is available. Nothing downloads automatically. No LAN data is automatically submitted to NVD. CVEs, CVSS and CPE statements are research data, not device-specific vulnerability determinations. No corpus is bundled in this development candidate. See [CVE intelligence](docs/USER_GUIDE.md#cve-intelligence).
 
 This product uses data from the NVD API but is not endorsed or certified by the NVD.
 

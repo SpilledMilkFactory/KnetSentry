@@ -14,11 +14,20 @@ struct Temp { std::filesystem::path dir=std::filesystem::temp_directory_path()/(
 std::string object(const std::string& type,const std::string& suffix,const std::string& extra) {return "{\"id\":\""+type+"--"+suffix+"\",\"type\":\""+type+"\",\"spec_version\":\"2.1\",\"modified\":\"2026-01-01T00:00:00.000Z\","+extra+"}";}
 std::string bundle(const std::string& name,const std::string& version,bool missing=false) {
     std::string objects=object("x-mitre-collection","collection","\"name\":\""+name+"\",\"x_mitre_version\":\""+version+"\",\"x_mitre_contents\":[{\"object_ref\":\"attack-pattern--"+(missing?"missing":"tech")+"\",\"object_modified\":\"2026-01-01T00:00:00.000Z\"}]");
-    objects+=","+object("attack-pattern","tech","\"name\":\"Synthetic discovery\",\"description\":\"Escaped \\\"quote\\\" and braces } [\",\"external_references\":[{\"source_name\":\"mitre-attack\",\"external_id\":\"T1046\"}]");
-    objects+=","+object("course-of-action","mitigation","\"name\":\"Synthetic mitigation\"");
-    objects+=","+object("relationship","rel","\"source_ref\":\"course-of-action--mitigation\",\"target_ref\":\"attack-pattern--tech\",\"relationship_type\":\"mitigates\"");
-    objects+=","+object("attack-pattern","old","\"name\":\"Historical fixture\",\"revoked\":true");
-    for(int i=0;i<105;++i) objects+=","+object("attack-pattern","page"+std::to_string(i),"\"name\":\"Pagination fixture\"");
+    objects.push_back(',');
+    objects += object("attack-pattern","tech","\"name\":\"Synthetic discovery\",\"description\":\"Escaped \\\"quote\\\" and braces } [\",\"external_references\":[{\"source_name\":\"mitre-attack\",\"external_id\":\"T1046\"}]");
+    objects.push_back(',');
+    objects += object("course-of-action","mitigation","\"name\":\"Synthetic mitigation\"");
+    objects.push_back(',');
+    objects += object("relationship","rel","\"source_ref\":\"course-of-action--mitigation\",\"target_ref\":\"attack-pattern--tech\",\"relationship_type\":\"mitigates\"");
+    objects.push_back(',');
+    objects += object("attack-pattern","old","\"name\":\"Historical fixture\",\"revoked\":true");
+    for(int i=0;i<105;++i) {
+        std::string suffix = "page";
+        suffix += std::to_string(i);
+        objects.push_back(',');
+        objects += object("attack-pattern",suffix,"\"name\":\"Pagination fixture\"");
+    }
     return "{\"type\":\"bundle\",\"id\":\"bundle--fixture\",\"objects\":["+objects+"]}";
 }
 }
