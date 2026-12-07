@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "window.hpp"
+#include "identity_network.hpp"
 #include <QApplication>
 #include <QTimer>
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    ks::install_network_proxy_policy();
     app.setApplicationName(QStringLiteral("KnetSentry"));
     app.setOrganizationName(QStringLiteral("KnetSentry"));
     ks::Window window(app.arguments().contains(QStringLiteral("--smoke-test")));

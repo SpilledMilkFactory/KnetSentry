@@ -22,3 +22,5 @@ The portable CPE dictionary is public research data, fetched only through explic
 ### Selected-device HTTPS
 
 Explicit inspection consent covers TLS only on the selected address (443/8443). Peer chain and numeric-IP validation are mandatory before the fixed HEAD; no certificate error is ignored, no credentials or redirects are used, and no advertised endpoint is contacted. Untrusted leaf SHA-256 fingerprints and bounded error codes are session-only. The public loopback fixture contains an intentionally public test leaf key, not a deployment credential; its CA is trusted only inside the test process, never installed.
+
+The HTTPS corrective follow-up explicitly routes all raw socket proxy queries directly, including Qt's internally created TLS bind socket. Public intelligence URL requests retain their existing Qt system-proxy behavior and direct fallback. No changes to trust stores, certificate validation, scope, sanitizer policy or approved intelligence egress. The correction avoids the observed unnecessary libproxy initialization; it is not a general upstream dependency leak fix.

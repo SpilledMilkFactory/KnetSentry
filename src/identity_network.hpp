@@ -13,6 +13,8 @@
 #include <functional>
 #include <vector>
 namespace ks {
+// Install once at process startup, before any network objects are used.
+void install_network_proxy_policy();
 struct NameEvidence { QString name, source; };
 class LocalNameProbe final : public QObject {
 public:

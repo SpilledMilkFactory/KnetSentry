@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QTcpServer>
+#include <QNetworkProxyFactory>
 #include <QSslConfiguration>
 #include <QSslCertificate>
 #include <QSslKey>
@@ -79,6 +80,17 @@ static void tls_regression() {
 }
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    ks::install_network_proxy_policy();
+    // The anonymous TCP query is the QSslSocket inner bind path; the
+    // non-loopback documentation address checks policy without any traffic.
+    const auto direct = [](const QNetworkProxyQuery& query) {
+        const auto proxies = QNetworkProxyFactory::proxyForQuery(query);
+        check(proxies.size() == 1 && proxies.front().type() == QNetworkProxy::NoProxy);
+    };
+    direct(QNetworkProxyQuery(QString(), 0, QString(), QNetworkProxyQuery::TcpSocket));
+    direct(QNetworkProxyQuery(QStringLiteral("192.0.2.1"), 443, QStringLiteral("https"), QNetworkProxyQuery::TcpSocket));
+    direct(QNetworkProxyQuery(QStringLiteral("192.0.2.1"), 5353, QString(), QNetworkProxyQuery::UdpSocket));
+    std::cout << "Direct raw socket proxy policy: PASS\n";
     QTcpServer server;
     check(server.listen(QHostAddress::LocalHost, 0));
     const auto port = server.serverPort();

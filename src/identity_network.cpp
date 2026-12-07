@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "identity_network.hpp"
 #include <QNetworkProxy>
+#include <QNetworkProxyFactory>
 #include <QNetworkInterface>
 #include <QNetworkDatagram>
 #include <QRandomGenerator>
@@ -13,6 +14,29 @@
 #include <utility>
 #include <algorithm>
 namespace ks {
+namespace {
+class DirectSocketProxyFactory final : public QNetworkProxyFactory {
+public:
+    explicit DirectSocketProxyFactory(bool use_system):use_system_(use_system) {}
+    QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery& query) override {
+        // QSslSocket::bind() can create a plain TCP socket before copying the
+        // outer socket's NoProxy setting. All raw sockets must stay direct;
+        // approved public intelligence URL requests retain system proxy lookup.
+        QList<QNetworkProxy> proxies;
+        if(query.queryType()==QNetworkProxyQuery::UrlRequest&&use_system_)
+            proxies=QNetworkProxyFactory::systemProxyForQuery(query);
+        // Match Qt's default system configuration fallback for URL requests.
+        proxies.append(QNetworkProxy(QNetworkProxy::NoProxy));
+        return proxies;
+    }
+private:
+    bool use_system_;
+};
+}
+void install_network_proxy_policy() {
+    // Qt owns this factory. Do not change global proxy settings mid-operation.
+    QNetworkProxyFactory::setApplicationProxyFactory(new DirectSocketProxyFactory(QNetworkProxyFactory::usesSystemConfiguration()));
+}
 LocalNameProbe::LocalNameProbe(QObject* parent):QObject(parent) {
     socket_.setProxy(QNetworkProxy(QNetworkProxy::NoProxy)); timer_.setSingleShot(true);
     connect(&socket_,&QUdpSocket::readyRead,this,[this]{receive();});
