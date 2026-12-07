@@ -5,6 +5,11 @@
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QTcpServer>
+#include <QNetworkProxyFactory>
+#include <QSslConfiguration>
+#include <QSslCertificate>
+#include <QSslKey>
+#include "tls_loopback_fixture.hpp"
 #include <cstdlib>
 #include <iostream>
 static void check(bool value) { if (!value) std::abort(); }
@@ -20,8 +25,72 @@ static ks::Outcome probe(quint16 port) {
     if (!outcome) loop.exec();
     check(outcome.has_value()); return *outcome;
 }
+class TlsFixtureServer final : public QTcpServer {
+public:
+    QByteArray received;
+protected:
+    void incomingConnection(qintptr descriptor) override {
+        auto* peer=new QSslSocket(this);
+        check(peer->setSocketDescriptor(descriptor));
+        peer->setLocalCertificate(QSslCertificate(QByteArray(tls_fixture::test_cert)));
+        peer->setPrivateKey(QSslKey(QByteArray(tls_fixture::test_key),QSsl::Rsa));
+        peer->setPeerVerifyMode(QSslSocket::VerifyNone); // server fixture requests no client identity
+        peer->setProtocol(QSsl::TlsV1_2OrLater);
+        connect(peer,&QSslSocket::readyRead,this,[this,peer]{
+            received+=peer->readAll();
+            if(received.endsWith("\r\n\r\n")) peer->write("HTTP/1.1 200 OK\r\nServer: nginx/1.26.3\r\nContent-Length: 0\r\n\r\n");
+        });
+        connect(peer,&QSslSocket::disconnected,peer,&QObject::deleteLater);
+        peer->startServerEncryption();
+    }
+};
+static void tls_regression() {
+    check(QSslSocket::supportsSsl());
+    const auto original=QSslConfiguration::defaultConfiguration();
+    auto config=original; config.setCaCertificates({});
+    QSslConfiguration::setDefaultConfiguration(config);
+    TlsFixtureServer server;
+    check(server.listen(QHostAddress::LocalHost,0));
+    ks::ServiceProbe client;
+    const auto inspect=[&] {
+        QEventLoop loop; QTimer deadline; deadline.setSingleShot(true);
+        QObject::connect(&deadline,&QTimer::timeout,&loop,&QEventLoop::quit);
+        std::optional<ks::ServiceObservation> result; deadline.start(4500);
+        client.start(QHostAddress::LocalHost,QHostAddress::LocalHost,server.serverPort(),[&](ks::ServiceObservation value){result=std::move(value); loop.quit();},ks::ServiceTransport::https);
+        if(!result) loop.exec();
+        client.cancel(); check(result.has_value()); return *result;
+    };
+    const auto rejected=inspect();
+    check(rejected.outcome==ks::Outcome::open&&!rejected.service.product&&rejected.service.protocol=="TLS attempt");
+    check(rejected.service.evidence.find("Certificate verification failed")!=std::string::npos);
+    check(rejected.service.evidence.find("SHA-256:")!=std::string::npos);
+    QCoreApplication::processEvents(); check(server.received.isEmpty());
+    // Trust exists only in this isolated test process, never the application's configuration.
+    config.setCaCertificates({QSslCertificate(QByteArray(tls_fixture::test_ca))});
+    QSslConfiguration::setDefaultConfiguration(config);
+    const auto accepted=inspect();
+    check(accepted.outcome==ks::Outcome::open&&accepted.service.protocol=="HTTPS"&&accepted.service.product==ks::identity::Product{"nginx","nginx","1.26.3"});
+    check(server.received==QByteArray("HEAD / HTTP/1.0\r\nHost: 127.0.0.1:")+QByteArray::number(server.serverPort())+"\r\nConnection: close\r\n\r\n");
+    check(accepted.service.evidence.find("verified")!=std::string::npos);
+    bool called=false;
+    client.start(QHostAddress::LocalHost,QHostAddress::LocalHost,server.serverPort(),[&](ks::ServiceObservation){called=true;},ks::ServiceTransport::https);
+    client.cancel(); QCoreApplication::processEvents(); check(!called);
+    QSslConfiguration::setDefaultConfiguration(original);
+    std::cout << "Loopback HTTPS verified HEAD, untrusted certificate refusal and cancellation: PASS\n";
+}
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    ks::install_network_proxy_policy();
+    // The anonymous TCP query is the QSslSocket inner bind path; the
+    // non-loopback documentation address checks policy without any traffic.
+    const auto direct = [](const QNetworkProxyQuery& query) {
+        const auto proxies = QNetworkProxyFactory::proxyForQuery(query);
+        check(proxies.size() == 1 && proxies.front().type() == QNetworkProxy::NoProxy);
+    };
+    direct(QNetworkProxyQuery(QString(), 0, QString(), QNetworkProxyQuery::TcpSocket));
+    direct(QNetworkProxyQuery(QStringLiteral("192.0.2.1"), 443, QStringLiteral("https"), QNetworkProxyQuery::TcpSocket));
+    direct(QNetworkProxyQuery(QStringLiteral("192.0.2.1"), 5353, QString(), QNetworkProxyQuery::UdpSocket));
+    std::cout << "Direct raw socket proxy policy: PASS\n";
     QTcpServer server;
     check(server.listen(QHostAddress::LocalHost, 0));
     const auto port = server.serverPort();
@@ -54,6 +123,7 @@ int main(int argc, char** argv) {
     browse.start(QHostAddress::LocalHost,0x7f000001u,0,[&](QStringList rows,bool complete){denied=rows.isEmpty()&&!complete;},[]{return false;});
     check(denied); browse.cancel();
     std::cout << "Actual loopback server greeting, cancellation and refused name scope: PASS\n";
+    tls_regression();
     ks::Scanner scanner;
     check(!scanner.start(ks::Lan{}));
     check(!scanner.running());

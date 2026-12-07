@@ -15,6 +15,8 @@ struct Service {
 };
 // Only recognized complete protocol responses are evidence; no port-only product inference.
 Service identify(std::uint16_t port, std::string_view bytes);
+// Call only after authenticated TLS; never interpret plaintext as HTTPS.
+Service identify_https(std::string_view bytes);
 bool valid_product(const Product& p);
 bool valid_hostname(std::string_view name);
 // Selected-device, one-shot DNS-SD browse (fixed types only). Responses are claims.

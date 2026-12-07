@@ -82,6 +82,15 @@ Service identify(std::uint16_t port, std::string_view bytes) {
     }
     return {};
 }
+Service identify_https(std::string_view bytes) {
+    // The transport must have verified the peer. Reuse the bounded HTTP parser,
+    // not the SSH/other greeting paths on this encrypted connection.
+    if(!bytes.starts_with("HTTP/1.0 ")&&!bytes.starts_with("HTTP/1.1 ")) return {};
+    auto service=identify(80,bytes);
+    if(service.protocol!="HTTP") return {};
+    service.protocol="HTTPS";
+    return service;
+}
 std::optional<std::string> alias_key(const Scope& scope,std::string_view interface_mac,std::string_view device_mac) {
     const auto local=normalize_mac(interface_mac), remote=normalize_mac(device_mac);
     const auto validated=Scope::create(scope.local,scope.prefix);

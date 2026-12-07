@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "window.hpp"
+#include "identity_network.hpp"
 #include "service_dialog.hpp"
 #include "cve_page.hpp"
 #include "attack_page.hpp"
@@ -380,6 +381,7 @@ struct WindowTest {
 }
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    ks::install_network_proxy_policy();
     ks::WindowTest::run();
     std::cout << "Numeric map ordering, reset, gateway layout and completed sweep changes: PASS\n";
 }
