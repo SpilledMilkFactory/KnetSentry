@@ -159,6 +159,17 @@ struct WindowTest {
         w.reset_map();
         check(w.empty_on_start());
         check(w.gateway_status_->text() == QStringLiteral("Gateway: unknown"));
+        // Six-column IP layout, including wrap at the seventh address and reset.
+        const auto base=*parse_ipv4("192.168.1.40");
+        for(unsigned offset=7;offset>0;--offset) w.ensure(base+offset-1);
+        w.layout_map(true);
+        for(unsigned offset=0;offset<6;++offset) {
+            check(w.nodes_.at(base+offset)->pos()==QPointF(14+228*offset,14));
+        }
+        check(w.nodes_.at(base+6)->pos()==QPointF(14,182));
+        w.nodes_.at(base+5)->setPos(0,500); w.view_->scale(1.5,1.5); w.view_->reset_layout();
+        check(w.nodes_.at(base+5)->pos()==QPointF(1154,14)&&w.view_->transform().isIdentity());
+        w.reset_map(); check(w.empty_on_start());
         // Actual portable writer -> completed PCAP -> background SQLite job -> GUI rows.
         QTemporaryDir index_fixture; check(index_fixture.isValid()); QDir dirs(index_fixture.path());
         check(dirs.mkdir(QStringLiteral("raw")) && dirs.mkdir(QStringLiteral("indexed")) && dirs.mkdir(QStringLiteral("fallback")));

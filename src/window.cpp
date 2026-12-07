@@ -84,7 +84,7 @@ QVariant DeviceNode::itemChange(GraphicsItemChange change, const QVariant& value
 }
 namespace {
 constexpr qreal card_width = 212, card_height = 152, step_x = 228, step_y = 168, margin = 14;
-constexpr std::size_t columns = 3;
+constexpr std::size_t columns = 6;
 QString kind_text(DeviceKind kind) {
     const auto text = device_kind_name(kind);
     return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
@@ -267,7 +267,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     connect(alias_button_,&QPushButton::clicked,this,[this]{edit_alias();});
     auto* saved_traffic = new QPushButton(QStringLiteral("Show saved traffic"), right); right_layout->addWidget(saved_traffic);
     split->addWidget(map_panel); split->addWidget(right); split->setStretchFactor(0, 3); split->setStretchFactor(1, 1);
-    split->setSizes({750, 280}); layout->addWidget(split, 1);
+    split->setSizes({1450, 420}); layout->addWidget(split, 1);
     auto* footer = new QLabel(QStringLiteral("IPv4 discovery · TCP responses, Linux ARP hints and optional hostnames · Traffic links show recent observed IPv4 communications, not physical topology."), root);
     footer->setWordWrap(true); layout->addWidget(footer);
     auto* tabs = new QTabWidget(this);
@@ -762,7 +762,7 @@ void Window::layout_map(bool reset_camera) {
     if (map_layout_->currentIndex() == 1) {
         for (const auto& [address, device] : devices_) if (device.gateway) { first = address; break; }
         if (first) {
-            nodes_.at(*first)->setPos(margin + step_x, margin);
+            nodes_.at(*first)->setPos(margin + static_cast<qreal>(columns - 1) * step_x / 2, margin);
             top += step_y + 12;
         }
     }

@@ -119,6 +119,60 @@ std::optional<std::vector<std::string>> browse_reply(std::string_view type,std::
     if(pos!=s.size()) return {};
     return out;
 }
+std::string detail_query(std::string_view type,std::string_view instance,DetailRecord record,std::uint16_t id) {
+    if(browse_query(type,id).empty()||instance.empty()||instance.size()>63||
+       !std::all_of(instance.begin(),instance.end(),[](char c){return c>=32&&c<=126&&c!='.'&&c!='\\';})||
+       (record!=DetailRecord::srv&&record!=DetailRecord::txt)) return {};
+    std::string s; put(s,id); put(s,0); put(s,1); put(s,0); put(s,0); put(s,0);
+    s.push_back(static_cast<char>(instance.size())); s.append(instance); s+=wire_name(type);
+    put(s,static_cast<unsigned>(record)); put(s,1); return s;
+}
+std::optional<ServiceDetails> detail_reply(std::string_view type,std::string_view instance,DetailRecord record,std::uint16_t id,std::string_view s) {
+    if(detail_query(type,instance,record,id).empty()||s.size()<12||s.size()>4096||word(s,0)!=id||(word(s,2)&0xfa0f)!=0x8000||word(s,4)!=1) return {};
+    const unsigned answers=word(s,6), authority=word(s,8), additional=word(s,10);
+    if(answers>64||authority+additional>64) return {};
+    std::string owner_name(instance); owner_name+='.'; owner_name.append(type); owner_name=lower(owner_name);
+    std::size_t pos=12; const auto q=decode(s,pos,true);
+    if(!q||lower(*q)!=owner_name||s.size()-pos<4||word(s,pos)!=static_cast<unsigned>(record)||word(s,pos+2)!=1) return {};
+    pos+=4; ServiceDetails out;
+    for(unsigned i=0;i<answers+authority+additional;++i) {
+        const auto owner=decode(s,pos,true); if(!owner||s.size()-pos<10) return {};
+        const auto t=word(s,pos), cls=word(s,pos+2), len=word(s,pos+8);
+        const bool ttl=word(s,pos+4)!=0||word(s,pos+6)!=0;
+        pos+=10; if(len>s.size()-pos) return {}; const auto end=pos+len;
+        if(i<answers&&t==static_cast<unsigned>(record)&&cls==1&&ttl&&lower(*owner)==owner_name) {
+            std::string row;
+            if(record==DetailRecord::srv) {
+                if(len<7) return {};
+                auto p=pos+6; const auto target=decode(s,p);
+                if(!target||p!=end||(!target->empty()&&!valid_hostname(*target))) return {};
+                row="SRV: "; row+=target->empty()?"unavailable (root target)":*target;
+                row+=" | port "+std::to_string(word(s,pos+4))+" | priority "+std::to_string(word(s,pos))+" | weight "+std::to_string(word(s,pos+2));
+            } else {
+                row=len==0?"TXT: []":"TXT:"; auto p=pos; unsigned count=0;
+                while(p<end) {
+                    const auto n=byte(s,p++); if(n>end-p) return {};
+                    if(++count>32) return {};
+                    row+=" [";
+                    for(unsigned j=0;j<n;++j) {
+                        const auto c=byte(s,p+j);
+                        if(c>=32&&c<=126&&c!='\\'&&c!='['&&c!=']') row.push_back(static_cast<char>(c));
+                        else { constexpr char hex[]="0123456789ABCDEF"; row+="\\x"; row.push_back(hex[c>>4]); row.push_back(hex[c&15]); }
+                        if(row.size()>2048) return {};
+                    }
+                    row+=']'; p+=n;
+                }
+            }
+            if(std::find(out.rows.begin(),out.rows.end(),row)==out.rows.end()) {
+                if(out.rows.size()>=8) return {};
+                out.rows.push_back(std::move(row));
+            }
+        }
+        pos=end;
+    }
+    if(pos!=s.size()) return {};
+    return out;
+}
 std::string name_query(NameProtocol protocol,Ip address,std::uint16_t id) {
     std::string s; put(s,id); put(s,0); put(s,1); put(s,0); put(s,0); put(s,0);
     s+=wire_name(protocol==NameProtocol::mdns?reverse(address):nb_name()); put(s,protocol==NameProtocol::mdns?12:33); put(s,1); return s;
