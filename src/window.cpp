@@ -12,6 +12,8 @@
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QMessageBox>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QPainter>
 #include <QSplitter>
 #include <QWheelEvent>
@@ -132,7 +134,7 @@ QRectF DeviceNode::boundingRect() const { return {-3, -3, card_width + 6, card_h
 void DeviceNode::update_device(const Device& device) {
     confirmed_ = device.local || device.responded || device.passive_source;
     mark_ = device.mark;
-    hostname_ = device.hostname;
+    hostname_ = device.alias.isEmpty()?device.hostname:QStringLiteral("Alias: ")+device.alias;
     manufacturer_ = device.manufacturer;
     mac_ = device.mac;
     kind_ = kind_of(device);
@@ -261,6 +263,8 @@ Window::Window(bool temporary) : storage_(temporary) {
     right_layout->addWidget(new QLabel(QStringLiteral("Selected device"), right));
     inspector_ = new QPlainTextEdit(right); inspector_->setReadOnly(true); right_layout->addWidget(inspector_, 1);
     inspect_services_ = new QPushButton(QStringLiteral("Inspect services and CVEs…"), right); inspect_services_->setObjectName(QStringLiteral("inspectDeviceServices")); right_layout->addWidget(inspect_services_);
+    alias_button_=new QPushButton(QStringLiteral("Edit device alias…"),right); alias_button_->setObjectName(QStringLiteral("editDeviceAlias")); right_layout->addWidget(alias_button_);
+    connect(alias_button_,&QPushButton::clicked,this,[this]{edit_alias();});
     auto* saved_traffic = new QPushButton(QStringLiteral("Show saved traffic"), right); right_layout->addWidget(saved_traffic);
     split->addWidget(map_panel); split->addWidget(right); split->setStretchFactor(0, 3); split->setStretchFactor(1, 1);
     split->setSizes({750, 280}); layout->addWidget(split, 1);
@@ -304,6 +308,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     connect(inspect_services_, &QPushButton::clicked, this, [this,tabs,intel,cve] { const auto id=inspect_services(); if(!id.isEmpty()) { tabs->setCurrentWidget(intel); intel->setCurrentWidget(cve); if(!cve->show_cve(id)) QMessageBox::information(this,QStringLiteral("Local CVE research"),QStringLiteral("Catalog busy or unavailable. Search locally for %1 when available.").arg(id)); } });
     auto* attack = new AttackPage(storage_.attack_path(), intel);
     intel->addTab(attack, QStringLiteral("MITRE ATT&&CK")); // Escape Qt tab mnemonics.
+    intel->insertTab(1,new CvePage(storage_.cpe_path(),intel,CvePage::Catalog::cpe),QStringLiteral("CPE"));
     tabs->insertTab(4, intel, QStringLiteral("Intelligence"));
     alerts_page_->inspect_attack = [tabs, intel, attack](const QString& id) { tabs->setCurrentWidget(intel); intel->setCurrentWidget(attack); attack->show_technique(id); };
     alerts_page_->summary = [findings_status](const QString& text) { findings_status->setText(QStringLiteral("Saved traffic findings (last analysis): ") + text); };
@@ -609,16 +614,18 @@ Device& Window::ensure(Ip address) {
 }
 void Window::sync_device(Ip address) {
     if (!restoring_ && (approved_ || capture_.active())) dirty_ = true;
-    const auto& d = devices_.at(address);
+    auto& d = devices_.at(address);
+    d.alias=storage_.device_alias(alias_key_for(d));
     nodes_.at(address)->update_device(d);
     auto label = ip_text(address);
     if (kind_of(d) != DeviceKind::unknown) label += QStringLiteral(" — ") + kind_text(kind_of(d));
-    if (!d.hostname.isEmpty()) label += QStringLiteral(" — ") + d.hostname;
+    if (!d.alias.isEmpty()) label += QStringLiteral(" — [alias] ")+d.alias;
+    else if (!d.hostname.isEmpty()) label += QStringLiteral(" — ") + d.hostname;
     if (d.passive) label += QStringLiteral(" [traffic]");
     if (d.mark == RefreshMark::added) label += QStringLiteral(" [new]");
     else if (d.mark == RefreshMark::missing) label += QStringLiteral(" [not confirmed]");
     rows_.at(address)->setText(label);
-    const auto tooltip = kind_text(kind_of(d)) + QStringLiteral("\n") + ip_text(address) + QStringLiteral("\n") + d.hostname;
+    const auto tooltip = kind_text(kind_of(d)) + QStringLiteral("\n") + ip_text(address) + QStringLiteral("\n") + d.hostname + (d.alias.isEmpty()?QString{}:QStringLiteral("\nOperator alias: ")+d.alias);
     rows_.at(address)->setToolTip(tooltip); nodes_.at(address)->setToolTip(tooltip);
 }
 void Window::update_device(Ip address) {
@@ -648,7 +655,25 @@ void Window::update_summary() {
         .arg(static_cast<qulonglong>(missing)).arg(static_cast<qulonglong>(local)).arg(static_cast<qulonglong>(route_only)).arg(static_cast<qulonglong>(passive)));
     update_dashboard();
 }
+QString Window::alias_key_for(const Device& device) const {
+    if(!displayed_lan_) return {};
+    const auto key=identity::alias_key(displayed_lan_->scope,displayed_lan_->mac.toStdString(),device.mac.toStdString());
+    return key?QString::fromStdString(*key):QString{};
+}
+void Window::edit_alias() {
+    if(!selected_||!displayed_lan_) return;
+    const auto address=*selected_; const auto key=alias_key_for(devices_.at(address));
+    if(key.isEmpty()) return;
+    bool ok=false;
+    const auto name=QInputDialog::getText(this,QStringLiteral("Operator device alias"),QStringLiteral("Name for %1 (last observed MAC %2). Empty removes the alias. This is not verified identity.").arg(ip_text(address),devices_.at(address).mac),QLineEdit::Normal,devices_.at(address).alias,&ok);
+    if(!ok) return;
+    if(!devices_.contains(address)||alias_key_for(devices_.at(address))!=key) {QMessageBox::information(this,QStringLiteral("Device changed"),QStringLiteral("The device association changed. Select it again.")); return;}
+    if(!storage_.set_device_alias(key,name)) {QMessageBox::warning(this,QStringLiteral("Alias not saved"),QStringLiteral("Use at most 80 printable characters without markup or line breaks. Check portable settings permissions and the 1,024 alias limit.")); return;}
+    for(const auto& [ip,d]:devices_) if(alias_key_for(d)==key) sync_device(ip);
+    update_inspector();
+}
 void Window::update_inspector() {
+    if(alias_button_) alias_button_->setEnabled(selected_&&devices_.contains(*selected_)&&!alias_key_for(devices_.at(*selected_)).isEmpty());
     if (inspect_services_) inspect_services_->setEnabled(selected_.has_value() && displayed_lan_.has_value() && displayed_lan_->scope.contains(*selected_));
     if (!selected_) { inspector_->setPlainText(QStringLiteral("Select a discovered address to inspect its evidence.")); return; }
     const auto& d = devices_.at(*selected_);
@@ -657,6 +682,7 @@ void Window::update_inspector() {
              d.local ? QStringLiteral("Local interface") : d.mark == RefreshMark::missing ? QStringLiteral("Not confirmed on latest completed sweep") : d.responded ? QStringLiteral("TCP response observed") : d.cached ? QStringLiteral("Cached ARP hint (may be stale)") : d.historical ? QStringLiteral("Saved snapshot — not live") : d.gateway ? QStringLiteral("Configured route only; not confirmed") : QStringLiteral("Awaiting observation"),
              d.mac.isEmpty() ? QStringLiteral("Unknown") : d.mac, d.manufacturer.isEmpty() ? QStringLiteral("Unknown / not assigned") : d.manufacturer,
              d.last_response.isValid() ? d.last_response.toString(Qt::ISODate) : QStringLiteral("None"));
+    text += QStringLiteral("Operator alias: %1 (manual label associated with last observed MAC and LAN; not verified identity)\n\n").arg(d.alias.isEmpty()?QStringLiteral("None"):d.alias);
     if (!d.hostname.isEmpty()) text += QStringLiteral("Hostname source: %1 (not authenticated)\n\n").arg(d.hostname_source.isEmpty()?QStringLiteral("Prior snapshot / unknown"):d.hostname_source);
     if (d.passive) text += d.passive_source ? QStringLiteral("IPv4 source observed in this capture session (not authenticated identity).\n\n") : QStringLiteral("IPv4 destination mentioned in this capture session; not a response.\n\n");
     text += QStringLiteral("Role: %1\n%2\n\n").arg(kind_text(kind_of(d)), d.gateway ?
@@ -696,12 +722,14 @@ QString Window::inspect_services() {
         QMessageBox::information(this,QStringLiteral("Inspect services"),QStringLiteral("Select an address on the currently available LAN.")); return {};
     }
     const auto address=*selected_; const auto lan=*displayed_lan_; const auto mac=devices_.at(address).mac;
-    ServiceDialog dialog(lan,address,storage_.intelligence_path(),devices_.at(address).services,devices_.at(address).services_at,this);
+    const auto current=[this,lan,address,mac]{return displayed_lan_&&*displayed_lan_==lan&&devices_.contains(address)&&devices_.at(address).mac==mac&&still_available(lan);};
+    ServiceDialog dialog(lan,address,storage_.intelligence_path(),devices_.at(address).services,devices_.at(address).services_at,this,current,storage_.cpe_path());
     dialog.exec();
-    if(displayed_lan_&&*displayed_lan_==lan&&devices_.contains(address)&&devices_.at(address).mac==mac&&still_available(lan)) {
+    if(current()) {
         devices_.at(address).services=dialog.observations(); devices_.at(address).services_at=dialog.observed_at(); update_inspector();
+        return dialog.research_id();
     }
-    return dialog.research_id();
+    return {};
 }
 void Window::begin_refresh() {
     stop_hostnames();

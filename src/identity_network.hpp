@@ -8,6 +8,7 @@
 #include <QTcpSocket>
 #include <QUdpSocket>
 #include <QTimer>
+#include <QStringList>
 #include <functional>
 namespace ks {
 struct NameEvidence { QString name, source; };
@@ -29,6 +30,29 @@ private:
     quint16 id_{};
     identity::NameProtocol protocol_{identity::NameProtocol::mdns};
     std::function<void(NameEvidence)> result_;
+    std::function<bool()> allowed_;
+};
+class ServiceBrowse final : public QObject {
+public:
+    explicit ServiceBrowse(QObject* parent=nullptr);
+    using Result=std::function<void(QStringList,bool)>;
+    void start(const QHostAddress& source, Ip target, int interface_index, Result result, std::function<bool()> allowed);
+    void cancel();
+private:
+    void next();
+    void receive();
+    void finish(bool complete);
+    QUdpSocket socket_;
+    QTimer timer_;
+    QHostAddress source_;
+    Ip target_{};
+    int interface_index_{};
+    std::size_t next_{};
+    quint16 id_{};
+    QStringList rows_;
+    bool limited_{};
+    unsigned datagrams_{};
+    Result result_;
     std::function<bool()> allowed_;
 };
 struct ServiceObservation { Outcome outcome{Outcome::unknown}; identity::Service service; };

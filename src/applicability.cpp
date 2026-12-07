@@ -49,7 +49,7 @@ std::optional<int> version_compare(std::string_view a,std::string_view b,bool ss
 }
 Match version(const std::vector<std::string_view>& parts,sqlite3_stmt* row,const identity::Product& product) {
     const auto& actual=product.version;
-    const bool ssh=product.vendor=="openbsd"&&product.name=="openssh";
+    const bool ssh=product.part=="a"&&product.vendor=="openbsd"&&product.name=="openssh";
     const auto [base,patch]=ssh?ssh_version(actual):std::pair<std::string_view,std::string_view>{actual,{}};
     bool uncertain=false;
     const auto specified=parts[5];
@@ -79,7 +79,7 @@ Match version(const std::vector<std::string_view>& parts,sqlite3_stmt* row,const
 Assessment assess(const std::string& path,const identity::Product& product,std::int64_t after,const std::atomic_bool* stop) {
     Assessment result; result.next=after;
     try {
-        require(identity::valid_product(product)&&after>=0,"Enter an exact lowercase CPE vendor/product and a literal version");
+        require(identity::valid_product(product)&&after>=0,"Choose a CPE part and enter an exact lowercase vendor/product and a literal version");
         require(!path.empty()&&path.find('\0')==std::string::npos,"CVE database unavailable");
         struct Budget {Clock::time_point deadline; const std::atomic_bool* stop;};
         Budget budget{Clock::now()+std::chrono::seconds(15),stop};
@@ -95,7 +95,7 @@ Assessment assess(const std::string& path,const identity::Product& product,std::
            AND json_extract(node.value,'$.operator')='OR' AND COALESCE(json_type(node.value,'$.negate'),'false')='false' AND json_type(node.value,'$.children') IS NULL AND json_type(node.value,'$.cpeMatch')='array')
           FROM json_each(?1,'$.configurations') cfg JOIN json_each(cfg.value,'$.nodes') node JOIN json_each(node.value,'$.cpeMatch') m
           WHERE json_type(?1,'$.configurations')='array' AND cfg.type='object' AND node.type='object' AND m.type='object' AND json_type(m.value,'$.vulnerable')='true' AND json_type(m.value,'$.criteria')='text')SQL");
-        const auto prefix=std::string("cpe:2.3:a:")+product.vendor+':'+product.name+':';
+        const auto prefix=std::string("cpe:2.3:")+product.part+':'+product.vendor+':'+product.name+':';
         int r=SQLITE_DONE;
         while(result.examined<100000&&result.rows.size()<100&&Clock::now()<budget.deadline&&(!stop||!stop->load())) {
             r=sqlite3_step(rows.get()); if(r==SQLITE_DONE) return result;

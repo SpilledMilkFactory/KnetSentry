@@ -25,7 +25,7 @@ std::string reverse(Ip a) { return std::to_string(a&255)+'.'+std::to_string((a>>
 std::string wire_name(std::string_view s) { std::string out; while(!s.empty()){const auto n=s.find('.'); const auto part=s.substr(0,n); out.push_back(static_cast<char>(part.size())); out.append(part); if(n==s.npos) break; s.remove_prefix(n+1);} out.push_back('\0'); return out; }
 std::string nb_name() { std::string s(32,'A'); s[0]='C'; s[1]='K'; return s; }
 // Compression pointers must point backwards. Bound labels, jumps and expanded size.
-std::optional<std::string> decode(std::string_view s,std::size_t& pos) {
+std::optional<std::string> decode(std::string_view s,std::size_t& pos, bool instance = false) {
     std::string out; std::size_t i=pos; bool jumped=false;
     for(unsigned step=0;step<128&&i<s.size();++step) {
         const auto n=byte(s,i++);
@@ -33,13 +33,13 @@ std::optional<std::string> decode(std::string_view s,std::size_t& pos) {
         if(n==0) { if(!jumped) pos=i; return out; }
         if(n>63||n>s.size()-i||out.size()+n+1>254) return {};
         if(!out.empty()) out.push_back('.');
-        const auto part=s.substr(i,n); if(!std::all_of(part.begin(),part.end(),[](char c){return alnum(c)||c=='-'||c=='_';})) return {};
+        const auto part=s.substr(i,n); if(!std::all_of(part.begin(),part.end(),[instance](char c){return alnum(c)||c=='-'||c=='_'||(instance&&c>=32&&c<=126&&c!='.'&&c!='\\');})) return {};
         out.append(part); i+=n;
     }
     return {};
 }
 }
-bool valid_product(const Product& p) { return token(p.vendor,false)&&token(p.name,false)&&token(p.version,true)&&p.vendor==lower(p.vendor)&&p.name==lower(p.name); }
+bool valid_product(const Product& p) { return (p.part=="a"||p.part=="o"||p.part=="h")&&token(p.vendor,false)&&token(p.name,false)&&token(p.version,true)&&p.vendor==lower(p.vendor)&&p.name==lower(p.name); }
 bool valid_hostname(std::string_view name) {
     if(name.empty()||name.size()>253||parse_ipv4(name)||name.front()=='.'||name.back()=='.'||!std::any_of(name.begin(),name.end(),[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z');})) return false;
     while(!name.empty()) {const auto n=name.find('.'); const auto label=name.substr(0,n); if(label.empty()||label.size()>63||!std::all_of(label.begin(),label.end(),[](char c){return alnum(c)||c=='-'||c=='_';})) return false; if(n==name.npos) break; name.remove_prefix(n+1);}
@@ -61,9 +61,19 @@ Service identify(std::uint16_t port, std::string_view bytes) {
         auto rest=bytes.substr(end+1,header_end+1-end);
         while(!rest.empty()) {const auto n=rest.find("\r\n"); if(n==rest.npos) break; const auto h=rest.substr(0,n); rest.remove_prefix(n+2); if(h.empty()) break; if(h.front()==' '||h.front()=='\t') return {"HTTP",std::string(line),{}}; const auto colon=h.find(':'); if(colon!=h.npos&&lower(h.substr(0,colon))=="server") {if(!server.empty()) multiple=true; const auto v=trim(h.substr(colon+1)); if(v.empty()||v.size()>256||!std::all_of(v.begin(),v.end(),[](char c){return c>=32&&c<=126;})) return {"HTTP",std::string(line),{}}; server=std::string(v);} }
         std::optional<Product> p;
-        if(!multiple) {p=product(server,"Apache/","apache","http_server"); if(!p) p=product(server,"nginx/","nginx","nginx"); if(!p) p=product(server,"lighttpd/","lighttpd","lighttpd"); if(!p) p=product(server,"Microsoft-IIS/","microsoft","internet_information_services");}
+        if(!multiple) {p=product(server,"Apache/","apache","http_server"); if(!p) p=product(server,"nginx/","nginx","nginx"); if(!p) p=product(server,"lighttpd/","lighttpd","lighttpd"); if(!p) p=product(server,"Microsoft-IIS/","microsoft","internet_information_services"); if(!p) p=product(server,"Caddy/","caddyserver","caddy"); if(!p) p=product(server,"Werkzeug/","palletsprojects","werkzeug"); if(!p) p=product(server,"Jetty(","eclipse","jetty");}
         return {"HTTP",server.empty()?std::string(line):std::string(line)+" | Server: "+server,std::move(p)};
     }
+    // Greeting-only attribution; never send SMTP, IMAP, POP or RFB commands.
+    if(port==25&&line.starts_with("220 ")) {
+        const auto marker=line.find(" ESMTP");
+        if(marker!=line.npos&&(marker+6==line.size()||line[marker+6]==' ')) return {"SMTP",std::string(line),{}};
+    }
+    if(port==110&&(line=="+OK"||line.starts_with("+OK "))) return {"POP3",std::string(line),{}};
+    if(port==143&&(line=="* OK"||line.starts_with("* OK "))) return {"IMAP",std::string(line),{}};
+    if(port==5900&&line.size()==11&&line.starts_with("RFB ")&&line[7]=='.'&&
+       std::all_of(line.begin()+4,line.begin()+7,[](char c){return c>='0'&&c<='9';})&&
+       std::all_of(line.begin()+8,line.end(),[](char c){return c>='0'&&c<='9';})) return {"RFB",std::string(line),{}};
     if(port==21&&line.starts_with("220 ")) {
         auto v=line.substr(4); if(v.starts_with('(')) v.remove_prefix(1);
         auto p=product(v,"vsFTPd ","vsftpd_project","vsftpd"); if(!p) p=product(v,"ProFTPD ","proftpd","proftpd");
@@ -71,6 +81,43 @@ Service identify(std::uint16_t port, std::string_view bytes) {
         if(p) return {"FTP",std::string(line),std::move(p)};
     }
     return {};
+}
+std::optional<std::string> alias_key(const Scope& scope,std::string_view interface_mac,std::string_view device_mac) {
+    const auto local=normalize_mac(interface_mac), remote=normalize_mac(device_mac);
+    const auto validated=Scope::create(scope.local,scope.prefix);
+    if(!local||!remote||!validated||*validated!=scope) return {};
+    std::string key=*local; key+='|'; key+=ipv4(scope.network); key+='/'; key+=std::to_string(scope.prefix); key+='|'; key+=*remote;
+    return key;
+}
+std::string browse_query(std::string_view type,std::uint16_t id) {
+    if(!id||std::find(browse_types.begin(),browse_types.end(),type)==browse_types.end()) return {};
+    std::string s; put(s,id); put(s,0); put(s,1); put(s,0); put(s,0); put(s,0);
+    s+=wire_name(type); put(s,12); put(s,1); return s;
+}
+std::optional<std::vector<std::string>> browse_reply(std::string_view type,std::uint16_t id,std::string_view s) {
+    if(browse_query(type,id).empty()||s.size()<12||s.size()>4096||word(s,0)!=id||(word(s,2)&0xfa0f)!=0x8000||word(s,4)!=1) return {};
+    const unsigned answers=word(s,6), authority=word(s,8), additional=word(s,10);
+    if(answers>64||authority+additional>64) return {};
+    std::size_t pos=12; const auto q=decode(s,pos);
+    if(!q||lower(*q)!=type||s.size()-pos<4||word(s,pos)!=12||word(s,pos+2)!=1) return {};
+    pos+=4; std::vector<std::string> out;
+    std::string suffix="."; suffix.append(type);
+    for(unsigned i=0;i<answers+authority+additional;++i) {
+        const auto owner=decode(s,pos,true); if(!owner||s.size()-pos<10) return {};
+        const auto t=word(s,pos), cls=word(s,pos+2), len=word(s,pos+8);
+        const bool ttl=word(s,pos+4)!=0||word(s,pos+6)!=0;
+        pos+=10; if(len>s.size()-pos) return {}; const auto end=pos+len;
+        if(i<answers&&t==12&&cls==1&&ttl&&lower(*owner)==type) {
+            auto p=pos; const auto name=decode(s,p,true);
+            if(!name||p!=end||!lower(*name).ends_with(suffix)||name->size()<=suffix.size()) return {};
+            const auto instance=name->substr(0,name->size()-suffix.size());
+            if(instance.size()>63||instance.find('.')!=instance.npos) return {};
+            if(std::none_of(out.begin(),out.end(),[&](const auto& v){return lower(v)==lower(instance);})) out.push_back(instance);
+        }
+        pos=end;
+    }
+    if(pos!=s.size()) return {};
+    return out;
 }
 std::string name_query(NameProtocol protocol,Ip address,std::uint16_t id) {
     std::string s; put(s,id); put(s,0); put(s,1); put(s,0); put(s,0); put(s,0);

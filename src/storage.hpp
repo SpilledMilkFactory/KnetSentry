@@ -25,6 +25,7 @@ public:
     QString settings_status;
     QString settings_path() const { return settings_.fileName(); }
     QString intelligence_path() const;
+    QString cpe_path() const;
     QString attack_path() const;
     QString output_path(const Volume& v, bool is_raw) const { return folder(v, is_raw, false); }
     int raw_days{}, index_days{}, pressure_days{}, reserve_mib{128};
@@ -33,6 +34,8 @@ public:
     QString recording_summary() const;
     std::function<void(const QString&)> completed_capture;
     void persist();
+    QString device_alias(const QString& key) const;
+    bool set_device_alias(const QString& key,const QString& alias);
     bool add(std::vector<Volume>& pool, const QString& path);
     QString status(const Volume& volume, bool is_raw) const;
     void start_recording();

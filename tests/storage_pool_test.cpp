@@ -24,6 +24,26 @@ void check(bool value, const char* expression, int line) {
 int main(int argc, char** argv) try {
     QCoreApplication app(argc, argv);
     QTemporaryDir temp; CHECK(temp.isValid()); QDir root(temp.path());
+    const auto alias_ini=root.filePath(QStringLiteral("alias-fixture.ini"));
+    {
+        ks::Storage aliases(false,128,alias_ini);
+        CHECK(aliases.set_device_alias(QStringLiteral("scope-a/mac-a"),QStringLiteral("Reception workstation")));
+        CHECK(!aliases.set_device_alias(QStringLiteral("scope-a/mac-a"),QStringLiteral("Bad\nlabel")));
+        CHECK(!aliases.set_device_alias(QStringLiteral("scope-a/mac-a"),QStringLiteral("<b>Bad</b>")));
+        CHECK(!aliases.set_device_alias(QStringLiteral("scope-a/mac-a"),QString(81,QLatin1Char('x'))));
+        CHECK(aliases.device_alias(QStringLiteral("scope-a/mac-a"))==QStringLiteral("Reception workstation"));
+        CHECK(aliases.device_alias(QStringLiteral("scope-a/mac-b")).isEmpty());
+    }
+    {
+        ks::Storage aliases(false,128,alias_ini);
+        CHECK(aliases.device_alias(QStringLiteral("scope-a/mac-a"))==QStringLiteral("Reception workstation"));
+        CHECK(aliases.device_alias(QStringLiteral("scope-b/mac-a")).isEmpty());
+        CHECK(aliases.set_device_alias(QStringLiteral("scope-a/mac-a"),QString{}));
+    }
+    {
+        ks::Storage aliases(false,128,alias_ini);
+        CHECK(aliases.device_alias(QStringLiteral("scope-a/mac-a")).isEmpty());
+    }
     CHECK(root.mkdir(QStringLiteral("primary")) && root.mkdir(QStringLiteral("fallback")));
     const auto settings_file = root.filePath(QStringLiteral("fixture-storage.ini"));
     ks::Storage storage(true, 128, settings_file); storage.reserve_mib = 0;
@@ -132,6 +152,7 @@ int main(int argc, char** argv) try {
         ks::Storage local(false, 128, portable_ini, true);
         CHECK(local.settings_status.isEmpty());
         CHECK(local.settings_path() == portable_ini);
+        CHECK(local.cpe_path() == QDir(portable).filePath(QStringLiteral("cpe.sqlite")));
         CHECK(local.raw.size() == 1 && local.indexed.size() == 1);
         CHECK(local.raw.front().portable_default && local.indexed.front().portable_default);
         CHECK(local.raw.front().path == QDir(portable).filePath(QStringLiteral("raw")));

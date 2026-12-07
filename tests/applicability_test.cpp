@@ -39,6 +39,12 @@ int main(){
         const auto p1=assess(path,{"openbsd","openssh","9.2p1"}); check(p1.error.empty()&&p1.rows.size()==100&&p1.more,"first page");
         const auto p2=assess(path,{"openbsd","openssh","9.2p1"},p1.next); check(p2.error.empty()&&p2.rows.size()==13&&!p2.more,"continuation without overlap");
         std::atomic_bool stop{true}; const auto stopped=assess(path,{"openbsd","openssh","9.2p1"},0,&stop); check(stopped.more&&stopped.examined==0&&stopped.next==0,"cancel before scan");
+        check(import_page(path,page({record(92001,m("cpe:2.3:o:fixture:printer_firmware:2.0:*:*:*:*:*:*:*")),record(92002,m("cpe:2.3:h:fixture:printer_firmware:2.0:*:*:*:*:*:*:*")),record(92003,m("cpe:2.3:a:fixture:printer_firmware:2.0:*:*:*:*:*:*:*"))})).changed==3,"part fixture");
+        const auto firmware=assess(path,{"fixture","printer_firmware","2.0","o"});
+        check(firmware.error.empty()&&firmware.rows.size()==1&&firmware.rows[0].id=="CVE-2025-92001","firmware part isolation");
+        const auto hardware=assess(path,{"fixture","printer_firmware","2.0","h"});
+        check(hardware.error.empty()&&hardware.rows.size()==1&&hardware.rows[0].id=="CVE-2025-92002","hardware part isolation");
+        check(!assess(path,{"fixture","printer_firmware","2.0","x"}).error.empty(),"invalid part refusal");
         std::filesystem::remove_all(dir); std::cout<<"Read-only CPE applicability, exact/range versions, conditional refusal, pagination and cancellation: PASS\n";
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n'; std::filesystem::remove_all(dir); return 1;}
 }
