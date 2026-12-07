@@ -24,6 +24,12 @@ int main(){
         check(!identify(80,"HTTP/1.1 200 OK\r\nServer: nginx/1.2.3\r\nServer: nginx/2.0.0\r\n\r\n").product,"conflicting headers");
         check(identify(80,"HTTP/1.1 200 OK\r\nServer: nginx/1.2.3\r\n").protocol.empty(),"incomplete HTTP");
         check(identify(9100,"HTTP/1.1 200 OK\r\nServer: nginx/1.2.3\r\n\r\n").protocol.empty(),"non-HTTP port response refusal");
+        const auto https=identify_https("HTTP/1.1 200 OK\r\nServer: nginx/1.26.3\r\n\r\n");
+        check(https.protocol=="HTTPS"&&https.product==Product{"nginx","nginx","1.26.3"},"authenticated transport HTTP mapping");
+        check(!identify_https("HTTP/1.1 200 OK\r\nServer: nginx/1.26.3\r\n").product,"partial HTTPS");
+        check(identify_https("SSH-2.0-OpenSSH_9.2p1\r\n").protocol.empty(),"HTTPS cannot map SSH");
+        check(!identify_https("HTTP/1.1 200 OK\r\nServer: nginx/1.2.3\r\nServer: nginx/2.0.0\r\n\r\n").product,"HTTPS conflicting headers");
+        check(identify(443,"HTTP/1.1 200 OK\r\nServer: nginx/1.2.3\r\n\r\n").protocol.empty(),"plaintext HTTP on TLS port is not HTTPS");
         check(identify(21,"220 (vsFTPd 3.0.5)\r\n").product==Product{"vsftpd_project","vsftpd","3.0.5"},"FTP greeting");
         check(!identify(21,"220 mail.example.invalid ESMTP\r\n").product,"ambiguous greeting");
         check(identify(22,std::string(4097,'A')).protocol.empty(),"bounded greeting");

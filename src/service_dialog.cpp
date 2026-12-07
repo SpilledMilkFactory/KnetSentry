@@ -22,7 +22,7 @@
 #include <utility>
 namespace ks {
 namespace {
-constexpr std::array<quint16,18> inspection_ports{21,22,25,53,80,110,139,143,443,445,554,631,3389,8000,8080,8888,9100,5900};
+constexpr std::array<quint16,19> inspection_ports{21,22,25,53,80,110,139,143,443,445,554,631,3389,8000,8080,8443,8888,9100,5900};
 QString q(const std::string& s) {return QString::fromStdString(s);}
 void cell(QTableWidget* table,int row,int column,const QString& value) {auto* item=new QTableWidgetItem(value); item->setToolTip(value.toHtmlEscaped()); table->setItem(row,column,item);}
 void setup(QTableWidget* table,const QStringList& columns) {table->setColumnCount(static_cast<int>(columns.size())); table->setHorizontalHeaderLabels(columns); table->setEditTriggers(QAbstractItemView::NoEditTriggers); table->setSelectionBehavior(QAbstractItemView::SelectRows); table->setSelectionMode(QAbstractItemView::SingleSelection); table->horizontalHeader()->setStretchLastSection(true); table->setWordWrap(false);}
@@ -32,7 +32,7 @@ ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const 
     setWindowTitle(QStringLiteral("Services and CVE applicability — ")+q(ipv4(target_)));
     if(screen()) resize(qMax(360,qMin(1160,screen()->availableGeometry().width()-40)),qMax(300,qMin(820,screen()->availableGeometry().height()-60)));
     auto* layout=new QVBoxLayout(this);
-    auto* note=new QLabel(QStringLiteral("TCP inspection targets only this selected LAN address. Scan checks 18 TCP ports sequentially, reads bounded server greetings, and sends a fixed HTTP HEAD request on ports 80, 8000, 8080 and 8888 only. No credentials, TLS interception, payload tests or exploit attempts. Remote responses are unverified claims."),this);
+    auto* note=new QLabel(QStringLiteral("TCP inspection targets only this selected LAN address. Scan checks 19 TCP ports sequentially. Fixed HTTP HEAD on 80, 8000, 8080, 8888; TLS on 443 and 8443, with HEAD only after certificate validation against the selected IP. No certificate bypass, credentials, redirects or exploit attempts. Remote responses are unverified claims."),this);
     note->setWordWrap(true); layout->addWidget(note);
     auto* controls=new QHBoxLayout; scan_=new QPushButton(QStringLiteral("Approve and inspect selected device…"),this); scan_->setObjectName(QStringLiteral("inspectServices")); stop_=new QPushButton(QStringLiteral("Stop inspection / assessment"),this); controls->addWidget(scan_); controls->addWidget(stop_); controls->addStretch(); layout->addLayout(controls);
     scan_status_=new QLabel(this); scan_status_->setWordWrap(true); scan_status_->setTextFormat(Qt::PlainText); layout->addWidget(scan_status_);
@@ -104,7 +104,7 @@ void ServiceDialog::choose_cpe(){
 }
 void ServiceDialog::start_scan(){
     if(browsing_||scanning_||job_.valid()||!target_current()||!lan_.scope.contains(target_)||!still_available(lan_)) return;
-    if(QMessageBox::question(this,QStringLiteral("Approve selected device inspection"),QStringLiteral("Inspect %1 on %2? Only approve a device you own or are authorized to assess. TCP connections and limited HTTP HEAD requests will be sent to this address.").arg(q(ipv4(target_)),lan_.label),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+    if(QMessageBox::question(this,QStringLiteral("Approve selected device inspection"),QStringLiteral("Inspect %1 on %2? Only approve a device you own or are authorized to assess. TCP connections, TLS handshakes on 443/8443 and limited HTTP/HTTPS HEAD requests will be sent to this address. HTTPS requires successful certificate validation.").arg(q(ipv4(target_)),lan_.label),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
     if(!target_current()||!still_available(lan_)) return;
     observations_.clear(); observed_at_=QDateTime::currentDateTimeUtc(); next_=0; scanning_=true;
     part_->setCurrentIndex(0); vendor_->clear(); product_->clear(); version_->clear(); manual_=true; dictionary_candidate_=false; invalidate_assessment(); render_services(); next_port();
@@ -118,7 +118,7 @@ void ServiceDialog::next_port(){
         if(!scanning_) return;
         if(!target_current()||!still_available(lan_)){stop_scan(); scan_status_->setText(QStringLiteral("Interface changed. Partial observations only.")); return;}
         observations_[port]=std::move(observation); render_services(); QTimer::singleShot(50,this,[this]{next_port();});
-    });
+    },(port==443||port==8443)?ServiceTransport::https:ServiceTransport::plain);
 }
 void ServiceDialog::stop_scan(){scanning_=false; probe_.cancel(); render_services(); update_controls();}
 void ServiceDialog::render_services(){

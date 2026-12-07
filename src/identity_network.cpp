@@ -5,6 +5,11 @@
 #include <QNetworkInterface>
 #include <QNetworkDatagram>
 #include <QRandomGenerator>
+#include <QSslConfiguration>
+#include <QSslCertificate>
+#include <QSslError>
+#include <QSslKey>
+#include <QCryptographicHash>
 #include <utility>
 #include <algorithm>
 namespace ks {
@@ -129,7 +134,44 @@ void ServiceBrowse::finish(bool complete) {
 void ServiceBrowse::cancel() {result_={}; allowed_={}; timer_.stop(); socket_.close();}
 ServiceProbe::ServiceProbe(QObject* parent):QObject(parent) {
     socket_.setProxy(QNetworkProxy(QNetworkProxy::NoProxy)); socket_.setReadBufferSize(4097); timer_.setSingleShot(true);
-    connect(&timer_,&QTimer::timeout,this,[this]{finish(connected_?Outcome::open:Outcome::unknown);});
+    tls_socket_.setProxy(QNetworkProxy(QNetworkProxy::NoProxy)); tls_socket_.setReadBufferSize(4097);
+    connect(&timer_,&QTimer::timeout,this,[this]{
+        if(transport_==ServiceTransport::https&&connected_) {if(tls_status_.empty()) tls_status_="TLS handshake timed out"; finish(Outcome::open,tls_evidence());}
+        else finish(connected_?Outcome::open:Outcome::unknown);
+    });
+    connect(&tls_socket_,&QSslSocket::connected,this,[this]{
+        if(!result_) return;
+        connected_=true;
+        if(!QSslSocket::supportsSsl()) {tls_status_="TLS backend unavailable"; finish(Outcome::open,tls_evidence()); return;}
+        timer_.start(2000); tls_socket_.startClientEncryption();
+    });
+    connect(&tls_socket_,&QSslSocket::sslErrors,this,[this](const QList<QSslError>& errors){
+        if(!result_) return;
+        tls_status_="Certificate verification failed; no HTTP request; error codes:";
+        for(qsizetype i=0;i<qMin<qsizetype>(errors.size(),8);++i) {tls_status_+=' '; tls_status_+=std::to_string(static_cast<int>(errors.at(i).error()));}
+        // Qt must reject the connection. Never ignore sslErrors or send HTTP here.
+        const auto cert=tls_socket_.peerCertificate();
+        if(!cert.isNull()) tls_fingerprint_=cert.digest(QCryptographicHash::Sha256).toHex().toStdString();
+    });
+    connect(&tls_socket_,&QSslSocket::encrypted,this,[this]{
+        if(!result_||!tls_status_.empty()) return;
+        tls_verified_=true;
+        const auto protocol=tls_socket_.sessionProtocol();
+        tls_status_=protocol==QSsl::TlsV1_3?"TLS 1.3 verified":protocol==QSsl::TlsV1_2?"TLS 1.2 verified":"TLS verified";
+        const auto cert=tls_socket_.peerCertificate();
+        if(!cert.isNull()) tls_fingerprint_=cert.digest(QCryptographicHash::Sha256).toHex().toStdString();
+        timer_.start(1000);
+        QByteArray request("HEAD / HTTP/1.0\r\nHost: "); request+=target_.toString().toLatin1();
+        if(port_!=443) {request+=':'; request+=QByteArray::number(port_);}
+        request+="\r\nConnection: close\r\n\r\n"; tls_socket_.write(request);
+    });
+    connect(&tls_socket_,&QSslSocket::readyRead,this,[this]{tls_receive();});
+    connect(&tls_socket_,&QSslSocket::disconnected,this,[this]{if(result_&&transport_==ServiceTransport::https) {tls_receive(); if(result_) finish(connected_?Outcome::open:Outcome::unknown,connected_?tls_evidence():identity::Service{});}});
+    connect(&tls_socket_,&QSslSocket::errorOccurred,this,[this](QAbstractSocket::SocketError error){
+        if(!result_||transport_!=ServiceTransport::https) return;
+        if(connected_) {tls_receive(); if(result_) finish(Outcome::open,tls_evidence());}
+        else finish(error==QAbstractSocket::ConnectionRefusedError?Outcome::refused:Outcome::unknown);
+    });
     connect(&socket_,&QTcpSocket::connected,this,[this]{
         if(!result_) return;
         connected_=true; timer_.start(1000);
@@ -142,8 +184,18 @@ ServiceProbe::ServiceProbe(QObject* parent):QObject(parent) {
     connect(&socket_,&QTcpSocket::disconnected,this,[this]{if(result_) {receive(); if(result_) finish(connected_?Outcome::open:Outcome::unknown);}});
     connect(&socket_,&QTcpSocket::errorOccurred,this,[this](QAbstractSocket::SocketError e){if(result_) {if(connected_) {receive(); if(result_) finish(Outcome::open);} else finish(e==QAbstractSocket::ConnectionRefusedError?Outcome::refused:Outcome::unknown);}});
 }
-void ServiceProbe::start(const QHostAddress& source,const QHostAddress& target,quint16 port,std::function<void(ServiceObservation)> result) {
-    cancel(); target_=target; port_=port; result_=std::move(result); connected_=false; bytes_.clear();
+void ServiceProbe::start(const QHostAddress& source,const QHostAddress& target,quint16 port,std::function<void(ServiceObservation)> result,ServiceTransport transport) {
+    cancel(); target_=target; port_=port; result_=std::move(result); transport_=transport;
+    if(transport_==ServiceTransport::https) {
+        auto config=QSslConfiguration::defaultConfiguration();
+        config.setProtocol(QSsl::TlsV1_2OrLater);
+        config.setPeerVerifyMode(QSslSocket::VerifyPeer);
+        config.setLocalCertificateChain({}); config.setPrivateKey(QSslKey());
+        config.setAllowedNextProtocols({QByteArray("http/1.1")});
+        tls_socket_.setSslConfiguration(config); tls_socket_.setPeerVerifyName(target.toString());
+        if(!tls_socket_.bind(source,0)) {finish(Outcome::unknown); return;}
+        timer_.start(750); tls_socket_.connectToHost(target.toString(),port,QIODevice::ReadWrite,QAbstractSocket::IPv4Protocol); return;
+    }
     if(!socket_.bind(source,0)) {finish(Outcome::unknown); return;}
     timer_.start(750); socket_.connectToHost(target,port,QIODevice::ReadWrite);
 }
@@ -154,6 +206,21 @@ void ServiceProbe::receive() {
     auto service=identity::identify(port_,std::string_view(bytes_.constData(),static_cast<std::size_t>(bytes_.size())));
     if(!service.protocol.empty()) finish(Outcome::open,std::move(service));
 }
-void ServiceProbe::finish(Outcome outcome,identity::Service service) {auto callback=std::move(result_); result_={}; timer_.stop(); socket_.abort(); if(callback) callback({outcome,std::move(service)});}
-void ServiceProbe::cancel() {result_={}; timer_.stop(); socket_.abort(); bytes_.clear(); connected_=false;}
+identity::Service ServiceProbe::tls_evidence() {
+    auto evidence=tls_status_.empty()?std::string("TLS handshake not verified; no HTTP request"):tls_status_;
+    if(tls_verified_) evidence+="; no complete HTTP response observed";
+    if(!tls_fingerprint_.empty()) evidence+="; peer certificate SHA-256: "+tls_fingerprint_;
+    return {tls_verified_?"TLS (verified)":"TLS attempt",std::move(evidence),{}};
+}
+void ServiceProbe::tls_receive() {
+    if(!result_||!tls_verified_||!tls_socket_.isEncrypted()) return;
+    if(tls_socket_.bytesAvailable()>0&&tls_socket_.isOpen()) bytes_+=tls_socket_.read(4097-bytes_.size());
+    if(bytes_.size()>4096) {finish(Outcome::open,tls_evidence()); return;}
+    auto service=identity::identify_https(std::string_view(bytes_.constData(),static_cast<std::size_t>(bytes_.size())));
+    if(service.protocol.empty()) return;
+    service.evidence=tls_status_+"; peer certificate SHA-256: "+tls_fingerprint_+" | "+service.evidence;
+    finish(Outcome::open,std::move(service));
+}
+void ServiceProbe::finish(Outcome outcome,identity::Service service) {auto callback=std::move(result_); result_={}; timer_.stop(); socket_.abort(); tls_socket_.abort(); if(callback) callback({outcome,std::move(service)});}
+void ServiceProbe::cancel() {result_={}; timer_.stop(); socket_.abort(); tls_socket_.abort(); bytes_.clear(); connected_=false; tls_verified_=false; tls_status_.clear(); tls_fingerprint_.clear();}
 }
