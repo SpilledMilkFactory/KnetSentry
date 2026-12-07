@@ -308,6 +308,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     connect(inspect_services_, &QPushButton::clicked, this, [this,tabs,intel,cve] { const auto id=inspect_services(); if(!id.isEmpty()) { tabs->setCurrentWidget(intel); intel->setCurrentWidget(cve); if(!cve->show_cve(id)) QMessageBox::information(this,QStringLiteral("Local CVE research"),QStringLiteral("Catalog busy or unavailable. Search locally for %1 when available.").arg(id)); } });
     auto* attack = new AttackPage(storage_.attack_path(), intel);
     intel->addTab(attack, QStringLiteral("MITRE ATT&&CK")); // Escape Qt tab mnemonics.
+    intel->insertTab(1,new CvePage(storage_.cpe_path(),intel,CvePage::Catalog::cpe),QStringLiteral("CPE"));
     tabs->insertTab(4, intel, QStringLiteral("Intelligence"));
     alerts_page_->inspect_attack = [tabs, intel, attack](const QString& id) { tabs->setCurrentWidget(intel); intel->setCurrentWidget(attack); attack->show_technique(id); };
     alerts_page_->summary = [findings_status](const QString& text) { findings_status->setText(QStringLiteral("Saved traffic findings (last analysis): ") + text); };
@@ -722,7 +723,7 @@ QString Window::inspect_services() {
     }
     const auto address=*selected_; const auto lan=*displayed_lan_; const auto mac=devices_.at(address).mac;
     const auto current=[this,lan,address,mac]{return displayed_lan_&&*displayed_lan_==lan&&devices_.contains(address)&&devices_.at(address).mac==mac&&still_available(lan);};
-    ServiceDialog dialog(lan,address,storage_.intelligence_path(),devices_.at(address).services,devices_.at(address).services_at,this,current);
+    ServiceDialog dialog(lan,address,storage_.intelligence_path(),devices_.at(address).services,devices_.at(address).services_at,this,current,storage_.cpe_path());
     dialog.exec();
     if(current()) {
         devices_.at(address).services=dialog.observations(); devices_.at(address).services_at=dialog.observed_at(); update_inspector();

@@ -152,6 +152,7 @@ int main(int argc, char** argv) try {
         ks::Storage local(false, 128, portable_ini, true);
         CHECK(local.settings_status.isEmpty());
         CHECK(local.settings_path() == portable_ini);
+        CHECK(local.cpe_path() == QDir(portable).filePath(QStringLiteral("cpe.sqlite")));
         CHECK(local.raw.size() == 1 && local.indexed.size() == 1);
         CHECK(local.raw.front().portable_default && local.indexed.front().portable_default);
         CHECK(local.raw.front().path == QDir(portable).filePath(QStringLiteral("raw")));

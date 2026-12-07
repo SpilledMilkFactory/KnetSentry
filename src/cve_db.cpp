@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "cve_db.hpp"
+#include "cpe_db.hpp"
+#include <sstream>
 #include <sqlite3.h>
 #include <algorithm>
 #include <chrono>
@@ -135,5 +137,102 @@ std::string detail(const std::string& path,const std::string& id,std::string& er
         auto s=prepare(db.get(),"SELECT record_json FROM cves WHERE id=?"); bind(s.get(),1,id);
         check(sqlite3_step(s.get())==SQLITE_ROW,"CVE record unavailable"); auto value=text(s.get(),0); field(value,2*1024*1024); return value;
     } catch(const std::exception& e) { error=e.what(); return {}; }
+}
+}
+
+namespace ks::cpe {
+namespace {
+using namespace ks::cve;
+bool uuid_ok(std::string_view s) {
+    if(s.size()!=36) return false;
+    for(std::size_t i=0;i<s.size();++i) {
+        const char c=s[i];
+        if(i==8||i==13||i==18||i==23) {if(c!='-') return false;}
+        else if(!((c>='0'&&c<='9')||(c>='a'&&c<='f'))) return false;
+    }
+    return true;
+}
+std::vector<std::string_view> components(std::string_view name) {
+    if(name.size()>2048||!name.starts_with("cpe:2.3:")) return {};
+    std::vector<std::string_view> parts;
+    std::size_t start=0;
+    for(std::size_t i=0;i<name.size();++i) {
+        const auto c=static_cast<unsigned char>(name[i]);
+        if(c<=32||c==127) return {};
+        if(c=='\\') {
+            if(++i==name.size()||static_cast<unsigned char>(name[i])<=32||static_cast<unsigned char>(name[i])==127) return {};
+        } else if(c==':') {parts.push_back(name.substr(start,i-start)); start=i+1;}
+    }
+    parts.push_back(name.substr(start));
+    if(parts.size()!=13||(parts[2]!="a"&&parts[2]!="o"&&parts[2]!="h")||std::any_of(parts.begin(),parts.end(),[](auto p){return p.empty();})) return {};
+    return parts;
+}
+}
+std::optional<identity::Product> selection(std::string_view name) {
+    const auto parts=components(name); if(parts.empty()) return {};
+    identity::Product p{std::string(parts[3]),std::string(parts[4]),"1",std::string(parts[2])};
+    if(!identity::valid_product(p)) return {};
+    p.version.clear(); return p;
+}
+cve::Import import_page(const std::string& path,const std::string& json,std::int64_t expected_start,int expected_limit) {
+    cve::Import result;
+    try {
+        check(!json.empty()&&json.size()<=max_page_bytes,"NVD JSON page must be 1 byte to 16 MiB");
+        auto deadline=Clock::now()+std::chrono::seconds(30); auto db=open(path,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE,deadline); auto* d=db.get();
+        auto meta=prepare(d,"SELECT json_extract(?1,'$.format'),json_extract(?1,'$.version'),json_type(?1,'$.products'),json_array_length(?1,'$.products'),json_extract(?1,'$.startIndex'),json_extract(?1,'$.totalResults'),json_extract(?1,'$.resultsPerPage')");
+        bind(meta.get(),1,json); sqlcheck(sqlite3_step(meta.get())==SQLITE_ROW,d);
+        check(text(meta.get(),0)=="NVD_CPE"&&text(meta.get(),1)=="2.0"&&text(meta.get(),2)=="array","Expected NVD CPE API 2.0 JSON page");
+        for(int i=3;i<=6;++i) check(sqlite3_column_type(meta.get(),i)==SQLITE_INTEGER,"Invalid NVD CPE pagination");
+        const auto n=sqlite3_column_int64(meta.get(),3),start=sqlite3_column_int64(meta.get(),4),total=sqlite3_column_int64(meta.get(),5),declared=sqlite3_column_int64(meta.get(),6);
+        check(n>=0&&n<=2000&&start>=0&&total>=start&&n<=total-start&&declared==n&&expected_limit>0&&expected_limit<=2000&&n<=expected_limit&&(expected_start<0||start==expected_start)&&(n>0||start==total),"Unexpected NVD CPE page offset, size or progress");
+        meta.reset();
+        exec(d,"PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS cpes(id TEXT PRIMARY KEY,created TEXT NOT NULL,modified TEXT NOT NULL,deprecated INTEGER NOT NULL CHECK(deprecated IN (0,1)),name TEXT NOT NULL,title TEXT NOT NULL,record_json TEXT NOT NULL);");
+        auto rows=prepare(d,R"SQL(SELECT json_type(p.value,'$.cpe'),json_extract(p.value,'$.cpe.cpeNameId'),json_extract(p.value,'$.cpe.created'),json_extract(p.value,'$.cpe.lastModified'),json_type(p.value,'$.cpe.deprecated'),json_extract(p.value,'$.cpe.cpeName'),COALESCE((SELECT json_extract(t.value,'$.title') FROM json_each(p.value,'$.cpe.titles') t WHERE json_type(t.value,'$.title')='text' AND lower(json_extract(t.value,'$.lang')) IN ('en','en-us','en-gb') ORDER BY CASE lower(json_extract(t.value,'$.lang')) WHEN 'en' THEN 0 ELSE 1 END LIMIT 1),(SELECT json_extract(t.value,'$.title') FROM json_each(p.value,'$.cpe.titles') t WHERE json_type(t.value,'$.title')='text' LIMIT 1),''),json_extract(p.value,'$.cpe') FROM json_each(?,'$.products') p)SQL");
+        bind(rows.get(),1,json);
+        auto put=prepare(d,"INSERT INTO cpes VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET created=excluded.created,modified=excluded.modified,deprecated=excluded.deprecated,name=excluded.name,title=excluded.title,record_json=excluded.record_json WHERE excluded.modified>cpes.modified");
+        int rc,received=0,changed=0;
+        while((rc=sqlite3_step(rows.get()))==SQLITE_ROW) {
+            check(text(rows.get(),0)=="object","Invalid CPE object");
+            for(int i=1;i<=7;++i) check(sqlite3_column_type(rows.get(),i)==SQLITE_TEXT,"Invalid CPE field type");
+            auto id=text(rows.get(),1),created=date(text(rows.get(),2)),modified=date(text(rows.get(),3)),deprecated=text(rows.get(),4),name=text(rows.get(),5),title=text(rows.get(),6),record=text(rows.get(),7);
+            for(auto& c:id) if(c>='A'&&c<='F') c=static_cast<char>(c-'A'+'a');
+            check(uuid_ok(id)&&modified>=created&&(deprecated=="true"||deprecated=="false")&&!components(name).empty(),"Invalid CPE ID, name, deprecation or date order");
+            field(title,65536,false); field(record,2*1024*1024);
+            bind(put.get(),1,id); bind(put.get(),2,created); bind(put.get(),3,modified); sqlcheck(sqlite3_bind_int(put.get(),4,deprecated=="true") == SQLITE_OK,d); bind(put.get(),5,name); bind(put.get(),6,title); bind(put.get(),7,record);
+            sqlcheck(sqlite3_step(put.get())==SQLITE_DONE,d); changed+=sqlite3_changes(d); ++received; sqlite3_reset(put.get()); sqlite3_clear_bindings(put.get());
+        }
+        sqlcheck(rc==SQLITE_DONE,d); check(received==n,"Incomplete CPE page"); rows.reset(); put.reset(); exec(d,"COMMIT;");
+        result.received=received; result.changed=changed; result.next=start+n; result.total=total;
+    } catch(const std::exception& e) {result.error=e.what();}
+    return result;
+}
+cve::Search search(const std::string& path,const std::string& term,const std::string& after) {
+    cve::Search result;
+    try {
+        field(term,256,false); check(after.empty()||uuid_ok(after),"Invalid CPE page cursor");
+        std::istringstream input(term); std::vector<std::string> tokens; std::string token;
+        while(input>>token) {check(tokens.size()<12,"Use at most 12 search terms"); tokens.push_back(token);}
+        auto deadline=Clock::now()+std::chrono::seconds(20); auto db=open(path,SQLITE_OPEN_READONLY,deadline); auto* d=db.get();
+        auto count=prepare(d,"SELECT count(*) FROM cpes"); sqlcheck(sqlite3_step(count.get())==SQLITE_ROW,d); result.count=sqlite3_column_int64(count.get(),0); count.reset();
+        std::string query="SELECT id,created,modified,CASE deprecated WHEN 1 THEN 'Deprecated' ELSE 'Active' END,substr(title,1,512),name FROM cpes WHERE id>?";
+        for(std::size_t i=0;i<tokens.size();++i) query+=" AND instr(lower(id||' '||name||' '||title),lower(?))>0";
+        query+=" ORDER BY id LIMIT 101";
+        auto s=prepare(d,query.c_str()); bind(s.get(),1,after);
+        for(std::size_t i=0;i<tokens.size();++i) bind(s.get(),static_cast<int>(i+2),tokens[i]);
+        int rc; while((rc=sqlite3_step(s.get()))==SQLITE_ROW) {
+            if(result.rows.size()==static_cast<std::size_t>(page_size)) {result.more=true; break;}
+            result.rows.push_back({text(s.get(),0),text(s.get(),1),text(s.get(),2),text(s.get(),3),text(s.get(),4),text(s.get(),5)});
+        }
+        sqlcheck(rc==SQLITE_ROW||rc==SQLITE_DONE,d);
+    } catch(const std::exception& e) {result.error=e.what(); result.rows.clear(); result.more=false;}
+    return result;
+}
+std::string detail(const std::string& path,const std::string& id,std::string& error) {
+    error.clear();
+    try {
+        check(uuid_ok(id),"Invalid CPE ID"); auto deadline=Clock::now()+std::chrono::seconds(5); auto db=open(path,SQLITE_OPEN_READONLY,deadline);
+        auto s=prepare(db.get(),"SELECT record_json FROM cpes WHERE id=?"); bind(s.get(),1,id); check(sqlite3_step(s.get())==SQLITE_ROW,"CPE record unavailable");
+        auto value=text(s.get(),0); field(value,2*1024*1024); return value;
+    } catch(const std::exception& e) {error=e.what(); return {};}
 }
 }

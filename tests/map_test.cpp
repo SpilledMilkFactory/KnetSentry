@@ -41,8 +41,8 @@ struct WindowTest {
         auto* tabs = qobject_cast<QTabWidget*>(w.centralWidget());
         check(tabs && tabs->count() == 6 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Alerts") && tabs->tabText(4) == QStringLiteral("Intelligence") && tabs->tabText(5) == QStringLiteral("Settings"));
         auto* intel_tabs = qobject_cast<QTabWidget*>(tabs->widget(4));
-        check(intel_tabs && intel_tabs->count() == 2 && intel_tabs->tabText(1) == QStringLiteral("MITRE ATT&&CK"));
-        check(QKeySequence::mnemonic(intel_tabs->tabText(1)).isEmpty());
+        check(intel_tabs && intel_tabs->count() == 3 && intel_tabs->tabText(1) == QStringLiteral("CPE") && intel_tabs->tabText(2) == QStringLiteral("MITRE ATT&&CK"));
+        check(QKeySequence::mnemonic(intel_tabs->tabText(2)).isEmpty());
         auto* history = w.findChild<QTableWidget*>(QStringLiteral("packetHistory"));
         check(history && history->rowCount() == 0 && history->columnCount() == 10);
         tabs->setCurrentIndex(1);
@@ -287,6 +287,22 @@ struct WindowTest {
         check(import->isEnabled()&&detail->toPlainText().contains(QStringLiteral("Synthetic offline fixture only")));
         check(catalog->item(0,5)->text()==QStringLiteral("Synthetic offline fixture only"));
         std::cout << "Offline CVE JSON import and local intelligence GUI: PASS\n";
+        const auto cpe_path=intel.filePath(QStringLiteral("cpe.sqlite"));
+        CvePage dictionary(cpe_path,nullptr,CvePage::Catalog::cpe);
+        const QByteArray cpe_json=R"JSON({"format":"NVD_CPE","version":"2.0","startIndex":0,"totalResults":1,"resultsPerPage":1,"products":[{"cpe":{"cpeNameId":"00000000-0000-4000-8000-000000000001","cpeName":"cpe:2.3:o:fixture:printer_firmware:2.0:*:*:*:*:*:*:*","created":"2025-01-01T00:00:00.000","lastModified":"2025-01-02T00:00:00.000","deprecated":false,"titles":[{"lang":"en","title":"Synthetic Printer Firmware"}]}}]})JSON";
+        dictionary.start_import(cpe_json,0,100);
+        cve_timeout.restart();
+        while(dictionary.busy_&&cve_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
+        check(!dictionary.busy_&&dictionary.table_->rowCount()==1&&dictionary.table_->item(0,5)->text()==QStringLiteral("Synthetic Printer Firmware"));
+        CvePage picker(cpe_path,nullptr,CvePage::Catalog::cpe_picker);
+        check(picker.network_==nullptr&&!picker.remote_available());
+        picker.term_->setText(QStringLiteral("printer firmware")); picker.start_search(false); cve_timeout.restart();
+        while(picker.busy_&&cve_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
+        check(!picker.busy_&&picker.table_->rowCount()==1);
+        picker.table_->setCurrentCell(0,0); cve_timeout.restart();
+        while(picker.busy_&&cve_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
+        const auto choice=picker.selected_cpe(); check(choice&&choice->part=="o"&&choice->vendor=="fixture"&&choice->name=="printer_firmware"&&choice->version.empty());
+        std::cout << "Offline CPE import, product search and version-free dictionary selection: PASS\n";
         // Cached server evidence is a fixture, never a production device or scan.
         std::map<quint16,ServiceObservation> observed;
         observed.emplace(static_cast<quint16>(22),ServiceObservation{Outcome::open,identity::identify(22,"SSH-2.0-OpenSSH_9.2p1 fixture\r\n")});

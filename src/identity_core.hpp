@@ -6,6 +6,7 @@
 namespace ks::identity {
 struct Product {
     std::string vendor, name, version;
+    std::string part{"a"};
     bool operator==(const Product&) const = default;
 };
 struct Service {

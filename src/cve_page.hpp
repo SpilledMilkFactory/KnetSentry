@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "cve_db.hpp"
+#include "cpe_db.hpp"
 #include <QWidget>
 #include <QByteArray>
 #include <QTimer>
@@ -19,7 +20,9 @@ class QUrl;
 namespace ks {
 class CvePage : public QWidget {
 public:
-    explicit CvePage(const QString& path, QWidget* parent = nullptr);
+    enum class Catalog { cve, cpe, cpe_picker };
+    explicit CvePage(const QString& path, QWidget* parent = nullptr, Catalog mode = Catalog::cve);
+    std::optional<identity::Product> selected_cpe() const;
     ~CvePage() override;
     void import_file(const QString& filename);
     bool show_cve(const QString& id);
@@ -46,6 +49,10 @@ private:
     void show_search(const cve::Search& result);
     bool usable_for_import();
     QString path_;
+    Catalog mode_;
+    bool is_cpe() const {return mode_!=Catalog::cve;}
+    bool local_only() const {return mode_==Catalog::cpe_picker;}
+    bool remote_available();
     QLabel *status_{}, *catalog_{};
     QLineEdit *term_{}, *remote_term_{};
     QSpinBox* offset_{};
@@ -56,8 +63,9 @@ private:
     QNetworkReply* reply_{};
     QByteArray received_;
     bool timed_out_{}, too_large_{}, more_{}, busy_{};
-    QElapsedTimer request_clock_, retry_clock_;
-    int retry_delay_ms_{};
+    inline static QElapsedTimer request_clock_, retry_clock_;
+    inline static int retry_delay_ms_{};
+    inline static CvePage* active_remote_{};
     QTimer bulk_timer_;
     bool bulk_{}, stopping_{}, modified_{};
     int bulk_offset_{}, bulk_count_{500}, bulk_retries_{};

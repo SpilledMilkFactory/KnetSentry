@@ -39,7 +39,7 @@ std::optional<std::string> decode(std::string_view s,std::size_t& pos, bool inst
     return {};
 }
 }
-bool valid_product(const Product& p) { return token(p.vendor,false)&&token(p.name,false)&&token(p.version,true)&&p.vendor==lower(p.vendor)&&p.name==lower(p.name); }
+bool valid_product(const Product& p) { return (p.part=="a"||p.part=="o"||p.part=="h")&&token(p.vendor,false)&&token(p.name,false)&&token(p.version,true)&&p.vendor==lower(p.vendor)&&p.name==lower(p.name); }
 bool valid_hostname(std::string_view name) {
     if(name.empty()||name.size()>253||parse_ipv4(name)||name.front()=='.'||name.back()=='.'||!std::any_of(name.begin(),name.end(),[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z');})) return false;
     while(!name.empty()) {const auto n=name.find('.'); const auto label=name.substr(0,n); if(label.empty()||label.size()>63||!std::all_of(label.begin(),label.end(),[](char c){return alnum(c)||c=='-'||c=='_';})) return false; if(n==name.npos) break; name.remove_prefix(n+1);}
