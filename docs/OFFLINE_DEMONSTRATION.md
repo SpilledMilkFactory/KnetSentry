@@ -1,0 +1,103 @@
+<!--
+SPDX-FileCopyrightText: 2026 Chris Sutton
+SPDX-License-Identifier: CC-BY-SA-4.0
+-->
+# Offline synthetic-PCAP demonstration
+
+This exercise is a **test-only, file-based investigation**, not an attack, scan, capture replay, or live device simulation. It covers every implemented defensive rule, the packet index and supporting evidence navigation, contextual Enterprise ATT&CK research, and an independent real CVE lookup. It does not establish detection of exploitation, device CVE applicability, live IDS coverage, or complete ATT&CK technique coverage.
+
+## 1. Prepare a fresh portable laboratory (Linux)
+
+Close the normal portable application and any database browser connected to its intelligence databases. Run from the repository root as your ordinary user. Do not use sudo, setcap, packet replay utilities, or discovery/capture controls for this exercise. You can disconnect the network entirely. No extra packages are needed beyond the usual build dependencies. The helper creates a fresh private directory under your home, with its own executable and data; no existing lab is reused or overwritten.
+
+```bash
+cmake --preset release && cmake --build --preset release --parallel 4
+lab=$(bash scripts/prepare_offline_demo.sh "$HOME/KnetSentry-portable-dev/KnetSentry-data")
+printf 'Laboratory: %s\n' "$lab"
+```
+
+If either command fails, stop rather than continue with an empty or invalid path. The helper requires a successful Release build with tests enabled and regular readable local `cve.sqlite` and `attack.sqlite` files. It refuses existing SQLite journal/WAL/SHM sidecars; keep the original application and database tools closed throughout copying. It uses the actual read-only CVE accessor and normal importer to extract **only CVE-2024-3094** into a new small catalog. It makes an independent copy of the ATT&CK database (about 105 MiB on the previously qualified installation, using a copy-on-write clone where supported). No production settings, raw captures, packet history, inventory, or full CVE catalog are copied. No database link is created; the original databases are not changed. If the helper fails it leaves its new private directory for inspection; it does not delete anything from the original installation.
+
+The resulting layout (the application creates raw/indexed UUID folders at first launch):
+
+```
+KnetSentry-offline-demo.<random>/
+  knetsentry                     # ordinary executable, no provisioned capture capability
+  fixtures/                      # staged files, not indexed automatically
+    capture-00000000-0000-4000-8000-000000000001.pcap
+    capture-00000000-0000-4000-8000-000000000002.pcap
+  KnetSentry-data/
+    cve.sqlite                   # one real, unrelated research record
+    attack.sqlite                # independent copy of installed catalog
+```
+
+Launch `"$lab/knetsentry"`. In Settings verify the running executable, settings file, and raw/indexed defaults all point inside this new lab. Keep raw and indexed retention at zero (the fixtures are dated 2026-01-01 UTC), raw recording disabled, and sufficient free space for the default 128 MiB reserve. In Traffic disable **Automatically index completed recordings**. If a startup indexing pass ran, wait until it finishes; the staged captures are still outside the configured raw directory. Go to Settings → raw storage → **Open data folder**, and note its actual path. Close the app or leave it running with automatic indexing disabled. Do not add external directories. The shell commands below are for a Bash session where `lab` still holds the newly created path; they verify exactly one generated raw directory exists.
+
+```bash
+raw=("$lab"/KnetSentry-data/raw/KnetSentry-*-raw)
+[[ ${#raw[@]} -eq 1 && -d "${raw[0]}" ]] &&
+  cp -- "$lab/fixtures/capture-00000000-0000-4000-8000-000000000001.pcap" "${raw[0]}/"
+```
+
+Alternatively use Dolphin to copy only the file ending `0001.pcap` into the lab's raw data folder, never into the normal application's raw folder. If you closed the lab app, reopen it.
+
+## 2. Negative control (baseline)
+
+In Traffic click **Index saved captures** and wait for completion. Expected: one imported file, 34 indexed rows, one skipped record, no failures. The unsupported non-IPv4 record is intentionally skipped. Select the lab indexed location. Clear address, port and protocol filters and click **Search / newest**: 34 records. In Alerts enter `10.77.0.1/24` as the editable monitor scope, select the lab indexed location, and click **Analyze saved traffic**. Expected: **0 findings, 33 scoped / 34 examined**. The control includes two near-threshold groups (11 ports and 7 peers), excluded monitor traffic, ordinary UDP/ICMP and one unrelated-subnet TCP observation; the last is indexed but not analyzed under this scope. The control is not intended to prove all possible benign traffic is harmless.
+
+## 3. Positive control (all four rules)
+
+Copy the second staged capture into the same lab raw folder (not the original installation):
+
+```bash
+[[ ${#raw[@]} -eq 1 && -d "${raw[0]}" ]] &&
+  cp -- "$lab/fixtures/capture-00000000-0000-4000-8000-000000000002.pcap" "${raw[0]}/"
+```
+
+In Traffic click **Index saved captures** again. Expected: one additional imported file / 26 rows, one already indexed, zero new skipped records, no failures. Clear filters and search: 60 records total. Running indexing again should report two already indexed, zero new rows. Then return to Alerts, ensure the scope is still `10.77.0.1/24`, and analyze again. Expected: **4 findings (3 Review, 1 Info), 59 scoped / 60 examined**, no partial warning. The timestamp window is relative to the latest retained capture timestamp, not current wall-clock time.
+
+| Level | Rule | Source | Destination | Port | Count | ATT&CK context |
+| --- | --- | --- | --- | --- | ---: | --- |
+| Review | Many TCP destination ports | 10.77.0.20 | 10.77.0.50 | Multiple | 12 distinct ports | Possible T1046 |
+| Review | Many LAN destinations on one TCP port | 10.77.0.21 | Multiple LAN peers | 8443 | 8 distinct destinations | Possible T1046 |
+| Info | Legacy service-port traffic | 10.77.0.22 | 10.77.0.30 | 23 | 2 packets | None |
+| Review | SMB-port traffic across subnet boundary | 10.77.0.23 | 192.0.2.10 | 445 | 1 packet | None |
+
+Rows may be ordered differently from the table. The positive file includes duplicate observations; they do not increase distinct-port/peer counts. TCP headers represent synthetic observations, not confirmed successful connections or actual scanning. The outside address is a documentation address and no data is transmitted. The private subnet is fictional for this exercise; do not approve it in Network or send packets to it.
+
+## 4. Investigate each finding
+
+Select each finding, read its explanation and choose **Inspect example in Traffic**. The selected row must belong to the positive capture, with the expected source and the corresponding destination/port (for the first two: 10.77.0.50:22011 and 10.77.0.67:8443). The legacy and SMB examples are 10.77.0.30:23 and 192.0.2.10:445. The row's packet ID is shard-local and may depend on import order; do not expect a particular ID. Return to Alerts and reanalyze if needed.
+
+For both fan-out findings, **Research possible ATT&CK technique** should be enabled. It opens Enterprise ATT&CK and searches T1046. Select the actual T1046 row (Network Service Discovery); other descriptions may mention that ID and also match. Inspect source information and related objects. No confirmed technique detection is claimed. For legacy-port and cross-subnet SMB findings, the research button must remain disabled, and no technique mapping is supported.
+
+In Intelligence → CVE, independently search `CVE-2024-3094`, select the row, and inspect its description and source record. The lab has exactly one real record copied from the user's own installed catalog; no download is needed. This CVE is unrelated to the synthetic packet observations and must not appear as an automatically applicable device vulnerability. Do not infer exploitation or a vulnerable product from port numbers.
+
+## 5. Negative and persistence checks
+
+- Traffic filters: address `10.77.0.20` with TCP gives 14 rows (12 distinct ports plus two duplicate observations); clear address and protocol then filter port 23 for two rows; clear port and select UDP for two rows.
+- Alerts with unrelated scope `10.78.0.1/24`: zero scoped rows and zero findings. Restore `10.77.0.1/24` and reanalyze to restore the four findings. Invalid scope should refuse analysis.
+- Exit/reopen the **lab** app; saved Traffic remains 60 rows, both intelligence catalogs remain accessible, and manual analysis with the explicit lab scope still returns four findings. No live monitoring starts automatically. The Network tab need not contain synthetic devices: offline indexing does not replay traffic into the live map.
+- Optional integrity check after closing the lab, using the already-installed SQLite CLI:
+
+```bash
+find "$lab/KnetSentry-data" -type f -name '*.sqlite' \
+    -exec sqlite3 -readonly '{}' 'PRAGMA integrity_check;' \;
+find "$lab/KnetSentry-data/indexed" -type f -name 'traffic.sqlite' \
+    -exec sqlite3 -readonly -header -column '{}' \
+    'SELECT segment,indexed,skipped FROM capture_segments ORDER BY segment; SELECT COUNT(*) AS packets FROM packets;' \;
+```
+
+Expected `ok` for each database; segment counts 34/1 and 26/0, total 60. The native regression also tests pruning all these old packet rows and refusing reimport after retention; do not enable deletion on the original application. After the exercise, close the lab and retain its reports/screenshots if desired, or remove **only the new lab directory** through your file manager. Leave your normal portable folder untouched.
+
+## Automated coverage and reproducibility
+
+`ctest --preset release --no-tests=error -R '^offline_demo$' --verbose` runs the deterministic native regression. It invokes production PCAP import, SQLite search, defensive analysis, supporting packet lookup, ATT&CK mapping/search, independent CVE import/search and retention. Test-only STIX/CVE records exist only in its disposable test directory; the export option generates only the PCAPs (plus an optional explicitly supplied real CVE source record). Both captures are classic little-endian Ethernet PCAP, UTC 2026-01-01 00:00 and 00:01, with 60-byte frames, no application payload and one intentionally unsupported non-IPv4 Ethernet record. Their combined size is 4,684 bytes. Neither the test nor preparation helper opens network sockets or performs a scan or replay. The existing GUI test covers the actual writer, indexing, navigation and offline intelligence. Rendered combined manual GUI verification remains a target task.
+
+For independently generating only the two PCAP files into a **new** directory:
+
+```bash
+./build/reboot-release/ks_offline_demo_test --write-fixtures ./offline-demo-fixtures
+```
+
+The generated PCAPs are ignored by Git; the reproducible generator is the public test source. Do not commit private capture files, source catalog files, or normal application settings. This exercise is not physical Pi performance qualification, a test of full NVD synchronization, or proof of comprehensive vulnerability/ATT&CK detection coverage.

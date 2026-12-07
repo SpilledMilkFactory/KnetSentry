@@ -50,6 +50,10 @@ This product uses data from the NVD API but is not endorsed or certified by the 
 
 Open **Intelligence → MITRE ATT&CK**. Import official STIX 2.1 collection JSON or explicitly download the versioned Enterprise, Mobile and ICS v20.1 collections one at a time. The portable `KnetSentry-data/attack.sqlite` retains all imported object types and relationships, with source version, status, and license. Search offline by ID, name or description, filter by object type, and inspect source records and related objects. The two fan-out findings offer T1046 research context only, not confirmed technique detection. No catalog is bundled yet. See [MITRE ATT&CK intelligence](docs/USER_GUIDE.md#mitre-attck-intelligence). Data is subject to MITRE's own license (available in the application and stored catalog); no endorsement is implied.
 
+## Offline demonstration
+
+The [offline synthetic-PCAP demonstration](docs/OFFLINE_DEMONSTRATION.md) provides an isolated, repeatable negative/positive test of all four defensive rules, packet evidence navigation, ATT&CK research and independent CVE lookup. It creates no network traffic and does not mix test captures with real monitoring data.
+
 ## Targets
 
 Linux AMD64 (Debian 12 ABI target, Ubuntu development), Linux AArch64 (Raspberry Pi 3B+ minimum hardware target, Pi 4/5 for increased capacity), Windows AMD64/ARM64 and macOS Intel/Apple Silicon. Target status and actual qualification are in [Project status](docs/PROJECT_STATUS.md). No portable release artifacts are published yet.
