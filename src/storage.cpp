@@ -122,6 +122,10 @@ bool Storage::portable_ready() const {
     const QFileInfo root(portable_root_), file(settings_.fileName());
     return root.isDir() && root.isWritable() && !root.isSymLink() && root.canonicalFilePath() == portable_root_ && !file.isSymLink();
 }
+QString Storage::intelligence_path() const {
+    if (temporary_ || portable_root_.isEmpty() || !portable_ready()) return {};
+    return QDir(portable_root_).filePath(QStringLiteral("cve.sqlite"));
+}
 Storage::~Storage() { stop_recording(); }
 void Storage::persist() {
     if (temporary_) return;

@@ -3,6 +3,7 @@
 #include "window.hpp"
 #include "traffic_page.hpp"
 #include "alerts_page.hpp"
+#include "cve_page.hpp"
 #include <QScreen>
 #include <QApplication>
 #include <QGraphicsScene>
@@ -294,6 +295,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     tabs->insertTab(2, traffic_page_, QStringLiteral("Traffic"));
     alerts_page_ = new AlertsPage(storage_, tabs);
     tabs->insertTab(3, alerts_page_, QStringLiteral("Alerts"));
+    tabs->insertTab(4, new CvePage(storage_.intelligence_path(), tabs), QStringLiteral("Intelligence"));
     alerts_page_->summary = [findings_status](const QString& text) { findings_status->setText(QStringLiteral("Saved traffic findings (last analysis): ") + text); };
     alerts_page_->inspect = [this, tabs](const QString& path, Ip address, std::int64_t id) { tabs->setCurrentWidget(traffic_page_); traffic_page_->select_evidence(path, address, id); };
     traffic_page_->index_changed = [this, tabs] { if (alerts_page_ && (tabs->currentWidget() == alerts_page_ || tabs->currentIndex() == 0)) alerts_page_->refresh(); else if (alerts_page_) alerts_page_->invalidate(); };

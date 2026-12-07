@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: 2026 Chris Sutton
+// SPDX-License-Identifier: MIT
+#include "cve_db.hpp"
+#include <sqlite3.h>
+#include <algorithm>
+#include <chrono>
+#include <memory>
+#include <string_view>
+#include <stdexcept>
+namespace ks::cve {
+namespace {
+using Db = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
+using Stmt = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+using Clock = std::chrono::steady_clock;
+void check(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
+void sqlcheck(bool ok, sqlite3* db) { if (!ok) throw std::runtime_error(sqlite3_errmsg(db)); }
+void exec(sqlite3* db, const char* sql) { sqlcheck(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK, db); }
+Stmt prepare(sqlite3* db, const char* sql) {
+    sqlite3_stmt* raw = nullptr;
+    const int rc = sqlite3_prepare_v2(db, sql, -1, &raw, nullptr);
+    Stmt stmt(raw, sqlite3_finalize); sqlcheck(rc == SQLITE_OK, db); return stmt;
+}
+void bind(sqlite3_stmt* s, int i, const std::string& value) {
+    sqlcheck(sqlite3_bind_text(s, i, value.data(), static_cast<int>(value.size()), SQLITE_TRANSIENT) == SQLITE_OK, sqlite3_db_handle(s));
+}
+std::string text(sqlite3_stmt* s, int i) {
+    const auto* p = sqlite3_column_text(s, i);
+    return p ? std::string(reinterpret_cast<const char*>(p), static_cast<std::size_t>(sqlite3_column_bytes(s, i))) : std::string{};
+}
+bool digits(std::string_view value) {
+    return !value.empty() && std::all_of(value.begin(),value.end(),[](char c){return c>='0'&&c<='9';});
+}
+bool id_ok(const std::string& id) {
+    return id.size()>=13 && id.size()<=28 && id.starts_with("CVE-") && id[8]=='-' &&
+        digits(std::string_view(id).substr(4,4)) && digits(std::string_view(id).substr(9));
+}
+std::string date(std::string value) {
+    // NVD dates are UTC. Normalize optional fractional seconds and trailing Z for lexical comparison.
+    if (!value.empty() && value.back() == 'Z') value.pop_back();
+    const std::string_view v(value);
+    check(v.size()>=19 && v.size()<=26 && v[4]=='-' && v[7]=='-' && v[10]=='T' && v[13]==':' && v[16]==':' &&
+          digits(v.substr(0,4)) && digits(v.substr(5,2)) && digits(v.substr(8,2)) && digits(v.substr(11,2)) &&
+          digits(v.substr(14,2)) && digits(v.substr(17,2)) && (v.size()==19 || (v[19]=='.' && digits(v.substr(20)))), "Invalid NVD timestamp");
+    const int year = std::stoi(value.substr(0,4)), month = std::stoi(value.substr(5,2)), day = std::stoi(value.substr(8,2));
+    check(std::chrono::year_month_day(std::chrono::year(year), std::chrono::month(static_cast<unsigned>(month)), std::chrono::day(static_cast<unsigned>(day))).ok() &&
+          std::stoi(value.substr(11,2)) < 24 && std::stoi(value.substr(14,2)) < 60 && std::stoi(value.substr(17,2)) < 60, "Invalid NVD calendar date");
+    if (value.size() == 19) value += '.';
+    value.resize(26, '0'); return value;
+}
+Db open(const std::string& path, int flags, Clock::time_point& deadline) {
+    check(!path.empty() && path.find('\0') == std::string::npos, "CVE database path unavailable");
+    sqlite3* raw = nullptr;
+    const auto rc = sqlite3_open_v2(path.c_str(), &raw, flags | SQLITE_OPEN_NOFOLLOW, nullptr);
+    Db db(raw, sqlite3_close); check(raw != nullptr, "Cannot open CVE database"); sqlcheck(rc == SQLITE_OK, raw);
+    sqlite3_busy_timeout(raw, 200);
+    sqlite3_limit(raw, SQLITE_LIMIT_LENGTH, 32 * 1024 * 1024);
+    sqlite3_progress_handler(raw, 1000, [](void* p) { return Clock::now() >= *static_cast<Clock::time_point*>(p) ? 1 : 0; }, &deadline);
+    exec(raw, "PRAGMA trusted_schema=OFF; PRAGMA cache_size=-2048; PRAGMA temp_store=MEMORY;");
+    return db;
+}
+void field(const std::string& value, std::size_t max, bool required = true) {
+    check((!required || !value.empty()) && value.size() <= max && value.find('\0') == std::string::npos, "Invalid or oversized CVE field");
+}
+}
+Import import_page(const std::string& path, const std::string& json, std::int64_t expected_start, int expected_limit) {
+    Import result;
+    try {
+        check(!json.empty() && json.size() <= max_page_bytes, "NVD JSON page must be 1 byte to 16 MiB");
+        auto deadline = Clock::now() + std::chrono::seconds(30);
+        auto db = open(path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, deadline);
+        auto* d = db.get();
+        auto meta = prepare(d, "SELECT json_extract(?1,'$.format'),json_extract(?1,'$.version'),json_type(?1,'$.vulnerabilities'),json_array_length(?1,'$.vulnerabilities'),json_extract(?1,'$.startIndex'),json_extract(?1,'$.totalResults'),json_extract(?1,'$.resultsPerPage')");
+        bind(meta.get(),1,json); sqlcheck(sqlite3_step(meta.get()) == SQLITE_ROW,d);
+        check(text(meta.get(),0)=="NVD_CVE" && text(meta.get(),1)=="2.0" && text(meta.get(),2)=="array", "Expected NVD CVE API 2.0 JSON page");
+        for (int i=3;i<=6;++i) check(sqlite3_column_type(meta.get(),i)==SQLITE_INTEGER,"Invalid NVD pagination");
+        const auto n=sqlite3_column_int64(meta.get(),3), start=sqlite3_column_int64(meta.get(),4), total=sqlite3_column_int64(meta.get(),5), declared=sqlite3_column_int64(meta.get(),6);
+        check(n>=0 && n<=2000 && start>=0 && total>=0 && start<=total && n<=total-start && declared==n,"Invalid or oversized NVD page range");
+        check(expected_limit>0 && expected_limit<=2000 && n<=expected_limit && (expected_start<0 || start==expected_start) && (n>0 || start==total), "Unexpected NVD page offset, size or progress");
+        meta.reset();
+        exec(d,"PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS cves(id TEXT PRIMARY KEY,published TEXT NOT NULL,modified TEXT NOT NULL,status TEXT NOT NULL,description TEXT NOT NULL,score TEXT NOT NULL,record_json TEXT NOT NULL);");
+        auto rows=prepare(d,R"SQL(SELECT json_type(value,'$.cve'),json_extract(value,'$.cve.id'),json_extract(value,'$.cve.published'),json_extract(value,'$.cve.lastModified'),json_extract(value,'$.cve.vulnStatus'),
+            COALESCE((SELECT json_extract(e.value,'$.value') FROM json_each(value,'$.cve.descriptions') e WHERE json_extract(e.value,'$.lang')='en' LIMIT 1),''),json_extract(value,'$.cve') FROM json_each(?,'$.vulnerabilities'))SQL");
+        bind(rows.get(),1,json);
+        auto put=prepare(d,"INSERT INTO cves VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET published=excluded.published,modified=excluded.modified,status=excluded.status,description=excluded.description,score=excluded.score,record_json=excluded.record_json WHERE excluded.modified>cves.modified");
+        auto metric=prepare(d,R"SQL(SELECT json_extract(m.value,'$.cvssData.version'),json_extract(m.value,'$.cvssData.baseScore'),json_extract(m.value,'$.source') FROM json_each(?,'$.metrics') v JOIN json_each(v.value) m WHERE v.key IN ('cvssMetricV40','cvssMetricV31','cvssMetricV30','cvssMetricV2') AND json_type(m.value,'$.cvssData.baseScore') IN ('integer','real') AND json_extract(m.value,'$.cvssData.baseScore') BETWEEN 0 AND 10 ORDER BY CASE v.key WHEN 'cvssMetricV40' THEN 0 WHEN 'cvssMetricV31' THEN 1 WHEN 'cvssMetricV30' THEN 2 ELSE 3 END, CASE json_extract(m.value,'$.type') WHEN 'Primary' THEN 0 ELSE 1 END, json_extract(m.value,'$.source') LIMIT 1)SQL");
+        int rc; int changed=0, received=0;
+        while ((rc=sqlite3_step(rows.get()))==SQLITE_ROW) {
+            check(text(rows.get(),0)=="object", "Invalid CVE object");
+            for (int i=1;i<=6;++i) check(sqlite3_column_type(rows.get(),i)==SQLITE_TEXT,"Invalid CVE field type");
+            auto id=text(rows.get(),1), pub=date(text(rows.get(),2)), mod=date(text(rows.get(),3)), status=text(rows.get(),4), desc=text(rows.get(),5), record=text(rows.get(),6);
+            check(id_ok(id) && mod>=pub,"Invalid CVE ID or date order"); field(status,128); field(desc,65536,false); field(record,2*1024*1024);
+            std::string score;
+            if (status!="Rejected") {
+                bind(metric.get(),1,record); const int mr=sqlite3_step(metric.get());
+                if (mr==SQLITE_ROW) {
+                    const auto version=text(metric.get(),0), value=text(metric.get(),1), source=text(metric.get(),2);
+                    field(source,512,false); field(version,16); field(value,32);
+                    score="CVSS "+version+" / "+value+" / "+(source.empty()?"source unspecified":source);
+                } else sqlcheck(mr==SQLITE_DONE,d);
+                sqlite3_reset(metric.get()); sqlite3_clear_bindings(metric.get());
+            }
+            bind(put.get(),1,id); bind(put.get(),2,pub); bind(put.get(),3,mod); bind(put.get(),4,status); bind(put.get(),5,desc); bind(put.get(),6,score); bind(put.get(),7,record);
+            sqlcheck(sqlite3_step(put.get())==SQLITE_DONE,d); changed+=sqlite3_changes(d); ++received;
+            sqlite3_reset(put.get()); sqlite3_clear_bindings(put.get());
+        }
+        sqlcheck(rc==SQLITE_DONE,d); check(received==n,"Incomplete CVE page");
+        rows.reset(); put.reset(); metric.reset(); exec(d,"COMMIT;");
+        result.received=received; result.changed=changed; result.next=start+n; result.total=total;
+    } catch(const std::exception& e) { result.error=e.what(); }
+    return result;
+}
+Search search(const std::string& path,const std::string& term,const std::string& after) {
+    Search result;
+    try {
+        field(term,256,false); check(after.empty()||id_ok(after),"Invalid CVE page cursor");
+        auto deadline=Clock::now()+std::chrono::seconds(20); auto db=open(path,SQLITE_OPEN_READONLY,deadline); auto* d=db.get();
+        auto count=prepare(d,"SELECT count(*) FROM cves"); sqlcheck(sqlite3_step(count.get())==SQLITE_ROW,d); result.count=sqlite3_column_int64(count.get(),0); count.reset();
+        auto exact=term;
+        for (auto& c:exact) if(c>='a'&&c<='z') c=static_cast<char>(c-'a'+'A');
+        const bool id_search=id_ok(exact);
+        auto s=prepare(d,id_search ? "SELECT id,published,modified,status,substr(description,1,512),score FROM cves WHERE id>?1 AND id=?2 ORDER BY id LIMIT 101" : "SELECT id,published,modified,status,substr(description,1,512),score FROM cves WHERE id>?1 AND (?2='' OR instr(lower(id),lower(?2))>0 OR instr(lower(description),lower(?2))>0 OR instr(lower(record_json),lower(?2))>0) ORDER BY id LIMIT 101");
+        bind(s.get(),1,after); bind(s.get(),2,id_search?exact:term); int rc;
+        while((rc=sqlite3_step(s.get()))==SQLITE_ROW) {
+            if(result.rows.size()==static_cast<std::size_t>(page_size)) { result.more=true; break; }
+            result.rows.push_back({text(s.get(),0),text(s.get(),1),text(s.get(),2),text(s.get(),3),text(s.get(),4),text(s.get(),5)});
+        }
+        sqlcheck(rc==SQLITE_ROW||rc==SQLITE_DONE,d);
+    } catch(const std::exception& e) { result.error=e.what(); result.rows.clear(); result.more=false; }
+    return result;
+}
+std::string detail(const std::string& path,const std::string& id,std::string& error) {
+    error.clear();
+    try {
+        check(id_ok(id),"Invalid CVE ID"); auto deadline=Clock::now()+std::chrono::seconds(5); auto db=open(path,SQLITE_OPEN_READONLY,deadline);
+        auto s=prepare(db.get(),"SELECT record_json FROM cves WHERE id=?"); bind(s.get(),1,id);
+        check(sqlite3_step(s.get())==SQLITE_ROW,"CVE record unavailable"); auto value=text(s.get(),0); field(value,2*1024*1024); return value;
+    } catch(const std::exception& e) { error=e.what(); return {}; }
+}
+}
