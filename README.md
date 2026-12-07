@@ -38,7 +38,7 @@ The desktop has six top tabs: Dashboard (actual status and totals), Network (the
 
 ## Defensive findings
 
-Open **Alerts** to analyze one configured indexed location. The selected monitor IPv4 address/prefix is prefilled from Network, and can be edited for offline review. Four explainable rules flag unusual TCP destination-port or LAN peer diversity, common legacy service ports, and TCP port 445 crossing the selected subnet. Select a finding to inspect its explanation and an actual supporting indexed packet in Traffic. Dashboard and Alerts refresh analysis after index passes while visible. Findings are read-only, derived from the latest 15 minutes of retained capture time (up to 20,000 rows); they are review hints, not confirmed attacks, live IDS events, or verified service identities. See [defensive findings](docs/USER_GUIDE.md#defensive-findings).
+Open **Alerts** to analyze one configured indexed location. The selected monitor IPv4 address/prefix is prefilled from Network, and can be edited for offline review. Six explainable observation rules flag TCP destination-port or LAN peer diversity, common legacy service ports, TCP port 445 crossing the selected subnet, outside-subnet destination diversity and repeated outside-subnet observations. A seventh finding correlates qualified LAN diversity patterns from the same source. Select a finding to inspect its explanation and an actual supporting indexed packet in Traffic. Dashboard and Alerts refresh analysis after index passes while visible. Findings are read-only, derived from the latest 15 minutes of retained capture time (up to 20,000 rows); they are review hints, not confirmed attacks, live IDS events, or verified service identities. See [defensive findings](docs/USER_GUIDE.md#defensive-findings).
 
 ## CVE intelligence
 
@@ -48,11 +48,11 @@ This product uses data from the NVD API but is not endorsed or certified by the 
 
 ## MITRE ATT&CK intelligence
 
-Open **Intelligence → MITRE ATT&CK**. Import official STIX 2.1 collection JSON or explicitly download the versioned Enterprise, Mobile and ICS v20.1 collections one at a time. The portable `KnetSentry-data/attack.sqlite` retains all imported object types and relationships, with source version, status, and license. Search offline by ID, name or description, filter by object type, and inspect source records and related objects. The two fan-out findings offer T1046 research context only, not confirmed technique detection. No catalog is bundled yet. See [MITRE ATT&CK intelligence](docs/USER_GUIDE.md#mitre-attck-intelligence). Data is subject to MITRE's own license (available in the application and stored catalog); no endorsement is implied.
+Open **Intelligence → MITRE ATT&CK**. Import official STIX 2.1 collection JSON or explicitly download the versioned Enterprise, Mobile and ICS v20.1 collections one at a time. The portable `KnetSentry-data/attack.sqlite` retains all imported object types and relationships, with source version, status, and license. Search offline by ID, name or description, filter by object type, and inspect source records and related objects. The two LAN fan-out findings and their correlation offer T1046 research context only, not confirmed technique detection. No catalog is bundled yet. See [MITRE ATT&CK intelligence](docs/USER_GUIDE.md#mitre-attck-intelligence). Data is subject to MITRE's own license (available in the application and stored catalog); no endorsement is implied.
 
 ## Offline demonstration
 
-The [offline synthetic-PCAP demonstration](docs/OFFLINE_DEMONSTRATION.md) provides an isolated, repeatable negative/positive test of all four defensive rules, packet evidence navigation, ATT&CK research and independent CVE lookup. It creates no network traffic and does not mix test captures with real monitoring data.
+The [offline synthetic-PCAP demonstration](docs/OFFLINE_DEMONSTRATION.md) provides an isolated, repeatable negative/positive test of the original four rules and the expanded behavioral/correlation rules, packet evidence navigation, ATT&CK research and independent CVE lookup. It creates no network traffic and does not mix test captures with real monitoring data.
 
 ## Targets
 

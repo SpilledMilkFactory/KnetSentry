@@ -31,5 +31,5 @@ mv -- "$lab/fixtures/cve.sqlite" "$lab/KnetSentry-data/cve.sqlite"
 # Source app must be closed; this is a local independent copy, never a link.
 cp --reflink=auto -- "$source_data/attack.sqlite" "$lab/KnetSentry-data/attack.sqlite"
 chmod 600 "$lab/KnetSentry-data/attack.sqlite"
-printf 'Prepared two staged PCAPs, one real CVE research record and a copy of the local ATT&CK catalog. No production settings or traffic copied.\n' >&2
+printf 'Prepared three staged PCAPs, one real CVE research record and a copy of the local ATT&CK catalog. No production settings or traffic copied.\n' >&2
 printf '%s\n' "$lab"

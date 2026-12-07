@@ -17,6 +17,7 @@ namespace fs = std::filesystem;
 using namespace ks;
 constexpr auto control_name = "capture-00000000-0000-4000-8000-000000000001.pcap";
 constexpr auto positive_name = "capture-00000000-0000-4000-8000-000000000002.pcap";
+constexpr auto expanded_name = "capture-00000000-0000-4000-8000-000000000003.pcap";
 constexpr Ip lan(unsigned last) { return 0x0a4d0000u + last; } // fictional 10.77.0.0/24
 constexpr Ip outside = 0xc000020au, unrelated = 0xc6336414u; // documentation ranges
 constexpr std::uint32_t base = 1767225600u; // 2026-01-01 00:00:00 UTC
@@ -90,6 +91,15 @@ void write_fixtures(const fs::path& dir) {
     positive.tcp(lan(22),lan(30),23); positive.tcp(lan(22),lan(30),23);
     positive.tcp(lan(23),outside,445);
     check(positive.count==26,"positive record count"); positive.write(dir/positive_name);
+    Capture expanded(base+120);
+    for(unsigned i=0;i<12;++i) expanded.tcp(lan(40),lan(50),23000+i);
+    for(unsigned i=0;i<8;++i) expanded.tcp(lan(40),lan(60+i),8443);
+    for(unsigned i=0;i<12;++i) expanded.tcp(lan(41),outside+i,443);
+    for(unsigned i=1;i<5;++i) {
+        expanded.minute=base+120+i*60-expanded.count;
+        expanded.tcp(lan(41),outside,443);
+    }
+    check(expanded.count==36,"expanded record count"); expanded.write(dir/expanded_name);
 }
 void copy_cve(const std::string& source, const std::string& id, const fs::path& destination) {
     std::string error; const auto record=cve::detail(source,id,error);
@@ -128,6 +138,7 @@ void qualify(const fs::path& dir) {
         case FindingKind::peer_fanout: check(p->destination==lan(67)&&p->destination_port==8443&&f.source==lan(21)&&f.destination==0&&f.port==8443&&f.count==8&&std::string_view(finding_attack(f.kind))=="T1046","peer fanout"); break;
         case FindingKind::legacy_port: check(p->destination==lan(30)&&p->destination_port==23&&f.source==lan(22)&&f.destination==lan(30)&&f.port==23&&f.count==2&&!*finding_attack(f.kind),"legacy port"); break;
         case FindingKind::external_smb: check(p->destination==outside&&p->destination_port==445&&f.source==lan(23)&&f.destination==outside&&f.port==445&&f.count==1&&!*finding_attack(f.kind),"boundary SMB"); break;
+        default: throw std::runtime_error("Unexpected expanded finding in original control");
         }
     }
     PacketQuery q; q.address=lan(20); q.protocol=6; check(query_packets(db,q,error).value().size()==14,"source filter including duplicates");
@@ -151,10 +162,31 @@ void qualify(const fs::path& dir) {
         check(matches.error.empty()&&matches.rows.size()==1&&matches.rows.front().external=="T1046","finding context research");
         check(!attack::detail(attack_path,"enterprise-attack",matches.rows.front().id,error).empty()&&error.empty(),"context source detail");
     }
-    check(prune_packets(db,static_cast<std::int64_t>(base+120)*1000000,error),"retention");
+    check(import(expanded_name)==ImportStatus::imported&&result.indexed==36&&result.skipped==0,"expanded import counts");
+    report=analyze_findings(db,*scope,0,stop,error);
+    check(report&&report->examined==96&&report->scoped==95&&report->total_findings==9&&report->correlations==1,"expanded report counts");
+    const auto expanded_rows=query_packets(db,{},error); check(expanded_rows&&expanded_rows->size()==96,"expanded relational rows");
+    unsigned expanded_kinds=0;
+    for(const auto& f:report->findings) {
+        if(f.kind==FindingKind::discovery_correlation) {
+            check(f.source==lan(40)&&f.count==2&&f.correlated_ports==12&&f.correlated_peers==8&&f.related_example_id>0&&f.example_id!=f.related_example_id,"correlated finding");
+            for(const auto id:{f.example_id,f.related_example_id}) {
+                const auto p=std::find_if(expanded_rows->begin(),expanded_rows->end(),[&](const auto& row){return row.id==id;});
+                check(p!=expanded_rows->end()&&p->segment==expanded_name&&p->source==f.source,"correlation supporting packet");
+            }
+            check(std::string_view(finding_attack(f.kind))=="T1046","correlation mapping"); ++expanded_kinds;
+        } else if(f.kind==FindingKind::external_fanout) {
+            check(f.source==lan(41)&&f.count==12&&!*finding_attack(f.kind),"outside diversity"); ++expanded_kinds;
+        } else if(f.kind==FindingKind::recurring_external) {
+            check(f.source==lan(41)&&f.destination==outside&&f.port==443&&f.count==5&&!*finding_attack(f.kind),"outside recurrence"); ++expanded_kinds;
+        }
+    }
+    check(expanded_kinds==3&&import(expanded_name)==ImportStatus::already,"expanded kinds and duplicate refusal");
+    check(prune_packets(db,static_cast<std::int64_t>(base+420)*1000000,error),"retention");
     const auto expired=analyze_findings(db,*scope,0,stop,error); check(expired&&!expired->has_data&&expired->findings.empty(),"expired findings absent");
-    check(import(positive_name)==ImportStatus::already&&query_packets(db,{},error).value().empty(),"retention cannot reintroduce expired rows");
+    check(import(positive_name)==ImportStatus::already&&import(expanded_name)==ImportStatus::already&&query_packets(db,{},error).value().empty(),"retention cannot reintroduce expired rows");
     std::cout<<"Offline demonstration: 61 records, 60 indexed, 1 skipped; negative control, four findings, supporting packets, independent intelligence, duplicate and retention checks: PASS\n";
+    std::cout<<"Expanded demonstration: 96 indexed rows, 95 scoped, nine findings, two distinct correlation examples: PASS\n";
 }
 }
 int main(int argc,char** argv) {

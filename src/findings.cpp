@@ -3,6 +3,7 @@
 #include "findings.hpp"
 #include <sqlite3.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <memory>
 #include <set>
@@ -12,7 +13,7 @@ namespace {
 using Db = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 using Stmt = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
 struct Budget { const std::atomic_bool& stop; std::chrono::steady_clock::time_point deadline; };
-struct Group { Finding finding; std::set<std::uint32_t> distinct; };
+struct Group { Finding finding; std::set<std::uint32_t> distinct; std::int64_t alternate_id{}; };
 using Key = std::tuple<FindingKind, Ip, Ip, unsigned, std::int64_t>;
 constexpr std::int64_t minute = 60000000;
 bool endpoint(Ip ip, const Scope& scope) {
@@ -20,7 +21,7 @@ bool endpoint(Ip ip, const Scope& scope) {
 }
 }
 const char* finding_attack(FindingKind kind) {
-    return kind == FindingKind::port_fanout || kind == FindingKind::peer_fanout ? "T1046" : "";
+    return kind == FindingKind::port_fanout || kind == FindingKind::peer_fanout || kind == FindingKind::discovery_correlation ? "T1046" : "";
 }
 const char* finding_title(FindingKind kind) {
     switch (kind) {
@@ -28,6 +29,9 @@ const char* finding_title(FindingKind kind) {
     case FindingKind::peer_fanout: return "Many LAN destinations on one TCP port";
     case FindingKind::legacy_port: return "Legacy service-port traffic";
     case FindingKind::external_smb: return "SMB-port traffic across subnet boundary";
+    case FindingKind::external_fanout: return "Many outside-subnet TCP destinations";
+    case FindingKind::recurring_external: return "Recurring outside-subnet TCP observations";
+    case FindingKind::discovery_correlation: return "Correlated service-discovery patterns";
     }
     return "Unknown finding";
 }
@@ -37,8 +41,21 @@ const char* finding_detail(FindingKind kind) {
     case FindingKind::peer_fanout: return "At least 8 distinct LAN destinations on one TCP destination port within a fixed UTC minute. Could be administration, normal applications or scanning. Both fan-out rules exclude traffic involving the selected monitor address to reduce self-discovery noise.";
     case FindingKind::legacy_port: return "TCP destination port 21, 23, 110 or 143. These ports commonly carry FTP, Telnet, POP3 or IMAP. Review whether the service is expected and protected; the actual protocol and encryption are unknown.";
     case FindingKind::external_smb: return "TCP destination port 445 with one endpoint outside the selected subnet. Check whether this communication is intended. Outside the subnet does not necessarily mean Internet, and the actual service is not verified.";
+    case FindingKind::external_fanout: return "At least 12 distinct outside-subnet destination addresses from one LAN source in a fixed UTC minute. Review expected applications and destinations. Outside-subnet does not mean Internet or malicious traffic; monitor source excluded.";
+    case FindingKind::recurring_external: return "Same LAN source, outside-subnet destination and TCP destination port observed in at least five distinct UTC minutes in the retained sample. Not proof of periodic beaconing, connection success or command and control; monitor source excluded.";
+    case FindingKind::discovery_correlation: return "Both qualified LAN port-diversity and peer-diversity findings share one non-monitor LAN source, with their latest observations at most five minutes apart. Two constituent examples are available. This is overlapping behavioral context, not two independent attacks or proof of compromise.";
     }
     return "No interpretation available.";
+}
+const char* finding_count_unit(FindingKind kind) {
+    switch (kind) {
+    case FindingKind::port_fanout: return "distinct ports";
+    case FindingKind::peer_fanout:
+    case FindingKind::external_fanout: return "distinct destinations";
+    case FindingKind::recurring_external: return "distinct UTC minutes";
+    case FindingKind::discovery_correlation: return "constituent rule types";
+    default: return "observed packets";
+    }
 }
 std::optional<FindingsReport> analyze_findings(const std::string& path, const Scope& scope,
     std::int64_t cutoff_us, const std::atomic_bool& stop, std::string& error) {
@@ -98,6 +115,7 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
             auto [it, inserted] = groups.try_emplace(Key{kind, src, destination, key_port, bucket});
             auto& g = it->second;
             if (inserted) g.finding = {kind, src, destination, key_port, 0, time, time, id};
+            if (!inserted && g.alternate_id == 0) g.alternate_id = id;
             g.finding.first_us = std::min(g.finding.first_us, time);
             if (distinct) { if (g.distinct.insert(*distinct).second) ++g.finding.count; }
             else ++g.finding.count;
@@ -106,19 +124,60 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
             add(FindingKind::port_fanout, dst, 0, time/minute, port);
             add(FindingKind::peer_fanout, 0, port, time/minute, dst);
         }
+        if (src_local && !dst_local && src != scope.local && port != 0) {
+            add(FindingKind::external_fanout, 0, 0, time/minute, dst);
+            add(FindingKind::recurring_external, dst, port, 0, static_cast<std::uint32_t>(time/minute - report.start_us/minute));
+        }
         if (port == 21 || port == 23 || port == 110 || port == 143) add(FindingKind::legacy_port, dst, port, 0, {});
         if (port == 445 && src_local != dst_local) add(FindingKind::external_smb, dst, port, 0, {});
     }
     for (const auto& [key, group] : groups) {
         const auto& f = group.finding;
-        if ((f.kind == FindingKind::port_fanout && f.count < 12) || (f.kind == FindingKind::peer_fanout && f.count < 8)) continue;
+        if ((f.kind == FindingKind::port_fanout && f.count < 12) || (f.kind == FindingKind::peer_fanout && f.count < 8) ||
+            (f.kind == FindingKind::external_fanout && f.count < 12) ||
+            (f.kind == FindingKind::recurring_external && f.count < 5)) continue;
         report.findings.push_back(f);
     }
+    // Correlate qualified groups before applying the display limit. Sort by latest
+    // observation, then use only the most recent opposite rule for each source.
+    // This is O(n log n), not a Cartesian join across the retained observations.
+    struct Candidate { Finding finding; std::int64_t alternate_id; };
+    std::vector<Candidate> discovery;
+    for (const auto& f : report.findings)
+        if (scope.contains(f.source) && (f.kind == FindingKind::port_fanout || f.kind == FindingKind::peer_fanout)) {
+            const auto& group = groups.at(Key{f.kind,f.source,f.destination,f.port,f.last_us/minute});
+            discovery.push_back({f,group.alternate_id});
+        }
+    std::sort(discovery.begin(), discovery.end(), [](const Candidate& lhs, const Candidate& rhs) {
+        const auto& a=lhs.finding; const auto& b=rhs.finding;
+        return std::tuple{a.last_us,a.kind,a.source,a.destination,a.port,a.example_id} <
+               std::tuple{b.last_us,b.kind,b.source,b.destination,b.port,b.example_id};
+    });
+    std::map<Ip, std::array<std::optional<Candidate>,2>> recent;
+    std::map<Ip, Finding> correlations;
+    for (const auto& candidate : discovery) {
+        const auto& f=candidate.finding;
+        if (stop.load() || std::chrono::steady_clock::now() >= budget.deadline) { error = "Analysis cancelled or time budget exceeded"; return {}; }
+        auto& pair = recent[f.source];
+        const std::size_t slot = f.kind == FindingKind::port_fanout ? 0 : 1;
+        const auto& other = pair[1-slot];
+        if (other && f.last_us - other->finding.last_us <= 5*minute) {
+            correlations[f.source] = {FindingKind::discovery_correlation, f.source, 0, 0, 2,
+                std::min(f.first_us,other->finding.first_us), f.last_us, f.example_id,
+                f.example_id == other->finding.example_id ? other->alternate_id : other->finding.example_id,
+                slot == 0 ? f.count : other->finding.count, slot == 1 ? f.count : other->finding.count};
+        }
+        pair[slot] = candidate;
+    }
+    report.correlations=correlations.size();
+    for (const auto& entry : correlations) report.findings.push_back(entry.second);
+    if (stop.load() || std::chrono::steady_clock::now() >= budget.deadline) { error = "Analysis cancelled or time budget exceeded"; return {}; }
     std::sort(report.findings.begin(), report.findings.end(), [](const Finding& a, const Finding& b) {
         // Review-level observations before informational legacy-port matches; newest first.
         return std::tuple{a.kind == FindingKind::legacy_port, -a.last_us, a.kind, a.source, a.destination, a.port, a.first_us} <
                std::tuple{b.kind == FindingKind::legacy_port, -b.last_us, b.kind, b.source, b.destination, b.port, b.first_us};
     });
+    if (stop.load() || std::chrono::steady_clock::now() >= budget.deadline) { error = "Analysis cancelled or time budget exceeded"; return {}; }
     report.total_findings = report.findings.size();
     if (report.findings.size() > findings_display_limit) report.findings.resize(findings_display_limit);
     return report;

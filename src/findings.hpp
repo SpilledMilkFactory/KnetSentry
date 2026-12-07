@@ -4,17 +4,19 @@
 #include "discovery_core.hpp"
 #include <atomic>
 namespace ks {
-enum class FindingKind { port_fanout, peer_fanout, legacy_port, external_smb };
+enum class FindingKind { port_fanout, peer_fanout, legacy_port, external_smb, external_fanout, recurring_external, discovery_correlation };
 struct Finding {
     FindingKind kind{};
     Ip source{}, destination{}; // destination 0 for a multi-peer finding
     unsigned port{}, count{};  // distinct ports/peers or observed packets
     std::int64_t first_us{}, last_us{}, example_id{};
+    std::int64_t related_example_id{}; // second constituent example for correlation only
+    unsigned correlated_ports{}, correlated_peers{};
 };
 struct FindingsReport {
     std::vector<Finding> findings;
     std::int64_t start_us{}, end_us{};
-    std::size_t examined{}, scoped{}, total_findings{};
+    std::size_t examined{}, scoped{}, total_findings{}, correlations{};
     bool row_limit{}, has_data{};
 };
 inline constexpr std::size_t findings_row_limit = 20000, findings_display_limit = 128;
@@ -23,6 +25,7 @@ inline constexpr std::size_t findings_row_limit = 20000, findings_display_limit 
 std::optional<FindingsReport> analyze_findings(const std::string& db, const Scope& scope,
     std::int64_t cutoff_us, const std::atomic_bool& stop, std::string& error);
 const char* finding_attack(FindingKind kind); // contextual candidate only; empty if unsupported
+const char* finding_count_unit(FindingKind kind);
 const char* finding_title(FindingKind kind);
 const char* finding_detail(FindingKind kind);
 }
