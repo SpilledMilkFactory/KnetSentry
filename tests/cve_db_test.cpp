@@ -85,6 +85,19 @@ int main() {
         check(!remediation(path,"bad").error.empty()&&!remediation((dir/"absent.sqlite").string(),"CVE-2025-98999").error.empty()&&!std::filesystem::exists(dir/"absent.sqlite"),"invalid and missing research refusal");
         check(detail(path,"CVE-2025-98999",err).find("javascript:")!=std::string::npos&&err.empty(),"original source preserved");
         std::cout<<"Offline remediation source tags, KEV action provenance, rejected records and unsafe reference refusal: PASS\n";
+        // Targeted and partial imports alone cannot establish full catalog coverage.
+        check(sync_checkpoint(path,false).error.empty()&&sync_checkpoint(path,false).utc.empty(),"initial catalog has no sync checkpoint");
+        check(!sync_checkpoint((dir/"no-sync.sqlite").string(),false).error.empty()&&!std::filesystem::exists(dir/"no-sync.sqlite"),"read never creates a catalog");
+        check(!save_sync_checkpoint(path,true,"2025-01-03T00:00:00.000Z").empty(),"wrong catalog refused");
+        check(save_sync_checkpoint(path,false,"2025-01-03T00:00:00.000Z").empty(),"save completed checkpoint");
+        const auto covered=sync_checkpoint(path,false).utc;
+        check(covered=="2025-01-03T00:00:00.000000","checkpoint normalized and durable");
+        check(save_sync_checkpoint(path,false,"2025-01-02T00:00:00Z").empty()&&sync_checkpoint(path,false).utc==covered,"checkpoint cannot regress");
+        check(!save_sync_checkpoint(path,false,"2025-02-30T00:00:00Z").empty()&&sync_checkpoint(path,false).utc==covered,"invalid checkpoint refusal");
+        check(import_page(path,page(record("CVE-2025-98999","2025-01-04T00:00:00.000"),1)).changed==1&&sync_checkpoint(path,false).utc==covered,"targeted or partial import does not advance coverage");
+        check(!import_page(path,"{").error.empty()&&sync_checkpoint(path,false).utc==covered,"failed import leaves coverage intact");
+        check(save_sync_checkpoint(path,false,"2025-01-05T00:00:00Z").empty()&&sync_checkpoint(path,false).utc=="2025-01-05T00:00:00.000000","successful sync advances checkpoint");
+        std::cout<<"Durable CVE sync checkpoint, monotonicity, failed/targeted import isolation: PASS\n";
         std::filesystem::remove_all(dir); std::cout<<"NVD CVE JSON import, score provenance, monotonic updates, atomic rollback, search and bulk pagination: PASS\n";
         return 0;
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; std::filesystem::remove_all(dir); return 1; }

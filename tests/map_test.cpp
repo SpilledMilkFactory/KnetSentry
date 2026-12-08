@@ -43,6 +43,12 @@ struct WindowTest {
         if (w.screen() && w.screen()->availableGeometry().width() >= 1944 && w.screen()->availableGeometry().height() >= 1144) check(w.size() == QSize(1920, 1080));
         auto* tabs = qobject_cast<QTabWidget*>(w.centralWidget());
         check(tabs && tabs->count() == 6 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Alerts") && tabs->tabText(4) == QStringLiteral("Intelligence") && tabs->tabText(5) == QStringLiteral("Settings"));
+        auto* discovery_interval=w.findChild<QSpinBox*>(QStringLiteral("discoveryRepeatMinutes"));
+        check(discovery_interval&&discovery_interval->value()==2&&w.repeat_.interval()==120000&&!w.repeat_.isActive());
+        discovery_interval->setValue(7);check(w.repeat_.interval()==420000&&!w.repeat_.isActive());
+        w.auto_scan_->setChecked(false);check(!w.repeat_.isActive());w.auto_scan_->setChecked(true);
+        check(!w.repeat_.isActive());discovery_interval->setValue(2);
+        std::cout<<"Configurable LAN discovery interval without implicit approval: PASS\n";
         auto* intel_tabs = qobject_cast<QTabWidget*>(tabs->widget(4));
         check(intel_tabs && intel_tabs->count() == 4 && intel_tabs->tabText(1) == QStringLiteral("CPE") && intel_tabs->tabText(2) == QStringLiteral("Match Criteria") && intel_tabs->tabText(3) == QStringLiteral("MITRE ATT&&CK"));
         check(QKeySequence::mnemonic(intel_tabs->tabText(3)).isEmpty());
@@ -458,6 +464,50 @@ struct WindowTest {
         while(!import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
         check(import->isEnabled() && !cves.bulk_ && cves.bulk_retries_==0 && cves.offset_->value()==1 && catalog->rowCount()==1 && !cves.bulk_timer_.isActive());
         std::cout << "Offline NVD retry scheduling, Stop, commit-only continuation and cooldown: PASS\n";
+        // Simulate already-received pages through production completion; no real requests.
+        const auto catalog_path=intel.filePath(QStringLiteral("cve.sqlite")).toStdString();
+        check(!cves.auto_sync_->isChecked()&&!dictionary.auto_sync_->isChecked()&&cves.sync_days_->value()==1&&dictionary.sync_days_->value()==1);
+        check(!cves.schedule_timer_.isActive()&&!dictionary.schedule_timer_.isActive());
+        cves.sync_days_->setValue(3);check(dictionary.sync_days_->value()==1);
+        const auto old_coverage=QStringLiteral("2025-01-01T00:00:00.000Z");
+        check(cve::save_sync_checkpoint(catalog_path,false,old_coverage.toStdString()).empty());
+        const auto old_checkpoint=cve::sync_checkpoint(catalog_path,false).utc;
+        const auto start=QDateTime::fromString(old_coverage,Qt::ISODateWithMs);
+        cves.modified_=true;cves.bulk_=true;cves.sync_target_=start.addDays(250);cves.sync_window(start.addDays(-2));
+        const auto first_end=QDateTime::fromString(cves.modified_end_,Qt::ISODateWithMs);
+        check(first_end==start.addDays(117)&&cves.bulk_offset_==0);
+        cves.set_busy(true);CvePage::request_clock_.start();cves.start_import(json,0,500);
+        cve_timeout.restart();while(cves.job_.valid()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(cves.bulk_&&cves.bulk_timer_.isActive()&&cves.reply_==nullptr&&QDateTime::fromString(cves.modified_start_,Qt::ISODateWithMs)==first_end);
+        check(cve::sync_checkpoint(catalog_path,false).utc==old_checkpoint);
+        cves.stop_button_->click();cve_timeout.restart();while(cves.busy_&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(!cves.bulk_&&cve::sync_checkpoint(catalog_path,false).utc==old_checkpoint);
+        cves.modified_=true;cves.bulk_=true;cves.sync_target_=start.addDays(1);cves.sync_window(start.addDays(-2));cves.set_busy(true);
+        cves.start_import(json,0,500);cve_timeout.restart();while(cves.busy_&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(!cves.bulk_&&cve::sync_checkpoint(catalog_path,false).utc=="2025-01-02T00:00:00.000000"&&status_tone(cves.status_)==StatusTone::success);
+        std::cout<<"Offline sync window splitting, Stop, complete checkpoint and independent intervals: PASS\n";
+        const auto schedule_settings=intel.filePath(QStringLiteral("sync-settings.ini"));
+        check(cve::save_sync_checkpoint(cpe_path.toStdString(),true,QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toStdString()).empty());
+        {
+            CvePage scheduled(cpe_path,nullptr,CvePage::Catalog::cpe,{},schedule_settings);
+            check(!scheduled.auto_sync_->isChecked()&&!scheduled.schedule_timer_.isActive());
+            scheduled.sync_days_->setValue(4);
+            QTimer::singleShot(0,&scheduled,[&]{auto* box=scheduled.findChild<QMessageBox*>();check(box&&box->button(QMessageBox::No));box->button(QMessageBox::No)->click();});
+            scheduled.auto_sync_->setChecked(true);check(!scheduled.auto_sync_->isChecked()&&!scheduled.schedule_timer_.isActive());
+            QTimer::singleShot(0,&scheduled,[&]{auto* box=scheduled.findChild<QMessageBox*>();check(box&&box->button(QMessageBox::Yes));box->button(QMessageBox::Yes)->click();});
+            scheduled.auto_sync_->setChecked(true);check(scheduled.auto_sync_->isChecked()&&scheduled.schedule_timer_.isActive()&&!scheduled.bulk_&&!scheduled.reply_);
+        }
+        {
+            CvePage restored_schedule(cpe_path,nullptr,CvePage::Catalog::cpe,{},schedule_settings);
+            check(restored_schedule.sync_days_->value()==4&&restored_schedule.auto_sync_->isChecked()&&restored_schedule.schedule_timer_.isActive());
+            restored_schedule.auto_sync_->setChecked(false);check(!restored_schedule.schedule_timer_.isActive());
+        }
+        {
+            CvePage restored_off(cpe_path,nullptr,CvePage::Catalog::cpe,{},schedule_settings);
+            check(!restored_off.auto_sync_->isChecked()&&restored_off.sync_days_->value()==4&&!restored_off.schedule_timer_.isActive());
+        }
+        std::cout<<"Offline schedule consent, persistence and revocation: PASS\n";
+
         const auto stix_path=intel.filePath(QStringLiteral("attack.json"));
         QFile stix(stix_path); check(stix.open(QIODevice::WriteOnly));
         const QByteArray bundle=R"JSON({"type":"bundle","id":"bundle--fixture","objects":[{"type":"x-mitre-collection","spec_version":"2.1","id":"x-mitre-collection--fixture","name":"Enterprise ATT&CK","x_mitre_version":"20.1","x_mitre_contents":[{"object_ref":"attack-pattern--fixture"}]},{"type":"attack-pattern","spec_version":"2.1","id":"attack-pattern--fixture","name":"Synthetic network discovery","description":"Offline ATT&CK fixture only","external_references":[{"source_name":"mitre-attack","external_id":"T1046"}]}]})JSON";

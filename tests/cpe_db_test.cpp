@@ -81,6 +81,12 @@ int main() {
         check(!ks::cpe_match::import_page(match_path,initial).error.empty(),"wrong catalog format refusal");
         check(!ks::cpe_match::search((dir/"missing_match.sqlite").string(),"").error.empty()&&!std::filesystem::exists(dir/"missing_match.sqlite"),"no missing catalog creation on read");
         std::cout<<"Match Criteria atomic import, UUID/range/association provenance, monotonic relationship updates, and offline search: PASS\n";
+        check(ks::cve::sync_checkpoint(path,true).error.empty()&&ks::cve::sync_checkpoint(path,true).utc.empty(),"CPE has independent missing checkpoint");
+        check(ks::cve::save_sync_checkpoint(path,true,"2025-01-05T12:00:00Z").empty(),"CPE checkpoint save");
+        check(ks::cve::sync_checkpoint(path,true).utc=="2025-01-05T12:00:00.000000","CPE checkpoint persisted");
+        check(!ks::cve::sync_checkpoint(path,false).error.empty()&&!ks::cve::sync_checkpoint(match_path,true).error.empty(),"catalog type isolation");
+        check(import_page(path,page(record(106,name,"2025-01-06T00:00:00.000"),1)).changed==1&&ks::cve::sync_checkpoint(path,true).utc=="2025-01-05T12:00:00.000000","CPE page import cannot advance sync checkpoint");
+        std::cout<<"Independent CPE sync checkpoint and partial import isolation: PASS\n";
         std::filesystem::remove_all(dir); std::cout<<"CPE atomic import, deprecation, source retention, literal search, pagination and version-free selection: PASS\n";
     } catch(const std::exception& e) {std::cerr<<e.what()<<'\n'; std::filesystem::remove_all(dir); return 1;}
 }

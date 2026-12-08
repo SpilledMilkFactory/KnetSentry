@@ -9,6 +9,7 @@
 #include "attack_page.hpp"
 #include "service_dialog.hpp"
 #include <QScreen>
+#include <QSpinBox>
 #include <QApplication>
 #include <QGraphicsScene>
 #include <QHBoxLayout>
@@ -210,13 +211,16 @@ Window::Window(bool temporary) : storage_(temporary) {
     controls->addWidget(interfaces_, 1); controls->addWidget(reload); controls->addWidget(scan_); controls->addWidget(stop_);
     layout->addLayout(controls);
     auto* options = new QHBoxLayout;
-    auto_scan_ = new QCheckBox(QStringLiteral("Repeat every 2 minutes"), root);
-    auto_scan_->setChecked(true);
+    auto_scan_ = new QCheckBox(QStringLiteral("Repeat every"), root);
+    auto_scan_->setChecked(storage_.repeat_discovery);
+    auto* repeat_minutes = new QSpinBox(root); repeat_minutes->setObjectName(QStringLiteral("discoveryRepeatMinutes"));
+    repeat_minutes->setRange(1,1440); repeat_minutes->setSuffix(QStringLiteral(" min")); repeat_minutes->setValue(storage_.discovery_minutes);
+    repeat_minutes->setToolTip(QStringLiteral("Delay after a completed authorized sweep. Stop or a LAN change revokes discovery approval."));
     scope_label_ = new QLabel(QStringLiteral("No network approved"), root);
     resolve_names_ = new QCheckBox(QStringLiteral("Resolve hostnames"), root);
     resolve_names_->setChecked(true);
     resolve_names_->setToolTip(QStringLiteral("Uses the system resolver (queries can leave the LAN), then direct and link-local multicast mDNS PTR and NetBIOS node status for unnamed addresses."));
-    options->addWidget(auto_scan_); options->addWidget(resolve_names_); options->addStretch(); options->addWidget(scope_label_);
+    options->addWidget(auto_scan_); options->addWidget(repeat_minutes); options->addWidget(resolve_names_); options->addStretch(); options->addWidget(scope_label_);
     layout->addLayout(options);
     auto* traffic_controls = new QHBoxLayout;
     capture_start_ = new QPushButton(QStringLiteral("Start traffic capture"), root);
@@ -326,12 +330,12 @@ Window::Window(bool temporary) : storage_(temporary) {
     alerts_page_ = new AlertsPage(storage_, tabs);
     tabs->insertTab(3, alerts_page_, QStringLiteral("Alerts"));
     auto* intel = new QTabWidget(tabs);
-    auto* cve = new CvePage(storage_.intelligence_path(), intel);
+    auto* cve = new CvePage(storage_.intelligence_path(), intel,CvePage::Catalog::cve,{},temporary?QString{}:storage_.settings_path());
     intel->addTab(cve, QStringLiteral("CVE"));
     connect(inspect_services_, &QPushButton::clicked, this, [this,tabs,intel,cve] { const auto id=inspect_services(); if(!id.isEmpty()) { tabs->setCurrentWidget(intel); intel->setCurrentWidget(cve); if(!cve->show_cve(id)) status_box(this,StatusTone::warning,QStringLiteral("Local CVE research"),QStringLiteral("Catalog busy or unavailable. Search locally for %1 when available.").arg(id)); } });
     auto* attack = new AttackPage(storage_.attack_path(), intel);
     intel->addTab(attack, QStringLiteral("MITRE ATT&&CK")); // Escape Qt tab mnemonics.
-    intel->insertTab(1,new CvePage(storage_.cpe_path(),intel,CvePage::Catalog::cpe),QStringLiteral("CPE"));
+    intel->insertTab(1,new CvePage(storage_.cpe_path(),intel,CvePage::Catalog::cpe,{},temporary?QString{}:storage_.settings_path()),QStringLiteral("CPE"));
     intel->insertTab(2,new CvePage(storage_.match_path(),intel,CvePage::Catalog::match,storage_.cpe_path()),QStringLiteral("Match Criteria"));
     tabs->insertTab(4, intel, QStringLiteral("Intelligence"));
     alerts_page_->inspect_attack = [tabs, intel, attack](const QString& id) { tabs->setCurrentWidget(intel); intel->setCurrentWidget(attack); attack->show_technique(id); };
@@ -365,6 +369,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     connect(scan_, &QPushButton::clicked, this, [this] { approve(); });
     connect(stop_, &QPushButton::clicked, this, [this] { cancel(); });
     connect(auto_scan_, &QCheckBox::toggled, this, [this](bool checked) {
+        storage_.repeat_discovery=checked; storage_.persist();
         if (!checked) repeat_.stop();
         else if (approved_ && !scanner_.running()) repeat_.start();
     });
@@ -379,7 +384,11 @@ Window::Window(bool temporary) : storage_(temporary) {
     connect(list_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* item, QListWidgetItem*) {
         if (item && !changing_selection_) select(item->data(Qt::UserRole).toUInt());
     });
-    repeat_.setSingleShot(true); repeat_.setInterval(120000);
+    repeat_.setSingleShot(true); repeat_.setInterval(storage_.discovery_minutes*60000);
+    connect(repeat_minutes,&QSpinBox::valueChanged,this,[this](int minutes){
+        storage_.discovery_minutes=minutes; storage_.persist();
+        repeat_.setInterval(minutes*60000);
+    });
     connect(&repeat_, &QTimer::timeout, this, [this] { if (approved_) start_scan(); });
     scanner_.observed = [this](Target target, Outcome outcome) {
         if (outcome == Outcome::unknown) return;
@@ -495,7 +504,7 @@ void Window::approve() {
     const int index = interfaces_->currentIndex();
     if (index < 0 || static_cast<std::size_t>(index) >= lans_.size()) return;
     const auto lan = lans_[static_cast<std::size_t>(index)];
-    const auto text = QStringLiteral("Discover devices on %1 using %2?\n\nKnetSentry will attempt TCP connections to eleven common ports on usable addresses in this private subnet, and read available local ARP cache hints. No application data is sent to the checked TCP ports. If hostname resolution is checked, the system resolver may send reverse DNS queries outside your LAN; unresolved addresses may receive direct and link-local multicast mDNS PTR (UDP 5353) and NetBIOS name-status (UDP 137) queries on this LAN. Only approve a network you own or are authorized to assess.\n\nIf repeat is enabled, discovery runs again two minutes after each completed sweep, until Stop or application exit.")
+    const auto text = QStringLiteral("Discover devices on %1 using %2?\n\nKnetSentry will attempt TCP connections to eleven common ports on usable addresses in this private subnet, and read available local ARP cache hints. No application data is sent to the checked TCP ports. If hostname resolution is checked, the system resolver may send reverse DNS queries outside your LAN; unresolved addresses may receive direct and link-local multicast mDNS PTR (UDP 5353) and NetBIOS name-status (UDP 137) queries on this LAN. Only approve a network you own or are authorized to assess.\n\nIf repeat is enabled, discovery runs again at the selected interval after each completed sweep, until Stop or application exit.")
         .arg(scope_text(lan.scope), lan.label);
     if (QMessageBox::question(this, QStringLiteral("Approve LAN discovery"), text, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
     cancel(!displayed_lan_ || *displayed_lan_ != lan);

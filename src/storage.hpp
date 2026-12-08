@@ -31,6 +31,8 @@ public:
     QString match_path() const;
     QString attack_path() const;
     QString output_path(const Volume& v, bool is_raw) const { return folder(v, is_raw, false); }
+    int discovery_minutes{2};
+    bool repeat_discovery{true};
     int raw_days{}, index_days{}, pressure_days{}, reserve_mib{128};
     QString raw_status, index_status;
     StatusTone raw_state{StatusTone::notice}, index_tone{StatusTone::notice};

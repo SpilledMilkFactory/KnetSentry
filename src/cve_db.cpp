@@ -65,6 +65,38 @@ void field(const std::string& value, std::size_t max, bool required = true) {
     check((!required || !value.empty()) && value.size() <= max && value.find('\0') == std::string::npos, "Invalid or oversized CVE field");
 }
 }
+SyncCheckpoint sync_checkpoint(const std::string& path, bool dictionary) {
+    SyncCheckpoint result;
+    try {
+        auto deadline=Clock::now()+std::chrono::seconds(5);
+        auto db=open(path,SQLITE_OPEN_READONLY,deadline); auto* d=db.get();
+        auto catalog=prepare(d,dictionary?"SELECT EXISTS(SELECT 1 FROM cpes)":"SELECT EXISTS(SELECT 1 FROM cves)");
+        check(sqlite3_step(catalog.get())==SQLITE_ROW && sqlite3_column_int(catalog.get(),0)==1,"Populate the local catalog before synchronizing");
+        auto exists=prepare(d,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='nvd_sync_v1'");
+        const auto rc=sqlite3_step(exists.get());
+        if(rc==SQLITE_DONE) return result;
+        sqlcheck(rc==SQLITE_ROW,d);
+        auto row=prepare(d,"SELECT utc FROM nvd_sync_v1 WHERE singleton=1");
+        const auto state=sqlite3_step(row.get());
+        if(state==SQLITE_ROW) result.utc=date(text(row.get(),0));
+        else sqlcheck(state==SQLITE_DONE,d);
+    } catch(const std::exception& e) {result.error=e.what();}
+    return result;
+}
+std::string save_sync_checkpoint(const std::string& path, bool dictionary,const std::string& utc) {
+    try {
+        const auto value=date(utc);
+        auto deadline=Clock::now()+std::chrono::seconds(5);
+        auto db=open(path,SQLITE_OPEN_READWRITE,deadline); auto* d=db.get();
+        auto catalog=prepare(d,dictionary?"SELECT EXISTS(SELECT 1 FROM cpes)":"SELECT EXISTS(SELECT 1 FROM cves)");
+        check(sqlite3_step(catalog.get())==SQLITE_ROW && sqlite3_column_int(catalog.get(),0)==1,"Local catalog missing or empty");
+        catalog.reset();
+        exec(d,"BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS nvd_sync_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),utc TEXT NOT NULL);");
+        auto put=prepare(d,"INSERT INTO nvd_sync_v1 VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET utc=excluded.utc WHERE excluded.utc>nvd_sync_v1.utc");
+        bind(put.get(),1,value); sqlcheck(sqlite3_step(put.get())==SQLITE_DONE,d); put.reset(); exec(d,"COMMIT");
+    } catch(const std::exception& e) {return e.what();}
+    return {};
+}
 Import import_page(const std::string& path, const std::string& json, std::int64_t expected_start, int expected_limit) {
     Import result;
     try {
