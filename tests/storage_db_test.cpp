@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "storage_db.hpp"
+#include "software_history.hpp"
 #include <filesystem>
 #include <iostream>
 #include <cstdlib>
@@ -41,6 +42,36 @@ int main() {
     check(sqlite3_finalize(integrity) == SQLITE_OK);
     check(sqlite3_close(readonly) == SQLITE_OK);
     std::cout << "SQLite read-only integrity_check: ok\n";
+    const auto history=(path / "software.sqlite").string();
+    const ks::SoftwareRow first{100,"scan-a-22","10.77.0.2","TCP inspection",22,"Open","SSH","openbsd","openssh","9.2p1","Synthetic SSH banner"};
+    auto newer=first;newer.at=200;newer.id="scan-b-22";newer.address="10.77.0.3";newer.version="9.3p1";
+    check(ks::save_software(history,"scoped-mac-a",{first},error));
+    check(ks::save_software(history,"scoped-mac-a",{newer},error));
+    auto page=ks::load_software(history,"scoped-mac-a",{},0);
+    check(page.error.empty()&&page.rows.size()==2&&page.rows.front().version=="9.3p1"&&page.rows.back().version=="9.2p1"&&page.rows.front().address=="10.77.0.3");
+    check(ks::load_software(history,"scoped-mac-b",{},0).rows.empty());
+    auto rollback=newer;rollback.id="new-before-conflict";
+    check(!ks::save_software(history,"scoped-mac-a",{rollback,newer},error));
+    check(ks::load_software(history,"scoped-mac-a",{},0).rows.size()==2);
+    auto malformed=newer;malformed.id="malformed";malformed.evidence=std::string(256*1024+1,'x');
+    check(!ks::save_software(history,"scoped-mac-a",{malformed},error));
+    malformed=newer;malformed.outcome="Refused";check(!ks::save_software(history,"scoped-mac-a",{malformed},error));
+    check(!ks::save_software((path/"missing"/"software.sqlite").string(),"scoped-mac-a",{first},error));
+    const ks::SoftwareRow dns{300,"browse-a","10.77.0.3","DNS-SD",0,"Partial / unavailable","DNS-SD",{},{},{},"Synthetic printer advertisement"};
+    check(ks::save_software(history,"scoped-mac-a",{dns},error));
+    page=ks::load_software(history,"scoped-mac-a",{},0,{"openbsd","openssh"});check(page.error.empty()&&page.rows.size()==2);
+    check(ks::load_software(history,"scoped-mac-a",{},0,{"openbsd",""}).error.size()>0);
+    std::vector<ks::SoftwareRow> batch;
+    for(int i=0;i<45;++i){auto entry=newer;entry.at=400;entry.id="scan-c-"+std::to_string(100+i);batch.push_back(entry);}
+    check(ks::save_software(history,"scoped-mac-a",batch,error));
+    page=ks::load_software(history,"scoped-mac-a",{},0);check(page.rows.size()==20&&page.more&&page.rows.front().id=="scan-c-144");
+    const auto cursor=ks::SoftwareCursor{page.rows.back().at,page.rows.back().id};
+    page=ks::load_software(history,"scoped-mac-a",cursor,0);check(page.rows.size()==20&&page.more&&page.rows.front().id=="scan-c-124");
+    page=ks::load_software(history,"scoped-mac-a",{page.rows.back().at,page.rows.back().id},0);check(page.rows.size()==8&&!page.more);
+    check(ks::load_software(history,"scoped-mac-a",{},350).rows.front().at==400);
+    check(ks::prune_software(history,350,error));
+    page=ks::load_software(history,"scoped-mac-a",{400,"scan-c-100"},0);check(page.rows.empty()&&page.error.empty());
+    std::cout << "Historical software atomic batches, versions, address changes, isolation, exact product filter, pagination and retention: PASS\n";
     fs::remove_all(path);
     std::cout << "SQLite snapshot persistence, monotonic replacement, retention and write refusal: PASS\n";
 }

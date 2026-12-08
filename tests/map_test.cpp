@@ -338,7 +338,20 @@ struct WindowTest {
         // Cached server evidence is a fixture, never a production device or scan.
         std::map<quint16,ServiceObservation> observed;
         observed.emplace(static_cast<quint16>(22),ServiceObservation{Outcome::open,identity::identify(22,"SSH-2.0-OpenSSH_9.2p1 fixture\r\n")});
-        ServiceDialog services(Lan{},a,intel.filePath(QStringLiteral("cve.sqlite")),observed,QDateTime::currentDateTimeUtc());
+        const ks::SoftwareRow saved_software{QDateTime::currentMSecsSinceEpoch(),"historical-fixture-22","10.77.0.20","TCP inspection",22,"Open","SSH","openbsd","openssh","9.2p1","Synthetic history"};
+        check(w.storage_.save_history(QStringLiteral("fixture-history-key"),{saved_software}));
+        ServiceDialog services(Lan{},a,intel.filePath(QStringLiteral("cve.sqlite")),observed,QDateTime::currentDateTimeUtc(),nullptr,{},QString{},&w.storage_,QStringLiteral("fixture-history-key"));
+        auto* history_button=services.findChild<QPushButton*>(QStringLiteral("viewSoftwareHistory"));check(history_button&&history_button->isEnabled());
+        QTimer::singleShot(0,&services,[&]{
+            auto* history_table=services.findChild<QTableWidget*>(QStringLiteral("softwareHistoryRows"));
+            auto* historical_product=services.findChild<QPushButton*>(QStringLiteral("researchHistoricalProduct"));
+            check(history_table&&historical_product&&history_table->rowCount()==1);
+            check(history_table->item(0,8)->text()==QStringLiteral("9.2p1"));
+            history_table->setCurrentCell(0,0);check(historical_product->isEnabled());historical_product->click();
+        });
+        history_button->click();
+        check(services.findChild<QLineEdit*>(QStringLiteral("cpeVersion"))->text()==QStringLiteral("9.2p1"));
+        std::cout << "Offline historical software viewer and explicit product selection: PASS\n";
         auto* service_table=services.findChild<QTableWidget*>(QStringLiteral("serviceObservations"));
         auto* candidate_table=services.findChild<QTableWidget*>(QStringLiteral("applicabilityResults"));
         auto* assess=services.findChild<QPushButton*>(QStringLiteral("assessLocalCves"));

@@ -40,6 +40,7 @@ bool remove_capture(const QFileInfo& file) {
     if (QFileInfo(marker).isFile() && !QFileInfo(marker).isSymLink()) QFile::remove(marker);
     return true;
 }
+QString software_path(const QString& dir) { return QDir(dir).filePath(QStringLiteral("software.sqlite")); }
 QString db_path(const QString& dir) { return QDir(dir).filePath(QStringLiteral("inventory.sqlite")); }
 QString portable_root() {
     QDir dir(QCoreApplication::applicationDirPath());
@@ -303,6 +304,10 @@ void Storage::maintain() {
     if (raw_days > 0) for (const auto& v : raw) { const auto dir = folder(v, true, false); if (!dir.isEmpty()) prune(v, dir); }
     if (index_days > 0) for (const auto& v : indexed) {
         const auto dir = folder(v, false, false); if (dir.isEmpty()) continue;
+        const auto history_path=software_path(dir);
+        std::string history_error;
+        if(QFileInfo(history_path).isFile()&&!QFileInfo(history_path).isSymLink()&&!prune_software(history_path.toUtf8().toStdString(),QDateTime::currentMSecsSinceEpoch()-static_cast<qint64>(index_days)*86400000,history_error))
+            index_status=QStringLiteral("Software history retention not completed: ")+v.path;
         const auto path = db_path(dir); if (!QFileInfo(path).isFile() || QFileInfo(path).isSymLink()) continue;
         std::string error;
         if (!prune_snapshots(path.toUtf8().toStdString(), QDateTime::currentMSecsSinceEpoch() - static_cast<qint64>(index_days)*86400000, error))
@@ -332,6 +337,43 @@ std::optional<Snapshot> Storage::load(const QString& scope) {
         if (row && (!latest || row->time > latest->time)) latest = std::move(row);
     }
     return latest;
+}
+bool Storage::save_history(const QString& key,const std::vector<SoftwareRow>& rows) {
+    if(key.isEmpty()||rows.empty())return false;
+    for(const auto& v:indexed){
+        if(!available(v,static_cast<qint64>(reserve_mib)*1024*1024+2*1024*1024))continue;
+        const auto dir=folder(v,false,false);if(dir.isEmpty())continue;
+        const auto path=software_path(dir);if(QFileInfo(path).isSymLink())continue;
+        std::string error;
+        if(save_software(path.toUtf8().toStdString(),key.toStdString(),rows,error)){
+            QFile::setPermissions(path,QFileDevice::ReadOwner|QFileDevice::WriteOwner);
+            return true;
+        }
+    }
+    return false;
+}
+SoftwarePage Storage::history(const QString& key,const SoftwareCursor& before,const SoftwareFilter& filter) {
+    SoftwarePage result;
+    if(key.isEmpty()){result.error="No scoped MAC association";return result;}
+    if(indexed.empty()){result.error="No indexed storage configured";return result;}
+    const auto cutoff=index_days?QDateTime::currentMSecsSinceEpoch()-static_cast<qint64>(index_days)*86400000:0;
+    for(const auto& v:indexed){
+        const auto dir=folder(v,false,false);
+        if(dir.isEmpty()){result.error="Some configured indexed locations are unavailable";continue;}
+        const auto path=software_path(dir);const QFileInfo info(path);
+        if(info.isSymLink()){result.error="Unsafe software history path";continue;}
+        if(!info.exists())continue;
+        if(!info.isFile()){result.error="Invalid software history path";continue;}
+        auto page=load_software(path.toUtf8().toStdString(),key.toStdString(),before,cutoff,filter);
+        if(!page.error.empty()){result.error="Some software history could not be read";continue;}
+        result.more=result.more||page.more;
+        for(auto& row:page.rows){
+            if(std::none_of(result.rows.begin(),result.rows.end(),[&](const auto& other){return other.id==row.id;}))result.rows.push_back(std::move(row));
+        }
+        std::sort(result.rows.begin(),result.rows.end(),[](const auto& a,const auto& b){return a.at!=b.at?a.at>b.at:a.id>b.id;});
+        if(result.rows.size()>software_page_size){result.more=true;result.rows.resize(software_page_size);}
+    }
+    return result;
 }
 QWidget* storage_panel(Storage& s, QWidget* parent, std::function<void()> changed) {
     auto* panel = new QWidget(parent); auto* layout = new QVBoxLayout(panel);
@@ -383,6 +425,6 @@ QWidget* storage_panel(Storage& s, QWidget* parent, std::function<void()> change
     });
     auto* live = new QLabel(panel); live->setTextFormat(Qt::PlainText); live->setWordWrap(true); layout->addWidget(live);
     auto* timer = new QTimer(panel); QObject::connect(timer, &QTimer::timeout, panel, [&s, live, config_status] { if (live->isVisible()) { config_status(); live->setText(QStringLiteral("Raw writer: %1\nSQLite writer: %2").arg(s.recording_summary(), s.index_status)); } }); timer->start(1000);
-    auto* note = new QLabel(QStringLiteral("Recording uses rotated PCAP files (96-byte snapshots by default); even short snapshots can contain payload bytes. Age deletion is irreversible and applies only to completed captures in this installation’s own folder. Pressure reclamation, if enabled, deletes eligible oldest completed raw files only after trying all fallbacks. If all locations are unavailable, recording pauses; live monitoring continues. The Traffic page indexes completed captures into traffic.sqlite in the indexed pool; inventory.sqlite remains separate."),panel); note->setWordWrap(true); layout->addWidget(note); layout->addStretch(); return panel;
+    auto* note = new QLabel(QStringLiteral("Recording uses rotated PCAP files (96-byte snapshots by default); even short snapshots can contain payload bytes. Age deletion is irreversible and applies only to completed captures in this installation’s own folder. Pressure reclamation, if enabled, deletes eligible oldest completed raw files only after trying all fallbacks. If all locations are unavailable, recording pauses; live monitoring continues. The Traffic page indexes completed captures into traffic.sqlite in the indexed pool; inventory.sqlite remains separate. Completed device inspections are stored in software.sqlite; indexed retention also expires software history."),panel); note->setWordWrap(true); layout->addWidget(note); layout->addStretch(); return panel;
 }
 }

@@ -52,6 +52,10 @@ int main(int argc, char** argv) try {
     CHECK(!storage.add(storage.raw, primary));
     CHECK(storage.add(storage.indexed, primary) && storage.add(storage.indexed, fallback));
     CHECK(storage.save(QStringLiteral("scope"), QByteArray("first")));
+    const ks::SoftwareRow history_first{QDateTime::currentMSecsSinceEpoch()-86400000*3LL,"fixture-a","10.77.0.2","TCP inspection",22,"Open","SSH","openbsd","openssh","9.2p1","Synthetic evidence"};
+    CHECK(storage.save_history(QStringLiteral("history-scope"),{history_first}));
+    CHECK(storage.history(QStringLiteral("history-scope")).rows.size()==1);
+    CHECK(storage.history(QStringLiteral("other-scope")).rows.empty());
     storage.record = true; storage.start_recording(); storage.packet(QByteArray(42, 'a'), 42, 1, 1); storage.flush();
     CHECK(storage.missed == 0);
     storage.packet(QByteArray(42, 'a'), 42, 1, 2); storage.flush(); storage.stop_recording();
@@ -59,6 +63,10 @@ int main(int argc, char** argv) try {
     QDir primary_raw(QDir(primary).filePath(primary_dirs.front())); CHECK(primary_raw.entryList({QStringLiteral("*.pcap")}, QDir::Files).size() == 2);
     CHECK(root.rename(QStringLiteral("primary"), QStringLiteral("disconnected")));
     CHECK(storage.save(QStringLiteral("scope"), QByteArray("second")));
+    auto history_second=history_first;history_second.at=QDateTime::currentMSecsSinceEpoch();history_second.id="fixture-b";history_second.version="9.3p1";
+    CHECK(storage.save_history(QStringLiteral("history-scope"),{history_second}));
+    CHECK(storage.history(QStringLiteral("history-scope")).rows.size()==1);
+    CHECK(!storage.history(QStringLiteral("history-scope")).error.empty());
     auto row = storage.load(QStringLiteral("scope")); CHECK(row && row->data == "second");
     storage.start_recording(); storage.packet(QByteArray(42, 'b'), 42, 2, 1); storage.flush(); CHECK(storage.missed == 0);
     storage.stop_recording();
@@ -67,9 +75,16 @@ int main(int argc, char** argv) try {
     QFile file(raw_dir.filePath(files.front())); CHECK(file.open(QIODevice::ReadOnly)); const auto data = file.readAll(); file.close(); CHECK(data.size() == 24 + 16 + 42 && data.left(4).toHex() == "d4c3b2a1");
     CHECK(root.rename(QStringLiteral("fallback"), QStringLiteral("also-disconnected")));
     storage.start_recording(); storage.packet(QByteArray(42, 'c'), 42, 3, 1); storage.flush(); CHECK(storage.missed == 1); storage.stop_recording();
+    CHECK(!storage.save_history(QStringLiteral("history-scope"),{history_second}));
     CHECK(!QFileInfo(primary).exists()); // do not recreate missing locations
     CHECK(root.rename(QStringLiteral("disconnected"), QStringLiteral("primary")));
     CHECK(storage.save(QStringLiteral("scope"), QByteArray("third")));
+    CHECK(root.rename(QStringLiteral("also-disconnected"), QStringLiteral("fallback")));
+    auto history_page=storage.history(QStringLiteral("history-scope"));CHECK(history_page.error.empty()&&history_page.rows.size()==2&&history_page.rows.front().version=="9.3p1");
+    storage.index_days=1;storage.maintain();CHECK(storage.history(QStringLiteral("history-scope")).rows.size()==1);
+    storage.index_days=0;CHECK(storage.history(QStringLiteral("history-scope")).rows.size()==1);
+    CHECK(root.rename(QStringLiteral("fallback"), QStringLiteral("also-disconnected")));
+    std::cout << "Software history primary, fallback, disconnection, reconnection and age retention: PASS\n";
     row = storage.load(QStringLiteral("scope")); CHECK(row && row->data == "third");
     storage.start_recording(); storage.packet(QByteArray(42, 'd'), 42, 4, 1); storage.flush(); CHECK(storage.missed == 0); storage.stop_recording();
     // Opt-in age policy removes only complete captures, not partials or unrelated files.
@@ -122,7 +137,8 @@ int main(int argc, char** argv) try {
         CHECK(persisted.indexed.empty());
         CHECK(persisted.add(persisted.raw, primary));
         CHECK(persisted.add(persisted.indexed, primary));
-        persisted.record = true; persisted.raw_days = 7; persisted.persist();
+        persisted.record = true; persisted.raw_days = 7; persisted.reserve_mib=0; persisted.persist();
+        CHECK(persisted.save_history(QStringLiteral("restart-scope"),{history_second}));
     }
     CHECK(QFileInfo::exists(settings_file));
     {
@@ -142,6 +158,8 @@ int main(int argc, char** argv) try {
         CHECK(restored.raw.front().path == QFileInfo(primary).canonicalFilePath());
         CHECK(restored.indexed.front().path == QFileInfo(primary).canonicalFilePath());
         CHECK(restored.raw.front().device == restored.indexed.front().device);
+        const auto restored_history=restored.history(QStringLiteral("restart-scope"));
+        CHECK(restored_history.error.empty()&&restored_history.rows.size()==1&&restored_history.rows.front().version=="9.3p1");
     }
     // The built-in paths are portable, while an explicitly chosen fallback retains
     // its absolute path and mount identity. Moving the folder must retain the UUID.

@@ -67,3 +67,5 @@ Open **Intelligence → CPE** for the independent official NVD product dictionar
 Selected-device inspection also supports bounded TLS 1.2+ on 443/8443 and a fixed HTTPS HEAD only after certificate verification against the selected IP. Untrusted certificate evidence is not a software identity. See [User Guide](docs/USER_GUIDE.md).
 
 Authorized DHCP attribution: explicitly import a local IPv4 dnsmasq lease snapshot for the displayed LAN; claims are session-only and correlated by IP plus last observed MAC. See [User guide](docs/USER_GUIDE.md).
+
+Persistent historical software inventory: completed approved selected-device TCP observations and returned DNS-SD claims are retained locally in `software.sqlite` in the indexed storage pool, with scoped MAC association, timestamps, bounded offline browsing and exact product filtering. Historical evidence is not current installed software or vulnerability proof. See [User guide](docs/USER_GUIDE.md).
