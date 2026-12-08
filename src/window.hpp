@@ -91,6 +91,7 @@ private:
     void start_capture();
     void stop_capture(const QString& reason,StatusTone tone=StatusTone::notice);
     void poll_capture();
+    void set_capture_status(StatusTone tone, const QString& text, bool detailed = true);
     void render_traffic(const Traffic& traffic, std::uint64_t now);
     void clear_links();
     void update_links();
@@ -100,7 +101,7 @@ private:
     void update_device(Ip address);
     void select(Ip address);
     void update_inspector();
-    QString inspect_services();
+    QString inspect_services(Ip address);
     void device_menu(QMenu& menu, Ip address);
     void edit_alias(Ip address, const QString& key);
     void import_dhcp();
@@ -153,12 +154,15 @@ private:
     QPushButton *scan_{}, *stop_{}, *capture_start_{}, *capture_stop_{};
     QCheckBox *auto_scan_{}, *resolve_names_{}, *promiscuous_{};
     QLabel *status_{}, *summary_{}, *scope_label_{}, *vendor_status_{}, *gateway_status_{}, *capture_status_{};
+    QLabel* capture_idle_status_{};
+    QString capture_status_text_;
     QProgressBar* progress_{};
     QGraphicsScene* scene_{};
     MapView* view_{};
     QListWidget* list_{};
     QPlainTextEdit* inspector_{};
-    QPushButton* inspect_services_{};
+    std::function<void(const QString&)> open_cve_;
+    std::function<void(Ip)> open_saved_traffic_;
     std::optional<Ip> selected_;
     bool changing_selection_{};
 };

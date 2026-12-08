@@ -13,12 +13,14 @@
 #include <QApplication>
 #include <QGraphicsScene>
 #include <QHBoxLayout>
+#include <QGridLayout>
 #include <QVBoxLayout>
 #include <QMessageBox>
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QPainter>
 #include <QSplitter>
+#include <QSizePolicy>
 #include <QWheelEvent>
 #include <QSignalBlocker>
 #include <QStyle>
@@ -213,45 +215,121 @@ Window::Window(bool temporary) : storage_(temporary) {
            std::min(1080, std::max(240, available.height() - 64)));
     auto* root = new QWidget(this);
     auto* layout = new QVBoxLayout(root);
-    auto* title = new QLabel(QStringLiteral("Network map"), root);
+    auto* heading_row = new QHBoxLayout;
+    auto* title = new QLabel(QStringLiteral("Network Map:"), root);
     auto title_font = title->font(); title_font.setPointSize(std::max(10, title_font.pointSize()) + 6); title_font.setBold(true); title->setFont(title_font);
-    layout->addWidget(title);
-    auto* controls = new QHBoxLayout;
+    title->setObjectName(QStringLiteral("networkMapTitle"));
+    auto* description = new QLabel(QStringLiteral("IPv4 discovery · TCP responses, Linux ARP hints and optional hostnames · Traffic links show recent observed IPv4 communications, not physical topology"), root);
+    description->setObjectName(QStringLiteral("networkMapDescription")); description->setWordWrap(true);
+    scope_label_ = new QLabel(QStringLiteral("No network approved"), root);
+    scope_label_->setObjectName(QStringLiteral("networkScopeLabel"));
+    scope_label_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    heading_row->addWidget(title, 0, Qt::AlignVCenter); heading_row->addWidget(description, 1);
+    heading_row->addWidget(scope_label_, 0, Qt::AlignRight | Qt::AlignBottom);
+    layout->addLayout(heading_row);
+    // Compact upper controls: discovery and capture on the left, aligned action groups on the right.
+    auto* upper = new QGridLayout;
+    upper->setObjectName(QStringLiteral("networkUpperControls"));
+    upper->setColumnStretch(0, 3); upper->setColumnStretch(2, 1);
+    auto* interface_panel = new QWidget(root);
+    interface_panel->setObjectName(QStringLiteral("networkInterfaceActions"));
+    interface_panel->setMaximumWidth(420);
+    auto* controls = new QHBoxLayout(interface_panel); controls->setContentsMargins(0, 0, 0, 0);
     interfaces_ = new QComboBox(root);
+    interfaces_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    interfaces_->setMinimumContentsLength(20);
+    connect(interfaces_, &QComboBox::currentTextChanged, interfaces_, &QWidget::setToolTip);
     auto* reload = new QPushButton(QStringLiteral("Refresh interfaces"), root);
     scan_ = new QPushButton(QStringLiteral("Discover LAN"), root);
     stop_ = new QPushButton(QStringLiteral("Stop"), root);
     stop_->setEnabled(false);
-    controls->addWidget(interfaces_, 1); controls->addWidget(reload); controls->addWidget(scan_); controls->addWidget(stop_);
-    layout->addLayout(controls);
-    auto* options = new QHBoxLayout;
+    controls->addWidget(reload); controls->addWidget(scan_); controls->addWidget(stop_);
+    upper->addWidget(interfaces_, 0, 0, 1, 2);
+    upper->addWidget(interface_panel, 0, 2);
+    auto* discovery_panel = new QWidget(root);
+    discovery_panel->setObjectName(QStringLiteral("networkDiscoveryStatusPanel"));
+    auto* discovery_controls = new QVBoxLayout(discovery_panel);
+    discovery_controls->setContentsMargins(0, 8, 0, 0);
+    upper->addWidget(discovery_panel, 1, 0, Qt::AlignTop);
+    auto* capture_panel = new QWidget(root);
+    capture_panel->setObjectName(QStringLiteral("networkCapturePanel"));
+    auto* capture_layout = new QVBoxLayout(capture_panel);
+    capture_layout->setContentsMargins(0, 8, 0, 0);
+    upper->addWidget(capture_panel, 1, 1, Qt::AlignTop);
+    auto* vendor_panel = new QWidget(root);
+    vendor_panel->setObjectName(QStringLiteral("networkManufacturerPanel"));
+    vendor_panel->setMaximumWidth(420);
+    auto* vendor_layout = new QVBoxLayout(vendor_panel); vendor_layout->setContentsMargins(0, 8, 0, 0);
+    upper->addWidget(vendor_panel, 1, 2, Qt::AlignTop);
+    auto* dhcp_panel = new QWidget(root);
+    dhcp_panel->setObjectName(QStringLiteral("networkDhcpPanel"));
+    auto* dhcp_layout = new QVBoxLayout(dhcp_panel); dhcp_layout->setContentsMargins(0, 8, 0, 0);
+    upper->addWidget(dhcp_panel, 1, 3, Qt::AlignTop);
+    auto* options_panel = new QWidget(root);
+    options_panel->setObjectName(QStringLiteral("networkDiscoveryOptions"));
+    auto* options = new QHBoxLayout(options_panel);
+    options->setContentsMargins(0, 0, 0, 0);
+    upper->addWidget(options_panel, 0, 3);
     auto_scan_ = new QCheckBox(QStringLiteral("Repeat every"), root);
     auto_scan_->setChecked(storage_.repeat_discovery);
     auto* repeat_minutes = new QSpinBox(root); repeat_minutes->setObjectName(QStringLiteral("discoveryRepeatMinutes"));
     repeat_minutes->setRange(1,1440); repeat_minutes->setSuffix(QStringLiteral(" min")); repeat_minutes->setValue(storage_.discovery_minutes);
     repeat_minutes->setToolTip(QStringLiteral("Delay after a completed authorized sweep. Stop or a LAN change revokes discovery approval."));
-    scope_label_ = new QLabel(QStringLiteral("No network approved"), root);
     resolve_names_ = new QCheckBox(QStringLiteral("Resolve hostnames"), root);
     resolve_names_->setChecked(true);
     resolve_names_->setToolTip(QStringLiteral("Uses the system resolver (queries can leave the LAN), then direct and link-local multicast mDNS PTR and NetBIOS node status for unnamed addresses."));
-    options->addWidget(auto_scan_); options->addWidget(repeat_minutes); options->addWidget(resolve_names_); options->addStretch(); options->addWidget(scope_label_);
-    layout->addLayout(options);
+    options->addWidget(auto_scan_); options->addWidget(repeat_minutes); options->addWidget(resolve_names_); options->addStretch();
     auto* traffic_controls = new QHBoxLayout;
     capture_start_ = new QPushButton(QStringLiteral("Start traffic capture"), root);
     capture_stop_ = new QPushButton(QStringLiteral("Stop capture"), root); capture_stop_->setEnabled(false);
     promiscuous_ = new QCheckBox(QStringLiteral("Promiscuous mode"), root);
     promiscuous_->setToolTip(QStringLiteral("Optional: observe additional frames delivered to this interface; not whole-LAN visibility."));
     traffic_controls->addWidget(capture_start_); traffic_controls->addWidget(capture_stop_);
-    traffic_controls->addWidget(promiscuous_); traffic_controls->addStretch(); layout->addLayout(traffic_controls);
-    capture_status_ = new QLabel(QStringLiteral("Capture stopped · no traffic measured"), root); mark_status(capture_status_,StatusTone::notice);
-    capture_status_->setTextFormat(Qt::PlainText); capture_status_->setWordWrap(true); layout->addWidget(capture_status_);
+    traffic_controls->addWidget(promiscuous_); traffic_controls->addStretch(); capture_layout->addLayout(traffic_controls);
+    capture_idle_status_ = new QLabel(capture_panel);
+    capture_idle_status_->setTextFormat(Qt::PlainText);
+    capture_idle_status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); capture_idle_status_->setWordWrap(true);
+    capture_layout->addWidget(capture_idle_status_);
+    capture_status_ = new QLabel(root);
+    capture_status_->setObjectName(QStringLiteral("networkCaptureDetails"));
+    capture_status_->setTextFormat(Qt::PlainText);
+    capture_status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); capture_status_->setWordWrap(true);
+    set_capture_status(StatusTone::notice, QStringLiteral("Capture stopped · no traffic measured"), false);
     capture_tick_.setInterval(100);
     connect(&capture_tick_, &QTimer::timeout, this, [this] { poll_capture(); });
     connect(capture_start_, &QPushButton::clicked, this, [this] { start_capture(); });
     connect(capture_stop_, &QPushButton::clicked, this, [this] { stop_capture(QStringLiteral("Capture stopped · links cleared")); });
-    summary_ = new QLabel(root); summary_->setWordWrap(true); layout->addWidget(summary_);
+    summary_ = new QLabel(root); summary_->setWordWrap(true); discovery_controls->addWidget(summary_);
     status_ = new QLabel(QStringLiteral("Choose your LAN and select Discover LAN. No network traffic is generated until you approve."), root); mark_status(status_,StatusTone::notice);
-    status_->setWordWrap(true); layout->addWidget(status_);
+    status_->setWordWrap(true); discovery_controls->addWidget(status_);
+    dhcp_import_ = new QPushButton(QStringLiteral("Import authorized DHCP leases…"), dhcp_panel);
+    dhcp_import_->setObjectName(QStringLiteral("importDhcpLeases")); dhcp_layout->addWidget(dhcp_import_);
+    auto* dhcp_actions = new QHBoxLayout;
+    dhcp_view_ = new QPushButton(QStringLiteral("View leases…"), dhcp_panel);
+    dhcp_clear_ = new QPushButton(QStringLiteral("Clear leases"), dhcp_panel);
+    dhcp_actions->addWidget(dhcp_view_); dhcp_actions->addWidget(dhcp_clear_); dhcp_layout->addLayout(dhcp_actions);
+    dhcp_status_ = new QLabel(QStringLiteral("No DHCP lease snapshot"), dhcp_panel); mark_status(dhcp_status_,StatusTone::notice); dhcp_status_->setWordWrap(true);
+    auto dhcp_policy = dhcp_status_->sizePolicy(); dhcp_policy.setHorizontalPolicy(QSizePolicy::Ignored); dhcp_status_->setSizePolicy(dhcp_policy);
+    dhcp_layout->addWidget(dhcp_status_);
+    connect(dhcp_import_, &QPushButton::clicked, this, [this]{ import_dhcp(); });
+    connect(dhcp_view_, &QPushButton::clicked, this, [this]{ show_dhcp(); });
+    connect(dhcp_clear_, &QPushButton::clicked, this, [this]{ clear_dhcp(); });
+    dhcp_tick_.setInterval(10000); connect(&dhcp_tick_, &QTimer::timeout, this, [this]{
+        if (dhcp_lan_ && (!displayed_lan_ || *displayed_lan_ != *dhcp_lan_ || !still_available(*dhcp_lan_))) clear_dhcp();
+        else refresh_dhcp();
+    });
+    auto* vendor_button = new QPushButton(QStringLiteral("Load manufacturer list…"), vendor_panel);
+    vendor_status_ = new QLabel(QStringLiteral("No manufacturer list loaded"), vendor_panel); mark_status(vendor_status_,StatusTone::notice);
+    vendor_button->setObjectName(QStringLiteral("loadManufacturerList"));
+    vendor_status_->setWordWrap(true);
+    auto vendor_policy = vendor_status_->sizePolicy(); vendor_policy.setHorizontalPolicy(QSizePolicy::Ignored); vendor_status_->setSizePolicy(vendor_policy);
+    vendor_layout->addWidget(vendor_button); vendor_layout->addWidget(vendor_status_);
+    connect(vendor_button, &QPushButton::clicked, this, [this] {
+        const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("Load local IEEE OUI text list"), {}, QStringLiteral("Text files (*.txt);;All files (*)"));
+        if (!path.isEmpty()) load_manufacturers(path);
+    });
+    layout->addLayout(upper);
+    layout->addWidget(capture_status_); // Detailed reports wrap across the full progress-bar width.
     progress_ = new QProgressBar(root); progress_->setRange(0, 1); progress_->setValue(0); layout->addWidget(progress_);
     auto* split = new QSplitter(root);
     split->setObjectName(QStringLiteral("networkMapSplitter"));
@@ -262,9 +340,18 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* map_layout = new QVBoxLayout(map_panel); map_layout->setContentsMargins(0, 0, 8, 0);
     auto* map_toolbar = new QHBoxLayout;
     auto* legend = new QLabel(QStringLiteral("Yellow: new · Grey: not confirmed"), map_panel);
-    legend->setToolTip(QStringLiteral("Grey does not prove a device is offline. Scroll with the wheel; Ctrl+wheel zooms. Right-click a card to edit its alias or blank map space to reset."));
+    legend->setObjectName(QStringLiteral("networkMapLegend"));
+    legend->setWordWrap(false);
+    legend->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    legend->setToolTip(QStringLiteral("Grey does not prove a device is offline. Scroll with the wheel; Ctrl+wheel zooms. Right-click a card for device actions or blank map space to reset."));
     map_toolbar->addWidget(legend);
-    map_toolbar->addStretch();
+    map_toolbar->addWidget(new QLabel(QStringLiteral("·"), map_panel));
+    gateway_status_ = new QLabel(QStringLiteral("Gateway: unknown"), map_panel); mark_status(gateway_status_,StatusTone::notice);
+    gateway_status_->setObjectName(QStringLiteral("networkGatewayStatus"));
+    gateway_status_->setWordWrap(false); gateway_status_->setMinimumWidth(0);
+    gateway_status_->setToolTip(gateway_status_->text());
+    auto gateway_policy = gateway_status_->sizePolicy(); gateway_policy.setHorizontalPolicy(QSizePolicy::Ignored); gateway_status_->setSizePolicy(gateway_policy);
+    map_toolbar->addWidget(gateway_status_, 1);
     map_layout_ = new QComboBox(map_panel);
     map_layout_->addItem(QStringLiteral("IP order"));
     map_layout_->addItem(QStringLiteral("Gateway first"));
@@ -274,45 +361,17 @@ Window::Window(bool temporary) : storage_(temporary) {
     scene_ = new QGraphicsScene(this); scene_->setSceneRect(0, 0, 710, 420);
     view_ = new MapView(scene_, map_panel); view_->reset_layout = [this] { layout_map(true); };
     view_->populate_device_menu = [this](QMenu& menu, Ip address) { device_menu(menu, address); };
-    view_->setToolTip(QStringLiteral("Mouse wheel: scroll. Ctrl+mouse wheel: zoom. Right-click a device card to edit its alias; right-click blank space to reset."));
+    view_->setToolTip(QStringLiteral("Mouse wheel: scroll. Ctrl+mouse wheel: zoom. Right-click a device card for alias, service inspection and saved traffic; right-click blank space to reset."));
     map_layout->addWidget(view_, 1);
-    gateway_status_ = new QLabel(QStringLiteral("Gateway: unknown"), map_panel); mark_status(gateway_status_,StatusTone::notice);
-    gateway_status_->setWordWrap(true); map_layout->addWidget(gateway_status_);
     connect(map_layout_, &QComboBox::currentIndexChanged, this, [this](int) { layout_map(true); });
     auto* right = new QWidget(split);
     auto* right_layout = new QVBoxLayout(right); right_layout->setContentsMargins(8, 0, 0, 0);
     right_layout->addWidget(new QLabel(QStringLiteral("Addresses"), right));
-    list_ = new QListWidget(right); right_layout->addWidget(list_, 1);
-    auto* vendor_button = new QPushButton(QStringLiteral("Load manufacturer list…"), right);
-    vendor_status_ = new QLabel(QStringLiteral("No manufacturer list loaded"), right); mark_status(vendor_status_,StatusTone::notice);
-    vendor_status_->setWordWrap(true);
-    right_layout->addWidget(vendor_button); right_layout->addWidget(vendor_status_);
-    connect(vendor_button, &QPushButton::clicked, this, [this] {
-        const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("Load local IEEE OUI text list"), {}, QStringLiteral("Text files (*.txt);;All files (*)"));
-        if (!path.isEmpty()) load_manufacturers(path);
-    });
-    dhcp_import_ = new QPushButton(QStringLiteral("Import authorized DHCP leases…"), right);
-    dhcp_import_->setObjectName(QStringLiteral("importDhcpLeases")); right_layout->addWidget(dhcp_import_);
-    auto* dhcp_actions = new QHBoxLayout;
-    dhcp_view_ = new QPushButton(QStringLiteral("View leases…"), right);
-    dhcp_clear_ = new QPushButton(QStringLiteral("Clear leases"), right);
-    dhcp_actions->addWidget(dhcp_view_); dhcp_actions->addWidget(dhcp_clear_); right_layout->addLayout(dhcp_actions);
-    dhcp_status_ = new QLabel(QStringLiteral("No DHCP lease snapshot"), right); mark_status(dhcp_status_,StatusTone::notice); dhcp_status_->setWordWrap(true); right_layout->addWidget(dhcp_status_);
-    connect(dhcp_import_, &QPushButton::clicked, this, [this]{ import_dhcp(); });
-    connect(dhcp_view_, &QPushButton::clicked, this, [this]{ show_dhcp(); });
-    connect(dhcp_clear_, &QPushButton::clicked, this, [this]{ clear_dhcp(); });
-    dhcp_tick_.setInterval(10000); connect(&dhcp_tick_, &QTimer::timeout, this, [this]{
-        if (dhcp_lan_ && (!displayed_lan_ || *displayed_lan_ != *dhcp_lan_ || !still_available(*dhcp_lan_))) clear_dhcp();
-        else refresh_dhcp();
-    });
+    list_ = new QListWidget(right); list_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding); right_layout->addWidget(list_, 1);
     right_layout->addWidget(new QLabel(QStringLiteral("Selected device"), right));
-    inspector_ = new QPlainTextEdit(right); inspector_->setReadOnly(true); right_layout->addWidget(inspector_, 1);
-    inspect_services_ = new QPushButton(QStringLiteral("Inspect services and CVEs…"), right); inspect_services_->setObjectName(QStringLiteral("inspectDeviceServices")); right_layout->addWidget(inspect_services_);
-    auto* saved_traffic = new QPushButton(QStringLiteral("Show saved traffic"), right); right_layout->addWidget(saved_traffic);
+    inspector_ = new QPlainTextEdit(right); inspector_->setReadOnly(true); inspector_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding); right_layout->addWidget(inspector_, 1);
     split->addWidget(map_panel); split->addWidget(right); split->setStretchFactor(0, 3); split->setStretchFactor(1, 1);
     split->setSizes({1450, 420}); layout->addWidget(split, 1);
-    auto* footer = new QLabel(QStringLiteral("IPv4 discovery · TCP responses, Linux ARP hints and optional hostnames · Traffic links show recent observed IPv4 communications, not physical topology."), root);
-    footer->setWordWrap(true); layout->addWidget(footer);
     auto* tabs = new QTabWidget(this);
     auto* dashboard = new QWidget(tabs); auto* dash = new QVBoxLayout(dashboard);
     auto* heading = new QLabel(QStringLiteral("Network overview"), dashboard); auto heading_font = heading->font(); heading_font.setPointSize(heading_font.pointSize()+6); heading_font.setBold(true); heading->setFont(heading_font); dash->addWidget(heading);
@@ -351,7 +410,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* intel = new QTabWidget(tabs);
     auto* cve = new CvePage(storage_.intelligence_path(), intel,CvePage::Catalog::cve,{},temporary?QString{}:storage_.settings_path());
     intel->addTab(cve, QStringLiteral("CVE"));
-    connect(inspect_services_, &QPushButton::clicked, this, [this,tabs,intel,cve] { const auto id=inspect_services(); if(!id.isEmpty()) { tabs->setCurrentWidget(intel); intel->setCurrentWidget(cve); if(!cve->show_cve(id)) status_box(this,StatusTone::warning,QStringLiteral("Local CVE research"),QStringLiteral("Catalog busy or unavailable. Search locally for %1 when available.").arg(id)); } });
+    open_cve_ = [this,tabs,intel,cve](const QString& id) { tabs->setCurrentWidget(intel); intel->setCurrentWidget(cve); if(!cve->show_cve(id)) status_box(this,StatusTone::warning,QStringLiteral("Local CVE research"),QStringLiteral("Catalog busy or unavailable. Search locally for %1 when available.").arg(id)); };
     auto* attack = new AttackPage(storage_.attack_path(), intel);
     intel->addTab(attack, QStringLiteral("MITRE ATT&&CK")); // Escape Qt tab mnemonics.
     intel->insertTab(1,new CvePage(storage_.cpe_path(),intel,CvePage::Catalog::cpe,{},temporary?QString{}:storage_.settings_path()),QStringLiteral("CPE"));
@@ -363,9 +422,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     traffic_page_->index_changed = [this, tabs] { if (alerts_page_ && (tabs->currentWidget() == alerts_page_ || tabs->currentIndex() == 0)) alerts_page_->refresh(); else if (alerts_page_) alerts_page_->invalidate(); };
     connect(go_alerts, &QPushButton::clicked, this, [this, tabs] { tabs->setCurrentWidget(alerts_page_); });
     connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](int) { if (alerts_page_ && (tabs->currentWidget() == alerts_page_ || tabs->currentIndex() == 0)) alerts_page_->refresh(); });
-    connect(saved_traffic, &QPushButton::clicked, this, [this, tabs] {
-        if (selected_) { tabs->setCurrentWidget(traffic_page_); traffic_page_->select_address(*selected_); }
-    });
+    open_saved_traffic_ = [this, tabs](Ip address) { tabs->setCurrentWidget(traffic_page_); traffic_page_->select_address(address); };
     storage_.completed_capture = [this](const QString& path) { traffic_page_->schedule(path); };
     setCentralWidget(tabs);
     connect(go, &QPushButton::clicked, tabs, [tabs] { tabs->setCurrentIndex(1); });
@@ -378,6 +435,7 @@ Window::Window(bool temporary) : storage_(temporary) {
             if (it != lans_.end()) {
                 const QSignalBlocker blocker(interfaces_);
                 interfaces_->setCurrentIndex(static_cast<int>(std::distance(lans_.begin(), it)));
+                interfaces_->setToolTip(interfaces_->currentText());
                 update_alert_scope(); return;
             }
         }
@@ -514,7 +572,12 @@ void Window::update_alert_scope() {
 void Window::reload_lans() {
     const QSignalBlocker blocker(interfaces_);
     lans_ = available_lans(); interfaces_->clear();
-    for (const auto& lan : lans_) interfaces_->addItem(lan.label + QStringLiteral(" — ") + ip_text(lan.scope.local) + QStringLiteral("  (") + scope_text(lan.scope) + ')');
+    for (const auto& lan : lans_) {
+        const auto label = lan.label + QStringLiteral(" — ") + ip_text(lan.scope.local) + QStringLiteral("  (") + scope_text(lan.scope) + ')';
+        interfaces_->addItem(label);
+        interfaces_->setItemData(interfaces_->count() - 1, label, Qt::ToolTipRole);
+    }
+    interfaces_->setToolTip(interfaces_->currentText());
     scan_->setEnabled(!lans_.empty() && !scanner_.running());
     capture_start_->setEnabled(!lans_.empty() && !capture_.active());
     if (lans_.empty()) status_message(status_,StatusTone::warning,QStringLiteral("No supported private IPv4 /22–/30 interface found. Check your network connection."));
@@ -571,13 +634,30 @@ void Window::start_capture() {
     scope_label_->setText(scope_text(lan.scope));
     auto& self = ensure(lan.scope.local); self.local = true; set_mac(lan.scope.local, lan.mac); self.hostname = QHostInfo::localHostName().left(253); self.hostname_source=QStringLiteral("Local OS"); update_device(lan.scope.local);
     capture_start_->setEnabled(false); capture_stop_->setEnabled(true); promiscuous_->setEnabled(false); stop_->setEnabled(true);
-    last_render_ms_ = 0; status_message(capture_status_,storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::success,QStringLiteral("Capture active · waiting for first measurement\nRaw: ") + storage_.recording_summary()); capture_tick_.start(); update_dashboard();
+    last_render_ms_ = 0; set_capture_status(storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::success,QStringLiteral("Capture active · waiting for first measurement\nRaw: ") + storage_.recording_summary()); capture_tick_.start(); update_dashboard();
+}
+void Window::set_capture_status(StatusTone tone, const QString& text, bool detailed) {
+    // Preserve the original grouped report for Dashboard and the full-text tooltip.
+    capture_status_text_ = text;
+    auto compact = text;
+    compact.replace(QLatin1Char('\n'), QStringLiteral(" · "));
+    status_message(capture_status_, tone, compact);
+    capture_status_->setToolTip(QStringLiteral("<qt>") + text.toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")) + QStringLiteral("</qt>"));
+    if (!detailed) {
+        status_message(capture_idle_status_, tone, text.section(QLatin1Char('\n'), 0, 0));
+        capture_idle_status_->setToolTip(capture_status_->toolTip());
+    }
+    capture_idle_status_->setVisible(!detailed);
+    capture_status_->setVisible(detailed);
 }
 void Window::stop_capture(const QString& reason,StatusTone tone) {
+    const bool had_report = capture_.active() || !capture_status_->isHidden();
     capture_tick_.stop(); if (capture_.active()) { dirty_ = true; save_inventory(); } storage_.stop_recording(); capture_.recorded = {}; capture_.stop(); clear_links();
     for (auto& [address, device] : devices_) if (device.passive) { device.passive = device.passive_source = false; sync_device(address); }
     capture_start_->setEnabled(interfaces_->count() > 0); capture_stop_->setEnabled(false); promiscuous_->setEnabled(true);
-    status_message(capture_status_,strongest_status(tone,storage_.raw_tone()),reason + QStringLiteral("\nRaw: ") + storage_.recording_summary()); update_dashboard(); stop_->setEnabled(approved_.has_value());
+    const auto result_tone = strongest_status(tone,storage_.raw_tone());
+    set_capture_status(result_tone, reason + QStringLiteral("\nRaw: ") + storage_.recording_summary(), had_report || result_tone >= StatusTone::warning);
+    update_dashboard(); stop_->setEnabled(approved_.has_value());
     if (!approved_ && displayed_lan_) scope_label_->setText(QStringLiteral("Snapshot: ") + scope_text(displayed_lan_->scope));
     update_summary(); update_inspector();
 }
@@ -590,14 +670,13 @@ void Window::poll_capture() {
     const auto& traffic = capture_.traffic(); const auto& stats = capture_.stats();
     render_traffic(traffic, now);
     const auto rate = stats.rate_available ? QString::number(stats.bits_per_second / 1000.0, 'f', 1) + QStringLiteral(" kbit/s") : QStringLiteral("measuring");
-    status_message(capture_status_,strongest_status((stats.kernel_drops.value_or(0)||stats.rejected||traffic.omitted_link_packets)?StatusTone::warning:StatusTone::success,storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::neutral),QStringLiteral("Capture active · %1 observed · In %2 B | Out %3 B | LAN %4 B · Kernel drops: %5 · Rejected: %6 · Omitted link packets: %7\nTCP %8 | UDP %9 | ICMP %10 | Other %11 packets · Full poll batches %12 · up to 128 recent local pairs")
+    set_capture_status(strongest_status((stats.kernel_drops.value_or(0)||stats.rejected||traffic.omitted_link_packets)?StatusTone::warning:StatusTone::success,storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::neutral),QStringLiteral("Capture active · %1 observed · In %2 B | Out %3 B | LAN %4 B · Kernel drops: %5 · Rejected: %6 · Omitted link packets: %7\nTCP %8 | UDP %9 | ICMP %10 | Other %11 packets · Full poll batches %12 · up to 128 recent local pairs")
         .arg(rate).arg(static_cast<qulonglong>(traffic.inbound.bytes)).arg(static_cast<qulonglong>(traffic.outbound.bytes)).arg(static_cast<qulonglong>(traffic.local.bytes))
         .arg(stats.kernel_drops ? QString::number(*stats.kernel_drops) : QStringLiteral("unknown"))
         .arg(static_cast<qulonglong>(stats.rejected)).arg(static_cast<qulonglong>(traffic.omitted_link_packets))
         .arg(static_cast<qulonglong>(traffic.protocols[0].packets)).arg(static_cast<qulonglong>(traffic.protocols[1].packets))
         .arg(static_cast<qulonglong>(traffic.protocols[2].packets)).arg(static_cast<qulonglong>(traffic.protocols[3].packets))
-        .arg(static_cast<qulonglong>(stats.full_batches)));
-    status_message(capture_status_,status_tone(capture_status_),capture_status_->text() + QStringLiteral("\nRaw: ") + storage_.recording_summary());
+        .arg(static_cast<qulonglong>(stats.full_batches)) + QStringLiteral("\nRaw: ") + storage_.recording_summary());
     update_dashboard();
 }
 void Window::clear_links() {
@@ -642,6 +721,7 @@ void Window::reset_map() {
     scene_->setSceneRect(0, 0, 710, 420); view_->reset_camera(); changing_selection_ = false;
     scope_label_->setText(QStringLiteral("No network approved"));
     status_message(gateway_status_,StatusTone::warning,QStringLiteral("Gateway: unknown"));
+    gateway_status_->setToolTip(gateway_status_->text());
     scan_->setText(QStringLiteral("Discover LAN"));
     update_summary(); update_inspector();
 }
@@ -727,6 +807,27 @@ void Window::device_menu(QMenu& menu, Ip address) {
     action->setObjectName(QStringLiteral("editDeviceAlias"));
     action->setEnabled(!key.isEmpty());
     connect(action, &QAction::triggered, this, [this, address, key] { edit_alias(address, key); });
+    const auto lan = displayed_lan_;
+    const auto mac = devices_.at(address).mac;
+    // Menu actions must not follow a later selection or a reassigned address.
+    const auto current = [this, address, lan, mac] {
+        if (displayed_lan_ == lan && devices_.contains(address) && devices_.at(address).mac == mac) return true;
+        status_box(this,StatusTone::warning,QStringLiteral("Device changed"),QStringLiteral("The device association changed. Select it again."));
+        return false;
+    };
+    auto* inspect = menu.addAction(QStringLiteral("Inspect services and CVEs…"));
+    inspect->setObjectName(QStringLiteral("inspectDeviceServices"));
+    inspect->setEnabled(lan && lan->scope.contains(address));
+    connect(inspect, &QAction::triggered, this, [this, address, current] {
+        if (!current()) return;
+        const auto id = inspect_services(address);
+        if (!id.isEmpty() && open_cve_) open_cve_(id);
+    });
+    auto* traffic = menu.addAction(QStringLiteral("Show saved traffic"));
+    traffic->setObjectName(QStringLiteral("showDeviceSavedTraffic"));
+    connect(traffic, &QAction::triggered, this, [this, address, current] {
+        if (current() && open_saved_traffic_) open_saved_traffic_(address);
+    });
 }
 void Window::edit_alias(Ip address, const QString& key) {
     if(key.isEmpty()) return;
@@ -744,7 +845,6 @@ void Window::update_inspector() {
     if (dhcp_import_) dhcp_import_->setEnabled(displayed_lan_.has_value());
     if (dhcp_view_) dhcp_view_->setEnabled(dhcp_lan_.has_value());
     if (dhcp_clear_) dhcp_clear_->setEnabled(dhcp_lan_.has_value());
-    if (inspect_services_) inspect_services_->setEnabled(selected_.has_value() && displayed_lan_.has_value() && displayed_lan_->scope.contains(*selected_));
     if (!selected_) { inspector_->setPlainText(QStringLiteral("Select a discovered address to inspect its evidence.")); return; }
     const auto& d = devices_.at(*selected_);
     QString text = QStringLiteral("Address: %1\nLast resolved hostname: %2\nEvidence: %3\nLast observed MAC: %4\nMAC registrant: %5\nLast TCP response: %6\n\n")
@@ -798,11 +898,11 @@ void Window::update_inspector() {
     }
     inspector_->setPlainText(text);
 }
-QString Window::inspect_services() {
-    if(!selected_||!displayed_lan_||!displayed_lan_->scope.contains(*selected_)||!still_available(*displayed_lan_)) {
+QString Window::inspect_services(Ip address) {
+    if(!devices_.contains(address)||!displayed_lan_||!displayed_lan_->scope.contains(address)||!still_available(*displayed_lan_)) {
         status_box(this,StatusTone::warning,QStringLiteral("Inspect services"),QStringLiteral("Select an address on the currently available LAN.")); return {};
     }
-    const auto address=*selected_; const auto lan=*displayed_lan_; const auto mac=devices_.at(address).mac;
+    const auto lan=*displayed_lan_; const auto mac=devices_.at(address).mac;
     const auto current=[this,lan,address,mac]{return displayed_lan_&&*displayed_lan_==lan&&devices_.contains(address)&&devices_.at(address).mac==mac&&still_available(lan);};
     ServiceDialog dialog(lan,address,storage_.intelligence_path(),devices_.at(address).services,devices_.at(address).services_at,this,current,storage_.cpe_path(),&storage_,alias_key_for(devices_.at(address)));
     dialog.exec();
@@ -867,6 +967,8 @@ void Window::refresh_gateway() {
     } else {
         status_message(gateway_status_,StatusTone::warning,QStringLiteral("Gateway: unknown or unavailable"));
     }
+    // Keep the full single-line status available even when a narrow splitter clips it.
+    gateway_status_->setToolTip(gateway_status_->text());
 }
 void Window::set_mac(Ip address, const QString& mac) {
     const auto normalized = normalize_mac(mac.toStdString());
@@ -996,7 +1098,7 @@ QString inventory_key(const Lan& lan) {
 }
 void Window::update_dashboard() {
     if (!dashboard_summary_) return;
-    dashboard_summary_->setText(summary_->text()); status_message(dashboard_capture_,status_tone(capture_status_),capture_status_->text());
+    dashboard_summary_->setText(summary_->text()); status_message(dashboard_capture_,status_tone(capture_status_),capture_status_text_);
     status_message(dashboard_discovery_,status_tone(status_),status_->text());
     status_message(dashboard_storage_,storage_.combined_tone(),QStringLiteral("Raw: %1\nSQLite: %2").arg(storage_.recording_summary(), storage_.index_status.isEmpty() ? QStringLiteral("No saved inventory yet") : storage_.index_status));
     if (!storage_.settings_status.isEmpty()) status_message(dashboard_storage_,storage_.combined_tone(),dashboard_storage_->text() + QStringLiteral("\n") + storage_.settings_status);
