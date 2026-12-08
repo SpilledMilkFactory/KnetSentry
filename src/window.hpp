@@ -9,6 +9,7 @@
 #include "dhcp.hpp"
 #include <QGraphicsLineItem>
 #include <QMainWindow>
+#include <QMenu>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QGraphicsView>
@@ -32,6 +33,7 @@ class MapView final : public QGraphicsView {
 public:
     explicit MapView(QGraphicsScene* scene, QWidget* parent = nullptr);
     std::function<void()> reset_layout;
+    std::function<void(QMenu&, Ip)> populate_device_menu;
     void reset_camera();
 protected:
     void wheelEvent(QWheelEvent* event) override;
@@ -99,7 +101,8 @@ private:
     void select(Ip address);
     void update_inspector();
     QString inspect_services();
-    void edit_alias();
+    void device_menu(QMenu& menu, Ip address);
+    void edit_alias(Ip address, const QString& key);
     void import_dhcp();
     void clear_dhcp();
     void refresh_dhcp();
@@ -156,7 +159,6 @@ private:
     QListWidget* list_{};
     QPlainTextEdit* inspector_{};
     QPushButton* inspect_services_{};
-    QPushButton* alias_button_{};
     std::optional<Ip> selected_;
     bool changing_selection_{};
 };
