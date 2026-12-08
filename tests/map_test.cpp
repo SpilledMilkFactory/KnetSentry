@@ -513,6 +513,8 @@ struct WindowTest {
         // real recording/indexing path and verify both constituent links.
         auto* related=w.findChild<QPushButton*>(QStringLiteral("inspectRelatedFinding"));
         check(related && !related->isEnabled());
+        auto* finding_details=w.findChild<QPlainTextEdit*>(QStringLiteral("findingDetails"));
+        check(finding_details&&finding_details->isReadOnly()&&finding_details->minimumHeight()==finding_details->maximumHeight());
         w.storage_.start_recording();
         for (unsigned i=0;i<12;++i) {
             auto packet=legacy; packet[36]=static_cast<char>((22000+i)>>8); packet[37]=static_cast<char>((22000+i)&255);
@@ -528,6 +530,8 @@ struct WindowTest {
             QElapsedTimer wait; wait.start();
             while (!analyze->isEnabled() && wait.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
             check(analyze->isEnabled() && findings->rowCount()==4);
+            const int detail_height=finding_details->height();
+            for(int i=0;i<findings->rowCount();++i){findings->selectRow(i);check(finding_details->height()==detail_height&&findings->isEnabled()&&analyze->isEnabled());}
             for (int i=0;i<findings->rowCount();++i) if (findings->item(i,1)->text()==QStringLiteral("Correlated service-discovery patterns")) {
                 findings->selectRow(i); check(related->isEnabled() && inspect->isEnabled() && attack_button->isEnabled()); return;
             }
@@ -557,9 +561,13 @@ struct WindowTest {
         while(!import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
         check(import->isEnabled()&&catalog->rowCount()==1&&catalog->item(0,0)->text()==QStringLiteral("CVE-2025-99999")&&status_tone(cves.status_)==StatusTone::success);
         catalog->setCurrentCell(0,0); cve_timeout.restart();
-        while(!import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+        check(import->isEnabled()&&catalog->isEnabled()&&!cves.busy_);
+        while(cves.detail_loader_.pending()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
         check(import->isEnabled()&&detail->toPlainText().contains(QStringLiteral("Synthetic offline fixture only")));
         check(catalog->item(0,5)->text()==QStringLiteral("Synthetic offline fixture only"));
+        const auto old_detail=detail->toPlainText();
+        catalog->setCurrentCell(0,3); cves.start_detail();
+        check(!cves.detail_loader_.pending()&&detail->toPlainText()==old_detail&&catalog->isEnabled()&&import->isEnabled());
         std::cout << "Offline CVE JSON import and local intelligence GUI: PASS\n";
         const auto cpe_path=intel.filePath(QStringLiteral("cpe.sqlite"));
         CvePage dictionary(cpe_path,nullptr,CvePage::Catalog::cpe);
@@ -568,6 +576,10 @@ struct WindowTest {
         cve_timeout.restart();
         while(dictionary.busy_&&cve_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
         check(!dictionary.busy_&&dictionary.table_->rowCount()==1&&dictionary.table_->item(0,5)->text()==QStringLiteral("Synthetic Printer Firmware"));
+        dictionary.table_->setCurrentCell(0,0); cve_timeout.restart();
+        check(!dictionary.busy_&&dictionary.table_->isEnabled()&&dictionary.search_->isEnabled());
+        while(dictionary.detail_loader_.pending()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(dictionary.detail_->toPlainText().contains(QStringLiteral("Synthetic Printer Firmware")));
         CvePage picker(cpe_path,nullptr,CvePage::Catalog::cpe_picker);
         check(picker.network_==nullptr&&!picker.remote_available());
         picker.term_->setText(QStringLiteral("printer firmware")); picker.start_search(false); cve_timeout.restart();
@@ -584,7 +596,8 @@ struct WindowTest {
         while(match_catalog.busy_&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
         check(!match_catalog.busy_&&match_catalog.table_->rowCount()==1&&match_catalog.table_->item(0,0)->text()==QStringLiteral("00000000-0000-4000-8000-000000000010"));
         match_catalog.table_->setCurrentCell(0,0);cve_timeout.restart();
-        while(match_catalog.busy_&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(!match_catalog.busy_&&match_catalog.table_->isEnabled()&&match_catalog.search_->isEnabled());
+        while(match_catalog.detail_loader_.pending()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
         check(!match_catalog.busy_&&match_catalog.detail_->toPlainText().contains(QStringLiteral("Local dictionary entry: Active"))&&match_catalog.detail_->toPlainText().contains(QStringLiteral("cpeLastModified")));
         std::cout<<"Offline official Match Criteria import and local dictionary cross-reference: PASS\n";
         // Cached server evidence is a fixture, never a production device or scan.
@@ -748,9 +761,32 @@ struct WindowTest {
         while(!attack_import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
         check(attack_import->isEnabled()&&attack_table->rowCount()==1);
         attack_table->setCurrentCell(0,0); cve_timeout.restart();
-        while(!attack_import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+        check(attack_import->isEnabled()&&attack_table->isEnabled());
+        while(attack_detail->toPlainText().isEmpty()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
         check(attack_import->isEnabled()&&attack_detail->toPlainText().contains(QStringLiteral("Offline ATT&CK fixture only")));
         std::cout << "Offline ATT&CK collection import and technique research GUI: PASS\n";
+        QPlainTextEdit preview;
+        SourceDetailLoader loader; loader.bind(&preview);
+        loader.request(QStringLiteral("first"),[]{return SourceDetailLoader::Result{QStringLiteral("obsolete"),{}};});
+        loader.request(QStringLiteral("second"),[]{return SourceDetailLoader::Result{QStringLiteral("intermediate"),{}};});
+        loader.request(QStringLiteral("third"),[]{return SourceDetailLoader::Result{QStringLiteral("latest"),{}};});
+        cve_timeout.restart();
+        while(loader.pending()&&cve_timeout.elapsed()<5000){
+            QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);
+            check(preview.toPlainText().isEmpty()||preview.toPlainText()==QStringLiteral("latest"));
+        }
+        check(!loader.pending()&&preview.toPlainText()==QStringLiteral("latest"));
+        loader.request(QStringLiteral("third"),[]{return SourceDetailLoader::Result{QStringLiteral("unexpected reload"),{}};});
+        check(!loader.pending()&&preview.toPlainText()==QStringLiteral("latest"));
+        loader.request(QStringLiteral("obsolete"),[]{return SourceDetailLoader::Result{QStringLiteral("must not display"),{}};});
+        loader.invalidate(); cve_timeout.restart();
+        while(loader.pending()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(!loader.pending()&&preview.toPlainText().isEmpty());
+        loader.request(QStringLiteral("error"),[]{return SourceDetailLoader::Result{{},QStringLiteral("read failed")};});
+        cve_timeout.restart();
+        while(loader.pending()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(!loader.pending()&&preview.toPlainText()==QStringLiteral("read failed")&&status_tone(&preview)==StatusTone::error);
+        std::cout<<"Intelligence selection stays interactive, latest detail wins and stale reads are discarded: PASS\n";
 
     }
 };

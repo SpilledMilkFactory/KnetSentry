@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "attack_db.hpp"
+#include "source_detail_loader.hpp"
 #include <QWidget>
 #include <QTimer>
 #include <future>
@@ -24,7 +25,7 @@ public:
     void import_file(const QString& file);
     void show_technique(const QString& id);
 private:
-    struct Result { enum class Kind { imported, searched, detail } kind{Kind::searched}; attack::Import imported; attack::Search searched; std::string detail,error; };
+    struct Result { enum class Kind { imported, searched } kind{Kind::searched}; attack::Import imported; attack::Search searched; std::string error; };
     QString domain() const;
     bool writable();
     void busy(bool value);
@@ -45,6 +46,7 @@ private:
     QPushButton *import_{}, *download_{}, *stop_button_{}, *search_{}, *next_{};
     QTableWidget* table_{};
     QPlainTextEdit* detail_{};
+    SourceDetailLoader detail_loader_;
     QNetworkAccessManager* network_{};
     QNetworkReply* reply_{};
     std::unique_ptr<QTemporaryFile> file_;
