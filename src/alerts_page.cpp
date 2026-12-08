@@ -71,11 +71,11 @@ AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), sto
     locations(); set_status(QStringLiteral("No analysis yet. Select an indexed location and analyze saved traffic."));
 }
 AlertsPage::~AlertsPage() { poll_.stop(); if (stop_) stop_->store(true); if (job_.valid()) job_.wait(); }
-void AlertsPage::set_status(const QString& text) { status_->setText(text); if (summary) summary(text); }
+void AlertsPage::set_status(const QString& text, StatusTone tone) { status_message(status_,tone,text); if (summary) summary(text,tone); }
 void AlertsPage::invalidate() {
     pending_ = false; invalidated_ = true; if (stop_) stop_->store(true);
     findings_.clear(); report_path_.clear(); table_->setRowCount(0); details_->clear(); evidence_->setEnabled(false); related_->setEnabled(false); attack_->setEnabled(false);
-    set_status(QStringLiteral("Analysis needs refresh for the current scope or storage selection."));
+    set_status(QStringLiteral("Analysis needs refresh for the current scope or storage selection."),StatusTone::warning);
 }
 void AlertsPage::use_lan(const std::optional<Scope>& scope) {
     scope_->setText(scope ? ip_text(scope->local) + QLatin1Char('/') + QString::number(scope->prefix) : QString{});
@@ -108,9 +108,9 @@ void AlertsPage::begin() {
     const auto ip = parts.size() == 2 ? parse_ipv4(parts[0].toStdString()) : std::optional<Ip>{};
     const auto prefix = parts.size() == 2 ? parts[1].toUInt(&ok) : 0u;
     const auto scope = ip && ok ? Scope::create(*ip, prefix) : std::optional<Scope>{};
-    if (!scope) { set_status(QStringLiteral("Enter a usable private IPv4 monitor address and /22–/30 prefix.")); return; }
+    if (!scope) { set_status(QStringLiteral("Enter a usable private IPv4 monitor address and /22–/30 prefix."),StatusTone::warning); return; }
     job_path_ = location_->currentData().toString();
-    if (!available_path(job_path_)) { set_status(QStringLiteral("No available packet index. Index saved captures in Traffic first.")); return; }
+    if (!available_path(job_path_)) { set_status(QStringLiteral("No available packet index. Index saved captures in Traffic first."),StatusTone::warning); return; }
     const auto cutoff = storage_.index_days > 0 ? std::max<qint64>(0, QDateTime::currentMSecsSinceEpoch() - static_cast<qint64>(storage_.index_days)*86400000)*1000 : 0;
     stop_ = std::make_shared<std::atomic_bool>(false); invalidated_ = false; pending_ = false;
     set_status(QStringLiteral("Analyzing saved traffic in background…")); run_->setEnabled(false);
@@ -118,7 +118,7 @@ void AlertsPage::begin() {
         job_ = std::async(std::launch::async, [path = job_path_.toUtf8().toStdString(), scope = *scope, cutoff, stop = stop_] {
             Result result; result.report = analyze_findings(path, scope, cutoff, *stop, result.error); return result;
         }); poll_.start();
-    } catch (const std::exception& e) { run_->setEnabled(true); set_status(QStringLiteral("Cannot start analysis: ") + QString::fromUtf8(e.what())); }
+    } catch (const std::exception& e) { run_->setEnabled(true); set_status(QStringLiteral("Cannot start analysis: ") + QString::fromUtf8(e.what()),StatusTone::error); }
 }
 void AlertsPage::finish() {
     if (!job_.valid() || job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
@@ -127,14 +127,14 @@ void AlertsPage::finish() {
     try { result = job_.get(); } catch (const std::exception& e) { result.error = e.what(); }
     stop_.reset();
     if (!invalidated_ && available_path(job_path_) && job_path_ == location_->currentData().toString()) {
-        if (!result.report) set_status(QStringLiteral("Analysis unavailable: ") + QString::fromStdString(result.error));
+        if (!result.report) set_status(QStringLiteral("Analysis unavailable: ") + QString::fromStdString(result.error),StatusTone::error);
         else {
             const auto& report = *result.report; findings_ = report.findings; report_path_ = job_path_;
             QString message = report.has_data ? QStringLiteral("%1 findings (%2 shown) · %3 scoped / %4 examined rows · %5 to %6%7").arg(number_text(report.total_findings), number_text(findings_.size()), number_text(report.scoped), number_text(report.examined), utc(report.start_us), utc(report.end_us), report.row_limit ? QStringLiteral(" · Partial: row budget reached") : QString{}) : QStringLiteral("No retained packet records to analyze.");
             if (report.has_data && report.scoped == 0) message += QStringLiteral(" · No matching LAN endpoints.");
             else if (report.has_data && report.total_findings == 0) message += QStringLiteral(" · No rule matches in this sample; not a clean-network guarantee.");
             if (report.correlations) message += QStringLiteral(" · Includes %1 correlation(s), not independent incidents.").arg(number_text(report.correlations));
-            set_status(message);
+            set_status(message,report.row_limit||report.total_findings?StatusTone::warning:!report.has_data||report.scoped==0?StatusTone::notice:StatusTone::success);
             table_->setRowCount(static_cast<int>(findings_.size())); int row = 0;
             for (const auto& f : findings_) {
                 const QStringList cells{f.kind == FindingKind::legacy_port ? QStringLiteral("Info") : QStringLiteral("Review"), QString::fromLatin1(finding_title(f.kind)), ip_text(f.source), f.destination ? ip_text(f.destination) : f.kind == FindingKind::external_fanout ? QStringLiteral("Multiple outside peers") : QStringLiteral("Multiple LAN peers"), f.port ? QString::number(f.port) : QStringLiteral("Multiple"), QString::number(f.count), utc(f.last_us)};

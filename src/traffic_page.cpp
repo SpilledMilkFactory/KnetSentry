@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
+#include "status_message.hpp"
 #include "traffic_page.hpp"
 #include <QCheckBox>
 #include <QComboBox>
@@ -67,7 +68,7 @@ QString protocol_name(unsigned n) {
 QString port(std::optional<unsigned> n) { return n ? QString::number(*n) : QStringLiteral("—"); }
 QString number_text(std::uint64_t n) { return QString::number(static_cast<qulonglong>(n)); }
 QString run_job(const std::vector<Location>& raw, const std::vector<Location>& indexed, int reserve,
-                std::int64_t cutoff_us, const std::atomic_bool& stop, bool full, const QStringList& pending, std::atomic_uint64_t& progress) {
+                std::int64_t cutoff_us, const std::atomic_bool& stop, bool full, const QStringList& pending, std::atomic_uint64_t& progress, StatusTone& tone) {
     std::uint64_t imported = 0, existing = 0, rows = 0, skipped = 0, failed = 0, unavailable = 0, deferred = 0;
     QString last_error;
     for (const auto& loc : indexed) if (!available(loc)) ++unavailable;
@@ -142,6 +143,7 @@ QString run_job(const std::vector<Location>& raw, const std::vector<Location>& i
         std::string error;
         if (!prune_packets(db.toUtf8().toStdString(), cutoff_us, error, &stop)) { ++failed; last_error = QString::fromStdString(error); }
     }
+    tone=failed||!last_error.isEmpty()?StatusTone::error:unavailable||deferred||skipped?StatusTone::warning:stop.load()?StatusTone::notice:StatusTone::success;
     return QStringLiteral("%1 · Imported %2 files / %3 rows · Already indexed %4 · Skipped records %5 · Failed files/operations %6 · Unavailable locations %7 · Previously indexed / offline %8%9")
         .arg(stop.load() ? QStringLiteral("Cancelled") : QStringLiteral("Index pass finished"), number_text(imported), number_text(rows), number_text(existing), number_text(skipped), number_text(failed), number_text(unavailable), number_text(deferred),
              last_error.isEmpty() ? QString{} : QStringLiteral("\nLast issue: ") + last_error);
@@ -155,7 +157,7 @@ TrafficPage::TrafficPage(Storage& storage, bool temporary, QWidget* parent) : QW
     start_ = new QPushButton(QStringLiteral("Index saved captures"), this); cancel_ = new QPushButton(QStringLiteral("Cancel indexing"), this); cancel_->setEnabled(false);
     automatic_ = new QCheckBox(QStringLiteral("Automatically index completed recordings"), this); automatic_->setChecked(storage_.auto_index);
     controls->addWidget(start_); controls->addWidget(cancel_); controls->addWidget(automatic_); controls->addStretch(); layout->addLayout(controls);
-    status_ = new QLabel(QStringLiteral("No indexing pass yet"), this); status_->setTextFormat(Qt::PlainText); status_->setWordWrap(true); status_->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(status_);
+    status_ = new QLabel(QStringLiteral("No indexing pass yet"), this); status_->setTextFormat(Qt::PlainText); status_->setWordWrap(true); status_->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(status_); mark_status(status_,StatusTone::notice);
     auto* filters = new QHBoxLayout;
     locations_ = new QComboBox(this); locations_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); locations_->setMinimumContentsLength(18);
     auto* reload = new QPushButton(QStringLiteral("Refresh locations"), this);
@@ -202,7 +204,7 @@ void TrafficPage::select_address(Ip address) {
 void TrafficPage::select_evidence(const QString& path, Ip address, std::int64_t id) {
     refresh_locations();
     const int found = locations_->findData(path);
-    if (found < 0) { table_->setRowCount(0); older_->setEnabled(false); query_status_->setText(QStringLiteral("Finding index is no longer available.")); return; }
+    if (found < 0) { table_->setRowCount(0); older_->setEnabled(false); status_message(query_status_,StatusTone::warning,QStringLiteral("Finding index is no longer available.")); return; }
     { const QSignalBlocker block(locations_); locations_->setCurrentIndex(found); }
     address_->setText(QString::fromStdString(ipv4(address))); protocol_->setCurrentIndex(0); port_->clear();
     show_page(false, id);
@@ -222,23 +224,23 @@ void TrafficPage::begin() {
     stop_ = std::make_shared<std::atomic_bool>(false);
     progress_ = std::make_shared<std::atomic_uint64_t>(0);
     const auto reserve = storage_.reserve_mib; const auto age = cutoff(storage_.index_days);
-    status_->setText(QStringLiteral("Indexing completed captures in background…")); start_->setEnabled(false); cancel_->setEnabled(true);
+    status_message(status_,StatusTone::notice,QStringLiteral("Indexing completed captures in background…")); start_->setEnabled(false); cancel_->setEnabled(true);
     try {
         job_ = std::async(std::launch::async, [raw = std::move(raw), indexed = std::move(indexed), reserve, age, stop = stop_, full, files = std::move(files), progress = progress_] {
-            return JobResult{run_job(raw, indexed, reserve, age, *stop, full, files, *progress)};
+            JobResult result; result.message=run_job(raw, indexed, reserve, age, *stop, full, files, *progress,result.tone); return result;
         });
         poll_.start();
-    } catch (const std::exception& e) { status_->setText(QStringLiteral("Cannot start indexing: ") + QString::fromUtf8(e.what())); start_->setEnabled(true); cancel_->setEnabled(false); }
+    } catch (const std::exception& e) { status_message(status_,StatusTone::error,QStringLiteral("Cannot start indexing: ") + QString::fromUtf8(e.what())); start_->setEnabled(true); cancel_->setEnabled(false); }
 }
 void TrafficPage::finished() {
     if (!job_.valid()) return;
     if (job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-        status_->setText(QStringLiteral("%1 · %2 capture files examined").arg(stop_->load() ? QStringLiteral("Cancelling after current I/O") : QStringLiteral("Indexing in background"), number_text(progress_->load())));
+        status_message(status_,StatusTone::notice,QStringLiteral("%1 · %2 capture files examined").arg(stop_->load() ? QStringLiteral("Cancelling after current I/O") : QStringLiteral("Indexing in background"), number_text(progress_->load())));
         return;
     }
     poll_.stop();
-    try { status_->setText(job_.get().message); }
-    catch (const std::exception& e) { status_->setText(QStringLiteral("Indexing failed: ") + QString::fromUtf8(e.what())); }
+    try { const auto result=job_.get(); status_message(status_,result.tone,result.message); }
+    catch (const std::exception& e) { status_message(status_,StatusTone::error,QStringLiteral("Indexing failed: ") + QString::fromUtf8(e.what())); }
     stop_.reset(); start_->setEnabled(true); cancel_->setEnabled(false);
     const auto old_path = locations_->currentData().toString(); refresh_locations();
     if (!older_page_ || old_path != locations_->currentData().toString() || storage_.index_days > 0) show_page(false);
@@ -259,18 +261,18 @@ void TrafficPage::show_page(bool older, std::int64_t anchor) {
     const auto path = locations_->currentData().toString();
     bool valid = false;
     for (const auto& loc : locations(storage_, false)) if (available(loc) && path == database(loc) && QFileInfo(path).isFile() && !QFileInfo(path).isSymLink()) valid = true;
-    if (!valid) { query_status_->setText(QStringLiteral("No available packet index. Index saved captures first.")); return; }
+    if (!valid) { status_message(query_status_,StatusTone::warning,QStringLiteral("No available packet index. Index saved captures first.")); return; }
     if (!older) {
         query_ = {}; query_.cutoff_us = cutoff(storage_.index_days); query_path_ = path;
         if (anchor > 0 && anchor < std::numeric_limits<std::int64_t>::max()) query_.before = anchor + 1;
         if (!address_->text().trimmed().isEmpty()) {
             query_.address = parse_ipv4(address_->text().trimmed().toStdString());
-            if (!query_.address) { query_status_->setText(QStringLiteral("Enter a numeric IPv4 address.")); return; }
+            if (!query_.address) { status_message(query_status_,StatusTone::warning,QStringLiteral("Enter a numeric IPv4 address.")); return; }
         }
         const int proto = protocol_->currentData().toInt(); if (proto >= 0) query_.protocol = static_cast<unsigned>(proto);
         if (!port_->text().trimmed().isEmpty()) {
             bool ok = false; const auto n = port_->text().trimmed().toUInt(&ok);
-            if (!ok || n > 65535) { query_status_->setText(QStringLiteral("Enter a port from 0 to 65535.")); return; }
+            if (!ok || n > 65535) { status_message(query_status_,StatusTone::warning,QStringLiteral("Enter a port from 0 to 65535.")); return; }
             query_.port = n;
         }
     } else {
@@ -278,7 +280,7 @@ void TrafficPage::show_page(bool older, std::int64_t anchor) {
         query_.before = next_before_; query_.cutoff_us = cutoff(storage_.index_days);
     }
     std::string error; const auto rows = query_packets(path.toUtf8().toStdString(), query_, error);
-    if (!rows) { query_status_->setText(QStringLiteral("Query unavailable: ") + QString::fromStdString(error)); return; }
+    if (!rows) { status_message(query_status_,StatusTone::error,QStringLiteral("Query unavailable: ") + QString::fromStdString(error)); return; }
     table_->setRowCount(static_cast<int>(rows->size())); int row = 0;
     for (const auto& p : *rows) {
         const auto time = QDateTime::fromSecsSinceEpoch(p.time_us / 1000000, QTimeZone::utc())
@@ -292,10 +294,10 @@ void TrafficPage::show_page(bool older, std::int64_t anchor) {
     }
     if (!rows->empty()) next_before_ = rows->back().id;
     older_->setEnabled(rows->size() == 200);
-    query_status_->setText(QStringLiteral("%1 rows · newest imported first (not capture-time order) · one indexed location · %2").arg(row).arg(path));
+    status_message(query_status_,StatusTone::success,QStringLiteral("%1 rows · newest imported first (not capture-time order) · one indexed location · %2").arg(row).arg(path));
     if (anchor > 0) {
-        if (!rows->empty() && rows->front().id == anchor) { table_->selectRow(0); query_status_->setText(query_status_->text() + QStringLiteral(" · Example packet ID %1 selected").arg(static_cast<qlonglong>(anchor))); }
-        else query_status_->setText(query_status_->text() + QStringLiteral(" · Example packet is no longer retained; showing older related rows if available."));
+        if (!rows->empty() && rows->front().id == anchor) { table_->selectRow(0); status_message(query_status_,StatusTone::success,query_status_->text() + QStringLiteral(" · Example packet ID %1 selected").arg(static_cast<qlonglong>(anchor))); }
+        else status_message(query_status_,StatusTone::warning,query_status_->text() + QStringLiteral(" · Example packet is no longer retained; showing older related rows if available."));
     }
 }
 }

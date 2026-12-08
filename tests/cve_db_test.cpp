@@ -69,6 +69,22 @@ int main() {
         check(!import_page(path,stalled,500,500).error.empty()&&search(path,"").count==107,"nonadvancing bulk response");
         check(import_page(path,page("",0),0,500).error.empty(),"empty complete response");
         check(!search((dir/"missing.sqlite").string(),"").error.empty()&&!std::filesystem::exists(dir/"missing.sqlite"),"read-only missing");
+        // Retained remediation evidence is read-only and never interprets a tag as a fixed release.
+        auto source=record("CVE-2025-98999","2025-01-02T00:00:00.000");
+        const auto refs=source.find("\"references\"");
+        source.resize(refs);
+        source+=R"JSON("cisaExploitAdd":"2025-01-01","cisaActionDue":"2025-02-01","cisaRequiredAction":"Apply vendor mitigations","references":[{"url":"https://vendor.example.invalid/advisory","source":"fixture","tags":["Vendor Advisory","Patch"]},{"url":"javascript:alert(1)","tags":["Patch"]},{"url":"https://vendor.example.invalid@evil.invalid/","tags":["Patch"]},{"url":"https://example.invalid/other","tags":["Third Party Advisory"]}]}})JSON";
+        check(import_page(path,page(source,1)).changed==1,"remediation fixture");
+        const auto report=remediation(path,"CVE-2025-98999");
+        check(report.error.empty()&&report.text.find("Vendor Advisory, Patch")!=std::string::npos&&report.text.find("https://vendor.example.invalid/advisory")!=std::string::npos&&report.text.find("Apply vendor mitigations")!=std::string::npos,"tag and action provenance");
+        check(report.text.find("javascript:")==std::string::npos&&report.text.find("@evil.invalid")==std::string::npos&&report.text.find("A tag alone does not establish a fix")!=std::string::npos,"unsafe URL omission and conservative guidance");
+        const auto untagged=remediation(path,"CVE-2025-99999");
+        check(untagged.error.empty()&&untagged.text.find("No Vendor Advisory / Patch / Mitigation tagged reference")!=std::string::npos,"untagged guidance");
+        const auto rejected=remediation(path,"CVE-2025-90001");
+        check(rejected.error.empty()&&rejected.text.find("Rejected record")!=std::string::npos&&rejected.text.find("DEFENSIVE NEXT STEPS")==std::string::npos,"rejected record refusal");
+        check(!remediation(path,"bad").error.empty()&&!remediation((dir/"absent.sqlite").string(),"CVE-2025-98999").error.empty()&&!std::filesystem::exists(dir/"absent.sqlite"),"invalid and missing research refusal");
+        check(detail(path,"CVE-2025-98999",err).find("javascript:")!=std::string::npos&&err.empty(),"original source preserved");
+        std::cout<<"Offline remediation source tags, KEV action provenance, rejected records and unsafe reference refusal: PASS\n";
         std::filesystem::remove_all(dir); std::cout<<"NVD CVE JSON import, score provenance, monotonic updates, atomic rollback, search and bulk pagination: PASS\n";
         return 0;
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; std::filesystem::remove_all(dir); return 1; }

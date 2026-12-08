@@ -139,6 +139,62 @@ std::string detail(const std::string& path,const std::string& id,std::string& er
         check(sqlite3_step(s.get())==SQLITE_ROW,"CVE record unavailable"); auto value=text(s.get(),0); field(value,2*1024*1024); return value;
     } catch(const std::exception& e) { error=e.what(); return {}; }
 }
+Remediation remediation(const std::string& path,const std::string& id) {
+    Remediation result;
+    try {
+        check(id_ok(id),"Invalid CVE ID");
+        auto deadline=Clock::now()+std::chrono::seconds(5); auto db=open(path,SQLITE_OPEN_READONLY,deadline); auto* d=db.get();
+        auto row=prepare(d,"SELECT status,modified,score,record_json FROM cves WHERE id=?"); bind(row.get(),1,id);
+        check(sqlite3_step(row.get())==SQLITE_ROW,"CVE record unavailable");
+        const auto status=text(row.get(),0), modified=text(row.get(),1), score=text(row.get(),2), record=text(row.get(),3);
+        field(record,2*1024*1024); row.reset();
+        auto safe=[](std::string value,std::size_t limit) {
+            if(value.size()>limit){value.resize(limit);value+=" [truncated]";}
+            for(char& c:value) if(static_cast<unsigned char>(c)<32||c==127)c=' ';
+            return value;
+        };
+        auto meta=prepare(d,R"SQL(SELECT json_extract(?1,'$.id'),json_type(?1,'$.references'),
+            COALESCE((SELECT json_extract(e.value,'$.value') FROM json_each(?1,'$.descriptions') e WHERE e.type='object' AND json_extract(e.value,'$.lang')='en' LIMIT 1),''),
+            json_extract(?1,'$.cisaExploitAdd'),json_extract(?1,'$.cisaActionDue'),json_extract(?1,'$.cisaRequiredAction'),json_extract(?1,'$.configurations'))SQL");
+        bind(meta.get(),1,record); sqlcheck(sqlite3_step(meta.get())==SQLITE_ROW,d);
+        check(text(meta.get(),0)==id,"Source CVE ID mismatch");
+        std::ostringstream out;
+        out<<id<<" | Local NVD record | Status: "<<safe(status,128)<<" | Modified UTC: "<<safe(modified,64)<<"\n";
+        if(status=="Rejected") {out<<"Rejected record: do not use this CVE as a remediation basis. Consult the current authoritative record.";result.text=out.str();return result;}
+        out<<"Source CVSS: "<<safe(score,512)<<" (severity, not device risk)\n\nSOURCE DESCRIPTION (retained, not independently verified)\n"<<safe(text(meta.get(),2),8192)<<"\n";
+        const auto added=text(meta.get(),3), due=text(meta.get(),4), action=text(meta.get(),5), config=text(meta.get(),6);
+        if(!added.empty()||!action.empty())out<<"\nCISA KEV information retained by NVD (verify current status and your obligations):\nDate added: "<<safe(added,64)<<" | Source due date: "<<safe(due,64)<<"\nSource required action: "<<safe(action,2048)<<"\n";
+        else out<<"\nNo KEV action information in this retained record; absence is not evidence of non-exploitation.\n";
+        meta.reset();
+        auto refs=prepare(d,R"SQL(SELECT json_extract(r.value,'$.url'),json_extract(r.value,'$.source'),
+            COALESCE((SELECT group_concat(t.value, ', ') FROM json_each(r.value,'$.tags') t WHERE t.type='text'),''),
+            EXISTS(SELECT 1 FROM json_each(r.value,'$.tags') t WHERE t.type='text' AND t.value IN ('Vendor Advisory','Patch','Mitigation'))
+            FROM json_each(?,'$.references') r WHERE r.type='object' AND json_type(r.value,'$.url')='text' ORDER BY 4 DESC, r.key LIMIT 65)SQL");
+        bind(refs.get(),1,record); int rc,seen=0,shown=0; bool tagged=false;
+        out<<"\nREFERENCES (source tags, not verified links; copy manually only after verifying the destination)\n";
+        while((rc=sqlite3_step(refs.get()))==SQLITE_ROW){
+            if(++seen>64) {out<<"[Additional references omitted; consult the original record.]\n";break;}
+            const auto url=text(refs.get(),0);
+            if(url.size()>2048||!(url.starts_with("https://")||url.starts_with("http://"))||std::any_of(url.begin(),url.end(),[](unsigned char c){return c<=32||c>=127;}))continue;
+            const auto host_end=url.find('/',url.find("://")+3); const auto authority=url.substr(url.find("://")+3,host_end==std::string::npos?std::string::npos:host_end-url.find("://")-3);
+            if(authority.empty()||authority.find_first_of("@\\?#")!=std::string::npos)continue;
+            ++shown; tagged=tagged||sqlite3_column_int(refs.get(),3)!=0;
+            out<<"- "<<safe(text(refs.get(),2),512)<<" | Source: "<<safe(text(refs.get(),1),256)<<"\n  "<<url<<"\n";
+        }
+        sqlcheck(rc==SQLITE_DONE||rc==SQLITE_ROW,d);
+        if(!shown)out<<"No usable HTTP(S) reference in the examined entries.\n";
+        out<<"\nDEFENSIVE NEXT STEPS (KnetSentry guidance, not a vendor instruction)\n"
+            <<"1. Independently establish the exact installed product, version, patch/backport state and relevant configuration. Product associations and historical banners are not proof.\n";
+        if(tagged)out<<"2. Consult the retained Vendor Advisory / Patch / Mitigation tagged references above; verify the publisher, applicable model and vendor-confirmed fixed release or workaround. A tag alone does not establish a fix.\n";
+        else out<<"2. No Vendor Advisory / Patch / Mitigation tagged reference was displayed. Consult the product vendor or support channel; do not infer that no fix exists.\n";
+        out<<"3. If applicability is confirmed, plan an authorized supported update or vendor-approved mitigation; back up configuration, assess availability impact and verify the result. Until then, review unnecessary exposure and restrict access only where appropriate.\n"
+            <<"4. Record the verified installed version and vendor evidence and reassess. No automatic patch, command, URL fetch or configuration change is performed.\n"
+            <<"\nSOURCE AFFECTED CONFIGURATIONS (bounded excerpt; not fixed releases)\n"<<safe(config,16384)<<"\nConsult the original CVE for complete conditions.\n";
+        result.text=out.str();
+    } catch(const std::exception& e){result.error=e.what();result.text.clear();}
+    return result;
+}
+
 }
 
 namespace ks::cpe {

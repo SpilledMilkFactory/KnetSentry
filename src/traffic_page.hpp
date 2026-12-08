@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "status_message.hpp"
 #include "storage.hpp"
 #include "packet_index.hpp"
 #include <QWidget>
@@ -26,7 +27,7 @@ public:
     void select_evidence(const QString& path, Ip address, std::int64_t id);
     std::function<void()> index_changed;
 private:
-    struct JobResult { QString message; };
+    struct JobResult { QString message; StatusTone tone{StatusTone::notice}; };
     void begin();
     void arm();
     void finished();

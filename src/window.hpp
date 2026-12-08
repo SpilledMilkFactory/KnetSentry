@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "status_message.hpp"
 #include "discovery.hpp"
 #include "identity_network.hpp"
 #include "capture.hpp"
@@ -86,7 +87,7 @@ private:
     void start_scan();
     void cancel(bool stop_traffic = true);
     void start_capture();
-    void stop_capture(const QString& reason);
+    void stop_capture(const QString& reason,StatusTone tone=StatusTone::notice);
     void poll_capture();
     void render_traffic(const Traffic& traffic, std::uint64_t now);
     void clear_links();

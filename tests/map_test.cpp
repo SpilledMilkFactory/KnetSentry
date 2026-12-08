@@ -135,12 +135,22 @@ struct WindowTest {
         const auto saved_selection = w.selected_;
         theme->setCurrentIndex(2);
         check(w.storage_.theme == Theme::dark);
+        QLabel tone_probe(&w); status_message(&tone_probe,StatusTone::warning,QStringLiteral("Synthetic status"));
+        const auto dark_warning=tone_probe.palette().color(QPalette::WindowText);
+        check(status_tone(&tone_probe)==StatusTone::warning&&status_contrast(dark_warning,QApplication::palette().color(QPalette::Window))>=4.5);
         check(QApplication::palette().color(QPalette::Base).lightness() < 80);
         check(QApplication::palette().color(QPalette::Text).lightness() > 180);
         check(w.view_->backgroundBrush().color() == QApplication::palette().color(QPalette::Base));
         check(w.links_.at(key)->pen().color() == QApplication::palette().color(QPalette::Highlight));
         theme->setCurrentIndex(1);
         check(w.storage_.theme == Theme::light);
+        QCoreApplication::processEvents();
+        check(tone_probe.palette().color(QPalette::WindowText)!=dark_warning&&status_contrast(tone_probe.palette().color(QPalette::WindowText),QApplication::palette().color(QPalette::Window))>=4.5);
+        for(auto tone:{StatusTone::success,StatusTone::notice,StatusTone::warning,StatusTone::error}){
+            status_message(&tone_probe,tone,QStringLiteral("Same text, explicit state"));
+            check(status_tone(&tone_probe)==tone&&status_contrast(tone_probe.palette().color(QPalette::WindowText),QApplication::palette().color(QPalette::Window))>=4.5);
+        }
+        std::cout<<"Theme-aware explicit status tones and contrast: PASS\n";
         check(QApplication::palette().color(QPalette::Base).lightness() > 220);
         check(QApplication::palette().color(QPalette::Text).lightness() < 80);
         check(w.view_->backgroundBrush().color() == QApplication::palette().color(QPalette::Base));
@@ -315,7 +325,7 @@ struct WindowTest {
         cves.import_file(json_path);
         QElapsedTimer cve_timeout; cve_timeout.start();
         while(!import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
-        check(import->isEnabled()&&catalog->rowCount()==1&&catalog->item(0,0)->text()==QStringLiteral("CVE-2025-99999"));
+        check(import->isEnabled()&&catalog->rowCount()==1&&catalog->item(0,0)->text()==QStringLiteral("CVE-2025-99999")&&status_tone(cves.status_)==StatusTone::success);
         catalog->setCurrentCell(0,0); cve_timeout.restart();
         while(!import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
         check(import->isEnabled()&&detail->toPlainText().contains(QStringLiteral("Synthetic offline fixture only")));
@@ -380,13 +390,13 @@ struct WindowTest {
         check(assess->isEnabled()&&candidate_table->rowCount()==1&&candidate_table->item(0,0)->text()==QStringLiteral("CVE-2025-99999")&&candidate_table->item(0,1)->text().contains(QStringLiteral("Potential")));
         auto* prepare_index=services.findChild<QPushButton*>(QStringLiteral("prepareCveProductIndex"));
         auto* assessment_status=services.findChild<QLabel*>(QStringLiteral("deviceAssessmentStatus"));
-        check(prepare_index&&assessment_status&&assessment_status->text().contains(QStringLiteral("Catalog scan")));
+        check(prepare_index&&assessment_status&&assessment_status->text().contains(QStringLiteral("Catalog scan"))&&status_tone(assessment_status)==StatusTone::warning&&assessment_status->text().contains(QStringLiteral("Prepare / refresh")));
         QTimer::singleShot(0,&services,[&]{auto* box=services.findChild<QMessageBox*>();check(box&&box->button(QMessageBox::No));box->button(QMessageBox::No)->click();});
         prepare_index->click();check(candidate_table->rowCount()==1&&prepare_index->isEnabled());
         QTimer::singleShot(0,&services,[&]{auto* box=services.findChild<QMessageBox*>();check(box&&box->button(QMessageBox::Yes));box->button(QMessageBox::Yes)->click();});
         prepare_index->click();cve_timeout.restart();
         while(!prepare_index->isEnabled()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
-        check(prepare_index->isEnabled()&&assessment_status->text().contains(QStringLiteral("Product index ready")));
+        check(prepare_index->isEnabled()&&assessment_status->text().contains(QStringLiteral("Product index ready"))&&status_tone(assessment_status)==StatusTone::success);
         assess->click();cve_timeout.restart();
         while(!assess->isEnabled()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
         check(assess->isEnabled()&&assessment_status->text().contains(QStringLiteral("Indexed lookup"))&&candidate_table->rowCount()==1&&candidate_table->item(0,0)->text()==QStringLiteral("CVE-2025-99999"));
@@ -402,6 +412,28 @@ struct WindowTest {
         candidate_table->setCurrentCell(0,0);check(criteria_detail->isEnabled());
         QTimer::singleShot(0,&services,[&]{auto* criteria_text=services.findChild<QPlainTextEdit*>(QStringLiteral("matchCriteriaDetails"));check(criteria_text&&criteria_text->toPlainText().contains(QStringLiteral("00000000-0000-4000-8000-000000000010"))&&criteria_text->toPlainText().contains(QStringLiteral("version not evaluated")));auto* dialog=qobject_cast<QDialog*>(criteria_text->window());check(dialog);dialog->accept();});
         criteria_detail->click();
+        auto* remediation_button=services.findChild<QPushButton*>(QStringLiteral("researchDeviceRemediation")); check(remediation_button&&remediation_button->isEnabled());
+        // Modal report uses a background local read; poll until the report is rendered, with a finite escape deadline.
+        QTimer report_poll; QElapsedTimer report_deadline; report_deadline.start();
+        QObject::connect(&report_poll,&QTimer::timeout,&services,[&]{
+            auto* view=services.findChild<QPlainTextEdit*>(QStringLiteral("remediationEvidence"));
+            if(view&&!view->toPlainText().isEmpty()) {check(view->toPlainText().contains(QStringLiteral("applicability undetermined"))&&view->toPlainText().contains(QStringLiteral("DEFENSIVE NEXT STEPS"))); auto* dlg=qobject_cast<QDialog*>(view->window());check(dlg);dlg->accept();}
+            else if(report_deadline.elapsed()>5000)std::abort();
+        }); report_poll.start(25); remediation_button->click(); report_poll.stop();
+        std::cout<<"Offline remediation view and selected applicability context: PASS\n";
+        auto changed_json=json; changed_json.replace("2025-01-02T00:00:00.000","2025-01-03T00:00:00.000");
+        check(cve::import_page(intel.filePath(QStringLiteral("cve.sqlite")).toStdString(),changed_json.toStdString()).changed==1);
+        product_research->click();cve_timeout.restart();
+        while(!product_research->isEnabled()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(product_research->isEnabled()&&status_tone(assessment_status)==StatusTone::warning&&assessment_status->text().contains(QStringLiteral("Prepare / refresh")));
+        QTimer::singleShot(0,&services,[&]{auto* box=services.findChild<QMessageBox*>();check(box&&box->button(QMessageBox::Yes));box->button(QMessageBox::Yes)->click();});
+        prepare_index->click();cve_timeout.restart();
+        while(!prepare_index->isEnabled()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(prepare_index->isEnabled()&&status_tone(assessment_status)==StatusTone::success);
+        product_research->click();cve_timeout.restart();
+        while(!product_research->isEnabled()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(product_research->isEnabled()&&candidate_table->rowCount()==1&&assessment_status->text().contains(QStringLiteral("Indexed lookup"))&&status_tone(assessment_status)==StatusTone::success);
+        std::cout<<"Dirty index orange warning and successful incremental refresh: PASS\n";
         std::cout<<"Offline product-only assessment and criteria context: PASS\n";
         candidate_table->setCurrentCell(0,0); check(research->isEnabled()); research->click();
         check(services.research_id()==QStringLiteral("CVE-2025-99999"));
@@ -414,7 +446,7 @@ struct WindowTest {
         cves.bulk_=true; cves.bulk_offset_=0; cves.bulk_count_=500; cves.set_busy(true);
         check(cves.retry_bulk_page(true,true,0,QStringLiteral("Synthetic timeout")));
         check(cves.bulk_timer_.isActive() && cves.reply_==nullptr && cves.bulk_offset_==0 && cves.bulk_count_==250 && cves.bulk_retries_==1 && cves.request_wait_ms()>0);
-        check(cves.status_->text().contains(QStringLiteral("Retry 1/3")));
+        check(cves.status_->text().contains(QStringLiteral("Retry 1/3"))&&status_tone(cves.status_)==StatusTone::warning);
         cves.stop_button_->click();
         check(!cves.bulk_ && !cves.bulk_timer_.isActive() && cves.reply_==nullptr && cves.offset_->value()==0 && cves.request_wait_ms()>0);
         cve_timeout.restart();
