@@ -53,6 +53,8 @@ struct WindowTest {
         if (w.screen() && w.screen()->availableGeometry().width() >= 1944 && w.screen()->availableGeometry().height() >= 1144) check(w.size() == QSize(1920, 1080));
         auto* tabs = qobject_cast<QTabWidget*>(w.centralWidget());
         check(tabs && tabs->count() == 6 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Alerts") && tabs->tabText(4) == QStringLiteral("Intelligence") && tabs->tabText(5) == QStringLiteral("Settings"));
+        check(w.capture_status_->isHidden() && !w.capture_idle_status_->isHidden());
+        check(w.capture_idle_status_->text()==QStringLiteral("Capture stopped · no traffic measured"));
         auto* discovery_interval=w.findChild<QSpinBox*>(QStringLiteral("discoveryRepeatMinutes"));
         check(discovery_interval&&discovery_interval->value()==2&&w.repeat_.interval()==120000&&!w.repeat_.isActive());
         discovery_interval->setValue(7);check(w.repeat_.interval()==420000&&!w.repeat_.isActive());
@@ -210,7 +212,7 @@ struct WindowTest {
         check(!w.findChild<QPushButton*>(QStringLiteral("inspectDeviceServices")));
         auto* network=tabs->widget(1);
         auto* network_layout=static_cast<QVBoxLayout*>(network->layout());
-        check(network_layout->count()==4&&network_layout->itemAt(3)->widget()==splitter);
+        check(network_layout->count()==5&&network_layout->itemAt(4)->widget()==splitter);
         auto* heading_layout=network_layout->itemAt(0)->layout();
         check(heading_layout&&heading_layout->count()==3);
         check(heading_layout->itemAt(0)->widget()==network->findChild<QLabel*>(QStringLiteral("networkMapTitle")));
@@ -230,11 +232,11 @@ struct WindowTest {
         check(upper_layout->itemAtPosition(0,2)->widget()==interface_panel&&upper_layout->itemAtPosition(1,2)->widget()==vendor_panel);
         check(upper_layout->itemAtPosition(0,3)->widget()==options_panel&&upper_layout->itemAtPosition(1,3)->widget()==dhcp_panel);
         check(upper_layout->itemAtPosition(1,0)->widget()==discovery_panel&&upper_layout->itemAtPosition(1,1)->widget()==capture_panel);
-        check(network_layout->itemAt(2)->widget()==w.progress_);
+        check(network_layout->itemAt(2)->widget()==w.capture_status_&&network_layout->itemAt(3)->widget()==w.progress_);
         check(w.interfaces_->sizeAdjustPolicy()==QComboBox::AdjustToMinimumContentsLengthWithIcon&&w.interfaces_->minimumContentsLength()==20);
         check(options_panel->layout()->itemAt(0)->widget()==w.auto_scan_&&options_panel->layout()->itemAt(1)->widget()==discovery_interval&&options_panel->layout()->itemAt(2)->widget()==w.resolve_names_);
         check(discovery_panel->layout()->count()==2&&discovery_panel->layout()->itemAt(0)->widget()==w.summary_&&discovery_panel->layout()->itemAt(1)->widget()==w.status_);
-        check(capture_panel->layout()->count()==2&&capture_panel->layout()->itemAt(1)->widget()==w.capture_status_);
+        check(capture_panel->layout()->count()==2&&capture_panel->layout()->itemAt(1)->widget()==w.capture_idle_status_);
         auto* capture_actions=capture_panel->layout()->itemAt(0)->layout();
         check(capture_actions&&capture_actions->itemAt(0)->widget()==w.capture_start_&&capture_actions->itemAt(1)->widget()==w.capture_stop_&&capture_actions->itemAt(2)->widget()==w.promiscuous_);
         check(discovery_panel->layout()->contentsMargins()==QMargins(0,8,0,0)&&capture_panel->layout()->contentsMargins()==QMargins(0,8,0,0));
@@ -253,6 +255,25 @@ struct WindowTest {
         check(w.list_->sizePolicy().verticalPolicy()==QSizePolicy::Expanding&&w.inspector_->sizePolicy().verticalPolicy()==QSizePolicy::Expanding);
         check(splitter->widget(1)->findChildren<QPushButton*>().isEmpty());
         std::cout<<"Single-line map legend, compact Network control columns and equal sidebar stretch: PASS\n";
+        // Exercise the exact presentation path without opening a capture device.
+        const auto capture_report = QStringLiteral("Capture active · 6.1 kbit/s observed · Kernel drops: 35\nTCP 121 | UDP 0 | ICMP 0 | Other 0 packets\nRaw: Recording: /fixture/data · Flushed packets: 121 · Unsaved packets: 0\nLast capture file: /fixture/data/") + QString(180, QLatin1Char('a')) + QStringLiteral(".pcap.partial");
+        check(w.capture_status_->wordWrap()&&w.capture_status_->sizePolicy().hasHeightForWidth()&&w.capture_status_->textFormat()==Qt::PlainText);
+        w.set_capture_status(StatusTone::success,capture_report);
+        check(!w.capture_status_->isHidden()&&status_tone(w.capture_status_)==StatusTone::success);
+        w.set_capture_status(StatusTone::warning,capture_report); w.update_dashboard();
+        check(!w.capture_status_->isHidden()&&w.capture_idle_status_->isHidden());
+        check(w.capture_status_text_==capture_report&&w.dashboard_capture_->text()==capture_report);
+        auto flat_report=capture_report; flat_report.replace(QLatin1Char('\n'),QStringLiteral(" · "));
+        check(w.capture_status_->text()==flat_report&&status_tone(w.capture_status_)==StatusTone::warning);
+        check(w.capture_status_->heightForWidth(1600)<w.capture_status_->heightForWidth(380));
+        w.stop_capture(QStringLiteral("Capture stopped · links cleared"));
+        check(!w.capture_status_->isHidden()&&w.capture_idle_status_->isHidden());
+        check(w.capture_status_->text().contains(QStringLiteral("Raw:"))&&status_tone(w.capture_status_)==StatusTone::notice);
+        w.set_capture_status(StatusTone::error,QStringLiteral("Capture unavailable: fixture"));
+        check(!w.capture_status_->isHidden()&&status_tone(w.capture_status_)==StatusTone::error);
+        w.set_capture_status(StatusTone::notice,QStringLiteral("Capture stopped · no traffic measured"),false);
+        check(w.capture_status_->isHidden()&&!w.capture_idle_status_->isHidden()); w.update_dashboard();
+        std::cout<<"Full-width capture diagnostics, compact idle state and status provenance: PASS\n";
         {
             QGraphicsScene fixture_scene;
             fixture_scene.setSceneRect(0,0,1600,1600);

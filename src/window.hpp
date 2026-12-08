@@ -91,6 +91,7 @@ private:
     void start_capture();
     void stop_capture(const QString& reason,StatusTone tone=StatusTone::notice);
     void poll_capture();
+    void set_capture_status(StatusTone tone, const QString& text, bool detailed = true);
     void render_traffic(const Traffic& traffic, std::uint64_t now);
     void clear_links();
     void update_links();
@@ -153,6 +154,8 @@ private:
     QPushButton *scan_{}, *stop_{}, *capture_start_{}, *capture_stop_{};
     QCheckBox *auto_scan_{}, *resolve_names_{}, *promiscuous_{};
     QLabel *status_{}, *summary_{}, *scope_label_{}, *vendor_status_{}, *gateway_status_{}, *capture_status_{};
+    QLabel* capture_idle_status_{};
+    QString capture_status_text_;
     QProgressBar* progress_{};
     QGraphicsScene* scene_{};
     MapView* view_{};

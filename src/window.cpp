@@ -286,10 +286,15 @@ Window::Window(bool temporary) : storage_(temporary) {
     promiscuous_->setToolTip(QStringLiteral("Optional: observe additional frames delivered to this interface; not whole-LAN visibility."));
     traffic_controls->addWidget(capture_start_); traffic_controls->addWidget(capture_stop_);
     traffic_controls->addWidget(promiscuous_); traffic_controls->addStretch(); capture_layout->addLayout(traffic_controls);
-    capture_status_ = new QLabel(QStringLiteral("Capture stopped · no traffic measured"), root); mark_status(capture_status_,StatusTone::notice);
-    capture_status_->setTextFormat(Qt::PlainText); capture_status_->setWordWrap(true);
-    auto capture_policy = capture_status_->sizePolicy(); capture_policy.setHorizontalPolicy(QSizePolicy::Ignored); capture_status_->setSizePolicy(capture_policy);
-    capture_layout->addWidget(capture_status_);
+    capture_idle_status_ = new QLabel(capture_panel);
+    capture_idle_status_->setTextFormat(Qt::PlainText);
+    capture_idle_status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); capture_idle_status_->setWordWrap(true);
+    capture_layout->addWidget(capture_idle_status_);
+    capture_status_ = new QLabel(root);
+    capture_status_->setObjectName(QStringLiteral("networkCaptureDetails"));
+    capture_status_->setTextFormat(Qt::PlainText);
+    capture_status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); capture_status_->setWordWrap(true);
+    set_capture_status(StatusTone::notice, QStringLiteral("Capture stopped · no traffic measured"), false);
     capture_tick_.setInterval(100);
     connect(&capture_tick_, &QTimer::timeout, this, [this] { poll_capture(); });
     connect(capture_start_, &QPushButton::clicked, this, [this] { start_capture(); });
@@ -324,6 +329,7 @@ Window::Window(bool temporary) : storage_(temporary) {
         if (!path.isEmpty()) load_manufacturers(path);
     });
     layout->addLayout(upper);
+    layout->addWidget(capture_status_); // Detailed reports wrap across the full progress-bar width.
     progress_ = new QProgressBar(root); progress_->setRange(0, 1); progress_->setValue(0); layout->addWidget(progress_);
     auto* split = new QSplitter(root);
     split->setObjectName(QStringLiteral("networkMapSplitter"));
@@ -628,13 +634,30 @@ void Window::start_capture() {
     scope_label_->setText(scope_text(lan.scope));
     auto& self = ensure(lan.scope.local); self.local = true; set_mac(lan.scope.local, lan.mac); self.hostname = QHostInfo::localHostName().left(253); self.hostname_source=QStringLiteral("Local OS"); update_device(lan.scope.local);
     capture_start_->setEnabled(false); capture_stop_->setEnabled(true); promiscuous_->setEnabled(false); stop_->setEnabled(true);
-    last_render_ms_ = 0; status_message(capture_status_,storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::success,QStringLiteral("Capture active · waiting for first measurement\nRaw: ") + storage_.recording_summary()); capture_tick_.start(); update_dashboard();
+    last_render_ms_ = 0; set_capture_status(storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::success,QStringLiteral("Capture active · waiting for first measurement\nRaw: ") + storage_.recording_summary()); capture_tick_.start(); update_dashboard();
+}
+void Window::set_capture_status(StatusTone tone, const QString& text, bool detailed) {
+    // Preserve the original grouped report for Dashboard and the full-text tooltip.
+    capture_status_text_ = text;
+    auto compact = text;
+    compact.replace(QLatin1Char('\n'), QStringLiteral(" · "));
+    status_message(capture_status_, tone, compact);
+    capture_status_->setToolTip(QStringLiteral("<qt>") + text.toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")) + QStringLiteral("</qt>"));
+    if (!detailed) {
+        status_message(capture_idle_status_, tone, text.section(QLatin1Char('\n'), 0, 0));
+        capture_idle_status_->setToolTip(capture_status_->toolTip());
+    }
+    capture_idle_status_->setVisible(!detailed);
+    capture_status_->setVisible(detailed);
 }
 void Window::stop_capture(const QString& reason,StatusTone tone) {
+    const bool had_report = capture_.active() || !capture_status_->isHidden();
     capture_tick_.stop(); if (capture_.active()) { dirty_ = true; save_inventory(); } storage_.stop_recording(); capture_.recorded = {}; capture_.stop(); clear_links();
     for (auto& [address, device] : devices_) if (device.passive) { device.passive = device.passive_source = false; sync_device(address); }
     capture_start_->setEnabled(interfaces_->count() > 0); capture_stop_->setEnabled(false); promiscuous_->setEnabled(true);
-    status_message(capture_status_,strongest_status(tone,storage_.raw_tone()),reason + QStringLiteral("\nRaw: ") + storage_.recording_summary()); update_dashboard(); stop_->setEnabled(approved_.has_value());
+    const auto result_tone = strongest_status(tone,storage_.raw_tone());
+    set_capture_status(result_tone, reason + QStringLiteral("\nRaw: ") + storage_.recording_summary(), had_report || result_tone >= StatusTone::warning);
+    update_dashboard(); stop_->setEnabled(approved_.has_value());
     if (!approved_ && displayed_lan_) scope_label_->setText(QStringLiteral("Snapshot: ") + scope_text(displayed_lan_->scope));
     update_summary(); update_inspector();
 }
@@ -647,14 +670,13 @@ void Window::poll_capture() {
     const auto& traffic = capture_.traffic(); const auto& stats = capture_.stats();
     render_traffic(traffic, now);
     const auto rate = stats.rate_available ? QString::number(stats.bits_per_second / 1000.0, 'f', 1) + QStringLiteral(" kbit/s") : QStringLiteral("measuring");
-    status_message(capture_status_,strongest_status((stats.kernel_drops.value_or(0)||stats.rejected||traffic.omitted_link_packets)?StatusTone::warning:StatusTone::success,storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::neutral),QStringLiteral("Capture active · %1 observed · In %2 B | Out %3 B | LAN %4 B · Kernel drops: %5 · Rejected: %6 · Omitted link packets: %7\nTCP %8 | UDP %9 | ICMP %10 | Other %11 packets · Full poll batches %12 · up to 128 recent local pairs")
+    set_capture_status(strongest_status((stats.kernel_drops.value_or(0)||stats.rejected||traffic.omitted_link_packets)?StatusTone::warning:StatusTone::success,storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::neutral),QStringLiteral("Capture active · %1 observed · In %2 B | Out %3 B | LAN %4 B · Kernel drops: %5 · Rejected: %6 · Omitted link packets: %7\nTCP %8 | UDP %9 | ICMP %10 | Other %11 packets · Full poll batches %12 · up to 128 recent local pairs")
         .arg(rate).arg(static_cast<qulonglong>(traffic.inbound.bytes)).arg(static_cast<qulonglong>(traffic.outbound.bytes)).arg(static_cast<qulonglong>(traffic.local.bytes))
         .arg(stats.kernel_drops ? QString::number(*stats.kernel_drops) : QStringLiteral("unknown"))
         .arg(static_cast<qulonglong>(stats.rejected)).arg(static_cast<qulonglong>(traffic.omitted_link_packets))
         .arg(static_cast<qulonglong>(traffic.protocols[0].packets)).arg(static_cast<qulonglong>(traffic.protocols[1].packets))
         .arg(static_cast<qulonglong>(traffic.protocols[2].packets)).arg(static_cast<qulonglong>(traffic.protocols[3].packets))
-        .arg(static_cast<qulonglong>(stats.full_batches)));
-    status_message(capture_status_,status_tone(capture_status_),capture_status_->text() + QStringLiteral("\nRaw: ") + storage_.recording_summary());
+        .arg(static_cast<qulonglong>(stats.full_batches)) + QStringLiteral("\nRaw: ") + storage_.recording_summary());
     update_dashboard();
 }
 void Window::clear_links() {
@@ -1076,7 +1098,7 @@ QString inventory_key(const Lan& lan) {
 }
 void Window::update_dashboard() {
     if (!dashboard_summary_) return;
-    dashboard_summary_->setText(summary_->text()); status_message(dashboard_capture_,status_tone(capture_status_),capture_status_->text());
+    dashboard_summary_->setText(summary_->text()); status_message(dashboard_capture_,status_tone(capture_status_),capture_status_text_);
     status_message(dashboard_discovery_,status_tone(status_),status_->text());
     status_message(dashboard_storage_,storage_.combined_tone(),QStringLiteral("Raw: %1\nSQLite: %2").arg(storage_.recording_summary(), storage_.index_status.isEmpty() ? QStringLiteral("No saved inventory yet") : storage_.index_status));
     if (!storage_.settings_status.isEmpty()) status_message(dashboard_storage_,storage_.combined_tone(),dashboard_storage_->text() + QStringLiteral("\n") + storage_.settings_status);
