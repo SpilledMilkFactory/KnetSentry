@@ -171,6 +171,26 @@ struct WindowTest {
         w.nodes_.at(base+5)->setPos(0,500); w.view_->scale(1.5,1.5); w.view_->reset_layout();
         check(w.nodes_.at(base+5)->pos()==QPointF(1154,14)&&w.view_->transform().isIdentity());
         w.reset_map(); check(w.empty_on_start());
+        // Exercise production snapshot application without actual LAN input.
+        w.displayed_lan_ = Lan{QStringLiteral("fixture"), QStringLiteral("fixture"), QStringLiteral("02:00:00:00:00:01"), 1, *Scope::create(a,24)};
+        w.ensure(a); w.set_mac(a,QStringLiteral("02:00:00:00:00:02")); w.update_device(a);
+        const auto before_count=w.devices_.size();
+        check(w.apply_dhcp("0 02:00:00:00:00:02 192.168.1.2 fixture-dhcp *\n0 02:00:00:00:00:09 192.168.1.200 unseen *\n"));
+        w.select(a);
+        check(w.devices_.size()==before_count && w.devices_.at(a).hostname.isEmpty() && w.devices_.at(a).dhcp_name==QStringLiteral("fixture-dhcp"));
+        check(w.rows_.at(a)->text().contains(QStringLiteral("[DHCP] fixture-dhcp")) && w.inspector_->toPlainText().contains(QStringLiteral("Matches last observed MAC")));
+        check(!w.apply_dhcp("invalid") && w.devices_.at(a).dhcp_name==QStringLiteral("fixture-dhcp"));
+        w.devices_.at(a).hostname=QStringLiteral("resolver-name"); w.update_device(a);
+        check(w.rows_.at(a)->text().contains(QStringLiteral("resolver-name")) && !w.rows_.at(a)->text().contains(QStringLiteral("[DHCP]")));
+        w.devices_.at(a).hostname.clear();
+        w.set_mac(a,QStringLiteral("02:00:00:00:00:03")); w.update_device(a);
+        check(w.devices_.at(a).dhcp_name.isEmpty() && w.inspector_->toPlainText().contains(QStringLiteral("Unassociated")));
+        w.set_mac(a,QStringLiteral("02:00:00:00:00:02")); w.update_device(a);
+        w.dhcp_.leases.at(a).expiry=1; w.refresh_dhcp(); check(w.devices_.at(a).dhcp_name.isEmpty());
+        w.clear_dhcp(); check(!w.dhcp_lan_ && w.dhcp_.leases.empty() && !w.dhcp_tick_.isActive());
+        check(w.apply_dhcp("0 02:00:00:00:00:02 192.168.1.2 fixture-dhcp *\n"));
+        w.reset_map(); check(w.empty_on_start() && !w.dhcp_lan_ && !w.dhcp_tick_.isActive());
+        std::cout << "Offline DHCP snapshot, MAC conflict, expiry, and no lease-only map nodes: PASS\n";
         // Actual portable writer -> completed PCAP -> background SQLite job -> GUI rows.
         QTemporaryDir index_fixture; check(index_fixture.isValid()); QDir dirs(index_fixture.path());
         check(dirs.mkdir(QStringLiteral("raw")) && dirs.mkdir(QStringLiteral("indexed")) && dirs.mkdir(QStringLiteral("fallback")));

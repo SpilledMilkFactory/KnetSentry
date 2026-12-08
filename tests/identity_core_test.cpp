@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "identity_core.hpp"
+#include "dhcp.hpp"
 #include <iostream>
 #include <stdexcept>
 namespace {
@@ -118,6 +119,27 @@ int main(){
         check(key&&key==alias_key(moved,"02:00:00:00:00:01","02:ab:00:00:00:02"),"alias survives same subnet address change");
         check(key!=alias_key(other,"02:00:00:00:00:01","02:ab:00:00:00:02")&&key!=alias_key(scope,"02:00:00:00:00:03","02:ab:00:00:00:02")&&key!=alias_key(scope,"02:00:00:00:00:01","02:ab:00:00:00:03"),"alias isolates subnet, interface and device");
         check(!alias_key(scope,"","02:ab:00:00:00:02")&&!alias_key(scope,"02:00:00:00:00:01","00:00:00:00:00:00"),"no unknown MAC aliases");
+        const auto lease_scope = *ks::Scope::create(*ks::parse_ipv4("10.77.0.1"),24);
+        const auto lease_ip = *ks::parse_ipv4("10.77.0.2");
+        const std::string lease_row = "2000 02:AB:00:00:00:02 10.77.0.2 fixture-host 01:02:ab\r\n";
+        const auto snapshot = ks::dhcp::parse(lease_row + lease_row +
+            "0 02:00:00:00:00:03 10.77.0.3 * *\n1000 02:00:00:00:00:04 10.77.0.4 expired *\n"
+            "2000 02:00:00:00:00:05 10.78.0.5 outside *\n2000 02:00:00:00:00:06 10.77.0.255 broadcast *\n",lease_scope,1000);
+        check(snapshot && snapshot->leases.size()==2 && snapshot->ignored==3,"lease scope, expiry and duplicate isolation");
+        check(ks::dhcp::match(*snapshot,lease_ip,"02:ab:00:00:00:02",1999) &&
+            ks::dhcp::match(*snapshot,lease_ip,"02:AB:00:00:00:02",1999)->hostname=="fixture-host","lease MAC normalization and hostname");
+        check(!ks::dhcp::match(*snapshot,lease_ip,"02:ab:00:00:00:03",1999) && !ks::dhcp::match(*snapshot,lease_ip,"",1999) &&
+            !ks::dhcp::match(*snapshot,lease_ip,"02:ab:00:00:00:02",2000),"no IP-only or expired identity");
+        check(ks::dhcp::match(*snapshot,*ks::parse_ipv4("10.77.0.3"),"02:00:00:00:00:03",9999)->hostname.empty(),"no expiry and missing hostname");
+        check(!ks::dhcp::parse(lease_row+"2000 02:00:00:00:00:09 10.77.0.2 conflict *\n",lease_scope,1000),"conflicting address refusal");
+        for(const auto* bad : {"-1 02:00:00:00:00:02 10.77.0.2 host *", "18446744073709551616 02:00:00:00:00:02 10.77.0.2 host *", "2000 03:00:00:00:00:02 10.77.0.2 host *", "2000 02:00:00:00:00:02 10.77.0.2 <b> *", "2000 02:00:00:00:00:02 10.77.0.2 host", "2000 02:00:00:00:00:02 10.77.0.2 host * extra", "2000 02:00:00:00:00:02 ::1 host *"})
+            check(!ks::dhcp::parse(bad,lease_scope,1000),"malformed lease refusal");
+        check(!ks::dhcp::parse(std::string(ks::dhcp::max_bytes+1,' '),lease_scope,1000) &&
+            !ks::dhcp::parse(std::string(4097,'\n'),lease_scope,1000) &&
+            !ks::dhcp::parse(std::string(1025,' '),lease_scope,1000) &&
+            !ks::dhcp::parse(std::string("x\0y",3),lease_scope,1000),"lease input bounds");
+        check(ks::dhcp::parse("",lease_scope,1000)->leases.empty(),"empty snapshot clears previous data");
+        std::cout<<"Authorized DHCP lease parsing, scope, expiry, MAC association and malformed input: PASS\n";
         std::cout<<"Bounded service identification, literal products, mDNS PTR/SRV/TXT and NetBIOS response parsing: PASS\n";
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n'; return 1;}
 }

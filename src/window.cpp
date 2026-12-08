@@ -31,6 +31,10 @@
 #include <QScrollBar>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFile>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QTimeZone>
 #include <QHostInfo>
 #include <QFontMetrics>
 #include <QColor>
@@ -134,7 +138,7 @@ QRectF DeviceNode::boundingRect() const { return {-3, -3, card_width + 6, card_h
 void DeviceNode::update_device(const Device& device) {
     confirmed_ = device.local || device.responded || device.passive_source;
     mark_ = device.mark;
-    hostname_ = device.alias.isEmpty()?device.hostname:QStringLiteral("Alias: ")+device.alias;
+    hostname_ = !device.alias.isEmpty() ? QStringLiteral("Alias: ")+device.alias : !device.hostname.isEmpty() ? device.hostname : device.dhcp_name.isEmpty() ? QString{} : QStringLiteral("DHCP: ")+device.dhcp_name;
     manufacturer_ = device.manufacturer;
     mac_ = device.mac;
     kind_ = kind_of(device);
@@ -259,6 +263,20 @@ Window::Window(bool temporary) : storage_(temporary) {
     connect(vendor_button, &QPushButton::clicked, this, [this] {
         const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("Load local IEEE OUI text list"), {}, QStringLiteral("Text files (*.txt);;All files (*)"));
         if (!path.isEmpty()) load_manufacturers(path);
+    });
+    dhcp_import_ = new QPushButton(QStringLiteral("Import authorized DHCP leases…"), right);
+    dhcp_import_->setObjectName(QStringLiteral("importDhcpLeases")); right_layout->addWidget(dhcp_import_);
+    auto* dhcp_actions = new QHBoxLayout;
+    dhcp_view_ = new QPushButton(QStringLiteral("View leases…"), right);
+    dhcp_clear_ = new QPushButton(QStringLiteral("Clear leases"), right);
+    dhcp_actions->addWidget(dhcp_view_); dhcp_actions->addWidget(dhcp_clear_); right_layout->addLayout(dhcp_actions);
+    dhcp_status_ = new QLabel(QStringLiteral("No DHCP lease snapshot"), right); dhcp_status_->setWordWrap(true); right_layout->addWidget(dhcp_status_);
+    connect(dhcp_import_, &QPushButton::clicked, this, [this]{ import_dhcp(); });
+    connect(dhcp_view_, &QPushButton::clicked, this, [this]{ show_dhcp(); });
+    connect(dhcp_clear_, &QPushButton::clicked, this, [this]{ clear_dhcp(); });
+    dhcp_tick_.setInterval(10000); connect(&dhcp_tick_, &QTimer::timeout, this, [this]{
+        if (dhcp_lan_ && (!displayed_lan_ || *displayed_lan_ != *dhcp_lan_ || !still_available(*dhcp_lan_))) clear_dhcp();
+        else refresh_dhcp();
     });
     right_layout->addWidget(new QLabel(QStringLiteral("Selected device"), right));
     inspector_ = new QPlainTextEdit(right); inspector_->setReadOnly(true); right_layout->addWidget(inspector_, 1);
@@ -585,7 +603,7 @@ void Window::render_traffic(const Traffic& traffic, std::uint64_t now) {
 }
 void Window::reset_map() {
     stop_capture(QStringLiteral("Capture stopped · no traffic measured"));
-    stop_hostnames(); displayed_lan_.reset(); dirty_ = false; last_traffic_ = QJsonArray{}; completed_sweep_ = false; before_sweep_.clear();
+    stop_hostnames(); clear_dhcp(); displayed_lan_.reset(); dirty_ = false; last_traffic_ = QJsonArray{}; completed_sweep_ = false; before_sweep_.clear();
     changing_selection_ = true; selected_.reset(); nodes_.clear(); rows_.clear(); devices_.clear(); scene_->clear(); list_->clear();
     scene_->setSceneRect(0, 0, 710, 420); view_->reset_camera(); changing_selection_ = false;
     scope_label_->setText(QStringLiteral("No network approved"));
@@ -612,21 +630,28 @@ Device& Window::ensure(Ip address) {
     }
     return it->second;
 }
-void Window::sync_device(Ip address) {
-    if (!restoring_ && (approved_ || capture_.active())) dirty_ = true;
+void Window::sync_device(Ip address, bool mark_dirty) {
+    if (mark_dirty && !restoring_ && (approved_ || capture_.active())) dirty_ = true;
     auto& d = devices_.at(address);
     d.alias=storage_.device_alias(alias_key_for(d));
+    d.dhcp_name.clear();
+    if (dhcp_lan_ && displayed_lan_ == dhcp_lan_) {
+        const auto* lease = dhcp::match(dhcp_, address, d.mac.toStdString(), static_cast<std::uint64_t>(QDateTime::currentSecsSinceEpoch()));
+        if (lease) d.dhcp_name = QString::fromStdString(lease->hostname);
+    }
     nodes_.at(address)->update_device(d);
     auto label = ip_text(address);
     if (kind_of(d) != DeviceKind::unknown) label += QStringLiteral(" — ") + kind_text(kind_of(d));
     if (!d.alias.isEmpty()) label += QStringLiteral(" — [alias] ")+d.alias;
     else if (!d.hostname.isEmpty()) label += QStringLiteral(" — ") + d.hostname;
+    else if (!d.dhcp_name.isEmpty()) label += QStringLiteral(" — [DHCP] ") + d.dhcp_name;
     if (d.passive) label += QStringLiteral(" [traffic]");
     if (d.mark == RefreshMark::added) label += QStringLiteral(" [new]");
     else if (d.mark == RefreshMark::missing) label += QStringLiteral(" [not confirmed]");
     rows_.at(address)->setText(label);
     const auto tooltip = kind_text(kind_of(d)) + QStringLiteral("\n") + ip_text(address) + QStringLiteral("\n") + d.hostname + (d.alias.isEmpty()?QString{}:QStringLiteral("\nOperator alias: ")+d.alias);
-    rows_.at(address)->setToolTip(tooltip); nodes_.at(address)->setToolTip(tooltip);
+    const auto evidence = d.dhcp_name.isEmpty() ? tooltip : tooltip + QStringLiteral("\nDHCP claim (last MAC match): ") + d.dhcp_name;
+    rows_.at(address)->setToolTip(evidence); nodes_.at(address)->setToolTip(evidence);
 }
 void Window::update_device(Ip address) {
     sync_device(address);
@@ -673,6 +698,9 @@ void Window::edit_alias() {
     update_inspector();
 }
 void Window::update_inspector() {
+    if (dhcp_import_) dhcp_import_->setEnabled(displayed_lan_.has_value());
+    if (dhcp_view_) dhcp_view_->setEnabled(dhcp_lan_.has_value());
+    if (dhcp_clear_) dhcp_clear_->setEnabled(dhcp_lan_.has_value());
     if(alias_button_) alias_button_->setEnabled(selected_&&devices_.contains(*selected_)&&!alias_key_for(devices_.at(*selected_)).isEmpty());
     if (inspect_services_) inspect_services_->setEnabled(selected_.has_value() && displayed_lan_.has_value() && displayed_lan_->scope.contains(*selected_));
     if (!selected_) { inspector_->setPlainText(QStringLiteral("Select a discovered address to inspect its evidence.")); return; }
@@ -684,6 +712,17 @@ void Window::update_inspector() {
              d.last_response.isValid() ? d.last_response.toString(Qt::ISODate) : QStringLiteral("None"));
     text += QStringLiteral("Operator alias: %1 (manual label associated with last observed MAC and LAN; not verified identity)\n\n").arg(d.alias.isEmpty()?QStringLiteral("None"):d.alias);
     if (!d.hostname.isEmpty()) text += QStringLiteral("Hostname source: %1 (not authenticated)\n\n").arg(d.hostname_source.isEmpty()?QStringLiteral("Prior snapshot / unknown"):d.hostname_source);
+    if (dhcp_lan_ && displayed_lan_ == dhcp_lan_) {
+        const auto it = dhcp_.leases.find(*selected_);
+        if (it != dhcp_.leases.end() && it->second.active(static_cast<std::uint64_t>(QDateTime::currentSecsSinceEpoch()))) {
+            const auto& lease = it->second;
+            const auto* matched = dhcp::match(dhcp_, *selected_, d.mac.toStdString(), static_cast<std::uint64_t>(QDateTime::currentSecsSinceEpoch()));
+            text += QStringLiteral("DHCP export claim: %1 · MAC %2 · %3\n%4 · imported UTC %5; not live presence or authenticated identity.\n\n")
+                .arg(lease.hostname.empty() ? QStringLiteral("No hostname supplied") : QString::fromStdString(lease.hostname), QString::fromStdString(lease.mac),
+                     lease.expiry ? QDateTime::fromSecsSinceEpoch(static_cast<qint64>(lease.expiry), QTimeZone::utc()).toString(Qt::ISODate) : QStringLiteral("No expiry claimed"),
+                     matched ? QStringLiteral("Matches last observed MAC") : QStringLiteral("Unassociated: absent or conflicting observed MAC"), dhcp_at_.toString(Qt::ISODate));
+        }
+    }
     if (d.passive) text += d.passive_source ? QStringLiteral("IPv4 source observed in this capture session (not authenticated identity).\n\n") : QStringLiteral("IPv4 destination mentioned in this capture session; not a response.\n\n");
     text += QStringLiteral("Role: %1\n%2\n\n").arg(kind_text(kind_of(d)), d.gateway ?
         QStringLiteral("From selected-interface default IPv4 route; not proof of physical topology or reachability.") :
@@ -795,6 +834,63 @@ void Window::set_mac(Ip address, const QString& mac) {
     if (!d.mac.isEmpty() && d.mac != value) { d.hostname.clear(); d.hostname_source.clear(); d.services.clear(); d.services_at={}; }
     d.mac = value;
     d.manufacturer = QString::fromStdString(manufacturers_.lookup(*normalized));
+}
+bool Window::apply_dhcp(std::string_view bytes) {
+    if (!displayed_lan_) return false;
+    const auto parsed = dhcp::parse(bytes, displayed_lan_->scope, static_cast<std::uint64_t>(QDateTime::currentSecsSinceEpoch()));
+    if (!parsed) return false;
+    dhcp_ = *parsed; dhcp_lan_ = displayed_lan_; dhcp_at_ = QDateTime::currentDateTimeUtc();
+    dhcp_tick_.start(); refresh_dhcp(); return true;
+}
+void Window::import_dhcp() {
+    if (!displayed_lan_ || !still_available(*displayed_lan_)) return;
+    const auto lan = *displayed_lan_;
+    if (QMessageBox::question(this, QStringLiteral("Authorize DHCP lease import"),
+        QStringLiteral("Import a local dnsmasq IPv4 lease export (absolute Unix expiry timestamps, not lease durations) from a DHCP server you are authorized to administer, for %1? No server contact, credentials, or file writes. Claims are session-only and may be stale. Only IP and last observed MAC matches can label an existing card.").arg(scope_text(lan.scope)),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+    const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("Choose authorized IPv4 lease export"));
+    if (path.isEmpty()) return;
+    if (!displayed_lan_ || *displayed_lan_ != lan || !still_available(lan)) return;
+    const QFileInfo info(path);
+    QFile file(path);
+    if (!info.isFile() || info.size() > static_cast<qint64>(dhcp::max_bytes) || !file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, QStringLiteral("Lease import refused"), QStringLiteral("Choose a readable regular file of at most 256 KiB. Previous snapshot retained.")); return;
+    }
+    const auto data = file.read(static_cast<qint64>(dhcp::max_bytes) + 1);
+    if (file.error() != QFileDevice::NoError || !file.atEnd() || !apply_dhcp(std::string_view(data.constData(), static_cast<std::size_t>(data.size()))))
+        QMessageBox::warning(this, QStringLiteral("Lease import refused"), QStringLiteral("Invalid, conflicting or unsupported IPv4 dnsmasq lease export. Previous snapshot retained."));
+}
+void Window::clear_dhcp() {
+    dhcp_tick_.stop(); dhcp_ = {}; dhcp_lan_.reset(); dhcp_at_ = {};
+    refresh_dhcp();
+}
+void Window::refresh_dhcp() {
+    const auto now = static_cast<std::uint64_t>(QDateTime::currentSecsSinceEpoch());
+    if (dhcp_lan_) {
+        const auto count = std::count_if(dhcp_.leases.begin(), dhcp_.leases.end(), [now](const auto& entry){return entry.second.active(now);});
+        dhcp_status_->setText(QStringLiteral("%1 unexpired DHCP claims · %2 skipped at import · session only").arg(static_cast<qulonglong>(count)).arg(static_cast<qulonglong>(dhcp_.ignored)));
+    } else dhcp_status_->setText(QStringLiteral("No DHCP lease snapshot"));
+    for (const auto& [ip, device] : devices_) { (void)device; sync_device(ip, false); }
+    update_inspector();
+}
+void Window::show_dhcp() {
+    if (!dhcp_lan_ || displayed_lan_ != dhcp_lan_) return;
+    if (!still_available(*dhcp_lan_)) { clear_dhcp(); return; }
+    QDialog dialog(this); dialog.setWindowTitle(QStringLiteral("Imported DHCP claims — snapshot")); dialog.resize(800, 520);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* text = new QPlainTextEdit(&dialog); text->setReadOnly(true); layout->addWidget(text);
+    QString output = QStringLiteral("Scope: %1 · imported UTC %2\nSnapshot view; not live presence. Close and reopen for current expiry/association.\n\n").arg(scope_text(dhcp_lan_->scope), dhcp_at_.toString(Qt::ISODate));
+    const auto now = static_cast<std::uint64_t>(QDateTime::currentSecsSinceEpoch());
+    for (const auto& [ip, lease] : dhcp_.leases) {
+        const auto device = devices_.find(ip);
+        const bool matched = device != devices_.end() && dhcp::match(dhcp_, ip, device->second.mac.toStdString(), now);
+        output += QStringLiteral("%1 · %2 · %3 · %4 · %5\n").arg(ip_text(ip), QString::fromStdString(lease.mac),
+            QString::fromStdString(lease.hostname), lease.expiry ? QDateTime::fromSecsSinceEpoch(static_cast<qint64>(lease.expiry), QTimeZone::utc()).toString(Qt::ISODate) : QStringLiteral("No expiry claimed"),
+            !lease.active(now) ? QStringLiteral("Expired") : matched ? QStringLiteral("Last MAC match") : QStringLiteral("Unassociated"));
+    }
+    text->setPlainText(output);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog); layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject); dialog.exec();
 }
 void Window::load_manufacturers(const QString& path) {
     const QFileInfo info(path);

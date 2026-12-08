@@ -5,6 +5,7 @@
 #include "identity_network.hpp"
 #include "capture.hpp"
 #include "storage.hpp"
+#include "dhcp.hpp"
 #include <QGraphicsLineItem>
 #include <QMainWindow>
 #include <QDateTime>
@@ -38,7 +39,7 @@ protected:
 struct Device {
     bool local{}, gateway{}, responded{}, cached{}, ever_tcp{}, passive{}, passive_source{}, historical{};
     RefreshMark mark{RefreshMark::normal};
-    QString mac, hostname, manufacturer, hostname_source, alias;
+    QString mac, hostname, manufacturer, hostname_source, alias, dhcp_name;
     std::map<quint16,ServiceObservation> services;
     QDateTime services_at;
     QDateTime last_response;
@@ -92,12 +93,23 @@ private:
     void update_links();
     void reset_map();
     Device& ensure(Ip address);
-    void sync_device(Ip address);
+    void sync_device(Ip address, bool mark_dirty = true);
     void update_device(Ip address);
     void select(Ip address);
     void update_inspector();
     QString inspect_services();
     void edit_alias();
+    void import_dhcp();
+    void clear_dhcp();
+    void refresh_dhcp();
+    void show_dhcp();
+    bool apply_dhcp(std::string_view bytes);
+    dhcp::Snapshot dhcp_;
+    std::optional<Lan> dhcp_lan_;
+    QDateTime dhcp_at_;
+    QTimer dhcp_tick_;
+    QLabel* dhcp_status_{};
+    QPushButton *dhcp_import_{}, *dhcp_view_{}, *dhcp_clear_{};
     QString alias_key_for(const Device& device) const;
     void update_summary();
     void save_inventory();
