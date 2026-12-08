@@ -20,7 +20,8 @@ inline double status_contrast(const QColor& a,const QColor& b) {
     const auto x=status_luminance(a), y=status_luminance(b);
     return (qMax(x,y)+0.05)/(qMin(x,y)+0.05);
 }
-inline QColor status_color(StatusTone tone,const QColor& background,const QColor& normal) {
+inline bool colorblind_mode() {return QCoreApplication::instance() && QCoreApplication::instance()->property("ksColorblindMode").toBool();}
+inline QColor status_color(StatusTone tone,const QColor& background,const QColor& normal,bool accessible=colorblind_mode()) {
     QColor bright, deep;
     switch(tone){
     case StatusTone::success: bright=QColor(100,255,115); deep=QColor(0,111,38); break;
@@ -28,6 +29,15 @@ inline QColor status_color(StatusTone tone,const QColor& background,const QColor
     case StatusTone::warning: bright=QColor(255,171,70); deep=QColor(165,65,0); break;
     case StatusTone::error: bright=QColor(255,112,112); deep=QColor(176,0,32); break;
     case StatusTone::neutral: return normal;
+    }
+    if(accessible) switch(tone) {
+    // Color-vision-deficiency-friendly blue/amber/orange/purple palette;
+    // contrast-adjusted for light surfaces, never rely on hue alone.
+    case StatusTone::success: bright=QColor(86,180,233);deep=QColor(0,87,145);break;
+    case StatusTone::notice: bright=QColor(240,228,66);deep=QColor(108,91,0);break;
+    case StatusTone::warning: bright=QColor(230,159,0);deep=QColor(144,69,0);break;
+    case StatusTone::error: bright=QColor(204,121,167);deep=QColor(122,38,109);break;
+    case StatusTone::neutral: break;
     }
     if(status_contrast(bright,background)>=4.5) return bright;
     if(status_contrast(deep,background)>=4.5) return deep;
@@ -58,15 +68,43 @@ protected:
 private:
     QWidget* widget_; bool updating_{};
 };
+inline QString tone_name(StatusTone tone) {
+    switch(tone){
+    case StatusTone::success:return QStringLiteral("Success");
+    case StatusTone::notice:return QStringLiteral("Notification");
+    case StatusTone::warning:return QStringLiteral("Warning");
+    case StatusTone::error:return QStringLiteral("Error");
+    case StatusTone::neutral:return {};
+    }
+    return {};
+}
+inline QString status_plain_text(const QLabel* label) {
+    auto value=label->text();const auto old=label->property("ksStatusPrefix").toString();
+    if(!old.isEmpty()&&value.startsWith(old))value.remove(0,old.size());
+    return value;
+}
 inline void mark_status(QWidget* widget,StatusTone tone) {
     widget->setProperty("ksStatusTone",static_cast<int>(tone));
     // No Q_OBJECT required; keep the one palette observer owned by its widget.
     auto* observer=static_cast<StatusPalette*>(widget->property("ksStatusObserver").value<QObject*>());
     if(!observer){observer=new StatusPalette(widget);widget->setProperty("ksStatusObserver",QVariant::fromValue(static_cast<QObject*>(observer)));}
     observer->refresh();
+    widget->setAccessibleDescription(tone_name(tone));
+    if(auto* label=qobject_cast<QLabel*>(widget);label&&!label->property("ksStatusLegend").toBool()) {
+        const auto value=status_plain_text(label);
+        const auto prefix=colorblind_mode()&&tone!=StatusTone::neutral?tone_name(tone)+QStringLiteral(": "):QString{};
+        label->setProperty("ksStatusPrefix",prefix);
+        if(label->text()!=prefix+value){label->setTextFormat(Qt::PlainText);label->setText(prefix+value);}
+        if(label->objectName()==QStringLiteral("networkGatewayStatus"))label->setToolTip(label->text());
+    }
+}
+inline void apply_colorblind_mode(bool enabled) {
+    qApp->setProperty("ksColorblindMode",enabled);
+    for(auto* widget:QApplication::allWidgets())
+        if(widget->property("ksStatusObserver").isValid())mark_status(widget,status_tone(widget));
 }
 inline void status_message(QLabel* label,StatusTone tone,const QString& text) {
-    label->setTextFormat(Qt::PlainText); label->setText(text); mark_status(label,tone);
+    label->setProperty("ksStatusPrefix",QString{}); label->setTextFormat(Qt::PlainText); label->setText(text); mark_status(label,tone);
 }
 inline void status_message(QPlainTextEdit* label,StatusTone tone,const QString& text) {
     label->setPlainText(text); mark_status(label,tone);

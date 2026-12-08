@@ -24,6 +24,8 @@ public:
     std::vector<Volume> raw, indexed;
     bool record{}, full_packets{}, auto_index{true};
     Theme theme{Theme::system};
+    int ui_scale{100};
+    bool colorblind{};
     QString settings_status;
     QString settings_path() const { return settings_.fileName(); }
     QString intelligence_path() const;

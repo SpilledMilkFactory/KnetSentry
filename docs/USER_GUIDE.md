@@ -252,3 +252,27 @@ The Saved Network Traffic heading includes its existing description beside the t
 ### Stable Intelligence and Alerts table selection
 
 Selecting a CVE, CPE, Match Criteria or ATT&CK row updates only the read-only source preview; the catalog table and controls remain enabled during ordinary detail reads. Re-selecting cells within the same record does not reload the preview. Rapid selections display only the latest requested source; the detail area may briefly be empty while reading a new record, and genuine errors remain visible there. Searches, imports and synchronization retain their normal busy feedback. Alerts uses a fixed-height scrollable evidence preview so changing findings does not resize the table; evidence and technique buttons reflect the selected finding. Copy menus and Traffic behavior are unchanged.
+
+## Accessibility controls and keyboard-only navigation
+
+Settings → Accessibility includes the existing theme selector, a **UI scale** preference (100%, 125%, 150%), a **Colorblind mode** checkbox, the live status key, and the keyboard guide. Theme and colorblind changes apply immediately; scale applies after a normal close and relaunch. The scale is an application-wide Qt geometry multiplier relative to platform DPI, not a font-only setting. Enlarged pages and custom research dialogs scroll when their content exceeds available space. The scale notice distinguishes the active and saved preference. Native dialogs and window decorations remain platform-controlled. The preferences travel with the portable `settings.ini`; invalid/missing scale defaults to 100%.
+
+Colorblind mode uses a contrast-adjusted blue success, yellow/ochre notification, orange warning and purple error palette. Status labels include explicit severity wording, the map marks new devices with an orange outline and a `New:` cue, and unconfirmed devices use a dashed grey outline. The address list continues to identify new/unconfirmed devices in text. Severity wording, evidence and authorization are unchanged; color alone is not a safety determination. Unusual system backgrounds can require a contrast-safe fallback rather than a specified hue.
+
+| Key | Action |
+| --- | --- |
+| Ctrl+1–6 | Dashboard, Network, Traffic, Alerts, Intelligence, Settings in order |
+| Ctrl+Shift+1–4 | CVE, CPE, Match Criteria, MITRE ATT&CK |
+| F6 / Shift+F6 | Focus current page controls / main navigation |
+| Tab / Shift+Tab | Next / previous control |
+| Arrow keys / Page Up / Page Down / Home / End | Native list, table, tab and scrolling navigation where supported |
+| Space / Enter | Activate/toggle focused controls, submit supported inputs; Enter on Addresses opens device actions |
+| Shift+F10 / Menu | Copy menu for focused table cell; scoped device menu for selected address or map selection |
+| Ctrl++ or Ctrl+= / Ctrl+- / Ctrl+0 | Map zoom in / out / reset layout and view (map or Addresses focused) |
+| Ctrl+Shift+F | Fit map (map or Addresses focused) |
+| Shift+Arrow | Move selected card (map focused) |
+| Alt+Left / Alt+Right | Resize map/sidebar (map or Addresses focused) |
+| Ctrl+C / Ctrl+V / Ctrl+A | Native text copy/paste/select all where supported |
+| Esc | Dismiss menu or cancel/close dialog |
+
+Choose an address using the keyboard in the Network Addresses list, then open the existing device menu to edit its alias, inspect services or show saved traffic. In a table, use the arrow keys to select the desired cell, Shift+F10 to open its menu and Enter to choose a copy action. Existing authorization prompts still require explicit approval. Shortcut dispatch and actual platform focus, DPI and assistive technology behavior must be manually verified; this is not a claim of complete screen-reader or platform accessibility certification.

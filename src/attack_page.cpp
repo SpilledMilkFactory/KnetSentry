@@ -32,7 +32,7 @@ namespace ks {
 namespace { QString q(const std::string& s) { return QString::fromStdString(s); } }
 AttackPage::AttackPage(const QString& path,QWidget* parent):QWidget(parent),path_(path) {
     auto* layout=new QVBoxLayout(this);
-    auto* note=new QLabel(QStringLiteral("MITRE ATT&CK® — offline adversary behavior knowledge. Imported knowledge is not detection coverage or proof of an attack. Download one complete versioned domain at a time; offline import accepts official STIX 2.1 collection JSON."),this); note->setWordWrap(true); layout->addWidget(note);
+    auto* note=new QLabel(QStringLiteral("MITRE ATT&CK®: offline adversary behavior knowledge. Imported knowledge is not detection coverage or proof of an attack. Download one complete versioned domain at a time; offline import accepts official STIX 2.1 collection JSON."),this); note->setWordWrap(true); layout->addWidget(note);
     auto* location=new QLabel(path_.isEmpty()?QStringLiteral("Portable ATT&CK storage unavailable"):path_,this); location->setTextFormat(Qt::PlainText); location->setWordWrap(true); location->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(location); if(path_.isEmpty())mark_status(location,StatusTone::error);
     auto* controls=new QHBoxLayout;
     domain_=new QComboBox(this); domain_->addItem(QStringLiteral("Enterprise"),QStringLiteral("enterprise-attack")); domain_->addItem(QStringLiteral("Mobile"),QStringLiteral("mobile-attack")); domain_->addItem(QStringLiteral("ICS"),QStringLiteral("ics-attack")); domain_->setObjectName(QStringLiteral("attackDomain"));

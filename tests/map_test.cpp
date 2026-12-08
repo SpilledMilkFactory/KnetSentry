@@ -6,6 +6,11 @@
 #include "cve_page.hpp"
 #include "attack_page.hpp"
 #include "table_copy_menu.hpp"
+#include "portable_appearance.hpp"
+#include <QShortcut>
+#include <QGroupBox>
+#include <QScrollArea>
+#include <QDialog>
 #include <QApplication>
 #include <QMessageBox>
 #include <QAbstractButton>
@@ -48,6 +53,10 @@
 namespace ks {
 struct WindowTest {
     static void check(bool value) { if (!value) std::abort(); }
+    static void shortcut(QWidget* owner,const QString& key) {
+        const auto matches=owner->findChildren<QShortcut*>(QStringLiteral("keyboard:")+QKeySequence(key).toString(QKeySequence::PortableText),Qt::FindDirectChildrenOnly);
+        check(matches.size()==1);matches.front()->activated();
+    }
     static void run() {
         const auto system_base = QApplication::palette().color(QPalette::Base);
         Window w(true);
@@ -66,6 +75,31 @@ struct WindowTest {
         auto* intel_tabs = qobject_cast<QTabWidget*>(tabs->widget(4));
         check(intel_tabs && intel_tabs->count() == 4 && intel_tabs->tabText(1) == QStringLiteral("CPE") && intel_tabs->tabText(2) == QStringLiteral("Match Criteria") && intel_tabs->tabText(3) == QStringLiteral("MITRE ATT&&CK"));
         check(QKeySequence::mnemonic(intel_tabs->tabText(3)).isEmpty());
+        auto* scale=w.findChild<QComboBox*>(QStringLiteral("uiScaleSelector"));
+        auto* mode=w.findChild<QCheckBox*>(QStringLiteral("colorblindMode"));
+        auto* guide=w.findChild<QGroupBox*>(QStringLiteral("keyboardGuide"));
+        auto* scale_status=w.findChild<QLabel*>(QStringLiteral("uiScaleStatus"));
+        check(scale&&mode&&guide&&scale_status&&scale->count()==3&&scale->currentData().toInt()==100&&!mode->isChecked());
+        check(scale->itemData(1).toInt()==125&&scale->itemData(2).toInt()==150);
+        scale->setCurrentIndex(2);check(w.storage_.ui_scale==150&&scale_status->text().contains(QStringLiteral("Close and reopen")));
+        scale->setCurrentIndex(0);check(w.storage_.ui_scale==100);
+        shortcut(&w,QStringLiteral("Ctrl+6"));check(tabs->currentIndex()==5);
+        shortcut(&w,QStringLiteral("Ctrl+Shift+3"));check(tabs->currentIndex()==4&&intel_tabs->currentIndex()==2);
+        shortcut(&w,QStringLiteral("Ctrl+Shift+1"));check(intel_tabs->currentIndex()==0);
+        shortcut(&w,QStringLiteral("Ctrl+2"));check(tabs->currentIndex()==1);
+        shortcut(&w,QStringLiteral("Shift+F6"));shortcut(&w,QStringLiteral("F6"));
+        check(!w.approved_&&!w.capture_.active());
+        {
+            qApp->setProperty("ksStartupScale",150);
+            QWidget wrapper_parent;auto* content=new QWidget;
+            auto* wrapped=scrollable_page(content,&wrapper_parent);
+            check(qobject_cast<QScrollArea*>(wrapped)&&qobject_cast<QScrollArea*>(wrapped)->widget()==content);
+            QDialog fixture;auto* fixture_layout=new QVBoxLayout(&fixture);auto* fixture_button=new QPushButton(QStringLiteral("Fixture"),&fixture);fixture_layout->addWidget(fixture_button);
+            prepare_accessible_dialog(&fixture);check(fixture.findChild<QScrollArea*>()&&fixture.isAncestorOf(fixture_button));
+            qApp->setProperty("ksStartupScale",100);
+        }
+        std::cout<<"Accessibility scale controls, keyboard navigation shortcuts and enlarged scrolling containers: PASS\n";
+
         auto* history = w.findChild<QTableWidget*>(QStringLiteral("packetHistory"));
         check(history && history->rowCount() == 0 && history->columnCount() == 10);
         auto* traffic_title=w.findChild<QLabel*>(QStringLiteral("trafficTitle"));
@@ -121,6 +155,11 @@ struct WindowTest {
             check(copy_table.selectionModel()->isRowSelected(0,QModelIndex()));
             menu=open_copy();close_copy(menu);
             check(clipboard->text()==QStringLiteral("\"full\tvalue\n\"\"quoted\"\"\"\t192.0.2.1\t"));
+            copy_table.setCurrentCell(1,1);
+            shortcut(&copy_table,QStringLiteral("Shift+F10"));
+            auto* keyboard_menu=copy_table.findChild<QMenu*>(QStringLiteral("tableCopyMenu"));
+            check(keyboard_menu&&keyboard_menu->actions().size()==2);
+            keyboard_menu->actions().at(1)->trigger();check(clipboard->text()==QStringLiteral("replacement"));close_copy(keyboard_menu);
         }
         std::cout<<"Traffic inline heading and table clipboard cell/row snapshots: PASS\n";
         tabs->setCurrentIndex(1);
@@ -144,6 +183,10 @@ struct WindowTest {
         check(w.nodes_.at(a)->pos() == QPointF(14, 14));
         check(w.view_->transform().isIdentity());
         check(w.selected_ == b);
+        shortcut(w.list_,QStringLiteral("Ctrl+="));check(w.view_->transform().m11()>1.0);
+        shortcut(w.list_,QStringLiteral("Ctrl+0"));check(w.view_->transform().isIdentity());
+        const auto card_before=w.nodes_.at(b)->pos();shortcut(w.view_,QStringLiteral("Shift+Right"));check(w.nodes_.at(b)->pos()==card_before+QPointF(16,0));
+        shortcut(w.view_,QStringLiteral("Ctrl+0"));check(w.nodes_.at(b)->pos()==card_before);
         const auto d = *parse_ipv4("192.168.1.3");
         w.begin_refresh();
         check(w.devices_.at(b).mark == RefreshMark::normal); // no premature missing result
@@ -226,6 +269,20 @@ struct WindowTest {
             check(status_tone(&tone_probe)==tone&&status_contrast(tone_probe.palette().color(QPalette::WindowText),QApplication::palette().color(QPalette::Window))>=4.5);
         }
         std::cout<<"Theme-aware explicit status tones and contrast: PASS\n";
+        mode->setChecked(true);check(w.storage_.colorblind&&colorblind_mode());
+        for(int theme_index:{1,2}){
+            theme->setCurrentIndex(theme_index);
+            for(auto tone:{StatusTone::success,StatusTone::notice,StatusTone::warning,StatusTone::error}){
+                status_message(&tone_probe,tone,QStringLiteral("Synthetic status"));
+                check(tone_probe.text()==tone_name(tone)+QStringLiteral(": Synthetic status"));
+                check(status_contrast(tone_probe.palette().color(QPalette::WindowText),QApplication::palette().color(QPalette::Window))>=4.5);
+            }
+        }
+        check(w.findChild<QLabel*>(QStringLiteral("networkMapLegend"))->text().contains(QStringLiteral("Dashed grey")));
+        mode->setChecked(false);check(!w.storage_.colorblind&&!colorblind_mode()&&tone_probe.text()==QStringLiteral("Synthetic status"));
+        theme->setCurrentIndex(1);
+        std::cout<<"Colorblind semantic palette, textual status labels and theme restoration: PASS\n";
+
         check(QApplication::palette().color(QPalette::Base).lightness() > 220);
         check(QApplication::palette().color(QPalette::Text).lightness() < 80);
         check(w.view_->backgroundBrush().color() == QApplication::palette().color(QPalette::Base));
@@ -372,6 +429,10 @@ struct WindowTest {
             });
             context(QPoint(330,220)); check(!menu_address);
         }
+        // Keyboard action opens the same scoped device menu, not a new approval path.
+        w.select(a);
+        QTimer::singleShot(0,&w,[&]{auto* menu=w.findChild<QMenu*>();check(menu&&menu->actions().size()==3&&menu->actions().at(1)->objectName()==QStringLiteral("inspectDeviceServices"));menu->close();});
+        shortcut(w.view_,QStringLiteral("Shift+F10"));check(w.selected_==a);
         // A menu captures the clicked identity, not a later selection. Unknown MACs cannot edit.
         w.ensure(b);
         {

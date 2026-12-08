@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "storage.hpp"
+#include "portable_appearance.hpp"
 #include <QCoreApplication>
 #include <QTemporaryDir>
 #include <QDir>
@@ -179,7 +180,7 @@ int main(int argc, char** argv) try {
         CHECK(local.add(local.raw, primary));
         CHECK(!local.raw.back().portable_default);
         local.reserve_mib = 0;
-        local.theme = ks::Theme::dark; local.record = true; local.discovery_minutes=7; local.repeat_discovery=false; local.persist();
+        local.theme = ks::Theme::dark; local.ui_scale=150; local.colorblind=true; local.record = true; local.discovery_minutes=7; local.repeat_discovery=false; local.persist();
         CHECK(local.settings_status.isEmpty());
         CHECK(local.save(QStringLiteral("portable-scope"), QByteArray("portable snapshot")));
         local.start_recording(); local.packet(QByteArray(42, 'p'), 42, 6, 1); local.stop_recording();
@@ -194,6 +195,8 @@ int main(int argc, char** argv) try {
     {
         ks::Storage local(false, 128, moved_ini, true);
         CHECK(local.theme == ks::Theme::dark);
+        CHECK(local.ui_scale==150&&local.colorblind);
+        CHECK(ks::read_portable_ui_scale(moved)==150);
         CHECK(local.discovery_minutes==7&&!local.repeat_discovery);
         CHECK(local.raw.size() == 2 && local.indexed.size() == 1);
         CHECK(local.raw.front().path == QDir(moved).filePath(QStringLiteral("raw")));
@@ -206,16 +209,25 @@ int main(int argc, char** argv) try {
         CHECK(QDir(raw_path).entryList({QStringLiteral("*.pcap")}, QDir::Files).size() == 1);
         const auto snapshot = local.load(QStringLiteral("portable-scope"));
         CHECK(snapshot && snapshot->data == "portable snapshot");
-        local.theme = ks::Theme::light; local.persist();
+        local.theme = ks::Theme::light; local.ui_scale=125; local.colorblind=false; local.persist();
     }
     CHECK(QDir(moved).rename(QStringLiteral("raw"), QStringLiteral("raw-missing")));
     {
         ks::Storage local(false, 128, moved_ini, true);
         CHECK(local.theme == ks::Theme::light);
+        CHECK(local.ui_scale==125&&!local.colorblind&&ks::read_portable_ui_scale(moved)==125);
         CHECK(local.raw.size() == 2 && local.output_path(local.raw.front(), true).isEmpty());
         CHECK(!QFileInfo(QDir(moved).filePath(QStringLiteral("raw"))).exists());
         CHECK(!local.output_path(local.raw.back(), true).isEmpty());
     }
+    {
+        QSettings malformed(moved_ini,QSettings::IniFormat);malformed.setValue(QStringLiteral("uiScalePercent"),999);malformed.sync();
+        CHECK(ks::read_portable_ui_scale(moved)==100);
+        ks::Storage local(false,128,moved_ini,true);CHECK(local.ui_scale==100);
+        CHECK(ks::validated_ui_scale(100)==100&&ks::validated_ui_scale(125)==125&&ks::validated_ui_scale(150)==150&&ks::validated_ui_scale(-1)==100);
+    }
+    CHECK(ks::read_portable_ui_scale(root.filePath(QStringLiteral("missing-scale")))==100);
+    std::cout<<"Portable accessibility preferences, startup scale validation and relocation: PASS\n";
     // A non-directory portable root must not fall back to home or temporary storage.
     const auto blocked = root.filePath(QStringLiteral("not-a-directory"));
     QFile blocker(blocked); CHECK(blocker.open(QIODevice::WriteOnly)); blocker.close();
