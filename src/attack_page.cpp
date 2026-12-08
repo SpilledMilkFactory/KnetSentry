@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "status_message.hpp"
+#include "table_copy_menu.hpp"
 #include "attack_page.hpp"
 #include <QAbstractItemView>
 #include <QCheckBox>
@@ -43,7 +44,7 @@ AttackPage::AttackPage(const QString& path,QWidget* parent):QWidget(parent),path
     historical_=new QCheckBox(QStringLiteral("Include revoked/deprecated"),this); search_=new QPushButton(QStringLiteral("Search local ATT&CK"),this); search_->setObjectName(QStringLiteral("searchAttack")); next_=new QPushButton(QStringLiteral("Next 100"),this);
     filters->addWidget(term_,1); filters->addWidget(type_); filters->addWidget(historical_); filters->addWidget(search_); filters->addWidget(next_); layout->addLayout(filters);
     catalog_=new QLabel(this); catalog_->setTextFormat(Qt::PlainText); catalog_->setWordWrap(true); layout->addWidget(catalog_);
-    table_=new QTableWidget(0,5,this); table_->setObjectName(QStringLiteral("attackCatalog")); table_->setHorizontalHeaderLabels({QStringLiteral("ATT&CK ID"),QStringLiteral("STIX type"),QStringLiteral("Name"),QStringLiteral("Status"),QStringLiteral("Description (excerpt)")}); table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::SingleSelection); table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(2,280); layout->addWidget(table_,2);
+    table_=new QTableWidget(0,5,this); install_table_copy_menu(table_); table_->setObjectName(QStringLiteral("attackCatalog")); table_->setHorizontalHeaderLabels({QStringLiteral("ATT&CK ID"),QStringLiteral("STIX type"),QStringLiteral("Name"),QStringLiteral("Status"),QStringLiteral("Description (excerpt)")}); table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::SingleSelection); table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(2,280); layout->addWidget(table_,2);
     detail_=new QPlainTextEdit(this); detail_->setObjectName(QStringLiteral("attackDetail")); detail_->setReadOnly(true); detail_->setPlaceholderText(QStringLiteral("Select an object to inspect its source JSON and related objects.")); layout->addWidget(detail_,1);
     auto* legal=new QPushButton(QStringLiteral("MITRE ATT&CK license and disclaimers"),this); layout->addWidget(legal); connect(legal,&QPushButton::clicked,this,[this]{QMessageBox box(this); box.setWindowTitle(QStringLiteral("MITRE ATT&CK terms")); box.setTextFormat(Qt::PlainText); box.setText(q(attack::license_text())); box.exec();});
     network_=new QNetworkAccessManager(this);

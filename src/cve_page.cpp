@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "status_message.hpp"
+#include "table_copy_menu.hpp"
 #include "cve_page.hpp"
 #include "remediation_dialog.hpp"
 #include "cve_retry.hpp"
@@ -104,7 +105,7 @@ CvePage::CvePage(const QString& path, QWidget* parent, Catalog mode, const QStri
     if(is_match()){term_->setPlaceholderText(QStringLiteral("Search local match UUID or CPE criterion"));search_->setObjectName(QStringLiteral("searchMatchCatalog"));}
     local->addWidget(term_, 1); local->addWidget(search_); local->addWidget(next_); layout->addLayout(local);
     catalog_ = new QLabel(QStringLiteral("Local catalog not loaded."), this); catalog_->setTextFormat(Qt::PlainText); catalog_->setWordWrap(true); layout->addWidget(catalog_);
-    table_ = new QTableWidget(0, 6, this); table_->setObjectName((is_cpe()?QStringLiteral("cpeCatalog"):QStringLiteral("cveCatalog")));
+    table_ = new QTableWidget(0, 6, this); install_table_copy_menu(table_); table_->setObjectName((is_cpe()?QStringLiteral("cpeCatalog"):QStringLiteral("cveCatalog")));
     table_->setHorizontalHeaderLabels({is_cpe()?QStringLiteral("CPE UUID"):QStringLiteral("CVE ID"), QStringLiteral("Status"), is_cpe()?QStringLiteral("Created (UTC)"):QStringLiteral("Published (UTC)"), QStringLiteral("Modified (UTC)"), is_cpe()?QStringLiteral("CPE 2.3 name"):QStringLiteral("CVSS / source"), is_cpe()?QStringLiteral("Title (excerpt)"):QStringLiteral("Description (excerpt)")});
     if(is_match()){table_->setObjectName(QStringLiteral("matchCatalog"));table_->setHorizontalHeaderLabels({QStringLiteral("Match UUID"),QStringLiteral("Status"),QStringLiteral("Created (UTC)"),QStringLiteral("Modified (UTC)"),QStringLiteral("Match string"),QStringLiteral("Dictionary links")});}
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::SingleSelection); table_->horizontalHeader()->setStretchLastSection(true); table_->setWordWrap(false);

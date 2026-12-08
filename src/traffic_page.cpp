@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "status_message.hpp"
+#include "table_copy_menu.hpp"
 #include "traffic_page.hpp"
 #include <QCheckBox>
 #include <QComboBox>
@@ -151,8 +152,9 @@ QString run_job(const std::vector<Location>& raw, const std::vector<Location>& i
 }
 TrafficPage::TrafficPage(Storage& storage, bool temporary, QWidget* parent) : QWidget(parent), storage_(storage), temporary_(temporary) {
     auto* layout = new QVBoxLayout(this);
-    auto* title = new QLabel(QStringLiteral("Saved network traffic"), this); auto font = title->font(); font.setPointSize(font.pointSize()+5); font.setBold(true); title->setFont(font); layout->addWidget(title);
-    auto* note = new QLabel(QStringLiteral("Process completed PCAP files from configured raw folders into SQLite metadata rows. Active partial files and packet payloads are not indexed. Choose a saved indexed location to inspect its records; no network activity is generated."), this); note->setWordWrap(true); layout->addWidget(note);
+    auto* heading = new QHBoxLayout;
+    auto* title = new QLabel(QStringLiteral("Saved Network Traffic:"), this); title->setObjectName(QStringLiteral("trafficTitle")); auto font = title->font(); font.setPointSize(font.pointSize()+5); font.setBold(true); title->setFont(font); heading->addWidget(title, 0, Qt::AlignVCenter);
+    auto* note = new QLabel(QStringLiteral("Process completed PCAP files from configured raw folders into SQLite metadata rows. Active partial files and packet payloads are not indexed. Choose a saved indexed location to inspect its records; no network activity is generated."), this); note->setObjectName(QStringLiteral("trafficDescription")); note->setWordWrap(true); heading->addWidget(note, 1); layout->addLayout(heading);
     auto* controls = new QHBoxLayout;
     start_ = new QPushButton(QStringLiteral("Index saved captures"), this); cancel_ = new QPushButton(QStringLiteral("Cancel indexing"), this); cancel_->setEnabled(false);
     automatic_ = new QCheckBox(QStringLiteral("Automatically index completed recordings"), this); automatic_->setChecked(storage_.auto_index);
@@ -167,7 +169,7 @@ TrafficPage::TrafficPage(Storage& storage, bool temporary, QWidget* parent) : QW
     auto* search = new QPushButton(QStringLiteral("Search / newest"), this); older_ = new QPushButton(QStringLiteral("Older rows"), this); older_->setEnabled(false);
     filters->addWidget(locations_, 1); filters->addWidget(reload); filters->addWidget(address_); filters->addWidget(protocol_); filters->addWidget(port_); filters->addWidget(search); filters->addWidget(older_); layout->addLayout(filters);
     query_status_ = new QLabel(this); query_status_->setTextFormat(Qt::PlainText); query_status_->setWordWrap(true); layout->addWidget(query_status_);
-    table_ = new QTableWidget(0, 10, this); table_->setObjectName(QStringLiteral("packetHistory")); table_->setHorizontalHeaderLabels({QStringLiteral("UTC capture time"), QStringLiteral("Source"), QStringLiteral("Destination"), QStringLiteral("Protocol"), QStringLiteral("Src port"), QStringLiteral("Dst port"), QStringLiteral("IP bytes"), QStringLiteral("Captured bytes"), QStringLiteral("Wire bytes"), QStringLiteral("PCAP / record")});
+    table_ = new QTableWidget(0, 10, this); install_table_copy_menu(table_); table_->setObjectName(QStringLiteral("packetHistory")); table_->setHorizontalHeaderLabels({QStringLiteral("UTC capture time"), QStringLiteral("Source"), QStringLiteral("Destination"), QStringLiteral("Protocol"), QStringLiteral("Src port"), QStringLiteral("Dst port"), QStringLiteral("IP bytes"), QStringLiteral("Captured bytes"), QStringLiteral("Wire bytes"), QStringLiteral("PCAP / record")});
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setAlternatingRowColors(true); table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(0, 210); table_->setColumnWidth(1, 125); table_->setColumnWidth(2, 125); layout->addWidget(table_, 1);
     start_->setObjectName(QStringLiteral("indexSavedCaptures")); status_->setObjectName(QStringLiteral("indexStatus")); locations_->setObjectName(QStringLiteral("packetIndexLocation"));
     connect(start_, &QPushButton::clicked, this, [this] { pending_full_ = true; delay_.stop(); begin(); });

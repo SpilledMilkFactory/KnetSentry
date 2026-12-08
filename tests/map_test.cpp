@@ -5,6 +5,7 @@
 #include "service_dialog.hpp"
 #include "cve_page.hpp"
 #include "attack_page.hpp"
+#include "table_copy_menu.hpp"
 #include <QApplication>
 #include <QMessageBox>
 #include <QAbstractButton>
@@ -18,6 +19,7 @@
 #include <QSpinBox>
 #include <QLabel>
 #include <QTableWidget>
+#include <QItemSelectionModel>
 #include <QTemporaryDir>
 #include <QDir>
 #include <QElapsedTimer>
@@ -66,6 +68,61 @@ struct WindowTest {
         check(QKeySequence::mnemonic(intel_tabs->tabText(3)).isEmpty());
         auto* history = w.findChild<QTableWidget*>(QStringLiteral("packetHistory"));
         check(history && history->rowCount() == 0 && history->columnCount() == 10);
+        auto* traffic_title=w.findChild<QLabel*>(QStringLiteral("trafficTitle"));
+        auto* traffic_description=w.findChild<QLabel*>(QStringLiteral("trafficDescription"));
+        auto* traffic_layout=tabs->widget(2)->layout();
+        auto* traffic_heading=traffic_layout&&traffic_layout->itemAt(0) ? traffic_layout->itemAt(0)->layout() : nullptr;
+        check(traffic_title&&traffic_description&&traffic_heading&&traffic_heading->indexOf(traffic_title)==0&&traffic_heading->indexOf(traffic_description)==1);
+        check(traffic_title->text()==QStringLiteral("Saved Network Traffic:")&&traffic_description->wordWrap());
+        const auto main_tables=w.findChildren<QTableWidget*>();
+        check(main_tables.size()==6);
+        for(auto* table:main_tables) check(table->contextMenuPolicy()==Qt::CustomContextMenu&&table->selectionBehavior()==QAbstractItemView::SelectRows);
+        {
+            QTableWidget copy_table(2,4);
+            copy_table.setSelectionBehavior(QAbstractItemView::SelectRows);
+            install_table_copy_menu(&copy_table);
+            copy_table.setItem(0,0,new QTableWidgetItem(QStringLiteral("previous selection")));
+            copy_table.setItem(1,0,new QTableWidgetItem(QStringLiteral("192.0.2.1")));
+            auto* value=new QTableWidgetItem(QStringLiteral("full\tvalue\n\"quoted\""));
+            value->setData(Qt::UserRole,QStringLiteral("private role"));
+            value->setToolTip(QStringLiteral("different tooltip"));
+            copy_table.setItem(1,1,value);
+            copy_table.setItem(1,2,new QTableWidgetItem(QStringLiteral("hidden column")));
+            copy_table.setColumnHidden(2,true);
+            copy_table.horizontalHeader()->moveSection(1,0);
+            copy_table.resize(640,220);copy_table.show();
+            QCoreApplication::processEvents();
+            copy_table.selectRow(0);
+            auto* clipboard=QApplication::clipboard();
+            clipboard->setText(QStringLiteral("unchanged"));
+            const QPoint cell_pos=copy_table.visualItemRect(value).center();
+            copy_table.customContextMenuRequested(QPoint(-1,-1));
+            check(!copy_table.findChild<QMenu*>(QStringLiteral("tableCopyMenu"))&&clipboard->text()==QStringLiteral("unchanged"));
+            auto open_copy=[&] {
+                QContextMenuEvent context(QContextMenuEvent::Mouse,cell_pos,copy_table.viewport()->mapToGlobal(cell_pos));
+                QCoreApplication::sendEvent(copy_table.viewport(),&context);
+                auto* menu=copy_table.findChild<QMenu*>(QStringLiteral("tableCopyMenu"));
+                check(menu&&menu->actions().size()==2);
+                check(menu->actions().at(0)->text()==QStringLiteral("Copy row data to clipboard")&&menu->actions().at(1)->text()==QStringLiteral("Copy cell data to clipboard"));
+                return menu;
+            };
+            auto close_copy=[](QMenu* menu) {menu->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);};
+            auto* menu=open_copy();
+            check(clipboard->text()==QStringLiteral("unchanged"));
+            menu->actions().at(1)->trigger();
+            check(clipboard->text()==QStringLiteral("full\tvalue\n\"quoted\""));
+            close_copy(menu);
+            menu=open_copy();
+            // Simulate a refresh while the menu is open; retain the clicked data.
+            value->setText(QStringLiteral("replacement"));
+            menu->actions().at(0)->trigger();
+            check(clipboard->text()==QStringLiteral("\"full\tvalue\n\"\"quoted\"\"\"\t192.0.2.1\t"));
+            close_copy(menu);
+            check(copy_table.selectionModel()->isRowSelected(0,QModelIndex()));
+            menu=open_copy();close_copy(menu);
+            check(clipboard->text()==QStringLiteral("\"full\tvalue\n\"\"quoted\"\"\"\t192.0.2.1\t"));
+        }
+        std::cout<<"Traffic inline heading and table clipboard cell/row snapshots: PASS\n";
         tabs->setCurrentIndex(1);
         const auto a = *parse_ipv4("192.168.1.2");
         const auto b = *parse_ipv4("192.168.1.10");
@@ -541,6 +598,7 @@ struct WindowTest {
             auto* history_table=services.findChild<QTableWidget*>(QStringLiteral("softwareHistoryRows"));
             auto* historical_product=services.findChild<QPushButton*>(QStringLiteral("researchHistoricalProduct"));
             check(history_table&&historical_product&&history_table->rowCount()==1);
+            check(history_table->contextMenuPolicy()==Qt::CustomContextMenu&&history_table->selectionBehavior()==QAbstractItemView::SelectRows);
             check(history_table->item(0,8)->text()==QStringLiteral("9.2p1"));
             history_table->setCurrentCell(0,0);check(historical_product->isEnabled());historical_product->click();
         });
@@ -555,6 +613,7 @@ struct WindowTest {
         auto* ads=services.findChild<QPlainTextEdit*>(QStringLiteral("deviceAdvertisements"));
         check(browse_button&&ads&&ads->toPlainText().startsWith(QStringLiteral("No lookup performed")));
         check(service_table&&candidate_table&&assess&&research&&service_table->rowCount()==1&&candidate_table->rowCount()==0);
+        for(auto* table:{service_table,candidate_table}) check(table->contextMenuPolicy()==Qt::CustomContextMenu&&table->selectionBehavior()==QAbstractItemView::SelectRows);
         service_table->setCurrentCell(0,0); service_table->cellClicked(0,0);
         assess->click(); cve_timeout.restart();
         while(!assess->isEnabled()&&cve_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}

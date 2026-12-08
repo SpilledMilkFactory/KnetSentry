@@ -40,7 +40,7 @@ AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), sto
     auto* reload = new QPushButton(QStringLiteral("Refresh locations"), this);
     controls->addWidget(location_, 1); controls->addWidget(scope_); controls->addWidget(reload); controls->addWidget(run_); layout->addLayout(controls);
     status_ = new QLabel(this); status_->setObjectName(QStringLiteral("findingsStatus")); status_->setTextFormat(Qt::PlainText); status_->setWordWrap(true); layout->addWidget(status_);
-    table_ = new QTableWidget(0, 7, this); table_->setObjectName(QStringLiteral("findingsTable"));
+    table_ = new QTableWidget(0, 7, this); install_table_copy_menu(table_); table_->setObjectName(QStringLiteral("findingsTable"));
     table_->setHorizontalHeaderLabels({QStringLiteral("Level"), QStringLiteral("Finding"), QStringLiteral("Source"), QStringLiteral("Destination"), QStringLiteral("TCP port"), QStringLiteral("Count"), QStringLiteral("Last observed (UTC)")});
     table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::SingleSelection); table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->setAlternatingRowColors(true);
     table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(1, 270); table_->setColumnWidth(2, 130); table_->setColumnWidth(3, 130); layout->addWidget(table_, 1);
