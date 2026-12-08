@@ -37,6 +37,7 @@
 #include <QMenu>
 #include <QAction>
 #include <QLayout>
+#include <QVBoxLayout>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -205,6 +206,24 @@ struct WindowTest {
         check(splitter&&splitter->count()==2&&splitter->handleWidth()==9);
         check(splitter->widget(0)->layout()->contentsMargins().right()==8&&splitter->widget(1)->layout()->contentsMargins().left()==8);
         check(!w.findChild<QPushButton*>(QStringLiteral("editDeviceAlias")));
+        check(!w.findChild<QPushButton*>(QStringLiteral("inspectDeviceServices")));
+        auto* network=tabs->widget(1);
+        auto* network_layout=static_cast<QVBoxLayout*>(network->layout());
+        check(network_layout->count()==5&&network_layout->itemAt(4)->widget()==splitter);
+        auto* heading_layout=network_layout->itemAt(0)->layout();
+        check(heading_layout&&heading_layout->count()==3);
+        check(heading_layout->itemAt(0)->widget()==network->findChild<QLabel*>(QStringLiteral("networkMapTitle")));
+        check(heading_layout->itemAt(1)->widget()==network->findChild<QLabel*>(QStringLiteral("networkMapDescription")));
+        check(heading_layout->itemAt(2)->widget()==w.scope_label_&&w.scope_label_->alignment().testFlag(Qt::AlignRight));
+        auto* upper_layout=network_layout->itemAt(2)->layout();
+        auto* dhcp_panel=network->findChild<QWidget*>(QStringLiteral("networkDhcpPanel"));
+        check(upper_layout&&dhcp_panel&&upper_layout->itemAt(1)->widget()==dhcp_panel&&network_layout->itemAt(3)->widget()==w.progress_);
+        check(w.dhcp_import_->parentWidget()==dhcp_panel&&w.dhcp_view_->parentWidget()==dhcp_panel&&w.dhcp_clear_->parentWidget()==dhcp_panel&&w.dhcp_status_->parentWidget()==dhcp_panel);
+        auto* map_panel_layout=static_cast<QVBoxLayout*>(splitter->widget(0)->layout());
+        auto* inspector_layout=static_cast<QVBoxLayout*>(splitter->widget(1)->layout());
+        check(map_panel_layout->count()==2&&map_panel_layout->itemAt(0)->layout()->itemAt(2)->widget()==w.gateway_status_&&map_panel_layout->itemAt(1)->widget()==w.view_&&map_panel_layout->stretch(1)==1);
+        check(inspector_layout->count()==6&&inspector_layout->itemAt(5)->widget()==w.inspector_&&inspector_layout->stretch(1)==1&&inspector_layout->stretch(5)==1);
+        for(auto* button:splitter->widget(1)->findChildren<QPushButton*>()) check(button->text()!=QStringLiteral("Show saved traffic"));
         {
             QGraphicsScene fixture_scene;
             fixture_scene.setSceneRect(0,0,1600,1600);
@@ -231,8 +250,10 @@ struct WindowTest {
                 QCoreApplication::sendEvent(fixture_view.viewport(),&event);
             };
             QTimer::singleShot(0,&fixture_view,[&]{
-                auto* menu=fixture_view.findChild<QMenu*>(); check(menu&&menu->actions().size()==1);
+                auto* menu=fixture_view.findChild<QMenu*>(); check(menu&&menu->actions().size()==3);
                 check(menu->actions().front()->objectName()==QStringLiteral("editDeviceAlias")&&menu->actions().front()->isEnabled());
+                check(menu->actions().at(1)->objectName()==QStringLiteral("inspectDeviceServices")&&menu->actions().at(1)->isEnabled());
+                check(menu->actions().at(2)->objectName()==QStringLiteral("showDeviceSavedTraffic")&&menu->actions().at(2)->isEnabled());
                 menu->close();
             });
             context(fixture_view.mapFromScene(card->sceneBoundingRect().center()));
@@ -248,18 +269,38 @@ struct WindowTest {
         w.ensure(b);
         {
             QMenu unknown; w.device_menu(unknown,b);
-            check(unknown.actions().size()==1&&!unknown.actions().front()->isEnabled());
+            check(unknown.actions().size()==3&&!unknown.actions().front()->isEnabled()&&unknown.actions().at(1)->isEnabled()&&unknown.actions().at(2)->isEnabled());
             QMenu known; w.device_menu(known,a); check(w.selected_==a&&known.actions().front()->isEnabled());
             w.select(b);
             QTimer::singleShot(0,&w,[&]{
                 auto* dialog=w.findChild<QInputDialog*>(); check(dialog&&dialog->labelText().contains(QStringLiteral("192.168.1.2"))); dialog->reject();
             });
             known.actions().front()->trigger(); check(w.selected_==b&&w.devices_.at(a).alias.isEmpty());
+            // Saved traffic must use the clicked card, even when selection changes.
+            known.actions().at(2)->trigger();
+            check(tabs->currentIndex()==2&&w.selected_==b);
+            QLineEdit* address_filter=nullptr;
+            for(auto* field:tabs->widget(2)->findChildren<QLineEdit*>())
+                if(field->placeholderText()==QStringLiteral("Exact IPv4 (optional)")) address_filter=field;
+            check(address_filter&&address_filter->text()==QStringLiteral("192.168.1.2"));
+            tabs->setCurrentIndex(1);
+            // The fixture LAN is unavailable: opening the inspector still requires a valid interface.
+            QTimer::singleShot(0,&w,[&]{
+                auto* warning=w.findChild<QMessageBox*>(); check(warning&&warning->windowTitle()==QStringLiteral("Inspect services")); warning->accept();
+            });
+            known.actions().at(1)->trigger();
             w.set_mac(a,QStringLiteral("02:00:00:00:00:03"));
             QTimer::singleShot(0,&w,[&]{
                 auto* warning=w.findChild<QMessageBox*>(); check(warning&&warning->windowTitle()==QStringLiteral("Device changed")); warning->accept();
             });
             known.actions().front()->trigger();
+            for (int action_index : {1,2}) {
+                QTimer::singleShot(0,&w,[&]{
+                    auto* warning=w.findChild<QMessageBox*>(); check(warning&&warning->windowTitle()==QStringLiteral("Device changed")); warning->accept();
+                });
+                known.actions().at(action_index)->trigger();
+                check(tabs->currentIndex()==1);
+            }
             w.set_mac(a,QStringLiteral("02:00:00:00:00:02"));
         }
         // Clear the extra fixture before the existing DHCP regression.
@@ -267,6 +308,7 @@ struct WindowTest {
         w.displayed_lan_ = Lan{QStringLiteral("fixture"), QStringLiteral("fixture"), QStringLiteral("02:00:00:00:00:01"), 1, *Scope::create(a,24)};
         w.ensure(a); w.set_mac(a,QStringLiteral("02:00:00:00:00:02")); w.update_device(a);
         std::cout<<"Map spacing, wheel scroll, Ctrl-wheel zoom and scoped card alias menu: PASS\n";
+        std::cout<<"Network header, DHCP placement, expanded panels and scoped card inspection/traffic actions: PASS\n";
         const auto before_count=w.devices_.size();
         check(w.apply_dhcp("0 02:00:00:00:00:02 192.168.1.2 fixture-dhcp *\n0 02:00:00:00:00:09 192.168.1.200 unseen *\n"));
         w.select(a);
@@ -458,12 +500,11 @@ struct WindowTest {
         auto* service_table=services.findChild<QTableWidget*>(QStringLiteral("serviceObservations"));
         auto* candidate_table=services.findChild<QTableWidget*>(QStringLiteral("applicabilityResults"));
         auto* assess=services.findChild<QPushButton*>(QStringLiteral("assessLocalCves"));
-        auto* inspect_button=w.findChild<QPushButton*>(QStringLiteral("inspectDeviceServices"));
         auto* research=services.findChild<QPushButton*>(QStringLiteral("researchDeviceCve"));
         auto* browse_button=services.findChild<QPushButton*>(QStringLiteral("browseDeviceAdvertisements"));
         auto* ads=services.findChild<QPlainTextEdit*>(QStringLiteral("deviceAdvertisements"));
         check(browse_button&&ads&&ads->toPlainText().startsWith(QStringLiteral("No lookup performed")));
-        check(inspect_button&&service_table&&candidate_table&&assess&&research&&service_table->rowCount()==1&&candidate_table->rowCount()==0);
+        check(service_table&&candidate_table&&assess&&research&&service_table->rowCount()==1&&candidate_table->rowCount()==0);
         service_table->setCurrentCell(0,0); service_table->cellClicked(0,0);
         assess->click(); cve_timeout.restart();
         while(!assess->isEnabled()&&cve_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}

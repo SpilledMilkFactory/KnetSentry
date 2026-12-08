@@ -100,7 +100,7 @@ private:
     void update_device(Ip address);
     void select(Ip address);
     void update_inspector();
-    QString inspect_services();
+    QString inspect_services(Ip address);
     void device_menu(QMenu& menu, Ip address);
     void edit_alias(Ip address, const QString& key);
     void import_dhcp();
@@ -158,7 +158,8 @@ private:
     MapView* view_{};
     QListWidget* list_{};
     QPlainTextEdit* inspector_{};
-    QPushButton* inspect_services_{};
+    std::function<void(const QString&)> open_cve_;
+    std::function<void(Ip)> open_saved_traffic_;
     std::optional<Ip> selected_;
     bool changing_selection_{};
 };
