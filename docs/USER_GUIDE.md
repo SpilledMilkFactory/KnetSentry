@@ -276,3 +276,7 @@ Colorblind mode uses a contrast-adjusted blue success, yellow/ochre notification
 | Esc | Dismiss menu or cancel/close dialog |
 
 Choose an address using the keyboard in the Network Addresses list, then open the existing device menu to edit its alias, inspect services or show saved traffic. In a table, use the arrow keys to select the desired cell, Shift+F10 to open its menu and Enter to choose a copy action. Existing authorization prompts still require explicit approval. Shortcut dispatch and actual platform focus, DPI and assistive technology behavior must be manually verified; this is not a claim of complete screen-reader or platform accessibility certification.
+
+## Compact Services and CVE applicability layout
+
+Open **Inspect services and CVEs…** from a device card. **View saved software history…** is beside the inspection and Stop controls, with its current history notification to the right. The service observations and CVE applicability tables use the reclaimed vertical space; DNS-SD evidence remains scrollable. Select a CVE to enable **View selected match criteria and conditions…** and **Research selected remediation…**, side by side at the bottom. Close the main inspector with the title-bar X or Escape; this retains existing cancellation and cleanup. Other research dialogs retain their own controls. On narrow windows or enlarged accessibility scales, text may wrap and the existing scrolling containers remain available.

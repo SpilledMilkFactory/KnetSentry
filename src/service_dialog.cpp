@@ -17,6 +17,7 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QSizePolicy>
 #include <QSignalBlocker>
 #include <QMessageBox>
 #include <QScreen>
@@ -41,16 +42,22 @@ ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const 
     auto* layout=new QVBoxLayout(this);
     auto* note=new QLabel(QStringLiteral("TCP inspection targets only this selected LAN address. Scan checks 19 TCP ports sequentially. Fixed HTTP HEAD on 80, 8000, 8080, 8888; TLS on 443 and 8443, with HEAD only after certificate validation against the selected IP. No certificate bypass, credentials, redirects or exploit attempts. Remote responses are unverified claims."),this);
     note->setWordWrap(true); layout->addWidget(note);
-    auto* controls=new QHBoxLayout; scan_=new QPushButton(QStringLiteral("Approve and inspect selected device…"),this); scan_->setObjectName(QStringLiteral("inspectServices")); stop_=new QPushButton(QStringLiteral("Stop inspection / assessment"),this); controls->addWidget(scan_); controls->addWidget(stop_); controls->addStretch(); layout->addLayout(controls);
-    history_button_=new QPushButton(QStringLiteral("View saved software history…"),this); history_button_->setObjectName(QStringLiteral("viewSoftwareHistory")); layout->addWidget(history_button_);
+    auto* controls=new QHBoxLayout; scan_=new QPushButton(QStringLiteral("Approve and inspect selected device…"),this); scan_->setObjectName(QStringLiteral("inspectServices")); stop_=new QPushButton(QStringLiteral("Stop inspection / assessment"),this); stop_->setObjectName(QStringLiteral("stopServiceInspection")); controls->setObjectName(QStringLiteral("serviceInspectionControls"));
+    history_button_=new QPushButton(QStringLiteral("View saved software history…"),this); history_button_->setObjectName(QStringLiteral("viewSoftwareHistory"));
+    for(auto* button:{scan_,stop_,history_button_}) {
+        button->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed); controls->addWidget(button,0,Qt::AlignTop);
+    }
     history_status_=new QLabel(history_key_.isEmpty()?QStringLiteral("History unavailable: no scoped MAC association. Live inspection remains available."):QStringLiteral("Completed inspections and returned DNS-SD claims are saved locally under the last observed MAC; indexed retention applies."),this);
-    history_status_->setObjectName(QStringLiteral("softwareHistoryStatus")); history_status_->setTextFormat(Qt::PlainText); history_status_->setWordWrap(true); layout->addWidget(history_status_); mark_status(history_status_,history_key_.isEmpty()?StatusTone::warning:StatusTone::notice);
+    history_status_->setObjectName(QStringLiteral("softwareHistoryStatus")); history_status_->setTextFormat(Qt::PlainText); history_status_->setWordWrap(true); history_status_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred); controls->addWidget(history_status_,1); layout->addLayout(controls); mark_status(history_status_,history_key_.isEmpty()?StatusTone::warning:StatusTone::notice);
     connect(history_button_,&QPushButton::clicked,this,[this]{show_history();});
     scan_status_=new QLabel(this); scan_status_->setWordWrap(true); scan_status_->setTextFormat(Qt::PlainText); layout->addWidget(scan_status_);
     services_=new QTableWidget(this); services_->setObjectName(QStringLiteral("serviceObservations")); setup(services_,{QStringLiteral("TCP port"),QStringLiteral("Observation"),QStringLiteral("Protocol"),QStringLiteral("Reported CPE product"),QStringLiteral("Version"),QStringLiteral("Response evidence")}); layout->addWidget(services_,1);
     browse_button_=new QPushButton(QStringLiteral("Approve DNS-SD advertisement lookup…"),this);
     browse_button_->setObjectName(QStringLiteral("browseDeviceAdvertisements")); layout->addWidget(browse_button_);
     advertisements_=new QPlainTextEdit(this); advertisements_->setObjectName(QStringLiteral("deviceAdvertisements")); advertisements_->setReadOnly(true); advertisements_->setMaximumHeight(210);
+    // Keep the scrollable DNS-SD preview compact; give surplus height to the two tables.
+    advertisements_->setMinimumHeight(qMax(75,advertisements_->minimumSizeHint().height()));
+    advertisements_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);
     status_message(advertisements_,StatusTone::notice,QStringLiteral("No lookup performed. Advertisements are responder claims, not verified installed services.")); layout->addWidget(advertisements_);
     connect(browse_button_,&QPushButton::clicked,this,[this]{
         if(browsing_||scanning_||busy()||!target_current()||!lan_.scope.contains(target_)||!still_available(lan_)) return;
@@ -77,7 +84,8 @@ ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const 
     connect(index_button_,&QPushButton::clicked,this,[this]{prepare_index();});
     assessment_status_=new QLabel(this); assessment_status_->setObjectName(QStringLiteral("deviceAssessmentStatus")); assessment_status_->setWordWrap(true); assessment_status_->setTextFormat(Qt::PlainText); layout->addWidget(assessment_status_);
     candidates_=new QTableWidget(this); candidates_->setObjectName(QStringLiteral("applicabilityResults")); setup(candidates_,{QStringLiteral("CVE"),QStringLiteral("Assessment"),QStringLiteral("CVSS / source"),QStringLiteral("NVD CPE criteria")}); layout->addWidget(candidates_,1);
-    criteria_detail_=new QPushButton(QStringLiteral("View selected match criteria and conditions…"),this); criteria_detail_->setObjectName(QStringLiteral("viewMatchCriteria")); layout->addWidget(criteria_detail_);
+    auto* result_controls=new QHBoxLayout; result_controls->setObjectName(QStringLiteral("serviceResultControls")); result_controls->setSpacing(8);
+    criteria_detail_=new QPushButton(QStringLiteral("View selected match criteria and conditions…"),this); criteria_detail_->setObjectName(QStringLiteral("viewMatchCriteria")); result_controls->addWidget(criteria_detail_,1);
     connect(criteria_detail_,&QPushButton::clicked,this,[this]{
         if(busy()||!target_current()||candidates_->currentRow()<0) return;
         const auto* item=candidates_->item(candidates_->currentRow(),3); if(!item) return;
@@ -87,15 +95,14 @@ ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const 
         auto* details=new QPlainTextEdit(&dialog);details->setObjectName(QStringLiteral("matchCriteriaDetails"));details->setReadOnly(true);details->setPlainText(item->data(Qt::UserRole).toString());content->addWidget(details);
         auto* close=new QPushButton(QStringLiteral("Close"),&dialog);content->addWidget(close);connect(close,&QPushButton::clicked,&dialog,&QDialog::accept);prepare_accessible_dialog(&dialog);dialog.exec();
     });
-    remediation_=new QPushButton(QStringLiteral("Research selected remediation…"),this); remediation_->setObjectName(QStringLiteral("researchDeviceRemediation")); layout->addWidget(remediation_);
+    remediation_=new QPushButton(QStringLiteral("Research selected remediation…"),this); remediation_->setObjectName(QStringLiteral("researchDeviceRemediation")); result_controls->addWidget(remediation_,1); layout->addLayout(result_controls);
     connect(remediation_,&QPushButton::clicked,this,[this]{
         if(busy()||!target_current()||candidates_->currentRow()<0)return;
         const auto row=candidates_->currentRow();const auto* id=candidates_->item(row,0);const auto* criteria=candidates_->item(row,3);const auto* classification=candidates_->item(row,1);
         if(!id||!criteria||!classification)return;
         show_remediation(this,path_,id->text(),QStringLiteral("SELECTED RESEARCH CONTEXT (from the last assessment; not a verified installation)\n")+provenance_->text()+QStringLiteral("\n")+classification->text()+QStringLiteral("\nProduct: %1:%2:%3 | %4\n").arg(part_->currentData().toString(),vendor_->text(),product_->text(),research_mode_==cve::ResearchMode::product_only?QStringLiteral("Version not evaluated"):QStringLiteral("Supplied version: ")+version_->text())+criteria->data(Qt::UserRole).toString());
     });
-    auto* close_button=new QPushButton(QStringLiteral("Close"),this); layout->addWidget(close_button);
-    connect(close_button,&QPushButton::clicked,this,&QDialog::reject);
+    // QDialog retains its standard title-bar close and Escape rejection paths.
     connect(scan_,&QPushButton::clicked,this,[this]{start_scan();}); connect(stop_,&QPushButton::clicked,this,[this]{if(busy()){stop_assessment_.store(true); status_message(assessment_status_,StatusTone::notice,QStringLiteral("Stopping the local catalog operation…"));} else if(browsing_) {browse_.cancel(); browsing_=false; status_message(advertisements_,StatusTone::notice,QStringLiteral("Advertisement lookup cancelled.")); if(storage_&&!history_key_.isEmpty())status_message(history_status_,StatusTone::notice,QStringLiteral("Cancelled lookup not saved.")); update_controls();} else stop_scan();});
     connect(evaluate_,&QPushButton::clicked,this,[this]{assess(false);}); connect(product_research_,&QPushButton::clicked,this,[this]{assess(false,cve::ResearchMode::product_only);}); connect(continue_,&QPushButton::clicked,this,[this]{assess(true,research_mode_);});
     connect(research_,&QPushButton::clicked,this,[this]{if(!target_current()) {invalidate_assessment(); status_message(assessment_status_,StatusTone::warning,QStringLiteral("Device association changed; results discarded.")); return;} const auto row=candidates_->currentRow(); if(row>=0&&candidates_->item(row,0)){research_id_=candidates_->item(row,0)->text(); accept();}});
