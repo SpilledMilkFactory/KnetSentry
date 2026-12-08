@@ -6,6 +6,8 @@
 #include "cve_page.hpp"
 #include "attack_page.hpp"
 #include <QApplication>
+#include <QMessageBox>
+#include <QAbstractButton>
 #include <QVariant>
 #include <QImage>
 #include <QPainter>
@@ -366,6 +368,19 @@ struct WindowTest {
         assess->click(); cve_timeout.restart();
         while(!assess->isEnabled()&&cve_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
         check(assess->isEnabled()&&candidate_table->rowCount()==1&&candidate_table->item(0,0)->text()==QStringLiteral("CVE-2025-99999")&&candidate_table->item(0,1)->text().contains(QStringLiteral("Potential")));
+        auto* prepare_index=services.findChild<QPushButton*>(QStringLiteral("prepareCveProductIndex"));
+        auto* assessment_status=services.findChild<QLabel*>(QStringLiteral("deviceAssessmentStatus"));
+        check(prepare_index&&assessment_status&&assessment_status->text().contains(QStringLiteral("Catalog scan")));
+        QTimer::singleShot(0,&services,[&]{auto* box=services.findChild<QMessageBox*>();check(box&&box->button(QMessageBox::No));box->button(QMessageBox::No)->click();});
+        prepare_index->click();check(candidate_table->rowCount()==1&&prepare_index->isEnabled());
+        QTimer::singleShot(0,&services,[&]{auto* box=services.findChild<QMessageBox*>();check(box&&box->button(QMessageBox::Yes));box->button(QMessageBox::Yes)->click();});
+        prepare_index->click();cve_timeout.restart();
+        while(!prepare_index->isEnabled()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(prepare_index->isEnabled()&&assessment_status->text().contains(QStringLiteral("Product index ready")));
+        assess->click();cve_timeout.restart();
+        while(!assess->isEnabled()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(assess->isEnabled()&&assessment_status->text().contains(QStringLiteral("Indexed lookup"))&&candidate_table->rowCount()==1&&candidate_table->item(0,0)->text()==QStringLiteral("CVE-2025-99999"));
+        std::cout<<"Offline product index approval, preparation and indexed assessment: PASS\n";
         candidate_table->setCurrentCell(0,0); check(research->isEnabled()); research->click();
         check(services.research_id()==QStringLiteral("CVE-2025-99999"));
         check(cves.show_cve(services.research_id())); cve_timeout.restart();

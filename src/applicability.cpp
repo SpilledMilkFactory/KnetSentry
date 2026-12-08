@@ -17,7 +17,40 @@ void require(bool ok,const char* msg) {if(!ok) throw std::runtime_error(msg);}
 void sql(bool ok,sqlite3* d) {require(ok,sqlite3_errmsg(d));}
 Stmt prep(sqlite3* d,const char* query) {sqlite3_stmt* raw=nullptr; const int rc=sqlite3_prepare_v2(d,query,-1,&raw,nullptr); Stmt p(raw,sqlite3_finalize); sql(rc==SQLITE_OK,d); return p;}
 std::string text(sqlite3_stmt* p,int i) {const auto* s=sqlite3_column_text(p,i); return s?std::string(reinterpret_cast<const char*>(s),static_cast<std::size_t>(sqlite3_column_bytes(p,i))):std::string{};}
+void exec(sqlite3* d,const char* query) {sql(sqlite3_exec(d,query,nullptr,nullptr,nullptr)==SQLITE_OK,d);}
+void bind_text(sqlite3_stmt* p,int i,const std::string& value) {sql(sqlite3_bind_text(p,i,value.data(),static_cast<int>(value.size()),SQLITE_TRANSIENT)==SQLITE_OK,sqlite3_db_handle(p));}
+void done(sqlite3_stmt* p) {sql(sqlite3_step(p)==SQLITE_DONE,sqlite3_db_handle(p)); sqlite3_reset(p); sqlite3_clear_bindings(p);}
+// Stable CVE IDs, not implicit rowids, own derived links (VACUUM may renumber rowids).
+constexpr auto index_objects="SELECT count(*) FROM sqlite_schema WHERE (type='table' AND name IN ('product_links_v1','product_state_v1','product_dirty_v1')) OR (type='trigger' AND name IN ('product_insert_v1','product_update_v1','product_delete_v1'))";
+int object_count(sqlite3* d) {auto q=prep(d,index_objects); sql(sqlite3_step(q.get())==SQLITE_ROW,d); return sqlite3_column_int(q.get(),0);}
+bool index_ready(sqlite3* d) {
+    if(object_count(d)!=6) return false;
+    auto q=prep(d,"SELECT complete=1 AND NOT EXISTS(SELECT 1 FROM product_dirty_v1) FROM product_state_v1 WHERE singleton=1");
+    return sqlite3_step(q.get())==SQLITE_ROW&&sqlite3_column_int(q.get(),0)==1;
+}
+struct Budget {Clock::time_point deadline; const std::atomic_bool* stop;};
+void configure(sqlite3* d,Budget& budget) {
+    sqlite3_busy_timeout(d,200); sqlite3_limit(d,SQLITE_LIMIT_LENGTH,32*1024*1024);
+    exec(d,"PRAGMA trusted_schema=OFF; PRAGMA cache_size=-2048; PRAGMA temp_store=FILE;");
+    sqlite3_progress_handler(d,1000,[](void* p){const auto& b=*static_cast<Budget*>(p); return (Clock::now()>=b.deadline||(b.stop&&b.stop->load()))?1:0;},&budget);
+}
 std::vector<std::string_view> split(std::string_view s,char delimiter) {std::vector<std::string_view> parts; for(;;){const auto n=s.find(delimiter); parts.push_back(s.substr(0,n)); if(n==s.npos) return parts; s.remove_prefix(n+1);}}
+std::optional<std::string> product_prefix(std::string_view criteria) {
+    if(criteria.size()>1024||!criteria.starts_with("cpe:2.3:")) return {};
+    // Same literal prefix accepted by the original evaluator; never widen CPE semantics.
+    auto rest=criteria.substr(8); const auto a=rest.find(':');
+    if(a==rest.npos) return {};
+    const auto part=rest.substr(0,a); rest.remove_prefix(a+1);
+    const auto b=rest.find(':'); if(b==rest.npos) return {};
+    const auto vendor=rest.substr(0,b); rest.remove_prefix(b+1);
+    const auto c=rest.find(':'); if(c==rest.npos) return {};
+    const auto name=rest.substr(0,c);
+    if(!identity::valid_product({std::string(vendor),std::string(name),"1",std::string(part)})) return {};
+    return std::string(criteria.substr(0,8+a+1+b+1+c+1));
+}
+// Share the original candidate extraction contract, including vulnerable=true only.
+constexpr auto match_source=R"SQL( FROM json_each(?1,'$.configurations') cfg JOIN json_each(cfg.value,'$.nodes') node JOIN json_each(node.value,'$.cpeMatch') m
+ WHERE json_type(?1,'$.configurations')='array' AND cfg.type='object' AND node.type='object' AND m.type='object' AND json_type(m.value,'$.vulnerable')='true' AND json_type(m.value,'$.criteria')='text')SQL";
 std::optional<std::vector<unsigned>> numeric(std::string_view s) {
     if(s.empty()||s.size()>80) return {};
     std::vector<unsigned> v;
@@ -76,32 +109,109 @@ Match version(const std::vector<std::string_view>& parts,sqlite3_stmt* row,const
     return uncertain?Match::uncertain:Match::yes;
 }
 }
+IndexBuild prepare_product_index(const std::string& path,const std::atomic_bool* stop,std::atomic_uint64_t* progress,unsigned max_batches) {
+    IndexBuild result;
+    try {
+        if(stop&&stop->load()){result.cancelled=true; return result;}
+        require(!path.empty()&&path.find('\0')==std::string::npos,"CVE database unavailable");
+        Budget budget{Clock::now()+std::chrono::seconds(15),stop};
+        sqlite3* raw=nullptr; const auto rc=sqlite3_open_v2(path.c_str(),&raw,SQLITE_OPEN_READWRITE|SQLITE_OPEN_NOFOLLOW,nullptr);
+        Db db(raw,sqlite3_close); require(raw!=nullptr,"Cannot open CVE catalog"); sql(rc==SQLITE_OK,raw); configure(raw,budget);
+        exec(raw,"PRAGMA synchronous=FULL; BEGIN IMMEDIATE;");
+        const auto objects=object_count(raw);
+        require(objects==0||objects==6,"Incomplete product-index schema; original scan remains available");
+        if(objects==0) exec(raw,R"SQL(
+          CREATE TABLE product_links_v1(prefix TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(prefix,id)) WITHOUT ROWID;
+          CREATE INDEX product_links_id_v1 ON product_links_v1(id);
+          CREATE TABLE product_state_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),cursor TEXT NOT NULL,complete INTEGER NOT NULL CHECK(complete IN(0,1)));
+          INSERT INTO product_state_v1 VALUES(1,'',0);
+          CREATE TABLE product_dirty_v1(id TEXT PRIMARY KEY) WITHOUT ROWID;
+          CREATE TRIGGER product_insert_v1 AFTER INSERT ON cves BEGIN INSERT INTO product_dirty_v1 VALUES(new.id) ON CONFLICT(id) DO NOTHING; END;
+          CREATE TRIGGER product_update_v1 AFTER UPDATE ON cves BEGIN INSERT INTO product_dirty_v1 VALUES(old.id) ON CONFLICT(id) DO NOTHING; INSERT INTO product_dirty_v1 VALUES(new.id) ON CONFLICT(id) DO NOTHING; END;
+          CREATE TRIGGER product_delete_v1 AFTER DELETE ON cves BEGIN INSERT INTO product_dirty_v1 VALUES(old.id) ON CONFLICT(id) DO NOTHING; END;
+        )SQL");
+        exec(raw,"COMMIT;");
+        const auto query=std::string("SELECT json_extract(m.value,'$.criteria')")+match_source;
+        auto matches=prep(raw,query.c_str());
+        auto record=prep(raw,"SELECT status,record_json FROM cves WHERE id=?");
+        auto erase=prep(raw,"DELETE FROM product_links_v1 WHERE id=?");
+        auto insert=prep(raw,"INSERT OR IGNORE INTO product_links_v1 VALUES(?,?)");
+        auto clean=prep(raw,"DELETE FROM product_dirty_v1 WHERE id=?");
+        unsigned committed_batches=0;
+        while(!stop||!stop->load()) {
+            budget.deadline=Clock::now()+std::chrono::seconds(15);
+            exec(raw,"BEGIN IMMEDIATE;");
+            auto state=prep(raw,"SELECT cursor,complete FROM product_state_v1 WHERE singleton=1");
+            require(sqlite3_step(state.get())==SQLITE_ROW,"Missing product-index state");
+            const auto cursor=text(state.get(),0); const bool complete=sqlite3_column_int(state.get(),1)==1; state.reset();
+            auto batch=prep(raw,complete?"SELECT id FROM product_dirty_v1 ORDER BY id LIMIT 256":"SELECT id FROM cves WHERE id>? ORDER BY id LIMIT 256");
+            if(!complete) bind_text(batch.get(),1,cursor);
+            std::vector<std::string> ids; int step;
+            while((step=sqlite3_step(batch.get()))==SQLITE_ROW) ids.push_back(text(batch.get(),0));
+            sql(step==SQLITE_DONE,raw); batch.reset();
+            if(ids.empty()) {
+                if(complete){exec(raw,"COMMIT;"); result.ready=true; return result;}
+                exec(raw,"UPDATE product_state_v1 SET complete=1 WHERE singleton=1; COMMIT;"); continue;
+            }
+            for(const auto& id:ids) {
+                if(stop&&stop->load()){result.cancelled=true; return result;}
+                bind_text(erase.get(),1,id); done(erase.get());
+                bind_text(record.get(),1,id); const int rr=sqlite3_step(record.get());
+                if(rr==SQLITE_ROW&&text(record.get(),0)!="Rejected") {
+                    const auto json=text(record.get(),1); require(json.size()<=2*1024*1024,"Oversized CVE record in local catalog");
+                    bind_text(matches.get(),1,json); int mr;
+                    while((mr=sqlite3_step(matches.get()))==SQLITE_ROW) {
+                        const auto value=text(matches.get(),0); const auto prefix=product_prefix(value);
+                        if(prefix){bind_text(insert.get(),1,*prefix); bind_text(insert.get(),2,id); done(insert.get());}
+                    }
+                    sql(mr==SQLITE_DONE,raw); sqlite3_reset(matches.get()); sqlite3_clear_bindings(matches.get());
+                } else sql(rr==SQLITE_ROW||rr==SQLITE_DONE,raw);
+                sqlite3_reset(record.get()); sqlite3_clear_bindings(record.get());
+                bind_text(clean.get(),1,id); done(clean.get());
+            }
+            if(!complete){auto advance=prep(raw,"UPDATE product_state_v1 SET cursor=? WHERE singleton=1"); bind_text(advance.get(),1,ids.back()); done(advance.get());}
+            exec(raw,"COMMIT;"); result.processed+=ids.size(); if(progress) progress->store(result.processed);
+            if(max_batches&&++committed_batches>=max_batches) return result;
+        }
+        result.cancelled=true;
+    } catch(const std::exception& e){if(stop&&stop->load())result.cancelled=true; else result.error=e.what();}
+    return result;
+}
 Assessment assess(const std::string& path,const identity::Product& product,std::int64_t after,const std::atomic_bool* stop) {
     Assessment result; result.next=after;
     try {
         require(identity::valid_product(product)&&after>=0,"Choose a CPE part and enter an exact lowercase vendor/product and a literal version");
         require(!path.empty()&&path.find('\0')==std::string::npos,"CVE database unavailable");
-        struct Budget {Clock::time_point deadline; const std::atomic_bool* stop;};
         Budget budget{Clock::now()+std::chrono::seconds(15),stop};
         sqlite3* raw=nullptr; const auto rc=sqlite3_open_v2(path.c_str(),&raw,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOFOLLOW,nullptr);
         Db db(raw,sqlite3_close); require(raw!=nullptr,"Cannot open CVE catalog"); sql(rc==SQLITE_OK,raw);
-        sqlite3_busy_timeout(raw,200); sqlite3_limit(raw,SQLITE_LIMIT_LENGTH,32*1024*1024);
-        sql(sqlite3_exec(raw,"PRAGMA trusted_schema=OFF; PRAGMA cache_size=-2048; PRAGMA temp_store=MEMORY;",nullptr,nullptr,nullptr)==SQLITE_OK,raw);
-        sqlite3_progress_handler(raw,1000,[](void* p){const auto& b=*static_cast<Budget*>(p); return (Clock::now()>=b.deadline||(b.stop&&b.stop->load()))?1:0;},&budget);
-        auto rows=prep(raw,"SELECT rowid,id,status,score,record_json FROM cves WHERE rowid>? ORDER BY rowid");
+        configure(raw,budget);
+        exec(raw,"BEGIN;"); // readiness and all records belong to the same SQLite read snapshot
+        result.indexed=index_ready(raw);
+        const auto prefix=std::string("cpe:2.3:")+product.part+':'+product.vendor+':'+product.name+':';
+        auto rows=prep(raw,result.indexed?"SELECT c.rowid FROM product_links_v1 l CROSS JOIN cves c ON c.id=l.id WHERE l.prefix=?2 AND c.rowid>?1 ORDER BY c.rowid":"SELECT rowid,id,status,score,record_json FROM cves WHERE rowid>?1 ORDER BY rowid");
         sql(sqlite3_bind_int64(rows.get(),1,after)==SQLITE_OK,raw);
-        auto criteria=prep(raw,R"SQL(SELECT json_extract(m.value,'$.criteria'),json_extract(m.value,'$.versionStartIncluding'),json_extract(m.value,'$.versionStartExcluding'),json_extract(m.value,'$.versionEndIncluding'),json_extract(m.value,'$.versionEndExcluding'),
+        if(result.indexed) bind_text(rows.get(),2,prefix);
+        auto fetch=prep(raw,"SELECT id,status,score,record_json FROM cves WHERE rowid=?");
+        const auto criteria_sql=std::string(R"SQL(SELECT json_extract(m.value,'$.criteria'),json_extract(m.value,'$.versionStartIncluding'),json_extract(m.value,'$.versionStartExcluding'),json_extract(m.value,'$.versionEndIncluding'),json_extract(m.value,'$.versionEndExcluding'),
           (json_type(cfg.value,'$.nodes')='array' AND (json_extract(cfg.value,'$.operator')='OR' OR (json_type(cfg.value,'$.operator') IS NULL AND json_array_length(cfg.value,'$.nodes')=1)) AND COALESCE(json_type(cfg.value,'$.negate'),'false')='false'
            AND json_extract(node.value,'$.operator')='OR' AND COALESCE(json_type(node.value,'$.negate'),'false')='false' AND json_type(node.value,'$.children') IS NULL AND json_type(node.value,'$.cpeMatch')='array')
-          FROM json_each(?1,'$.configurations') cfg JOIN json_each(cfg.value,'$.nodes') node JOIN json_each(node.value,'$.cpeMatch') m
-          WHERE json_type(?1,'$.configurations')='array' AND cfg.type='object' AND node.type='object' AND m.type='object' AND json_type(m.value,'$.vulnerable')='true' AND json_type(m.value,'$.criteria')='text')SQL");
-        const auto prefix=std::string("cpe:2.3:")+product.part+':'+product.vendor+':'+product.name+':';
+          )SQL")+match_source;
+        auto criteria=prep(raw,criteria_sql.c_str());
         int r=SQLITE_DONE;
         while(result.examined<100000&&result.rows.size()<100&&Clock::now()<budget.deadline&&(!stop||!stop->load())) {
             r=sqlite3_step(rows.get()); if(r==SQLITE_DONE) return result;
             if(r==SQLITE_INTERRUPT) {result.more=true; return result;}
             sql(r==SQLITE_ROW,raw);
-            const auto id=text(rows.get(),1), status=text(rows.get(),2), score=text(rows.get(),3), record=text(rows.get(),4);
+            const auto rid=sqlite3_column_int64(rows.get(),0);
+            auto* source=rows.get(); int offset=1;
+            if(result.indexed) {
+                sql(sqlite3_bind_int64(fetch.get(),1,rid)==SQLITE_OK,raw);
+                const auto fr=sqlite3_step(fetch.get()); if(fr==SQLITE_INTERRUPT){result.more=true; return result;} sql(fr==SQLITE_ROW,raw);
+                source=fetch.get(); offset=0;
+            }
+            const auto id=text(source,offset), status=text(source,offset+1), score=text(source,offset+2), record=text(source,offset+3);
+            if(result.indexed){sqlite3_reset(fetch.get()); sqlite3_clear_bindings(fetch.get());}
             require(record.size()<=2*1024*1024,"Oversized CVE record in local catalog");
             if(status!="Rejected"&&record.find(prefix)!=std::string::npos) {
                 sql(sqlite3_bind_text(criteria.get(),1,record.data(),static_cast<int>(record.size()),SQLITE_TRANSIENT)==SQLITE_OK,raw);
@@ -118,7 +228,7 @@ Assessment assess(const std::string& path,const identity::Product& product,std::
                 sql(c==SQLITE_DONE||c==SQLITE_ROW,raw); sqlite3_reset(criteria.get()); sqlite3_clear_bindings(criteria.get());
                 if(best) result.rows.push_back(std::move(*best));
             }
-            result.next=sqlite3_column_int64(rows.get(),0); ++result.examined;
+            result.next=rid; ++result.examined;
         }
         result.more=true;
     } catch(const std::exception& e) {result.error=e.what(); result.more=true;}

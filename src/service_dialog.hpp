@@ -36,6 +36,7 @@ private:
     void stop_scan();
     void render_services();
     void assess(bool continuation);
+    void prepare_index();
     void complete_assessment();
     void update_controls();
     void invalidate_assessment();
@@ -63,10 +64,14 @@ private:
     std::int64_t cursor_{};
     std::atomic_bool stop_assessment_{false};
     std::future<cve::Assessment> job_;
+    std::future<cve::IndexBuild> index_job_;
+    std::atomic_uint64_t index_progress_{0};
+    bool busy() const {return job_.valid()||index_job_.valid();}
     QLabel *scan_status_{}, *assessment_status_{}, *provenance_{};
     QTableWidget *services_{}, *candidates_{};
     QComboBox* part_{};
     QPushButton* dictionary_{};
+    QPushButton* index_button_{};
     QLineEdit *vendor_{}, *product_{}, *version_{};
     QPushButton *scan_{}, *stop_{}, *evaluate_{}, *continue_{}, *research_{};
 };
