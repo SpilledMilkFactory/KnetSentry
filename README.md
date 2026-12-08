@@ -69,3 +69,5 @@ Selected-device inspection also supports bounded TLS 1.2+ on 443/8443 and a fixe
 Authorized DHCP attribution: explicitly import a local IPv4 dnsmasq lease snapshot for the displayed LAN; claims are session-only and correlated by IP plus last observed MAC. See [User guide](docs/USER_GUIDE.md).
 
 Persistent historical software inventory: completed approved selected-device TCP observations and returned DNS-SD claims are retained locally in `software.sqlite` in the indexed storage pool, with scoped MAC association, timestamps, bounded offline browsing and exact product filtering. Historical evidence is not current installed software or vulnerability proof. See [User guide](docs/USER_GUIDE.md).
+
+Optimized offline product-to-CVE research: explicitly prepare/refresh a resumable derived index in the local CVE database through the selected-device inspector. Ready/current coverage narrows candidate selection before the unchanged conservative version evaluator; incomplete or stale coverage falls back to the original bounded scan. See [User Guide](docs/USER_GUIDE.md#optimized-product-to-cve-lookup).

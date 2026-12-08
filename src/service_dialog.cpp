@@ -48,7 +48,7 @@ ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const 
     advertisements_=new QPlainTextEdit(this); advertisements_->setObjectName(QStringLiteral("deviceAdvertisements")); advertisements_->setReadOnly(true); advertisements_->setMaximumHeight(210);
     advertisements_->setPlainText(QStringLiteral("No lookup performed. Advertisements are responder claims, not verified installed services.")); layout->addWidget(advertisements_);
     connect(browse_button_,&QPushButton::clicked,this,[this]{
-        if(browsing_||scanning_||job_.valid()||!target_current()||!lan_.scope.contains(target_)||!still_available(lan_)) return;
+        if(browsing_||scanning_||busy()||!target_current()||!lan_.scope.contains(target_)||!still_available(lan_)) return;
         if(QMessageBox::question(this,QStringLiteral("Approve DNS-SD lookup"),QStringLiteral("Send ten link-local multicast service-type queries, then up to 32 SRV/TXT queries for discovered instances on the selected LAN? Only replies from %1 will be displayed. Advertised endpoints are never contacted. Returned claims may be saved locally under the last observed MAC. Approve only an authorized LAN.").arg(q(ipv4(target_))),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
         browsing_=true; if(storage_&&!history_key_.isEmpty())history_status_->setText(QStringLiteral("Lookup running; no history saved yet.")); advertisements_->setPlainText(QStringLiteral("Looking for advertised instances and SRV/TXT details (up to 28 seconds of query windows)…")); update_controls();
         browse_.start(QHostAddress(lan_.scope.local),target_,lan_.index,[this](QStringList rows,bool complete){
@@ -68,11 +68,13 @@ ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const 
     for(auto* field:{vendor_,product_,version_}) {field->setMaxLength(80); input->addWidget(field); connect(field,&QLineEdit::textChanged,this,[this,field]{manual_=true; historical_candidate_=false; if(field!=version_) dictionary_candidate_=false; invalidate_assessment();});}
     layout->addLayout(input); provenance_=new QLabel(this); provenance_->setTextFormat(Qt::PlainText); layout->addWidget(provenance_);
     auto* assess_controls=new QHBoxLayout; evaluate_=new QPushButton(QStringLiteral("Assess local CVEs"),this); evaluate_->setObjectName(QStringLiteral("assessLocalCves")); continue_=new QPushButton(QStringLiteral("Continue catalog scan"),this); research_=new QPushButton(QStringLiteral("Open selected CVE in Intelligence"),this); research_->setObjectName(QStringLiteral("researchDeviceCve")); assess_controls->addWidget(evaluate_); assess_controls->addWidget(continue_); assess_controls->addWidget(research_); layout->addLayout(assess_controls);
-    assessment_status_=new QLabel(this); assessment_status_->setWordWrap(true); assessment_status_->setTextFormat(Qt::PlainText); layout->addWidget(assessment_status_);
+    index_button_=new QPushButton(QStringLiteral("Prepare / refresh local CVE product index…"),this); index_button_->setObjectName(QStringLiteral("prepareCveProductIndex")); layout->addWidget(index_button_);
+    connect(index_button_,&QPushButton::clicked,this,[this]{prepare_index();});
+    assessment_status_=new QLabel(this); assessment_status_->setObjectName(QStringLiteral("deviceAssessmentStatus")); assessment_status_->setWordWrap(true); assessment_status_->setTextFormat(Qt::PlainText); layout->addWidget(assessment_status_);
     candidates_=new QTableWidget(this); candidates_->setObjectName(QStringLiteral("applicabilityResults")); setup(candidates_,{QStringLiteral("CVE"),QStringLiteral("Assessment"),QStringLiteral("CVSS / source"),QStringLiteral("NVD CPE criteria")}); layout->addWidget(candidates_,1);
     auto* close_button=new QPushButton(QStringLiteral("Close"),this); layout->addWidget(close_button);
     connect(close_button,&QPushButton::clicked,this,&QDialog::reject);
-    connect(scan_,&QPushButton::clicked,this,[this]{start_scan();}); connect(stop_,&QPushButton::clicked,this,[this]{if(job_.valid()){stop_assessment_.store(true); assessment_status_->setText(QStringLiteral("Stopping the local assessment…"));} else if(browsing_) {browse_.cancel(); browsing_=false; advertisements_->setPlainText(QStringLiteral("Advertisement lookup cancelled.")); if(storage_&&!history_key_.isEmpty())history_status_->setText(QStringLiteral("Cancelled lookup not saved.")); update_controls();} else stop_scan();});
+    connect(scan_,&QPushButton::clicked,this,[this]{start_scan();}); connect(stop_,&QPushButton::clicked,this,[this]{if(busy()){stop_assessment_.store(true); assessment_status_->setText(QStringLiteral("Stopping the local catalog operation…"));} else if(browsing_) {browse_.cancel(); browsing_=false; advertisements_->setPlainText(QStringLiteral("Advertisement lookup cancelled.")); if(storage_&&!history_key_.isEmpty())history_status_->setText(QStringLiteral("Cancelled lookup not saved.")); update_controls();} else stop_scan();});
     connect(evaluate_,&QPushButton::clicked,this,[this]{assess(false);}); connect(continue_,&QPushButton::clicked,this,[this]{assess(true);});
     connect(research_,&QPushButton::clicked,this,[this]{if(!target_current()) {invalidate_assessment(); assessment_status_->setText(QStringLiteral("Device association changed; results discarded.")); return;} const auto row=candidates_->currentRow(); if(row>=0&&candidates_->item(row,0)){research_id_=candidates_->item(row,0)->text(); accept();}});
     connect(candidates_,&QTableWidget::currentCellChanged,this,[this](int,int,int,int){update_controls();});
@@ -88,10 +90,10 @@ ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const 
     poll_.setInterval(50); connect(&poll_,&QTimer::timeout,this,[this]{complete_assessment();});
     render_services(); invalidate_assessment();
 }
-ServiceDialog::~ServiceDialog(){browse_.cancel(); probe_.cancel(); poll_.stop(); stop_assessment_.store(true); if(job_.valid()) job_.wait();}
+ServiceDialog::~ServiceDialog(){browse_.cancel(); probe_.cancel(); poll_.stop(); stop_assessment_.store(true); if(job_.valid()) job_.wait(); if(index_job_.valid()) index_job_.wait();}
 bool ServiceDialog::target_current() const {return !current_||current_();}
 void ServiceDialog::choose_cpe(){
-    if(browsing_||scanning_||job_.valid()||!target_current()) return;
+    if(browsing_||scanning_||busy()||!target_current()) return;
     if(cpe_path_.isEmpty()||!QFileInfo::exists(cpe_path_)) {QMessageBox::information(this,QStringLiteral("Local CPE dictionary"),QStringLiteral("Populate Intelligence → CPE first. The existing CVE catalog is independent.")); return;}
     QDialog picker(this); picker.setWindowTitle(QStringLiteral("Offline CPE product research")); picker.resize(width(),height());
     auto* layout=new QVBoxLayout(&picker); auto* page=new CvePage(cpe_path_,&picker,CvePage::Catalog::cpe_picker); layout->addWidget(page);
@@ -109,7 +111,7 @@ void ServiceDialog::choose_cpe(){
     part_->setCurrentIndex(part_->findData(q(choice->part))); vendor_->setText(q(choice->vendor)); product_->setText(q(choice->name)); version_->clear(); manual_=true; dictionary_candidate_=true; historical_candidate_=false; invalidate_assessment();
 }
 void ServiceDialog::start_scan(){
-    if(browsing_||scanning_||job_.valid()||!target_current()||!lan_.scope.contains(target_)||!still_available(lan_)) return;
+    if(browsing_||scanning_||busy()||!target_current()||!lan_.scope.contains(target_)||!still_available(lan_)) return;
     if(QMessageBox::question(this,QStringLiteral("Approve selected device inspection"),QStringLiteral("Inspect %1 on %2? Only approve a device you own or are authorized to assess. TCP connections, TLS handshakes on 443/8443 and limited HTTP/HTTPS HEAD requests will be sent to this address. HTTPS requires successful certificate validation. Completed observations may be saved locally under the last observed MAC; indexed retention applies.").arg(q(ipv4(target_)),lan_.label),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
     if(!target_current()||!still_available(lan_)) return;
     observations_.clear(); observed_at_=QDateTime::currentDateTimeUtc(); next_=0; ++scan_epoch_; scanning_=true;
@@ -156,7 +158,7 @@ void ServiceDialog::save_dns_history(const QStringList& rows,bool complete){
     history_status_->setText(storage_->save_history(history_key_,{row})?QStringLiteral("DNS-SD responder claims saved to historical inventory."):QStringLiteral("DNS-SD claims not saved: indexed storage unavailable or evidence budget exceeded."));
 }
 void ServiceDialog::show_history(){
-    if(!storage_||history_key_.isEmpty()||scanning_||browsing_||job_.valid()||!target_current())return;
+    if(!storage_||history_key_.isEmpty()||scanning_||browsing_||busy()||!target_current())return;
     QDialog history(this); history.setWindowTitle(QStringLiteral("Historical software and service observations")); history.resize(width(),height());
     auto* layout=new QVBoxLayout(&history);
     auto* note=new QLabel(QStringLiteral("Local history for the last observed MAC on this LAN. Records are not current presence, verified installed software, or vulnerability findings. IP addresses can change. Missing drives and expired records may limit coverage."),&history);note->setWordWrap(true);layout->addWidget(note);
@@ -190,7 +192,7 @@ void ServiceDialog::invalidate_assessment(){
     more_=false; cursor_=0; candidates_->setRowCount(0); assessment_status_->setText(QStringLiteral("No assessment for this input.")); provenance_->setText(historical_candidate_?QStringLiteral("Identity source: historical server response (unverified; not current installed version)"):dictionary_candidate_?QStringLiteral("Identity source: operator-selected dictionary candidate; version must be independently established."):manual_?QStringLiteral("Identity source: user-entered (not verified by KnetSentry)"):QStringLiteral("Identity source: selected server response (unverified)")); update_controls();
 }
 void ServiceDialog::assess(bool continuation){
-    if(browsing_||scanning_||job_.valid()||!target_current()||(continuation&&!more_)) return;
+    if(browsing_||scanning_||busy()||!target_current()||(continuation&&!more_)) return;
     identity::Product p{vendor_->text().trimmed().toStdString(),product_->text().trimmed().toStdString(),version_->text().trimmed().toStdString(),part_->currentData().toString().toStdString()};
     if(!identity::valid_product(p)){assessment_status_->setText(QStringLiteral("Choose the CPE part and enter a literal lowercase vendor/product and independently known exact version; wildcards are unsupported.")); return;}
     if(!continuation) {cursor_=0; candidates_->setRowCount(0);}
@@ -198,16 +200,32 @@ void ServiceDialog::assess(bool continuation){
     stop_assessment_.store(false); job_=std::async(std::launch::async,[path=path_.toStdString(),p,cursor=cursor_,this]{return cve::assess(path,p,cursor,&stop_assessment_);});
     assessment_status_->setText(QStringLiteral("Reading local catalog in a bounded background pass…")); poll_.start(); update_controls();
 }
+void ServiceDialog::prepare_index(){
+    if(browsing_||scanning_||busy()||path_.isEmpty()||!target_current()) return;
+    if(QMessageBox::question(this,QStringLiteral("Prepare local CVE product index"),QStringLiteral("Build or refresh a derived index inside the existing local CVE database? This reads the catalog, writes additional index tables and needs free storage space. Original CVE records are unchanged. No network requests. Stop preserves committed batches; the original scan remains available until the index is current."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+    invalidate_assessment(); stop_assessment_.store(false); index_progress_.store(0);
+    index_job_=std::async(std::launch::async,[path=path_.toStdString(),this]{return cve::prepare_product_index(path,&stop_assessment_,&index_progress_);});
+    assessment_status_->setText(QStringLiteral("Preparing local product index…")); poll_.start(); update_controls();
+}
 void ServiceDialog::complete_assessment(){
+    if(index_job_.valid()) {
+        if(index_job_.wait_for(std::chrono::seconds(0))!=std::future_status::ready) {
+            if(!stop_assessment_.load()) assessment_status_->setText(QStringLiteral("Preparing local product index · %1 records committed this run…").arg(static_cast<qulonglong>(index_progress_.load())));
+            return;
+        }
+        const auto built=index_job_.get(); poll_.stop();
+        assessment_status_->setText(QStringLiteral("%1 · %2 records committed this run. %3").arg(built.ready?QStringLiteral("Product index ready at completion"):built.cancelled?QStringLiteral("Index preparation stopped; resume with Prepare / refresh"):QStringLiteral("Index preparation incomplete; original scan available")).arg(static_cast<qulonglong>(built.processed)).arg(q(built.error)));
+        update_controls(); return;
+    }
     if(!job_.valid()||job_.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
     const auto result=job_.get(); poll_.stop();
     if(!target_current()) {invalidate_assessment(); assessment_status_->setText(QStringLiteral("Device association changed; results discarded.")); return;}
     cursor_=result.next; more_=result.more&&result.error.empty();
     candidates_->setRowCount(0); for(const auto& candidate:result.rows){const int row=candidates_->rowCount(); candidates_->insertRow(row); cell(candidates_,row,0,q(candidate.id)); cell(candidates_,row,1,candidate.version_match?QStringLiteral("Potential upstream version match"):QStringLiteral("Manual review — conditions unknown")); cell(candidates_,row,2,q(candidate.score)); cell(candidates_,row,3,q(candidate.criteria));}
     candidates_->resizeColumnsToContents();
-    assessment_status_->setText((historical_candidate_?QStringLiteral("Historical reported version only; current applicability undetermined. "):QString{})+QStringLiteral("%1 candidate(s) on this page · %2 records examined this pass · %3. No match is not a clean-device guarantee. Catalog updates between pages may affect results. %4").arg(static_cast<qulonglong>(result.rows.size())).arg(result.examined).arg(!result.error.empty()?QStringLiteral("Incomplete / failed"):more_?QStringLiteral("Partial — continue to inspect more records"):QStringLiteral("Reached end of current catalog"),q(result.error))); update_controls();
+    assessment_status_->setText((historical_candidate_?QStringLiteral("Historical reported version only; current applicability undetermined. "):QString{})+(result.indexed?QStringLiteral("Indexed lookup · "):QStringLiteral("Catalog scan (index absent or not current) · "))+QStringLiteral("%1 candidate(s) on this page · %2 records examined this pass · %3. No match is not a clean-device guarantee. Catalog updates between pages may affect results. %4").arg(static_cast<qulonglong>(result.rows.size())).arg(result.examined).arg(!result.error.empty()?QStringLiteral("Incomplete / failed"):more_?QStringLiteral("Partial — continue to inspect more records"):(result.indexed?QStringLiteral("Reached end of indexed product candidates"):QStringLiteral("Reached end of current catalog")),q(result.error))); update_controls();
 }
 void ServiceDialog::update_controls(){
-    const bool idle=!browsing_&&!scanning_&&!job_.valid(); scan_->setEnabled(idle); history_button_->setEnabled(idle&&storage_&&!history_key_.isEmpty()); browse_button_->setEnabled(idle); stop_->setEnabled(browsing_||scanning_||job_.valid()); evaluate_->setEnabled(idle&&!path_.isEmpty()); continue_->setEnabled(idle&&more_); research_->setEnabled(idle&&candidates_->currentRow()>=0); services_->setEnabled(idle); part_->setEnabled(idle); dictionary_->setEnabled(idle&&!cpe_path_.isEmpty()); for(auto* field:{vendor_,product_,version_}) field->setEnabled(idle);
+    const bool idle=!browsing_&&!scanning_&&!busy(); scan_->setEnabled(idle); history_button_->setEnabled(idle&&storage_&&!history_key_.isEmpty()); browse_button_->setEnabled(idle); stop_->setEnabled(browsing_||scanning_||busy()); evaluate_->setEnabled(idle&&!path_.isEmpty()); index_button_->setEnabled(idle&&!path_.isEmpty()); continue_->setEnabled(idle&&more_); research_->setEnabled(idle&&candidates_->currentRow()>=0); services_->setEnabled(idle); part_->setEnabled(idle); dictionary_->setEnabled(idle&&!cpe_path_.isEmpty()); for(auto* field:{vendor_,product_,version_}) field->setEnabled(idle);
 }
 }
