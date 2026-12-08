@@ -92,6 +92,38 @@ int main(){
         execute(path,"DROP TRIGGER product_update_v1;");check(!assess(path,{"fixture","other_firmware","2.0","o"}).indexed&&!prepare_product_index(path).error.empty(),"incomplete schema fails safe");
         std::cout<<"Product index resumable build, exact parity, pagination, incremental import/delete, and stale fallback: PASS\n";
         std::cout<<"Synthetic continuation records examined: scan "<<old_second.examined<<", indexed "<<new_second.examined<<" (same "<<new_second.rows.size()<<" candidates)\n";
+        // Separate fixture preserves the previous performance and pagination evidence.
+        const auto expanded_path=(dir/"expanded.sqlite").string();
+        const auto product_id=ks::identity::Product{"fixture","printer_firmware","","o"};
+        const std::string specific="cpe:2.3:o:fixture:printer_firmware:JP02I2:*:*:*:*:*:*:*";
+        const std::string any="cpe:2.3:o:fixture:printer_firmware:*:*:*:*:*:*:*:*";
+        const std::string uuid=",\"matchCriteriaId\":\"00000000-0000-4000-8000-000000000001\"";
+        auto other=m("cpe:2.3:h:fixture:printer:1.0:*:*:*:*:*:*:*","",false);
+        auto conditions=record(95001,m(specific,uuid)+","+m(any,",\"versionStartIncluding\":\"1.0\",\"versionEndExcluding\":\"3.0\"")+","+other,"AND");
+        const auto expanded_import=import_page(expanded_path,page({conditions,record(95002,m(specific,uuid)),record(95003,m("cpe:2.3:o:fixture:printer_firmware:4.0:*:*:*:*:*:*:*")),record(95004,m(specific,"",false)),record(95005,m(specific),"OR","Rejected"),record(95006,m(any,",\"versionEndIncluding\":null")),record(95007,m("cpe:2.3:h:fixture:printer_firmware:4.0:*:*:*:*:*:*:*"))}));
+        check(expanded_import.error.empty()&&expanded_import.changed==7,"expanded fixtures");
+        check(!assess(expanded_path,product_id).error.empty(),"strict mode rejects missing version");
+        const auto product_scan=assess(expanded_path,product_id,0,nullptr,ResearchMode::product_only);
+        check(product_scan.product_only&&!product_scan.indexed&&!product_scan.more&&product_scan.error.empty()&&product_scan.rows.size()==4,"product-only associations across versions; false/rejected/other part excluded");
+        for(const auto& candidate:product_scan.rows) check(!candidate.version_match&&candidate.details.find("version not evaluated")!=std::string::npos,"no product-only positive classification");
+        const auto& detail=product_scan.rows.front().details;
+        check(detail.find("00000000-0000-4000-8000-000000000001")!=std::string::npos&&detail.find("Start including: 1.0")!=std::string::npos&&detail.find("End excluding: 3.0")!=std::string::npos&&detail.find("printer:1.0")!=std::string::npos,"multiple criteria, ranges, match UUID and environmental context");
+        const auto supplied=assess(expanded_path,{"fixture","printer_firmware","jp02i2","o"});
+        check(supplied.rows.size()==3&&!supplied.rows[0].version_match&&supplied.rows[1].version_match&&!supplied.rows[2].version_match,"case-insensitive exact version; AND and malformed bounds manual only");
+        check(prepare_product_index(expanded_path).ready,"expanded index build");
+        const auto product_index=assess(expanded_path,product_id,0,nullptr,ResearchMode::product_only);
+        check(product_index.indexed&&product_index.product_only&&equal(product_scan,product_index)&&product_index.examined==4,"product-only indexed parity");
+        const auto product_ignored=assess(expanded_path,{"fixture","printer_firmware","not-the-installed-version","o"},0,nullptr,ResearchMode::product_only);
+        check(equal(product_index,product_ignored),"product-only mode ignores entered version");
+        check(!assess(expanded_path,{"*","printer_firmware","","o"},0,nullptr,ResearchMode::product_only).error.empty(),"product wildcard refusal");
+        rows.clear();for(unsigned i=0;i<105;++i) rows.push_back(record(96000+i,m(specific,uuid)));
+        check(import_page(expanded_path,page(rows)).changed==105,"product-only pagination fixture");
+        const auto product_first=assess(expanded_path,product_id,0,nullptr,ResearchMode::product_only);
+        check(product_first.more&&product_first.rows.size()==100&&!product_first.indexed,"stale product-only scan first page");
+        check(prepare_product_index(expanded_path).ready,"expanded refresh");
+        const auto product_next=assess(expanded_path,product_id,product_first.next,nullptr,ResearchMode::product_only);
+        check(product_next.indexed&&!product_next.more&&product_next.rows.size()==9,"product-only continuation across index refresh");
+        std::cout<<"Product-only research, expanded criteria provenance, case-insensitive versions, conditional bounds, and indexed pagination: PASS\n";
         std::filesystem::remove_all(dir); std::cout<<"Read-only CPE applicability, exact/range versions, conditional refusal, pagination and cancellation: PASS\n";
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n'; std::filesystem::remove_all(dir); return 1;}
 }

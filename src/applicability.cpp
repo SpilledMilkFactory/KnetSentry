@@ -60,11 +60,28 @@ std::optional<std::vector<unsigned>> numeric(std::string_view s) {
 }
 // Do not silently apply semantic-version, Debian, RPM or vendor-specific ordering.
 // Unequal component counts are ambiguous unless the supplied versions are identical.
+bool equal_ascii(std::string_view a,std::string_view b) {
+    auto lower=[](char ch){return ch>='A'&&ch<='Z'?static_cast<char>(ch-'A'+'a'):ch;};
+    return a.size()==b.size()&&std::equal(a.begin(),a.end(),b.begin(),[&](char x,char y){return lower(x)==lower(y);});
+}
 std::optional<int> compare(std::string_view a,std::string_view b) {
-    if(a==b) return 0;
+    if(equal_ascii(a,b)) return 0;
     const auto x=numeric(a), y=numeric(b);
     if(!x||!y||x->size()!=y->size()) return {};
     return *x<*y?-1:*y<*x?1:0;
+}
+// Preserve escaped separators; do not interpret arbitrary CPE patterns as literal versions.
+std::vector<std::string_view> cpe_components(std::string_view value) {
+    std::vector<std::string_view> parts; std::size_t start=0;
+    for(std::size_t i=0;i<value.size();++i) {
+        const auto ch=static_cast<unsigned char>(value[i]);
+        if(ch<=32||ch==127) return {};
+        if(ch=='\\') {if(++i==value.size()||static_cast<unsigned char>(value[i])<=32||static_cast<unsigned char>(value[i])==127) return {};}
+        else if(ch==':') {parts.push_back(value.substr(start,i-start));start=i+1;}
+    }
+    parts.push_back(value.substr(start));
+    if(parts.size()!=13||std::any_of(parts.begin(),parts.end(),[](auto x){return x.empty();})) return {};
+    return parts;
 }
 enum class Match { no, uncertain, yes };
 std::pair<std::string_view,std::string_view> ssh_version(std::string_view v) {
@@ -86,17 +103,18 @@ Match version(const std::vector<std::string_view>& parts,sqlite3_stmt* row,const
     const auto [base,patch]=ssh?ssh_version(actual):std::pair<std::string_view,std::string_view>{actual,{}};
     bool uncertain=false;
     const auto specified=parts[5];
-    if(specified!="*"&&specified!=actual&&specified!=base) {
+    if(specified!="*"&&!equal_ascii(specified,actual)&&!equal_ascii(specified,base)) {
         if(specified.find_first_of("*?\\")!=specified.npos) uncertain=true;
         else return Match::no;
     }
     if(parts[6]!="*") {
         if(!ssh) uncertain=true;
         else if(parts[6]=="-"&& !patch.empty()) return Match::no;
-        else if(parts[6]!="-"&&parts[6]!=patch) { if(parts[6].find_first_of("*?\\")!=parts[6].npos||patch.empty()) uncertain=true; else return Match::no; }
+        else if(parts[6]!="-"&&!equal_ascii(parts[6],patch)) { if(parts[6].find_first_of("*?\\")!=parts[6].npos||patch.empty()) uncertain=true; else return Match::no; }
     }
     if(std::any_of(parts.begin()+7,parts.end(),[](auto p){return p!="*";})) uncertain=true;
     // Unsupported or contradictory range fields are not positive matches.
+    if(sqlite3_column_int(row,9)!=1) return Match::uncertain;
     if((sqlite3_column_type(row,1)!=SQLITE_NULL&&sqlite3_column_type(row,2)!=SQLITE_NULL)||
        (sqlite3_column_type(row,3)!=SQLITE_NULL&&sqlite3_column_type(row,4)!=SQLITE_NULL)) return Match::uncertain;
     for(int i=1;i<=4;++i) {
@@ -177,10 +195,12 @@ IndexBuild prepare_product_index(const std::string& path,const std::atomic_bool*
     } catch(const std::exception& e){if(stop&&stop->load())result.cancelled=true; else result.error=e.what();}
     return result;
 }
-Assessment assess(const std::string& path,const identity::Product& product,std::int64_t after,const std::atomic_bool* stop) {
-    Assessment result; result.next=after;
+Assessment assess(const std::string& path,const identity::Product& product,std::int64_t after,const std::atomic_bool* stop,ResearchMode mode) {
+    Assessment result; result.next=after; result.product_only=mode==ResearchMode::product_only;
     try {
-        require(identity::valid_product(product)&&after>=0,"Choose a CPE part and enter an exact lowercase vendor/product and a literal version");
+        auto validated=product;
+        if(result.product_only) validated.version="1";
+        require(identity::valid_product(validated)&&after>=0,"Choose a CPE part and enter a literal lowercase vendor/product; version-specific mode requires an exact version");
         require(!path.empty()&&path.find('\0')==std::string::npos,"CVE database unavailable");
         Budget budget{Clock::now()+std::chrono::seconds(15),stop};
         sqlite3* raw=nullptr; const auto rc=sqlite3_open_v2(path.c_str(),&raw,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOFOLLOW,nullptr);
@@ -195,7 +215,10 @@ Assessment assess(const std::string& path,const identity::Product& product,std::
         auto fetch=prep(raw,"SELECT id,status,score,record_json FROM cves WHERE rowid=?");
         const auto criteria_sql=std::string(R"SQL(SELECT json_extract(m.value,'$.criteria'),json_extract(m.value,'$.versionStartIncluding'),json_extract(m.value,'$.versionStartExcluding'),json_extract(m.value,'$.versionEndIncluding'),json_extract(m.value,'$.versionEndExcluding'),
           (json_type(cfg.value,'$.nodes')='array' AND (json_extract(cfg.value,'$.operator')='OR' OR (json_type(cfg.value,'$.operator') IS NULL AND json_array_length(cfg.value,'$.nodes')=1)) AND COALESCE(json_type(cfg.value,'$.negate'),'false')='false'
-           AND json_extract(node.value,'$.operator')='OR' AND COALESCE(json_type(node.value,'$.negate'),'false')='false' AND json_type(node.value,'$.children') IS NULL AND json_type(node.value,'$.cpeMatch')='array')
+           AND json_extract(node.value,'$.operator')='OR' AND COALESCE(json_type(node.value,'$.negate'),'false')='false' AND json_type(node.value,'$.children') IS NULL AND json_type(cfg.value,'$.children') IS NULL AND json_type(node.value,'$.cpeMatch')='array'),
+          json_extract(m.value,'$.matchCriteriaId'), substr(cfg.value,1,4096),
+          length(cfg.value),
+          (COALESCE(json_type(m.value,'$.versionStartIncluding'),'text')='text' AND COALESCE(json_type(m.value,'$.versionStartExcluding'),'text')='text' AND COALESCE(json_type(m.value,'$.versionEndIncluding'),'text')='text' AND COALESCE(json_type(m.value,'$.versionEndExcluding'),'text')='text')
           )SQL")+match_source;
         auto criteria=prep(raw,criteria_sql.c_str());
         int r=SQLITE_DONE;
@@ -215,14 +238,36 @@ Assessment assess(const std::string& path,const identity::Product& product,std::
             require(record.size()<=2*1024*1024,"Oversized CVE record in local catalog");
             if(status!="Rejected"&&record.find(prefix)!=std::string::npos) {
                 sql(sqlite3_bind_text(criteria.get(),1,record.data(),static_cast<int>(record.size()),SQLITE_TRANSIENT)==SQLITE_OK,raw);
-                std::optional<Candidate> best; int c;
+                std::optional<Candidate> best; int c; std::string details; unsigned relevant=0;
+                constexpr std::size_t detail_limit=16384;
                 while((c=sqlite3_step(criteria.get()))==SQLITE_ROW) {
                     const auto value=text(criteria.get(),0); if(!value.starts_with(prefix)||value.size()>1024) continue;
-                    const auto parts=split(value,':'); if(parts.size()!=13) {if(!best) best=Candidate{id,score,value,false}; continue;}
-                    const auto m=version(parts,criteria.get(),product); if(m==Match::no) continue;
-                    const bool positive=m==Match::yes&&sqlite3_column_int(criteria.get(),5)==1;
-                    if(!best||positive) best=Candidate{id,score,value,positive};
-                    if(positive) break;
+                    const auto parts=cpe_components(value);
+                    const auto m=result.product_only||parts.empty()?Match::uncertain:version(parts,criteria.get(),product);
+                    if(m==Match::no) continue;
+                    const bool positive=!result.product_only&&m==Match::yes&&sqlite3_column_int(criteria.get(),5)==1;
+                    if(!best||(positive&&!best->version_match)) best=Candidate{id,score,value,positive,{}};
+                    ++relevant;
+                    if(relevant<=32&&details.size()<detail_limit) {
+                        auto add=[&](std::string_view label,std::string value_text){
+                            if(details.size()>=detail_limit) return;
+                            if(value_text.size()>4096) value_text.resize(4096);
+                            details.append(label); details+=value_text; details+='\n';
+                            if(details.size()>detail_limit) details.resize(detail_limit);
+                        };
+                        add("Criterion: ",value);
+                        add("NVD matchCriteriaId: ",sqlite3_column_type(criteria.get(),6)==SQLITE_TEXT?text(criteria.get(),6):"not supplied");
+                        constexpr const char* labels[]={"Start including: ","Start excluding: ","End including: ","End excluding: "};
+                        for(int i=1;i<=4;++i) if(sqlite3_column_type(criteria.get(),i)!=SQLITE_NULL) add(labels[i-1],text(criteria.get(),i));
+                        add("Evaluation: ",result.product_only?"Product association only; version not evaluated":positive?"Potential upstream version match; not verified installed software":"Manual review — version or configuration conditions unresolved");
+                        add("Source configuration (excerpt, includes sibling conditions): ",text(criteria.get(),7));
+                        if(sqlite3_column_int64(criteria.get(),8)>4096) add("", "[Configuration excerpt truncated; open original CVE for full source.]");
+                        add("","");
+                    }
+                }
+                if(best) {
+                    best->details=std::move(details);
+                    if(relevant>32||best->details.size()>=detail_limit) best->details+="\nAdditional criteria/context omitted by display limit; open original CVE for full source.\n";
                 }
                 if(c==SQLITE_INTERRUPT) {result.more=true; return result;}
                 sql(c==SQLITE_DONE||c==SQLITE_ROW,raw); sqlite3_reset(criteria.get()); sqlite3_clear_bindings(criteria.get());

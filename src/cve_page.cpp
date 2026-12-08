@@ -37,24 +37,27 @@ namespace {
 QString q(const std::string& value) { return QString::fromStdString(value); }
 constexpr auto limit = static_cast<qint64>(cve::max_page_bytes);
 }
-CvePage::CvePage(const QString& path, QWidget* parent, Catalog mode) : QWidget(parent), path_(path), mode_(mode) {
+CvePage::CvePage(const QString& path, QWidget* parent, Catalog mode, const QString& dictionary_path) : QWidget(parent), path_(path), dictionary_path_(dictionary_path), mode_(mode) {
     auto* layout = new QVBoxLayout(this);
     auto* title = new QLabel((is_cpe()?QStringLiteral("CPE intelligence — official product dictionary"):QStringLiteral("CVE intelligence — local vulnerability catalog")), this);
+    if(is_match()) title->setText(QStringLiteral("CPE Match Criteria — official NVD dictionary associations"));
     auto font = title->font(); font.setBold(true); font.setPointSize(font.pointSize() + 4); title->setFont(font); layout->addWidget(title);
     auto* warning = new QLabel(QStringLiteral("Research only: a CVE or CPE match is not proof that a device is vulnerable. No device, packet, hostname or MAC data is sent to NVD. The catalog is only as complete and current as the pages you import."), this);
+    if(is_match()) warning->setText(QStringLiteral("Targeted public Match Criteria research. UUIDs link CVE criteria to official dictionary names, not installed products. Local records may be incomplete or stale. No automatic requests."));
     if(local_only()) warning->setText(QStringLiteral("Offline product research only. Search by model or public product terms. Choose an active dictionary identity; enter the independently verified version separately. No network requests are made here."));
     warning->setTextFormat(Qt::PlainText); warning->setWordWrap(true); layout->addWidget(warning);
     auto* location = new QLabel(path_.isEmpty() ? (is_cpe()?QStringLiteral("Portable CPE storage unavailable"):QStringLiteral("Portable CVE storage unavailable")) : path_, this);
     location->setTextFormat(Qt::PlainText); location->setWordWrap(true); location->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(location);
     auto* box = new QGroupBox(QStringLiteral("Populate or update the local catalog"), this); auto* controls = new QVBoxLayout(box);
     auto* file_row = new QHBoxLayout;
-    import_ = new QPushButton(QStringLiteral("Import NVD JSON page…"), box); import_->setObjectName((is_cpe()?QStringLiteral("importCpePage"):QStringLiteral("importCvePage"))); file_row->addWidget(import_); file_row->addStretch(); controls->addLayout(file_row);
+    import_ = new QPushButton(QStringLiteral("Import NVD JSON page…"), box); import_->setObjectName((is_cpe()?QStringLiteral("importCpePage"):QStringLiteral("importCvePage"))); if(is_match()) import_->setObjectName(QStringLiteral("importMatchPage")); file_row->addWidget(import_); file_row->addStretch(); controls->addLayout(file_row);
     auto* web_row = new QHBoxLayout;
-    remote_term_ = new QLineEdit(box); remote_term_->setPlaceholderText((is_cpe()?QStringLiteral("Public product keyword"):QStringLiteral("Public CVE ID or product keyword"))); remote_term_->setMaxLength(128);
+    remote_term_ = new QLineEdit(box); remote_term_->setPlaceholderText((is_cpe()?QStringLiteral("Public product keyword"):QStringLiteral("Public CVE ID or product keyword"))); remote_term_->setMaxLength(128); if(is_match()) remote_term_->setPlaceholderText(QStringLiteral("Public matchCriteriaId UUID or CVE ID"));
     offset_ = new QSpinBox(box); offset_->setRange(0, std::numeric_limits<int>::max()); offset_->setPrefix(QStringLiteral("Offset: "));
     fetch_ = new QPushButton(QStringLiteral("Fetch NVD page (HTTPS)…"), box);
     web_row->addWidget(remote_term_, 1); web_row->addWidget(offset_); web_row->addWidget(fetch_); controls->addLayout(web_row);
     auto* note = new QLabel((is_cpe()?QStringLiteral("Fetch individual pages or explicitly start a full paginated CPE dictionary download. No automatic Internet access or API key. Full downloads may require gigabytes of disk and a long time."):QStringLiteral("Fetch individual pages or explicitly start a full paginated CVE download. No automatic Internet access or API key. Full downloads may require gigabytes of disk and a long time.")), box);
+    if(is_match()) note->setText(QStringLiteral("Fetch a bounded page by public matchCriteriaId or CVE ID. Use the reported next offset for additional pages. Import saved API JSON pages offline. No full-catalog download is required."));
     note->setWordWrap(true); controls->addWidget(note);
     auto* bulk_row = new QHBoxLayout;
     bulk_button_ = new QPushButton((is_cpe()?QStringLiteral("Download full CPE dictionary…"):QStringLiteral("Download full CVE catalog…")), box); bulk_button_->setObjectName((is_cpe()?QStringLiteral("downloadCpeCatalog"):QStringLiteral("downloadCveCatalog")));
@@ -62,21 +65,24 @@ CvePage::CvePage(const QString& path, QWidget* parent, Catalog mode) : QWidget(p
     stop_button_ = new QPushButton(QStringLiteral("Stop download"), box);
     bulk_row->addWidget(bulk_button_); bulk_row->addWidget(update_button_); bulk_row->addWidget(stop_button_); bulk_row->addStretch(); controls->addLayout(bulk_row);
     auto* bulk_note = new QLabel(QStringLiteral("Full download uses the Offset field (0 starts from the beginning). Record the next offset to resume later; NVD can change between requests, so a finished pass is not a verified point-in-time mirror. Temporary failures retry the same page with bounded backoff. The 30-day update does not cover longer gaps."), box);
+    if(is_match()) {bulk_button_->setObjectName(QStringLiteral("unusedMatchBulk"));bulk_button_->hide();update_button_->hide();bulk_note->hide();stop_button_->setText(QStringLiteral("Stop request"));}
     bulk_note->setWordWrap(true); controls->addWidget(bulk_note); layout->addWidget(box); if(local_only()) box->hide();
     status_ = new QLabel(QStringLiteral("No import performed in this session."), this); status_->setWordWrap(true); status_->setTextFormat(Qt::PlainText); layout->addWidget(status_);
     auto* local = new QHBoxLayout;
     term_ = new QLineEdit(this); term_->setMaxLength(256); term_->setPlaceholderText((is_cpe()?QStringLiteral("Search local CPE name, title or UUID (space-separated terms)"):QStringLiteral("Search local CVE ID, description or record text")));
     search_ = new QPushButton(QStringLiteral("Search local catalog"), this); search_->setObjectName((is_cpe()?QStringLiteral("searchCpeCatalog"):QStringLiteral("searchCveCatalog"))); next_ = new QPushButton(QStringLiteral("Next 100"), this); next_->setEnabled(false);
+    if(is_match()){term_->setPlaceholderText(QStringLiteral("Search local match UUID or CPE criterion"));search_->setObjectName(QStringLiteral("searchMatchCatalog"));}
     local->addWidget(term_, 1); local->addWidget(search_); local->addWidget(next_); layout->addLayout(local);
     catalog_ = new QLabel(QStringLiteral("Local catalog not loaded."), this); catalog_->setTextFormat(Qt::PlainText); catalog_->setWordWrap(true); layout->addWidget(catalog_);
     table_ = new QTableWidget(0, 6, this); table_->setObjectName((is_cpe()?QStringLiteral("cpeCatalog"):QStringLiteral("cveCatalog")));
     table_->setHorizontalHeaderLabels({is_cpe()?QStringLiteral("CPE UUID"):QStringLiteral("CVE ID"), QStringLiteral("Status"), is_cpe()?QStringLiteral("Created (UTC)"):QStringLiteral("Published (UTC)"), QStringLiteral("Modified (UTC)"), is_cpe()?QStringLiteral("CPE 2.3 name"):QStringLiteral("CVSS / source"), is_cpe()?QStringLiteral("Title (excerpt)"):QStringLiteral("Description (excerpt)")});
+    if(is_match()){table_->setObjectName(QStringLiteral("matchCatalog"));table_->setHorizontalHeaderLabels({QStringLiteral("Match UUID"),QStringLiteral("Status"),QStringLiteral("Created (UTC)"),QStringLiteral("Modified (UTC)"),QStringLiteral("Match string"),QStringLiteral("Dictionary links")});}
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::SingleSelection); table_->horizontalHeader()->setStretchLastSection(true); table_->setWordWrap(false);
     layout->addWidget(table_, 2);
-    detail_ = new QPlainTextEdit(this); detail_->setObjectName((is_cpe()?QStringLiteral("cpeDetail"):QStringLiteral("cveDetail"))); detail_->setReadOnly(true); detail_->setPlaceholderText((is_cpe()?QStringLiteral("Select a CPE to view its source dictionary entry, including available titles, references and replacement names. A dictionary entry is not evidence of installed hardware, software or firmware."):QStringLiteral("Select a CVE to view its source record, including available metrics, references and CPE configuration. This catalog view is research only; use Network → Inspect services and CVEs for a bounded product/version assessment."))); layout->addWidget(detail_, 1);
-    auto* attribution = new QLabel(is_cpe()?QStringLiteral("This product uses data from the NVD API but is not endorsed or certified by the NVD. Dictionary names are research candidates, not device identification."):QStringLiteral("This product uses data from the NVD API but is not endorsed or certified by the NVD. Source records are retained as imported; CVSS is not a device-specific risk score."), this); attribution->setWordWrap(true); layout->addWidget(attribution);
+    detail_ = new QPlainTextEdit(this); detail_->setObjectName((is_cpe()?QStringLiteral("cpeDetail"):QStringLiteral("cveDetail"))); detail_->setReadOnly(true); detail_->setPlaceholderText((is_cpe()?QStringLiteral("Select a CPE to view its source dictionary entry, including available titles, references and replacement names. A dictionary entry is not evidence of installed hardware, software or firmware."):QStringLiteral("Select a CVE to view its source record, including available metrics, references and CPE configuration. This catalog view is research only; use Network → Inspect services and CVEs for a bounded product/version assessment."))); if(is_match()){detail_->setObjectName(QStringLiteral("matchDetail"));detail_->setPlaceholderText(QStringLiteral("Select a record to inspect its official match string, range, relationship timestamp and CPE name/UUID pairs. Search a CPE name UUID in the CPE dictionary. No match is proof of device applicability."));} layout->addWidget(detail_, 1);
+    auto* attribution = new QLabel(is_cpe()?QStringLiteral("This product uses data from the NVD API but is not endorsed or certified by the NVD. Dictionary names are research candidates, not device identification."):QStringLiteral("This product uses data from the NVD API but is not endorsed or certified by the NVD. Source records are retained as imported; CVSS is not a device-specific risk score."), this); if(is_match()) attribution->setText(QStringLiteral("This product uses data from the NVD API but is not endorsed or certified by the NVD. Associated dictionary names are research evidence only.")); attribution->setWordWrap(true); layout->addWidget(attribution);
     if(!local_only()) network_ = new QNetworkAccessManager(this);
-    connect(import_, &QPushButton::clicked, this, [this] { const auto file=QFileDialog::getOpenFileName(this,(is_cpe()?QStringLiteral("Import saved NVD CPE API 2.0 JSON page"):QStringLiteral("Import saved NVD CVE API 2.0 JSON page")),{},QStringLiteral("JSON (*.json);;All files (*)")); if(!file.isEmpty()) import_file(file); });
+    connect(import_, &QPushButton::clicked, this, [this] { const auto file=QFileDialog::getOpenFileName(this,(is_match()?QStringLiteral("Import saved NVD Match Criteria API 2.0 JSON page"):is_cpe()?QStringLiteral("Import saved NVD CPE API 2.0 JSON page"):QStringLiteral("Import saved NVD CVE API 2.0 JSON page")),{},QStringLiteral("JSON (*.json);;All files (*)")); if(!file.isEmpty()) import_file(file); });
     connect(search_, &QPushButton::clicked, this, [this] { start_search(false); });
     connect(term_, &QLineEdit::returnPressed, this, [this] { start_search(false); });
     connect(next_, &QPushButton::clicked, this, [this] { start_search(true); });
@@ -95,7 +101,7 @@ CvePage::CvePage(const QString& path, QWidget* parent, Catalog mode) : QWidget(p
     connect(table_, &QTableWidget::currentCellChanged, this, [this](int row,int,int previous,int) { if(row!=previous) start_detail(); });
     poll_.setInterval(50); connect(&poll_, &QTimer::timeout, this, [this] { complete(); });
     set_busy(false);
-    if (!path_.isEmpty() && QFileInfo::exists(path_) && !is_cpe()) start_search(false);
+    if (!path_.isEmpty() && QFileInfo::exists(path_) && !is_cpe() && !is_match()) start_search(false);
     else if (!path_.isEmpty() && QFileInfo::exists(path_)) catalog_->setText(QStringLiteral("Local dictionary available. Search to browse."));
     else catalog_->setText(QStringLiteral("No local catalog yet. Import or fetch a page to begin."));
 }
@@ -107,7 +113,7 @@ CvePage::~CvePage() {
 }
 void CvePage::set_busy(bool busy) {
     busy_=busy; const bool ready=!busy&&!bulk_&&!path_.isEmpty();
-    bulk_button_->setEnabled(ready); update_button_->setEnabled(ready); stop_button_->setEnabled(bulk_&&!stopping_);
+    bulk_button_->setEnabled(ready&&!is_match()); update_button_->setEnabled(ready&&!is_match()); stop_button_->setEnabled((bulk_||(is_match()&&reply_))&&!stopping_);
     import_->setEnabled(ready); search_->setEnabled(ready); fetch_->setEnabled(ready); next_->setEnabled(ready&&more_);
     remote_term_->setEnabled(ready); offset_->setEnabled(ready); term_->setEnabled(ready); table_->setEnabled(ready);
 }
@@ -129,18 +135,18 @@ void CvePage::import_file(const QString& filename) {
     const QFileInfo info(filename); if(!info.isFile()||info.size()<=0||info.size()>limit) { status_->setText(QStringLiteral("Select an uncompressed NVD JSON page of at most 16 MiB.")); return; }
     set_busy(true); status_->setText(QStringLiteral("Importing local NVD JSON page…"));
     const auto path=path_.toStdString();
-    job_=std::async(std::launch::async,[path,filename,cpe_mode=is_cpe()] {
+    job_=std::async(std::launch::async,[path,filename,cpe_mode=is_cpe(),match_mode=is_match()] {
         Result r; r.kind=Result::Kind::imported;
         QFile file(filename);
         if(!file.open(QIODevice::ReadOnly)) r.imported.error="Cannot read JSON file";
-        else { const auto data=file.read(limit+1); if(file.error()!=QFileDevice::NoError||data.size()>limit||!file.atEnd()) r.imported.error="JSON page unreadable or too large"; else r.imported=cpe_mode?cpe::import_page(path,data.toStdString()):cve::import_page(path,data.toStdString()); }
+        else { const auto data=file.read(limit+1); if(file.error()!=QFileDevice::NoError||data.size()>limit||!file.atEnd()) r.imported.error="JSON page unreadable or too large"; else r.imported=match_mode?cpe_match::import_page(path,data.toStdString()):cpe_mode?cpe::import_page(path,data.toStdString()):cve::import_page(path,data.toStdString()); }
         return r;
     }); poll_.start();
 }
 void CvePage::start_import(QByteArray bytes, int offset, int count) {
     if(!usable_for_import()) { if(bulk_) end_bulk(QStringLiteral("Storage unavailable")); else set_busy(false); return; }
     set_busy(true); status_->setText(QStringLiteral("Importing downloaded NVD JSON page…"));
-    job_=std::async(std::launch::async,[path=path_.toStdString(),bytes=std::move(bytes),offset,count,cpe_mode=is_cpe()] { Result r; r.kind=Result::Kind::imported; r.imported=cpe_mode?cpe::import_page(path,bytes.toStdString(),offset,count):cve::import_page(path,bytes.toStdString(),offset,count); return r; }); poll_.start();
+    job_=std::async(std::launch::async,[path=path_.toStdString(),bytes=std::move(bytes),offset,count,cpe_mode=is_cpe(),match_mode=is_match()] { Result r; r.kind=Result::Kind::imported; r.imported=match_mode?cpe_match::import_page(path,bytes.toStdString(),offset,count):cpe_mode?cpe::import_page(path,bytes.toStdString(),offset,count):cve::import_page(path,bytes.toStdString(),offset,count); return r; }); poll_.start();
 }
 std::optional<identity::Product> CvePage::selected_cpe() const {
     if(!is_cpe()||busy_||table_->currentRow()<0) return {};
@@ -149,7 +155,7 @@ std::optional<identity::Product> CvePage::selected_cpe() const {
     return cpe::selection(name->text().toStdString());
 }
 bool CvePage::show_cve(const QString& id) {
-    if(is_cpe()) return false;
+    if(is_cpe()||is_match()) return false;
     if(busy_||bulk_||path_.isEmpty()||!QFileInfo::exists(path_)) return false;
     term_->setText(id); start_search(false); return true;
 }
@@ -159,17 +165,29 @@ void CvePage::start_search(bool next) {
     if(!next) { active_term_=term_->text().trimmed(); cursor_.clear(); }
     else if(!more_||active_term_!=term_->text().trimmed()) { catalog_->setText(QStringLiteral("Search again before continuing with a changed filter.")); return; }
     set_busy(true); catalog_->setText(QStringLiteral("Searching local catalog…"));
-    job_=std::async(std::launch::async,[path=path_.toStdString(),term=active_term_.toStdString(),after=cursor_.toStdString(),cpe_mode=is_cpe()] { Result r; r.searched=cpe_mode?cpe::search(path,term,after):cve::search(path,term,after); return r; }); poll_.start();
+    job_=std::async(std::launch::async,[path=path_.toStdString(),term=active_term_.toStdString(),after=cursor_.toStdString(),cpe_mode=is_cpe(),match_mode=is_match()] { Result r; r.searched=match_mode?cpe_match::search(path,term,after):cpe_mode?cpe::search(path,term,after):cve::search(path,term,after); return r; }); poll_.start();
 }
 void CvePage::start_detail() {
     if(busy_||bulk_||path_.isEmpty()||table_->currentRow()<0) return;
     auto* item=table_->item(table_->currentRow(),0); if(!item) return;
     detail_->setPlainText(QStringLiteral("Loading source record…")); set_busy(true);
-    job_=std::async(std::launch::async,[path=path_.toStdString(),id=item->text().toStdString(),cpe_mode=is_cpe()] { Result r; r.kind=Result::Kind::detail; r.detail=cpe_mode?cpe::detail(path,id,r.error):cve::detail(path,id,r.error); return r; }); poll_.start();
+    job_=std::async(std::launch::async,[path=path_.toStdString(),id=item->text().toStdString(),cpe_mode=is_cpe(),match_mode=is_match(),dictionary_path=dictionary_path_.toStdString()] { Result r; r.kind=Result::Kind::detail; r.detail=match_mode?cpe_match::detail(path,id,r.error):cpe_mode?cpe::detail(path,id,r.error):cve::detail(path,id,r.error); if(match_mode&&r.error.empty()) r.dictionary_context=cpe_match::dictionary_context(r.detail,dictionary_path); return r; }); poll_.start();
 }
 void CvePage::fetch() {
     if(busy_||bulk_||!remote_available()||!usable_for_import()) return;
     const auto term=remote_term_->text().trimmed();
+    if(is_match()) {
+        const bool uuid=QRegularExpression(QStringLiteral("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")).match(term).hasMatch();
+        const bool cve_id=QRegularExpression(QStringLiteral("^CVE-[0-9]{4}-[0-9]{4,19}$")).match(term.toUpper()).hasMatch();
+        if(!uuid&&!cve_id){status_->setText(QStringLiteral("Enter a public Match Criteria UUID or CVE ID."));return;}
+        if(uuid&&offset_->value()!=0){status_->setText(QStringLiteral("Match Criteria UUID lookup requires offset 0."));return;}
+        if(const auto wait=request_wait_ms();wait>0){status_->setText(QStringLiteral("NVD request cooldown: wait %1 more seconds.").arg((wait+999)/1000));return;}
+        if(QMessageBox::question(this,QStringLiteral("Fetch official Match Criteria"),QStringLiteral("Send only this public UUID or CVE ID and page offset to NVD over HTTPS? No LAN or device information is sent."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes||!remote_available()) return;
+        QUrl url(QStringLiteral("https://services.nvd.nist.gov/rest/json/cpematch/2.0"));QUrlQuery query;
+        query.addQueryItem(uuid?QStringLiteral("matchCriteriaId"):QStringLiteral("cveId"),uuid?term:term.toUpper());
+        query.addQueryItem(QStringLiteral("resultsPerPage"),QStringLiteral("10"));query.addQueryItem(QStringLiteral("startIndex"),QString::number(offset_->value()));url.setQuery(query);
+        stopping_=false;active_remote_=this;request_page(url,offset_->value(),10);return;
+    }
     if(term.isEmpty()) { status_->setText((is_cpe()?QStringLiteral("Enter a public product keyword, or use Download full CPE dictionary."):QStringLiteral("Enter a public CVE ID or product keyword, or use Download full CVE catalog."))); return; }
     if(const auto wait=request_wait_ms(); wait>0) { status_->setText(QStringLiteral("NVD request cooldown: wait %1 more seconds.").arg((wait+999)/1000)); return; }
     if(QMessageBox::question(this,(is_cpe()?QStringLiteral("Fetch public CPE intelligence"):QStringLiteral("Fetch public CVE intelligence")),QStringLiteral("Send only the entered public search term and page offset to services.nvd.nist.gov over HTTPS? Do not enter private hostnames, LAN addresses or secrets."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
@@ -182,6 +200,7 @@ void CvePage::fetch() {
     active_remote_=this; request_page(url,offset_->value(),100);
 }
 void CvePage::begin_bulk(bool modified) {
+    if(is_match()) return;
     if(busy_||bulk_||!remote_available()||!usable_for_import()) return;
     if(QMessageBox::question(this,QStringLiteral("Download public NVD data"), modified ? (is_cpe()?QStringLiteral("Fetch all CPE records modified in the last 30 days from NVD? Only public dates and pagination are sent."):QStringLiteral("Fetch all CVE records modified in the last 30 days from NVD? Only public dates and pagination are sent.")) : (is_cpe()?QStringLiteral("Download all NVD CPE pages starting at the displayed offset? This may require gigabytes of free space and many requests. Only public pagination is sent. You can stop after any page."):QStringLiteral("Download all NVD CVE pages starting at the displayed offset? This may require gigabytes of free space and many requests. Only public pagination is sent. You can stop after any page.")),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
     if(!remote_available()) return;
@@ -227,7 +246,7 @@ void CvePage::request_page(const QUrl& url, int offset, int count) {
     request.setRawHeader("Accept","application/json");
     received_.clear(); too_large_=false; timed_out_=false; set_busy(true); status_->setText(QStringLiteral("Fetching NVD page at offset %1 over HTTPS…").arg(offset));
     request_clock_.start();
-    auto* reply=network_->get(request); reply_=reply; reply->setReadBufferSize(limit+1);
+    auto* reply=network_->get(request); reply_=reply; reply->setReadBufferSize(limit+1); if(is_match()) stop_button_->setEnabled(true);
     auto* idle=new QTimer(reply); idle->setSingleShot(true); idle->setTimerType(Qt::PreciseTimer);
     auto deadline=[this,reply] { if(reply_==reply&&reply->isRunning()) { timed_out_=true; reply->abort(); } };
     connect(idle,&QTimer::timeout,this,deadline);
@@ -267,7 +286,7 @@ void CvePage::request_page(const QUrl& url, int offset, int count) {
                 if(retry_bulk_page(timeout,transient&&!too_large_,retry_after,error)) return;
                 const auto reason=retry_after<0||retry_after>cve::max_retry_after_seconds?QStringLiteral(" Server Retry-After is invalid or exceeds five minutes; respect the server delay before resuming."):bulk_retries_>=cve::max_retries?QStringLiteral(" Retry budget exhausted."):QStringLiteral(" No eligible automatic recovery.");
                 end_bulk(stopping_?QStringLiteral("Download stopped"):error+reason);
-            } else { set_busy(false); status_->setText(error+QStringLiteral(" No automatic retry for individual lookups.")); }
+            } else { const bool cancelled=stopping_;stopping_=false;set_busy(false); status_->setText(cancelled?QStringLiteral("Request stopped; no page committed."):error+QStringLiteral(" No automatic retry for individual lookups.")); }
             return;
         }
         auto bytes=std::move(received_); start_import(std::move(bytes),offset,count);
@@ -280,9 +299,10 @@ void CvePage::show_search(const cve::Search& result) {
     for(int i=0;i<table_->rowCount();++i) {
         const auto& r=result.rows[static_cast<std::size_t>(i)];
         const QStringList cells{q(r.id),q(r.status),q(r.published),q(r.modified),r.score.empty()?QStringLiteral("Not available"):q(r.score),q(r.description)};
-        for(int j=0;j<cells.size();++j) {auto* item=new QTableWidgetItem(cells[j]); if(is_cpe()) item->setToolTip(cells[j].toHtmlEscaped()); table_->setItem(i,j,item);}
+        for(int j=0;j<cells.size();++j) {auto* item=new QTableWidgetItem(cells[j]); if(is_cpe()||is_match()) item->setToolTip(cells[j].toHtmlEscaped()); table_->setItem(i,j,item);}
     }
     more_=result.more; if(!result.rows.empty()) cursor_=q(result.rows.back().id);
+    if(is_match()){catalog_->setText(QStringLiteral("%1 locally stored Match Criteria records · %2 rows · %3. Targeted cache, not a complete catalog.").arg(static_cast<qlonglong>(result.count)).arg(table_->rowCount()).arg(more_?QStringLiteral("more matches available"):QStringLiteral("end of results")));return;}
     catalog_->setText((is_cpe()?QStringLiteral("%1 locally stored CPE entries (including deprecated) · %2 matching rows on this page · %3. UUID order, not confidence or version order."):QStringLiteral("%1 locally stored CVEs (all statuses) · %2 matching rows on this page · %3. ID order, not severity or date order.")).arg(static_cast<qlonglong>(result.count)).arg(table_->rowCount()).arg(more_?QStringLiteral("more matches available"):QStringLiteral("end of results")));
 }
 void CvePage::complete() {
@@ -306,7 +326,8 @@ void CvePage::complete() {
             start_search(false);
         } else if(r.kind==Result::Kind::detail) {
             if(!r.error.empty()) detail_->setPlainText(q(r.error));
-            else detail_->setPlainText(QString::fromUtf8(QJsonDocument::fromJson(QByteArray::fromStdString(r.detail)).toJson(QJsonDocument::Indented)));
+            else if(is_match()&&r.detail.size()>256*1024) detail_->setPlainText(q(r.dictionary_context)+QStringLiteral("\nSource record:\n")+QString::fromUtf8(r.detail.data(),256*1024)+QStringLiteral("\n[Source display limited; full record retained in cpe_match.sqlite.]"));
+            else detail_->setPlainText((is_match()?q(r.dictionary_context)+QStringLiteral("\nSource record:\n"):QString{})+QString::fromUtf8(QJsonDocument::fromJson(QByteArray::fromStdString(r.detail)).toJson(QJsonDocument::Indented)));
         } else { show_search(r.searched); set_busy(false); }
     } catch(const std::exception& e) { const auto error=QStringLiteral("Intelligence operation failed: ")+QString::fromUtf8(e.what()); if(bulk_) end_bulk(error); else { set_busy(false); status_->setText(error); } }
 }

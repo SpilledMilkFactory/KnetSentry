@@ -35,7 +35,7 @@ private:
     void next_port();
     void stop_scan();
     void render_services();
-    void assess(bool continuation);
+    void assess(bool continuation, cve::ResearchMode mode = cve::ResearchMode::version_specific);
     void prepare_index();
     void complete_assessment();
     void update_controls();
@@ -50,6 +50,9 @@ private:
     QLabel* history_status_{};
     QPushButton* history_button_{};
     bool historical_candidate_{};
+    cve::ResearchMode research_mode_{cve::ResearchMode::version_specific};
+    QPushButton* product_research_{};
+    QPushButton* criteria_detail_{};
     std::uint64_t scan_epoch_{};
     std::map<quint16,ServiceObservation> observations_;
     QDateTime observed_at_;
