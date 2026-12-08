@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "alerts_page.hpp"
+#include "table_copy_menu.hpp"
 #include <QComboBox>
 #include <QDateTime>
 #include <QTimeZone>
