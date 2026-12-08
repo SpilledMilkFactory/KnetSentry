@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "storage_db.hpp"
+#include "software_history.hpp"
 #include <QFile>
 #include <QSettings>
 #include <QString>
@@ -46,6 +47,8 @@ public:
     bool recording() const { return recording_; }
     bool save(const QString& scope, const QByteArray& data);
     std::optional<Snapshot> load(const QString& scope);
+    bool save_history(const QString& key,const std::vector<SoftwareRow>& rows);
+    SoftwarePage history(const QString& key,const SoftwareCursor& before = {},const SoftwareFilter& filter = {});
 private:
     QString folder(const Volume& v, bool is_raw, bool create) const;
     bool available(const Volume& v, qint64 needed) const;

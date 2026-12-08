@@ -762,7 +762,7 @@ QString Window::inspect_services() {
     }
     const auto address=*selected_; const auto lan=*displayed_lan_; const auto mac=devices_.at(address).mac;
     const auto current=[this,lan,address,mac]{return displayed_lan_&&*displayed_lan_==lan&&devices_.contains(address)&&devices_.at(address).mac==mac&&still_available(lan);};
-    ServiceDialog dialog(lan,address,storage_.intelligence_path(),devices_.at(address).services,devices_.at(address).services_at,this,current,storage_.cpe_path());
+    ServiceDialog dialog(lan,address,storage_.intelligence_path(),devices_.at(address).services,devices_.at(address).services_at,this,current,storage_.cpe_path(),&storage_,alias_key_for(devices_.at(address)));
     dialog.exec();
     if(current()) {
         devices_.at(address).services=dialog.observations(); devices_.at(address).services_at=dialog.observed_at(); update_inspector();

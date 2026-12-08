@@ -4,6 +4,7 @@
 #include "discovery.hpp"
 #include "identity_network.hpp"
 #include "applicability.hpp"
+#include "storage.hpp"
 #include <QDialog>
 #include <QDateTime>
 #include <QTimer>
@@ -20,7 +21,7 @@ namespace ks {
 class ServiceDialog final : public QDialog {
 public:
     ServiceDialog(const Lan& lan, Ip target, const QString& path,
-                  const std::map<quint16,ServiceObservation>& saved, const QDateTime& saved_at, QWidget* parent=nullptr, std::function<bool()> current = {}, const QString& cpe_path = {});
+                  const std::map<quint16,ServiceObservation>& saved, const QDateTime& saved_at, QWidget* parent=nullptr, std::function<bool()> current = {}, const QString& cpe_path = {}, Storage* storage = nullptr, const QString& history_key = {});
     ~ServiceDialog() override;
     const std::map<quint16,ServiceObservation>& observations() const {return observations_;}
     QDateTime observed_at() const {return observed_at_;}
@@ -28,6 +29,9 @@ public:
 private:
     void start_scan();
     void choose_cpe();
+    void show_history();
+    void save_tcp_history();
+    void save_dns_history(const QStringList& rows,bool complete);
     void next_port();
     void stop_scan();
     void render_services();
@@ -40,6 +44,12 @@ private:
     Lan lan_;
     Ip target_{};
     QString path_, research_id_, cpe_path_;
+    Storage* storage_{};
+    QString history_key_;
+    QLabel* history_status_{};
+    QPushButton* history_button_{};
+    bool historical_candidate_{};
+    std::uint64_t scan_epoch_{};
     std::map<quint16,ServiceObservation> observations_;
     QDateTime observed_at_;
     ServiceProbe probe_;
