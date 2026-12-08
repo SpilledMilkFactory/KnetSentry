@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <QContextMenuEvent>
 #include <QMenu>
+#include <QAction>
 #include <QScrollBar>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -64,7 +65,13 @@ MapView::MapView(QGraphicsScene* scene, QWidget* parent) : QGraphicsView(scene, 
     setBackgroundBrush(palette().brush(QPalette::Base));
 }
 void MapView::wheelEvent(QWheelEvent* event) {
-    const qreal factor = event->angleDelta().y() > 0 ? 1.15 : 1.0 / 1.15;
+    if (!event->modifiers().testFlag(Qt::ControlModifier)) {
+        QGraphicsView::wheelEvent(event);
+        return;
+    }
+    const int delta = event->angleDelta().y() != 0 ? event->angleDelta().y() : event->pixelDelta().y();
+    if (delta == 0) { event->accept(); return; }
+    const qreal factor = delta > 0 ? 1.15 : 1.0 / 1.15;
     const qreal next = transform().m11() * factor;
     if (next >= 0.15 && next <= 3.0) scale(factor, factor);
     event->accept();
@@ -75,8 +82,15 @@ void MapView::reset_camera() {
     verticalScrollBar()->setValue(verticalScrollBar()->minimum());
 }
 void MapView::contextMenuEvent(QContextMenuEvent* event) {
-    if (dynamic_cast<DeviceNode*>(itemAt(event->pos()))) { QGraphicsView::contextMenuEvent(event); return; }
     QMenu menu(this);
+    if (auto* node = dynamic_cast<DeviceNode*>(itemAt(event->pos()))) {
+        // Copy the address before entering a nested event loop: a refresh can remove the node.
+        const auto address = node->address();
+        if (populate_device_menu) populate_device_menu(menu, address);
+        if (!menu.isEmpty()) menu.exec(event->globalPos());
+        event->accept();
+        return;
+    }
     auto* reset = menu.addAction(QStringLiteral("Reset map layout and view"));
     if (menu.exec(event->globalPos()) == reset && reset_layout) reset_layout();
     event->accept();
@@ -240,11 +254,15 @@ Window::Window(bool temporary) : storage_(temporary) {
     status_->setWordWrap(true); layout->addWidget(status_);
     progress_ = new QProgressBar(root); progress_->setRange(0, 1); progress_->setValue(0); layout->addWidget(progress_);
     auto* split = new QSplitter(root);
+    split->setObjectName(QStringLiteral("networkMapSplitter"));
+    split->setHandleWidth(9);
+    // Theme-aware one-pixel divider with a comfortable, draggable handle.
+    split->setStyleSheet(QStringLiteral("QSplitter::handle:horizontal { background: palette(mid); border-left: 4px solid palette(window); border-right: 4px solid palette(window); }"));
     auto* map_panel = new QWidget(split);
-    auto* map_layout = new QVBoxLayout(map_panel); map_layout->setContentsMargins(0, 0, 0, 0);
+    auto* map_layout = new QVBoxLayout(map_panel); map_layout->setContentsMargins(0, 0, 8, 0);
     auto* map_toolbar = new QHBoxLayout;
     auto* legend = new QLabel(QStringLiteral("Yellow: new · Grey: not confirmed"), map_panel);
-    legend->setToolTip(QStringLiteral("Grey does not prove a device is offline. Right-click blank map space to reset."));
+    legend->setToolTip(QStringLiteral("Grey does not prove a device is offline. Scroll with the wheel; Ctrl+wheel zooms. Right-click a card to edit its alias or blank map space to reset."));
     map_toolbar->addWidget(legend);
     map_toolbar->addStretch();
     map_layout_ = new QComboBox(map_panel);
@@ -254,12 +272,15 @@ Window::Window(bool temporary) : storage_(temporary) {
     map_toolbar->addWidget(map_layout_);
     auto* fit = new QPushButton(QStringLiteral("Fit map"), map_panel); map_toolbar->addWidget(fit); map_layout->addLayout(map_toolbar);
     scene_ = new QGraphicsScene(this); scene_->setSceneRect(0, 0, 710, 420);
-    view_ = new MapView(scene_, map_panel); view_->reset_layout = [this] { layout_map(true); }; map_layout->addWidget(view_, 1);
+    view_ = new MapView(scene_, map_panel); view_->reset_layout = [this] { layout_map(true); };
+    view_->populate_device_menu = [this](QMenu& menu, Ip address) { device_menu(menu, address); };
+    view_->setToolTip(QStringLiteral("Mouse wheel: scroll. Ctrl+mouse wheel: zoom. Right-click a device card to edit its alias; right-click blank space to reset."));
+    map_layout->addWidget(view_, 1);
     gateway_status_ = new QLabel(QStringLiteral("Gateway: unknown"), map_panel); mark_status(gateway_status_,StatusTone::notice);
     gateway_status_->setWordWrap(true); map_layout->addWidget(gateway_status_);
     connect(map_layout_, &QComboBox::currentIndexChanged, this, [this](int) { layout_map(true); });
     auto* right = new QWidget(split);
-    auto* right_layout = new QVBoxLayout(right); right_layout->setContentsMargins(0, 0, 0, 0);
+    auto* right_layout = new QVBoxLayout(right); right_layout->setContentsMargins(8, 0, 0, 0);
     right_layout->addWidget(new QLabel(QStringLiteral("Addresses"), right));
     list_ = new QListWidget(right); right_layout->addWidget(list_, 1);
     auto* vendor_button = new QPushButton(QStringLiteral("Load manufacturer list…"), right);
@@ -287,8 +308,6 @@ Window::Window(bool temporary) : storage_(temporary) {
     right_layout->addWidget(new QLabel(QStringLiteral("Selected device"), right));
     inspector_ = new QPlainTextEdit(right); inspector_->setReadOnly(true); right_layout->addWidget(inspector_, 1);
     inspect_services_ = new QPushButton(QStringLiteral("Inspect services and CVEs…"), right); inspect_services_->setObjectName(QStringLiteral("inspectDeviceServices")); right_layout->addWidget(inspect_services_);
-    alias_button_=new QPushButton(QStringLiteral("Edit device alias…"),right); alias_button_->setObjectName(QStringLiteral("editDeviceAlias")); right_layout->addWidget(alias_button_);
-    connect(alias_button_,&QPushButton::clicked,this,[this]{edit_alias();});
     auto* saved_traffic = new QPushButton(QStringLiteral("Show saved traffic"), right); right_layout->addWidget(saved_traffic);
     split->addWidget(map_panel); split->addWidget(right); split->setStretchFactor(0, 3); split->setStretchFactor(1, 1);
     split->setSizes({1450, 420}); layout->addWidget(split, 1);
@@ -700,10 +719,19 @@ QString Window::alias_key_for(const Device& device) const {
     const auto key=identity::alias_key(displayed_lan_->scope,displayed_lan_->mac.toStdString(),device.mac.toStdString());
     return key?QString::fromStdString(*key):QString{};
 }
-void Window::edit_alias() {
-    if(!selected_||!displayed_lan_) return;
-    const auto address=*selected_; const auto key=alias_key_for(devices_.at(address));
+void Window::device_menu(QMenu& menu, Ip address) {
+    if (!devices_.contains(address)) return;
+    select(address);
+    const auto key = alias_key_for(devices_.at(address));
+    auto* action = menu.addAction(QStringLiteral("Edit device alias…"));
+    action->setObjectName(QStringLiteral("editDeviceAlias"));
+    action->setEnabled(!key.isEmpty());
+    connect(action, &QAction::triggered, this, [this, address, key] { edit_alias(address, key); });
+}
+void Window::edit_alias(Ip address, const QString& key) {
     if(key.isEmpty()) return;
+    // Revalidate the association captured when the context menu opened, not the current selection.
+    if(!devices_.contains(address)||alias_key_for(devices_.at(address))!=key) {status_box(this,StatusTone::warning,QStringLiteral("Device changed"),QStringLiteral("The device association changed. Select it again.")); return;}
     bool ok=false;
     const auto name=QInputDialog::getText(this,QStringLiteral("Operator device alias"),QStringLiteral("Name for %1 (last observed MAC %2). Empty removes the alias. This is not verified identity.").arg(ip_text(address),devices_.at(address).mac),QLineEdit::Normal,devices_.at(address).alias,&ok);
     if(!ok) return;
@@ -716,7 +744,6 @@ void Window::update_inspector() {
     if (dhcp_import_) dhcp_import_->setEnabled(displayed_lan_.has_value());
     if (dhcp_view_) dhcp_view_->setEnabled(dhcp_lan_.has_value());
     if (dhcp_clear_) dhcp_clear_->setEnabled(dhcp_lan_.has_value());
-    if(alias_button_) alias_button_->setEnabled(selected_&&devices_.contains(*selected_)&&!alias_key_for(devices_.at(*selected_)).isEmpty());
     if (inspect_services_) inspect_services_->setEnabled(selected_.has_value() && displayed_lan_.has_value() && displayed_lan_->scope.contains(*selected_));
     if (!selected_) { inspector_->setPlainText(QStringLiteral("Select a discovered address to inspect its evidence.")); return; }
     const auto& d = devices_.at(*selected_);

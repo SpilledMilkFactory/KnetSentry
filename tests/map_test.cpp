@@ -29,6 +29,14 @@
 #include <QPlainTextEdit>
 #include <QScreen>
 #include <QGraphicsScene>
+#include <QContextMenuEvent>
+#include <QInputDialog>
+#include <QScrollBar>
+#include <QSplitter>
+#include <QWheelEvent>
+#include <QMenu>
+#include <QAction>
+#include <QLayout>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -192,6 +200,73 @@ struct WindowTest {
         // Exercise production snapshot application without actual LAN input.
         w.displayed_lan_ = Lan{QStringLiteral("fixture"), QStringLiteral("fixture"), QStringLiteral("02:00:00:00:00:01"), 1, *Scope::create(a,24)};
         w.ensure(a); w.set_mac(a,QStringLiteral("02:00:00:00:00:02")); w.update_device(a);
+        // Verify actual wheel and context-menu routing with a disposable scrollable scene.
+        auto* splitter=w.findChild<QSplitter*>(QStringLiteral("networkMapSplitter"));
+        check(splitter&&splitter->count()==2&&splitter->handleWidth()==9);
+        check(splitter->widget(0)->layout()->contentsMargins().right()==8&&splitter->widget(1)->layout()->contentsMargins().left()==8);
+        check(!w.findChild<QPushButton*>(QStringLiteral("editDeviceAlias")));
+        {
+            QGraphicsScene fixture_scene;
+            fixture_scene.setSceneRect(0,0,1600,1600);
+            auto* card=new DeviceNode(a); fixture_scene.addItem(card); card->setPos(14,14);
+            MapView fixture_view(&fixture_scene); fixture_view.resize(480,320); fixture_view.show();
+            QCoreApplication::processEvents(); fixture_view.reset_camera();
+            auto* scrollbar=fixture_view.verticalScrollBar();
+            check(scrollbar->maximum()>scrollbar->minimum());
+            const QPoint point(80,80);
+            const auto wheel=[&](int delta,Qt::KeyboardModifiers modifiers){
+                QWheelEvent event(QPointF(point),QPointF(fixture_view.viewport()->mapToGlobal(point)),QPoint(),QPoint(0,delta),Qt::NoButton,modifiers,Qt::NoScrollPhase,false);
+                QCoreApplication::sendEvent(fixture_view.viewport(),&event);
+            };
+            wheel(-120,Qt::NoModifier);
+            check(scrollbar->value()>scrollbar->minimum()&&fixture_view.transform().isIdentity());
+            wheel(120,Qt::ControlModifier); check(fixture_view.transform().m11()>1.0);
+            wheel(-120,Qt::ControlModifier); check(qAbs(fixture_view.transform().m11()-1.0)<0.00001);
+            wheel(0,Qt::ControlModifier); check(qAbs(fixture_view.transform().m11()-1.0)<0.00001);
+            fixture_view.reset_camera();
+            std::optional<Ip> menu_address;
+            fixture_view.populate_device_menu=[&](QMenu& menu,Ip address){menu_address=address;w.device_menu(menu,address);};
+            const auto context=[&](const QPoint& position){
+                QContextMenuEvent event(QContextMenuEvent::Mouse,position,fixture_view.viewport()->mapToGlobal(position));
+                QCoreApplication::sendEvent(fixture_view.viewport(),&event);
+            };
+            QTimer::singleShot(0,&fixture_view,[&]{
+                auto* menu=fixture_view.findChild<QMenu*>(); check(menu&&menu->actions().size()==1);
+                check(menu->actions().front()->objectName()==QStringLiteral("editDeviceAlias")&&menu->actions().front()->isEnabled());
+                menu->close();
+            });
+            context(fixture_view.mapFromScene(card->sceneBoundingRect().center()));
+            check(menu_address==a&&w.selected_==a);
+            menu_address.reset();
+            QTimer::singleShot(0,&fixture_view,[&]{
+                auto* menu=fixture_view.findChild<QMenu*>(); check(menu&&menu->actions().size()==1);
+                check(menu->actions().front()->text()==QStringLiteral("Reset map layout and view")); menu->close();
+            });
+            context(QPoint(330,220)); check(!menu_address);
+        }
+        // A menu captures the clicked identity, not a later selection. Unknown MACs cannot edit.
+        w.ensure(b);
+        {
+            QMenu unknown; w.device_menu(unknown,b);
+            check(unknown.actions().size()==1&&!unknown.actions().front()->isEnabled());
+            QMenu known; w.device_menu(known,a); check(w.selected_==a&&known.actions().front()->isEnabled());
+            w.select(b);
+            QTimer::singleShot(0,&w,[&]{
+                auto* dialog=w.findChild<QInputDialog*>(); check(dialog&&dialog->labelText().contains(QStringLiteral("192.168.1.2"))); dialog->reject();
+            });
+            known.actions().front()->trigger(); check(w.selected_==b&&w.devices_.at(a).alias.isEmpty());
+            w.set_mac(a,QStringLiteral("02:00:00:00:00:03"));
+            QTimer::singleShot(0,&w,[&]{
+                auto* warning=w.findChild<QMessageBox*>(); check(warning&&warning->windowTitle()==QStringLiteral("Device changed")); warning->accept();
+            });
+            known.actions().front()->trigger();
+            w.set_mac(a,QStringLiteral("02:00:00:00:00:02"));
+        }
+        // Clear the extra fixture before the existing DHCP regression.
+        w.reset_map();
+        w.displayed_lan_ = Lan{QStringLiteral("fixture"), QStringLiteral("fixture"), QStringLiteral("02:00:00:00:00:01"), 1, *Scope::create(a,24)};
+        w.ensure(a); w.set_mac(a,QStringLiteral("02:00:00:00:00:02")); w.update_device(a);
+        std::cout<<"Map spacing, wheel scroll, Ctrl-wheel zoom and scoped card alias menu: PASS\n";
         const auto before_count=w.devices_.size();
         check(w.apply_dhcp("0 02:00:00:00:00:02 192.168.1.2 fixture-dhcp *\n0 02:00:00:00:00:09 192.168.1.200 unseen *\n"));
         w.select(a);
@@ -385,10 +460,9 @@ struct WindowTest {
         auto* assess=services.findChild<QPushButton*>(QStringLiteral("assessLocalCves"));
         auto* inspect_button=w.findChild<QPushButton*>(QStringLiteral("inspectDeviceServices"));
         auto* research=services.findChild<QPushButton*>(QStringLiteral("researchDeviceCve"));
-        auto* alias_button=w.findChild<QPushButton*>(QStringLiteral("editDeviceAlias"));
         auto* browse_button=services.findChild<QPushButton*>(QStringLiteral("browseDeviceAdvertisements"));
         auto* ads=services.findChild<QPlainTextEdit*>(QStringLiteral("deviceAdvertisements"));
-        check(alias_button&&browse_button&&ads&&ads->toPlainText().startsWith(QStringLiteral("No lookup performed")));
+        check(browse_button&&ads&&ads->toPlainText().startsWith(QStringLiteral("No lookup performed")));
         check(inspect_button&&service_table&&candidate_table&&assess&&research&&service_table->rowCount()==1&&candidate_table->rowCount()==0);
         service_table->setCurrentCell(0,0); service_table->cellClicked(0,0);
         assess->click(); cve_timeout.restart();
