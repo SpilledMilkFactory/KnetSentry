@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QGraphicsScene>
 #include <QHBoxLayout>
+#include <QGridLayout>
 #include <QVBoxLayout>
 #include <QMessageBox>
 #include <QInputDialog>
@@ -226,22 +227,32 @@ Window::Window(bool temporary) : storage_(temporary) {
     heading_row->addWidget(title, 0, Qt::AlignVCenter); heading_row->addWidget(description, 1);
     heading_row->addWidget(scope_label_, 0, Qt::AlignRight | Qt::AlignBottom);
     layout->addLayout(heading_row);
-    auto* controls = new QHBoxLayout;
+    // Shared right column keeps the interface and DHCP button groups equally wide.
+    auto* upper = new QGridLayout;
+    upper->setObjectName(QStringLiteral("networkUpperControls"));
+    upper->setColumnStretch(0, 3); upper->setColumnStretch(1, 1);
+    auto* interface_panel = new QWidget(root);
+    interface_panel->setObjectName(QStringLiteral("networkInterfaceActions"));
+    auto* controls = new QHBoxLayout(interface_panel); controls->setContentsMargins(0, 0, 0, 0);
     interfaces_ = new QComboBox(root);
     auto* reload = new QPushButton(QStringLiteral("Refresh interfaces"), root);
     scan_ = new QPushButton(QStringLiteral("Discover LAN"), root);
     stop_ = new QPushButton(QStringLiteral("Stop"), root);
     stop_->setEnabled(false);
-    controls->addWidget(interfaces_, 1); controls->addWidget(reload); controls->addWidget(scan_); controls->addWidget(stop_);
-    layout->addLayout(controls);
-    // Use the existing upper status area's width instead of consuming inspector height.
-    auto* upper = new QHBoxLayout;
+    controls->addWidget(reload); controls->addWidget(scan_); controls->addWidget(stop_);
+    upper->addWidget(interfaces_, 0, 0, 1, 2);
+    upper->addWidget(interface_panel, 0, 2);
     auto* discovery_controls = new QVBoxLayout;
-    upper->addLayout(discovery_controls, 1);
+    upper->addLayout(discovery_controls, 1, 0);
+    auto* vendor_panel = new QWidget(root);
+    vendor_panel->setObjectName(QStringLiteral("networkManufacturerPanel"));
+    vendor_panel->setMaximumWidth(420);
+    auto* vendor_layout = new QVBoxLayout(vendor_panel); vendor_layout->setContentsMargins(0, 8, 0, 0);
+    upper->addWidget(vendor_panel, 1, 1, Qt::AlignTop);
     auto* dhcp_panel = new QWidget(root);
     dhcp_panel->setObjectName(QStringLiteral("networkDhcpPanel"));
-    auto* dhcp_layout = new QVBoxLayout(dhcp_panel); dhcp_layout->setContentsMargins(0, 0, 0, 0);
-    upper->addWidget(dhcp_panel, 0, Qt::AlignTop);
+    auto* dhcp_layout = new QVBoxLayout(dhcp_panel); dhcp_layout->setContentsMargins(0, 8, 0, 0);
+    upper->addWidget(dhcp_panel, 1, 2, Qt::AlignTop);
     auto* options = new QHBoxLayout;
     auto_scan_ = new QCheckBox(QStringLiteral("Repeat every"), root);
     auto_scan_->setChecked(storage_.repeat_discovery);
@@ -285,6 +296,16 @@ Window::Window(bool temporary) : storage_(temporary) {
         if (dhcp_lan_ && (!displayed_lan_ || *displayed_lan_ != *dhcp_lan_ || !still_available(*dhcp_lan_))) clear_dhcp();
         else refresh_dhcp();
     });
+    auto* vendor_button = new QPushButton(QStringLiteral("Load manufacturer list…"), vendor_panel);
+    vendor_status_ = new QLabel(QStringLiteral("No manufacturer list loaded"), vendor_panel); mark_status(vendor_status_,StatusTone::notice);
+    vendor_button->setObjectName(QStringLiteral("loadManufacturerList"));
+    vendor_status_->setWordWrap(true);
+    auto vendor_policy = vendor_status_->sizePolicy(); vendor_policy.setHorizontalPolicy(QSizePolicy::Ignored); vendor_status_->setSizePolicy(vendor_policy);
+    vendor_layout->addWidget(vendor_button); vendor_layout->addWidget(vendor_status_);
+    connect(vendor_button, &QPushButton::clicked, this, [this] {
+        const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("Load local IEEE OUI text list"), {}, QStringLiteral("Text files (*.txt);;All files (*)"));
+        if (!path.isEmpty()) load_manufacturers(path);
+    });
     layout->addLayout(upper);
     progress_ = new QProgressBar(root); progress_->setRange(0, 1); progress_->setValue(0); layout->addWidget(progress_);
     auto* split = new QSplitter(root);
@@ -296,13 +317,16 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* map_layout = new QVBoxLayout(map_panel); map_layout->setContentsMargins(0, 0, 8, 0);
     auto* map_toolbar = new QHBoxLayout;
     auto* legend = new QLabel(QStringLiteral("Yellow: new · Grey: not confirmed"), map_panel);
-    legend->setWordWrap(true);
+    legend->setObjectName(QStringLiteral("networkMapLegend"));
+    legend->setWordWrap(false);
+    legend->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     legend->setToolTip(QStringLiteral("Grey does not prove a device is offline. Scroll with the wheel; Ctrl+wheel zooms. Right-click a card for device actions or blank map space to reset."));
     map_toolbar->addWidget(legend);
     map_toolbar->addWidget(new QLabel(QStringLiteral("·"), map_panel));
     gateway_status_ = new QLabel(QStringLiteral("Gateway: unknown"), map_panel); mark_status(gateway_status_,StatusTone::notice);
     gateway_status_->setObjectName(QStringLiteral("networkGatewayStatus"));
-    gateway_status_->setWordWrap(true); gateway_status_->setMinimumWidth(0);
+    gateway_status_->setWordWrap(false); gateway_status_->setMinimumWidth(0);
+    gateway_status_->setToolTip(gateway_status_->text());
     auto gateway_policy = gateway_status_->sizePolicy(); gateway_policy.setHorizontalPolicy(QSizePolicy::Ignored); gateway_status_->setSizePolicy(gateway_policy);
     map_toolbar->addWidget(gateway_status_, 1);
     map_layout_ = new QComboBox(map_panel);
@@ -320,17 +344,9 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* right = new QWidget(split);
     auto* right_layout = new QVBoxLayout(right); right_layout->setContentsMargins(8, 0, 0, 0);
     right_layout->addWidget(new QLabel(QStringLiteral("Addresses"), right));
-    list_ = new QListWidget(right); right_layout->addWidget(list_, 1);
-    auto* vendor_button = new QPushButton(QStringLiteral("Load manufacturer list…"), right);
-    vendor_status_ = new QLabel(QStringLiteral("No manufacturer list loaded"), right); mark_status(vendor_status_,StatusTone::notice);
-    vendor_status_->setWordWrap(true);
-    right_layout->addWidget(vendor_button); right_layout->addWidget(vendor_status_);
-    connect(vendor_button, &QPushButton::clicked, this, [this] {
-        const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("Load local IEEE OUI text list"), {}, QStringLiteral("Text files (*.txt);;All files (*)"));
-        if (!path.isEmpty()) load_manufacturers(path);
-    });
+    list_ = new QListWidget(right); list_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding); right_layout->addWidget(list_, 1);
     right_layout->addWidget(new QLabel(QStringLiteral("Selected device"), right));
-    inspector_ = new QPlainTextEdit(right); inspector_->setReadOnly(true); right_layout->addWidget(inspector_, 1);
+    inspector_ = new QPlainTextEdit(right); inspector_->setReadOnly(true); inspector_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding); right_layout->addWidget(inspector_, 1);
     split->addWidget(map_panel); split->addWidget(right); split->setStretchFactor(0, 3); split->setStretchFactor(1, 1);
     split->setSizes({1450, 420}); layout->addWidget(split, 1);
     auto* tabs = new QTabWidget(this);
@@ -660,6 +676,7 @@ void Window::reset_map() {
     scene_->setSceneRect(0, 0, 710, 420); view_->reset_camera(); changing_selection_ = false;
     scope_label_->setText(QStringLiteral("No network approved"));
     status_message(gateway_status_,StatusTone::warning,QStringLiteral("Gateway: unknown"));
+    gateway_status_->setToolTip(gateway_status_->text());
     scan_->setText(QStringLiteral("Discover LAN"));
     update_summary(); update_inspector();
 }
@@ -905,6 +922,8 @@ void Window::refresh_gateway() {
     } else {
         status_message(gateway_status_,StatusTone::warning,QStringLiteral("Gateway: unknown or unavailable"));
     }
+    // Keep the full single-line status available even when a narrow splitter clips it.
+    gateway_status_->setToolTip(gateway_status_->text());
 }
 void Window::set_mac(Ip address, const QString& mac) {
     const auto normalized = normalize_mac(mac.toStdString());

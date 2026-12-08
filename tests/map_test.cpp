@@ -38,6 +38,7 @@
 #include <QAction>
 #include <QLayout>
 #include <QVBoxLayout>
+#include <QGridLayout>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -209,21 +210,35 @@ struct WindowTest {
         check(!w.findChild<QPushButton*>(QStringLiteral("inspectDeviceServices")));
         auto* network=tabs->widget(1);
         auto* network_layout=static_cast<QVBoxLayout*>(network->layout());
-        check(network_layout->count()==5&&network_layout->itemAt(4)->widget()==splitter);
+        check(network_layout->count()==4&&network_layout->itemAt(3)->widget()==splitter);
         auto* heading_layout=network_layout->itemAt(0)->layout();
         check(heading_layout&&heading_layout->count()==3);
         check(heading_layout->itemAt(0)->widget()==network->findChild<QLabel*>(QStringLiteral("networkMapTitle")));
         check(heading_layout->itemAt(1)->widget()==network->findChild<QLabel*>(QStringLiteral("networkMapDescription")));
         check(heading_layout->itemAt(2)->widget()==w.scope_label_&&w.scope_label_->alignment().testFlag(Qt::AlignRight));
-        auto* upper_layout=network_layout->itemAt(2)->layout();
+        auto* upper_layout=qobject_cast<QGridLayout*>(network_layout->itemAt(1)->layout());
         auto* dhcp_panel=network->findChild<QWidget*>(QStringLiteral("networkDhcpPanel"));
-        check(upper_layout&&dhcp_panel&&upper_layout->itemAt(1)->widget()==dhcp_panel&&network_layout->itemAt(3)->widget()==w.progress_);
+        auto* interface_panel=network->findChild<QWidget*>(QStringLiteral("networkInterfaceActions"));
+        auto* vendor_panel=network->findChild<QWidget*>(QStringLiteral("networkManufacturerPanel"));
+        auto* vendor_button=network->findChild<QPushButton*>(QStringLiteral("loadManufacturerList"));
+        check(upper_layout&&dhcp_panel&&interface_panel&&vendor_panel&&vendor_button);
+        check(upper_layout->itemAtPosition(0,0)->widget()==w.interfaces_&&upper_layout->itemAtPosition(0,1)->widget()==w.interfaces_);
+        check(upper_layout->itemAtPosition(0,2)->widget()==interface_panel&&upper_layout->itemAtPosition(1,2)->widget()==dhcp_panel);
+        check(upper_layout->itemAtPosition(1,1)->widget()==vendor_panel&&network_layout->itemAt(2)->widget()==w.progress_);
+        check(interface_panel->layout()->contentsMargins().left()==0&&interface_panel->layout()->contentsMargins().right()==0);
+        check(dhcp_panel->layout()->contentsMargins()==QMargins(0,8,0,0)&&vendor_panel->layout()->contentsMargins()==QMargins(0,8,0,0));
+        check(vendor_panel->maximumWidth()==420&&vendor_button->parentWidget()==vendor_panel&&w.vendor_status_->parentWidget()==vendor_panel);
         check(w.dhcp_import_->parentWidget()==dhcp_panel&&w.dhcp_view_->parentWidget()==dhcp_panel&&w.dhcp_clear_->parentWidget()==dhcp_panel&&w.dhcp_status_->parentWidget()==dhcp_panel);
         auto* map_panel_layout=static_cast<QVBoxLayout*>(splitter->widget(0)->layout());
         auto* inspector_layout=static_cast<QVBoxLayout*>(splitter->widget(1)->layout());
-        check(map_panel_layout->count()==2&&map_panel_layout->itemAt(0)->layout()->itemAt(2)->widget()==w.gateway_status_&&map_panel_layout->itemAt(1)->widget()==w.view_&&map_panel_layout->stretch(1)==1);
-        check(inspector_layout->count()==6&&inspector_layout->itemAt(5)->widget()==w.inspector_&&inspector_layout->stretch(1)==1&&inspector_layout->stretch(5)==1);
-        for(auto* button:splitter->widget(1)->findChildren<QPushButton*>()) check(button->text()!=QStringLiteral("Show saved traffic"));
+        auto* legend=network->findChild<QLabel*>(QStringLiteral("networkMapLegend"));
+        check(legend&&!legend->wordWrap()&&legend->sizePolicy().horizontalPolicy()==QSizePolicy::Fixed);
+        check(!w.gateway_status_->wordWrap()&&w.gateway_status_->toolTip()==w.gateway_status_->text());
+        check(map_panel_layout->count()==2&&map_panel_layout->itemAt(0)->layout()->itemAt(0)->widget()==legend&&map_panel_layout->itemAt(0)->layout()->itemAt(2)->widget()==w.gateway_status_&&map_panel_layout->itemAt(1)->widget()==w.view_&&map_panel_layout->stretch(1)==1);
+        check(inspector_layout->count()==4&&inspector_layout->itemAt(1)->widget()==w.list_&&inspector_layout->itemAt(3)->widget()==w.inspector_&&inspector_layout->stretch(1)==1&&inspector_layout->stretch(3)==1);
+        check(w.list_->sizePolicy().verticalPolicy()==QSizePolicy::Expanding&&w.inspector_->sizePolicy().verticalPolicy()==QSizePolicy::Expanding);
+        check(splitter->widget(1)->findChildren<QPushButton*>().isEmpty());
+        std::cout<<"Single-line map legend, aligned DHCP/manufacturer controls and equal sidebar stretch: PASS\n";
         {
             QGraphicsScene fixture_scene;
             fixture_scene.setSceneRect(0,0,1600,1600);
