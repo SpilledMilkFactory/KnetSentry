@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "status_message.hpp"
+#include "keyboard_navigation.hpp"
 #include <utility>
 #include "window.hpp"
 #include "traffic_page.hpp"
@@ -45,6 +46,7 @@
 #include <QFontMetrics>
 #include <QColor>
 #include <QTabWidget>
+#include <QTabBar>
 #include <QScrollArea>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -175,10 +177,11 @@ void DeviceNode::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) {
     const auto pal = QApplication::palette();
     const auto fg = pal.color(QPalette::Text);
     const auto accent = pal.color(QPalette::Highlight);
-    const auto border = mark_ == RefreshMark::added ? QColor(235, 191, 25) :
+    const auto border = mark_ == RefreshMark::added ? (colorblind_mode()?status_color(StatusTone::warning,pal.color(QPalette::AlternateBase),fg):QColor(235, 191, 25)) :
         mark_ == RefreshMark::missing ? QColor(128, 128, 128) :
         isSelected() ? accent : pal.color(QPalette::Mid);
-    p->setPen(QPen(border, mark_ != RefreshMark::normal ? 3 : isSelected() ? 2 : 1));
+    p->setPen(QPen(border, mark_ != RefreshMark::normal ? 3 : isSelected() ? 2 : 1,
+                   colorblind_mode()&&mark_==RefreshMark::missing?Qt::DashLine:Qt::SolidLine));
     p->setBrush(pal.color(QPalette::AlternateBase));
     p->drawRoundedRect(QRectF(0, 0, card_width, card_height), 9, 9);
     if (isSelected() && mark_ != RefreshMark::normal) {
@@ -201,12 +204,14 @@ void DeviceNode::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) {
                 metrics.elidedText(hostname_.isEmpty() ? QStringLiteral("Unknown hostname") : hostname_, Qt::ElideRight, 188));
     p->drawText(QRectF(12, 82, 188, 21), Qt::AlignVCenter | Qt::AlignLeft,
                 metrics.elidedText(!manufacturer_.isEmpty() ? manufacturer_ : !mac_.isEmpty() ? mac_ : QStringLiteral("Unknown MAC / registrant"), Qt::ElideRight, 188));
+    const auto state=colorblind_mode()&&mark_==RefreshMark::added?QStringLiteral("New: ")+state_:state_;
     p->drawText(QRectF(12, 104, 188, 21), Qt::AlignVCenter | Qt::AlignLeft,
-                metrics.elidedText(state_, Qt::ElideRight, 188));
+                metrics.elidedText(state, Qt::ElideRight, 188));
     p->drawText(QRectF(12, 125, 188, 21), Qt::AlignVCenter | Qt::AlignLeft,
                 metrics.elidedText(QStringLiteral("%1 open TCP ports observed").arg(open_ports_), Qt::ElideRight, 188));
 }
 Window::Window(bool temporary) : storage_(temporary) {
+    apply_colorblind_mode(storage_.colorblind);
     system_style_ = QApplication::style()->objectName();
     setWindowTitle(QStringLiteral("KnetSentry"));
     // Default 1080p window; leave room for decorations on smaller displays.
@@ -339,7 +344,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* map_panel = new QWidget(split);
     auto* map_layout = new QVBoxLayout(map_panel); map_layout->setContentsMargins(0, 0, 8, 0);
     auto* map_toolbar = new QHBoxLayout;
-    auto* legend = new QLabel(QStringLiteral("Yellow: new · Grey: not confirmed"), map_panel);
+    auto* legend = new QLabel(storage_.colorblind?QStringLiteral("Orange: new · Dashed grey: not confirmed"):QStringLiteral("Yellow: new · Grey: not confirmed"), map_panel);
     legend->setObjectName(QStringLiteral("networkMapLegend"));
     legend->setWordWrap(false);
     legend->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -361,15 +366,16 @@ Window::Window(bool temporary) : storage_(temporary) {
     scene_ = new QGraphicsScene(this); scene_->setSceneRect(0, 0, 710, 420);
     view_ = new MapView(scene_, map_panel); view_->reset_layout = [this] { layout_map(true); };
     view_->populate_device_menu = [this](QMenu& menu, Ip address) { device_menu(menu, address); };
+    view_->setAccessibleName(QStringLiteral("Network device map")); view_->setFocusPolicy(Qt::StrongFocus);
     view_->setToolTip(QStringLiteral("Mouse wheel: scroll. Ctrl+mouse wheel: zoom. Right-click a device card for alias, service inspection and saved traffic; right-click blank space to reset."));
     map_layout->addWidget(view_, 1);
     connect(map_layout_, &QComboBox::currentIndexChanged, this, [this](int) { layout_map(true); });
     auto* right = new QWidget(split);
     auto* right_layout = new QVBoxLayout(right); right_layout->setContentsMargins(8, 0, 0, 0);
     right_layout->addWidget(new QLabel(QStringLiteral("Addresses"), right));
-    list_ = new QListWidget(right); list_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding); right_layout->addWidget(list_, 1);
+    list_ = new QListWidget(right); list_->setAccessibleName(QStringLiteral("Network addresses")); list_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding); right_layout->addWidget(list_, 1);
     right_layout->addWidget(new QLabel(QStringLiteral("Selected device"), right));
-    inspector_ = new QPlainTextEdit(right); inspector_->setReadOnly(true); inspector_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding); right_layout->addWidget(inspector_, 1);
+    inspector_ = new QPlainTextEdit(right); inspector_->setAccessibleName(QStringLiteral("Selected device information")); inspector_->setReadOnly(true); inspector_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding); right_layout->addWidget(inspector_, 1);
     split->addWidget(map_panel); split->addWidget(right); split->setStretchFactor(0, 3); split->setStretchFactor(1, 1);
     split->setSizes({1450, 420}); layout->addWidget(split, 1);
     auto* tabs = new QTabWidget(this);
@@ -379,22 +385,70 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* go = new QPushButton(QStringLiteral("Open Network"), dashboard); dash->addWidget(go);
     auto* findings_status = new QLabel(QStringLiteral("Saved traffic findings: not analyzed yet"), dashboard); findings_status->setTextFormat(Qt::PlainText); findings_status->setWordWrap(true); dash->addWidget(findings_status);
     auto* go_alerts = new QPushButton(QStringLiteral("Open Alerts"), dashboard); dash->addWidget(go_alerts); dash->addStretch();
-    tabs->addTab(dashboard, QStringLiteral("Dashboard")); tabs->addTab(root, QStringLiteral("Network"));
+    tabs->addTab(scrollable_page(dashboard,tabs), QStringLiteral("Dashboard")); tabs->addTab(scrollable_page(root,tabs), QStringLiteral("Network"));
     auto* scroll = new QScrollArea(tabs); scroll->setWidgetResizable(true);
     auto* settings_page = new QWidget(scroll);
     auto* settings_layout = new QVBoxLayout(settings_page);
     auto* accessibility = new QGroupBox(QStringLiteral("Accessibility"), settings_page);
-    auto* appearance = new QHBoxLayout(accessibility);
+    auto* accessibility_layout = new QVBoxLayout(accessibility);
+    auto* appearance = new QHBoxLayout; accessibility_layout->addLayout(appearance);
     auto* theme_label = new QLabel(QStringLiteral("Theme"), accessibility);
     theme_selector_ = new QComboBox(accessibility);
     theme_selector_->setObjectName(QStringLiteral("themeSelector"));
     theme_selector_->addItems({QStringLiteral("System Default"), QStringLiteral("Light"), QStringLiteral("Dark")});
     theme_selector_->setCurrentIndex(static_cast<int>(storage_.theme));
     theme_label->setBuddy(theme_selector_);
-    appearance->addWidget(theme_label); appearance->addWidget(theme_selector_); appearance->addStretch();
+    appearance->addWidget(theme_label); appearance->addWidget(theme_selector_);
+    auto* scale_label=new QLabel(QStringLiteral("UI scale (restart required)"),accessibility);
+    auto* scale_selector=new QComboBox(accessibility);scale_selector->setObjectName(QStringLiteral("uiScaleSelector"));
+    for(int percent:{100,125,150})scale_selector->addItem(QString::number(percent)+QLatin1Char('%'),percent);
+    scale_selector->setCurrentIndex(scale_selector->findData(storage_.ui_scale));scale_label->setBuddy(scale_selector);
+    scale_selector->setAccessibleName(QStringLiteral("UI scale"));
+    appearance->addWidget(scale_label);appearance->addWidget(scale_selector);
+    auto* colorblind=new QCheckBox(QStringLiteral("Colorblind mode"),accessibility);colorblind->setObjectName(QStringLiteral("colorblindMode"));colorblind->setChecked(storage_.colorblind);
+    appearance->addWidget(colorblind);appearance->addStretch();
+    auto* scale_status=new QLabel(accessibility);scale_status->setObjectName(QStringLiteral("uiScaleStatus"));scale_status->setWordWrap(true);
+    const int startup_scale=qMax(100,qApp->property("ksStartupScale").toInt());
+    const auto show_scale=[this,scale_status,startup_scale]{
+        status_message(scale_status,!storage_.settings_status.isEmpty()?StatusTone::error:storage_.ui_scale!=startup_scale?StatusTone::notice:StatusTone::neutral,
+            !storage_.settings_status.isEmpty()?storage_.settings_status:QStringLiteral("Active UI scale: %1% · Saved preference: %2%.").arg(startup_scale).arg(storage_.ui_scale)+
+            (storage_.ui_scale!=startup_scale?QStringLiteral(" Close and reopen KnetSentry to apply the change."):QString{}));
+    };
+    accessibility_layout->addWidget(scale_status);show_scale();
+    connect(scale_selector,&QComboBox::currentIndexChanged,this,[this,scale_selector,show_scale](int index){
+        if(index<0)return;
+        storage_.ui_scale=scale_selector->itemData(index).toInt();storage_.persist();show_scale();update_dashboard();
+    });
+    connect(colorblind,&QCheckBox::toggled,this,[this,legend,show_scale](bool checked){
+        storage_.colorblind=checked;apply_colorblind_mode(checked);
+        legend->setText(checked?QStringLiteral("Orange: new · Dashed grey: not confirmed"):QStringLiteral("Yellow: new · Grey: not confirmed"));
+        refresh_map_palette();storage_.persist();show_scale();update_dashboard();
+    });
     for(const auto& entry:{std::pair{StatusTone::success,QStringLiteral("Success")},std::pair{StatusTone::notice,QStringLiteral("Notification")},std::pair{StatusTone::warning,QStringLiteral("Warning")},std::pair{StatusTone::error,QStringLiteral("Error")}}) {
-        auto* example=new QLabel(accessibility);status_message(example,entry.first,entry.second);appearance->addWidget(example);
+        auto* example=new QLabel(accessibility);example->setProperty("ksStatusLegend",true);status_message(example,entry.first,entry.second);appearance->addWidget(example);
     }
+    auto* guide=new QGroupBox(QStringLiteral("Keyboard navigation and keybindings"),accessibility);
+    guide->setObjectName(QStringLiteral("keyboardGuide"));auto* keys=new QGridLayout(guide);
+    const std::pair<const char*,const char*> bindings[]={
+        {"Ctrl+1 / 2 / 3 / 4 / 5 / 6","Dashboard / Network / Traffic / Alerts / Intelligence / Settings"},
+        {"Ctrl+Shift+1 / 2 / 3 / 4","CVE / CPE / Match Criteria / MITRE ATT&CK"},
+        {"F6 / Shift+F6","Focus current page controls / main tab navigation"},
+        {"Tab / Shift+Tab","Next / previous control; focus can also enter dialogs and detail panes"},
+        {"Arrows / Page Up / Page Down","Navigate lists, tables, tabs and scrollable content; Home / End where supported"},
+        {"Space / Enter","Toggle or activate focused controls; Enter opens device actions in Addresses or submits supported fields"},
+        {"Shift+F10 / Menu","Open copy menu on focused table cell or device actions on selected address / map"},
+        {"Ctrl++ / Ctrl+= / Ctrl+- / Ctrl+0","Network map zoom in / zoom in / zoom out / reset (map or Addresses focused)"},
+        {"Ctrl+Shift+F","Fit Network map (map or Addresses focused)"},
+        {"Shift+Arrow / Alt+Left or Right","Move selected device card (map focused) / resize map and sidebar (map or Addresses focused)"},
+        {"Ctrl+C / Ctrl+V / Ctrl+A","Standard text copy / paste / select all in editable or selectable text"},
+        {"Esc","Dismiss menus or cancel/close dialogs; no implicit network approval"}
+    };
+    int row=0;for(const auto& entry:bindings){
+        auto* key=new QLabel(QString::fromLatin1(entry.first),guide);key->setTextFormat(Qt::PlainText);
+        auto* explanation=new QLabel(QString::fromUtf8(entry.second),guide);explanation->setTextFormat(Qt::PlainText);explanation->setWordWrap(true);
+        keys->addWidget(key,row,0);keys->addWidget(explanation,row++,1);
+    }
+    keys->setColumnStretch(1,1);accessibility_layout->addWidget(guide);
     settings_layout->addWidget(accessibility);
     settings_layout->addWidget(storage_panel(storage_, settings_page, [this] { storage_.flush(); if (traffic_page_) traffic_page_->locations_changed(); if (alerts_page_) alerts_page_->invalidate(); update_dashboard(); }));
     scroll->setWidget(settings_page);
@@ -404,27 +458,70 @@ Window::Window(bool temporary) : storage_(temporary) {
     });
     tabs->addTab(scroll, QStringLiteral("Settings"));
     traffic_page_ = new TrafficPage(storage_, temporary, tabs);
-    tabs->insertTab(2, traffic_page_, QStringLiteral("Traffic"));
+    tabs->insertTab(2, scrollable_page(traffic_page_,tabs), QStringLiteral("Traffic"));
     alerts_page_ = new AlertsPage(storage_, tabs);
-    tabs->insertTab(3, alerts_page_, QStringLiteral("Alerts"));
+    tabs->insertTab(3, scrollable_page(alerts_page_,tabs), QStringLiteral("Alerts"));
     auto* intel = new QTabWidget(tabs);
     auto* cve = new CvePage(storage_.intelligence_path(), intel,CvePage::Catalog::cve,{},temporary?QString{}:storage_.settings_path());
     intel->addTab(cve, QStringLiteral("CVE"));
-    open_cve_ = [this,tabs,intel,cve](const QString& id) { tabs->setCurrentWidget(intel); intel->setCurrentWidget(cve); if(!cve->show_cve(id)) status_box(this,StatusTone::warning,QStringLiteral("Local CVE research"),QStringLiteral("Catalog busy or unavailable. Search locally for %1 when available.").arg(id)); };
+    open_cve_ = [this,tabs,intel,cve](const QString& id) { tabs->setCurrentIndex(4); intel->setCurrentWidget(cve); if(!cve->show_cve(id)) status_box(this,StatusTone::warning,QStringLiteral("Local CVE research"),QStringLiteral("Catalog busy or unavailable. Search locally for %1 when available.").arg(id)); };
     auto* attack = new AttackPage(storage_.attack_path(), intel);
     intel->addTab(attack, QStringLiteral("MITRE ATT&&CK")); // Escape Qt tab mnemonics.
     intel->insertTab(1,new CvePage(storage_.cpe_path(),intel,CvePage::Catalog::cpe,{},temporary?QString{}:storage_.settings_path()),QStringLiteral("CPE"));
     intel->insertTab(2,new CvePage(storage_.match_path(),intel,CvePage::Catalog::match,storage_.cpe_path()),QStringLiteral("Match Criteria"));
-    tabs->insertTab(4, intel, QStringLiteral("Intelligence"));
-    alerts_page_->inspect_attack = [tabs, intel, attack](const QString& id) { tabs->setCurrentWidget(intel); intel->setCurrentWidget(attack); attack->show_technique(id); };
+    tabs->insertTab(4, scrollable_page(intel,tabs), QStringLiteral("Intelligence"));
+    alerts_page_->inspect_attack = [tabs, intel, attack](const QString& id) { tabs->setCurrentIndex(4); intel->setCurrentWidget(attack); attack->show_technique(id); };
     alerts_page_->summary = [findings_status](const QString& text,StatusTone tone) { status_message(findings_status,tone,QStringLiteral("Saved traffic findings (last analysis): ") + text); };
-    alerts_page_->inspect = [this, tabs](const QString& path, Ip address, std::int64_t id) { tabs->setCurrentWidget(traffic_page_); traffic_page_->select_evidence(path, address, id); };
-    traffic_page_->index_changed = [this, tabs] { if (alerts_page_ && (tabs->currentWidget() == alerts_page_ || tabs->currentIndex() == 0)) alerts_page_->refresh(); else if (alerts_page_) alerts_page_->invalidate(); };
-    connect(go_alerts, &QPushButton::clicked, this, [this, tabs] { tabs->setCurrentWidget(alerts_page_); });
-    connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](int) { if (alerts_page_ && (tabs->currentWidget() == alerts_page_ || tabs->currentIndex() == 0)) alerts_page_->refresh(); });
-    open_saved_traffic_ = [this, tabs](Ip address) { tabs->setCurrentWidget(traffic_page_); traffic_page_->select_address(address); };
+    alerts_page_->inspect = [this, tabs](const QString& path, Ip address, std::int64_t id) { tabs->setCurrentIndex(2); traffic_page_->select_evidence(path, address, id); };
+    traffic_page_->index_changed = [this, tabs] { if (alerts_page_ && (tabs->currentIndex() == 3 || tabs->currentIndex() == 0)) alerts_page_->refresh(); else if (alerts_page_) alerts_page_->invalidate(); };
+    connect(go_alerts, &QPushButton::clicked, this, [tabs] { tabs->setCurrentIndex(3); });
+    connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](int) { if (alerts_page_ && (tabs->currentIndex() == 3 || tabs->currentIndex() == 0)) alerts_page_->refresh(); });
+    open_saved_traffic_ = [this, tabs](Ip address) { tabs->setCurrentIndex(2); traffic_page_->select_address(address); };
     storage_.completed_capture = [this](const QString& path) { traffic_page_->schedule(path); };
     setCentralWidget(tabs);
+    tabs->setAccessibleName(QStringLiteral("Main navigation"));intel->setAccessibleName(QStringLiteral("Intelligence catalogs"));
+    interfaces_->setAccessibleName(QStringLiteral("Network interface"));repeat_minutes->setAccessibleName(QStringLiteral("Discovery repeat interval in minutes"));
+    map_layout_->setAccessibleName(QStringLiteral("Network map arrangement"));
+    name_input_fields(this);
+    for(int i=0;i<6;++i)keyboard_shortcut(this,QKeySequence(QStringLiteral("Ctrl+%1").arg(i+1)),Qt::WindowShortcut,[tabs,i]{tabs->setCurrentIndex(i);tabs->tabBar()->setFocus(Qt::ShortcutFocusReason);});
+    for(int i=0;i<4;++i)keyboard_shortcut(this,QKeySequence(QStringLiteral("Ctrl+Shift+%1").arg(i+1)),Qt::WindowShortcut,[tabs,intel,i]{tabs->setCurrentIndex(4);intel->setCurrentIndex(i);intel->tabBar()->setFocus(Qt::ShortcutFocusReason);});
+    keyboard_shortcut(this,QKeySequence(QStringLiteral("F6")),Qt::WindowShortcut,[tabs,intel]{
+        auto* page=tabs->currentIndex()==4?intel->currentWidget():tabs->currentWidget();
+        if(!page)return;
+        for(auto* child:page->findChildren<QWidget*>())if(child->isEnabled()&&child->isVisibleTo(page)&&!qobject_cast<QScrollArea*>(child)&&!qobject_cast<QScrollBar*>(child)&&(child->focusPolicy()&Qt::TabFocus)){
+            child->setFocus(Qt::ShortcutFocusReason);return;
+        }
+    });
+    keyboard_shortcut(this,QKeySequence(QStringLiteral("Shift+F6")),Qt::WindowShortcut,[tabs]{tabs->tabBar()->setFocus(Qt::ShortcutFocusReason);});
+    const auto menu_for_selection=[this](const QPoint& global){
+        if(!selected_||!devices_.contains(*selected_))return;
+        QMenu menu(this);device_menu(menu,*selected_);if(!menu.isEmpty())menu.exec(global);
+    };
+    keyboard_context_menu(list_,[this,menu_for_selection](const QPoint& pos){menu_for_selection(list_->viewport()->mapToGlobal(pos));},true);
+    for(const auto& binding:{QStringLiteral("Shift+F10"),QStringLiteral("Menu")})keyboard_shortcut(view_,QKeySequence(binding),Qt::WidgetWithChildrenShortcut,[this,menu_for_selection]{
+        if(selected_&&nodes_.contains(*selected_))view_->ensureVisible(nodes_.at(*selected_));
+        menu_for_selection(view_->viewport()->mapToGlobal(view_->viewport()->rect().center()));
+    });
+    for(auto* widget:{static_cast<QWidget*>(view_),static_cast<QWidget*>(list_)}){
+        const auto zoom=[this](qreal factor){const auto next=view_->transform().m11()*factor;if(next>=0.15&&next<=3.0)view_->scale(factor,factor);};
+        for(const auto& binding:{QStringLiteral("Ctrl++"),QStringLiteral("Ctrl+=")})keyboard_shortcut(widget,QKeySequence(binding),Qt::WidgetWithChildrenShortcut,[zoom]{zoom(1.15);});
+        keyboard_shortcut(widget,QKeySequence(QStringLiteral("Ctrl+-")),Qt::WidgetWithChildrenShortcut,[zoom]{zoom(1.0/1.15);});
+        keyboard_shortcut(widget,QKeySequence(QStringLiteral("Ctrl+0")),Qt::WidgetWithChildrenShortcut,[this]{layout_map(true);});
+        keyboard_shortcut(widget,QKeySequence(QStringLiteral("Ctrl+Shift+F")),Qt::WidgetWithChildrenShortcut,[fit]{fit->click();});
+        const auto adjust=[split](int delta){auto sizes=split->sizes();if(sizes.size()!=2)return;
+            const auto total=sizes[0]+sizes[1];if(total<200)return;
+            sizes[0]=std::clamp(sizes[0]+delta,100,total-100);sizes[1]=total-sizes[0];split->setSizes(sizes);};
+        keyboard_shortcut(widget,QKeySequence(QStringLiteral("Alt+Left")),Qt::WidgetWithChildrenShortcut,[adjust]{adjust(-40);});
+        keyboard_shortcut(widget,QKeySequence(QStringLiteral("Alt+Right")),Qt::WidgetWithChildrenShortcut,[adjust]{adjust(40);});
+    }
+    for(const auto& entry:{std::pair{QStringLiteral("Shift+Left"),QPointF(-16,0)},std::pair{QStringLiteral("Shift+Right"),QPointF(16,0)},
+                          std::pair{QStringLiteral("Shift+Up"),QPointF(0,-16)},std::pair{QStringLiteral("Shift+Down"),QPointF(0,16)}}){
+        keyboard_shortcut(view_,QKeySequence(entry.first),Qt::WidgetWithChildrenShortcut,[this,delta=entry.second]{
+            if(!selected_||!nodes_.contains(*selected_))return;
+            auto* node=nodes_.at(*selected_);node->setPos(node->pos()+delta);
+            scene_->setSceneRect(scene_->sceneRect().united(node->sceneBoundingRect().adjusted(-12,-12,12,12)));view_->ensureVisible(node);
+        });
+    }
     connect(go, &QPushButton::clicked, tabs, [tabs] { tabs->setCurrentIndex(1); });
     save_tick_.setInterval(60000); connect(&save_tick_, &QTimer::timeout, this, [this] { save_inventory(); storage_.maintain(); update_dashboard(); });
     if (!temporary) save_tick_.start();
@@ -459,7 +556,10 @@ Window::Window(bool temporary) : storage_(temporary) {
         if (!items.empty()) if (auto* node = dynamic_cast<DeviceNode*>(items.front())) select(node->address());
     });
     connect(list_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* item, QListWidgetItem*) {
-        if (item && !changing_selection_) select(item->data(Qt::UserRole).toUInt());
+        if (item && !changing_selection_) {
+            const auto address=item->data(Qt::UserRole).toUInt();select(address);
+            if(list_->hasFocus()&&nodes_.contains(address))view_->ensureVisible(nodes_.at(address));
+        }
     });
     repeat_.setSingleShot(true); repeat_.setInterval(storage_.discovery_minutes*60000);
     connect(repeat_minutes,&QSpinBox::valueChanged,this,[this](int minutes){
@@ -849,7 +949,7 @@ void Window::update_inspector() {
     const auto& d = devices_.at(*selected_);
     QString text = QStringLiteral("Address: %1\nLast resolved hostname: %2\nEvidence: %3\nLast observed MAC: %4\nMAC registrant: %5\nLast TCP response: %6\n\n")
         .arg(ip_text(*selected_), d.hostname.isEmpty() ? QStringLiteral("Unknown") : d.hostname,
-             d.local ? QStringLiteral("Local interface") : d.mark == RefreshMark::missing ? QStringLiteral("Not confirmed on latest completed sweep") : d.responded ? QStringLiteral("TCP response observed") : d.cached ? QStringLiteral("Cached ARP hint (may be stale)") : d.historical ? QStringLiteral("Saved snapshot — not live") : d.gateway ? QStringLiteral("Configured route only; not confirmed") : QStringLiteral("Awaiting observation"),
+             d.local ? QStringLiteral("Local interface") : d.mark == RefreshMark::missing ? QStringLiteral("Not confirmed on latest completed sweep") : d.responded ? QStringLiteral("TCP response observed") : d.cached ? QStringLiteral("Cached ARP hint (may be stale)") : d.historical ? QStringLiteral("Saved snapshot: not live") : d.gateway ? QStringLiteral("Configured route only; not confirmed") : QStringLiteral("Awaiting observation"),
              d.mac.isEmpty() ? QStringLiteral("Unknown") : d.mac, d.manufacturer.isEmpty() ? QStringLiteral("Unknown / not assigned") : d.manufacturer,
              d.last_response.isValid() ? d.last_response.toString(Qt::ISODate) : QStringLiteral("None"));
     text += QStringLiteral("Operator alias: %1 (manual label associated with last observed MAC and LAN; not verified identity)\n\n").arg(d.alias.isEmpty()?QStringLiteral("None"):d.alias);
@@ -905,7 +1005,7 @@ QString Window::inspect_services(Ip address) {
     const auto lan=*displayed_lan_; const auto mac=devices_.at(address).mac;
     const auto current=[this,lan,address,mac]{return displayed_lan_&&*displayed_lan_==lan&&devices_.contains(address)&&devices_.at(address).mac==mac&&still_available(lan);};
     ServiceDialog dialog(lan,address,storage_.intelligence_path(),devices_.at(address).services,devices_.at(address).services_at,this,current,storage_.cpe_path(),&storage_,alias_key_for(devices_.at(address)));
-    dialog.exec();
+    prepare_accessible_dialog(&dialog);dialog.exec();
     if(current()) {
         devices_.at(address).services=dialog.observations(); devices_.at(address).services_at=dialog.observed_at(); update_inspector();
         return dialog.research_id();
@@ -1020,7 +1120,7 @@ void Window::refresh_dhcp() {
 void Window::show_dhcp() {
     if (!dhcp_lan_ || displayed_lan_ != dhcp_lan_) return;
     if (!still_available(*dhcp_lan_)) { clear_dhcp(); return; }
-    QDialog dialog(this); dialog.setWindowTitle(QStringLiteral("Imported DHCP claims — snapshot")); dialog.resize(800, 520);
+    QDialog dialog(this); dialog.setWindowTitle(QStringLiteral("Imported DHCP claims: snapshot")); dialog.resize(800, 520);
     auto* layout = new QVBoxLayout(&dialog);
     auto* text = new QPlainTextEdit(&dialog); text->setReadOnly(true); layout->addWidget(text);
     QString output = QStringLiteral("Scope: %1 · imported UTC %2\nSnapshot view; not live presence. Close and reopen for current expiry/association.\n\n").arg(scope_text(dhcp_lan_->scope), dhcp_at_.toString(Qt::ISODate));
@@ -1034,7 +1134,7 @@ void Window::show_dhcp() {
     }
     text->setPlainText(output);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog); layout->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject); dialog.exec();
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject); prepare_accessible_dialog(&dialog);dialog.exec();
 }
 void Window::load_manufacturers(const QString& path) {
     const QFileInfo info(path);
@@ -1099,10 +1199,10 @@ QString inventory_key(const Lan& lan) {
 void Window::update_dashboard() {
     if (!dashboard_summary_) return;
     dashboard_summary_->setText(summary_->text()); status_message(dashboard_capture_,status_tone(capture_status_),capture_status_text_);
-    status_message(dashboard_discovery_,status_tone(status_),status_->text());
+    status_message(dashboard_discovery_,status_tone(status_),status_plain_text(status_));
     status_message(dashboard_storage_,storage_.combined_tone(),QStringLiteral("Raw: %1\nSQLite: %2").arg(storage_.recording_summary(), storage_.index_status.isEmpty() ? QStringLiteral("No saved inventory yet") : storage_.index_status));
-    if (!storage_.settings_status.isEmpty()) status_message(dashboard_storage_,storage_.combined_tone(),dashboard_storage_->text() + QStringLiteral("\n") + storage_.settings_status);
-    if (!capture_.active() && last_traffic_.size() == 4) status_message(dashboard_capture_,status_tone(capture_status_),dashboard_capture_->text() + QStringLiteral("\nLast saved capture totals (not live): In %1 B | Out %2 B | LAN %3 B · %4").arg(last_traffic_[0].toString(), last_traffic_[1].toString(), last_traffic_[2].toString(), last_traffic_[3].toString()));
+    if (!storage_.settings_status.isEmpty()) status_message(dashboard_storage_,storage_.combined_tone(),status_plain_text(dashboard_storage_) + QStringLiteral("\n") + storage_.settings_status);
+    if (!capture_.active() && last_traffic_.size() == 4) status_message(dashboard_capture_,status_tone(capture_status_),status_plain_text(dashboard_capture_) + QStringLiteral("\nLast saved capture totals (not live): In %1 B | Out %2 B | LAN %3 B · %4").arg(last_traffic_[0].toString(), last_traffic_[1].toString(), last_traffic_[2].toString(), last_traffic_[3].toString()));
 }
 void Window::save_inventory() {
     if (!dirty_ || !displayed_lan_ || restoring_ || devices_.empty()) return;

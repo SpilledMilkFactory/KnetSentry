@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "keyboard_navigation.hpp"
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
@@ -25,6 +26,7 @@ inline QString table_copy_field(QString value) {
 // tooltips or a subsequently refreshed/selected row.
 inline void install_table_copy_menu(QTableWidget* table) {
     table->setContextMenuPolicy(Qt::CustomContextMenu);
+    keyboard_context_menu(table,[table](const QPoint& pos){table->customContextMenuRequested(pos);});
     QObject::connect(table, &QTableWidget::customContextMenuRequested, table, [table](const QPoint& pos) {
         const auto index = table->indexAt(pos);
         if (!index.isValid()) return;

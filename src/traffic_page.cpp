@@ -298,8 +298,8 @@ void TrafficPage::show_page(bool older, std::int64_t anchor) {
     older_->setEnabled(rows->size() == 200);
     status_message(query_status_,StatusTone::success,QStringLiteral("%1 rows · newest imported first (not capture-time order) · one indexed location · %2").arg(row).arg(path));
     if (anchor > 0) {
-        if (!rows->empty() && rows->front().id == anchor) { table_->selectRow(0); status_message(query_status_,StatusTone::success,query_status_->text() + QStringLiteral(" · Example packet ID %1 selected").arg(static_cast<qlonglong>(anchor))); }
-        else status_message(query_status_,StatusTone::warning,query_status_->text() + QStringLiteral(" · Example packet is no longer retained; showing older related rows if available."));
+        if (!rows->empty() && rows->front().id == anchor) { table_->selectRow(0); status_message(query_status_,StatusTone::success,status_plain_text(query_status_) + QStringLiteral(" · Example packet ID %1 selected").arg(static_cast<qlonglong>(anchor))); }
+        else status_message(query_status_,StatusTone::warning,status_plain_text(query_status_) + QStringLiteral(" · Example packet is no longer retained; showing older related rows if available."));
     }
 }
 }

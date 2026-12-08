@@ -48,8 +48,8 @@ constexpr auto limit = static_cast<qint64>(cve::max_page_bytes);
 CvePage::CvePage(const QString& path, QWidget* parent, Catalog mode, const QString& dictionary_path, const QString& settings_path) : QWidget(parent), path_(path), dictionary_path_(dictionary_path), mode_(mode) {
     bool restore_auto_sync=false;
     auto* layout = new QVBoxLayout(this);
-    auto* title = new QLabel((is_cpe()?QStringLiteral("CPE intelligence — official product dictionary"):QStringLiteral("CVE intelligence — local vulnerability catalog")), this);
-    if(is_match()) title->setText(QStringLiteral("CPE Match Criteria — official NVD dictionary associations"));
+    auto* title = new QLabel((is_cpe()?QStringLiteral("CPE intelligence: official product dictionary"):QStringLiteral("CVE intelligence: local vulnerability catalog")), this);
+    if(is_match()) title->setText(QStringLiteral("CPE Match Criteria: official NVD dictionary associations"));
     auto font = title->font(); font.setBold(true); font.setPointSize(font.pointSize() + 4); title->setFont(font); layout->addWidget(title);
     auto* warning = new QLabel(QStringLiteral("Research only: a CVE or CPE match is not proof that a device is vulnerable. No device, packet, hostname or MAC data is sent to NVD. The catalog is only as complete and current as the pages you import."), this);
     if(is_match()) warning->setText(QStringLiteral("Targeted public Match Criteria research. UUIDs link CVE criteria to official dictionary names, not installed products. Local records may be incomplete or stale. No automatic requests."));

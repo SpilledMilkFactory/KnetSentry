@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "status_message.hpp"
 #include "table_copy_menu.hpp"
+#include "keyboard_navigation.hpp"
 #include "service_dialog.hpp"
 #include "cve_page.hpp"
 #include "remediation_dialog.hpp"
@@ -35,7 +36,7 @@ void setup(QTableWidget* table,const QStringList& columns) {install_table_copy_m
 }
 ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const std::map<quint16,ServiceObservation>& saved,const QDateTime& saved_at,QWidget* parent,std::function<bool()> current,const QString& cpe_path,Storage* storage,const QString& history_key)
     :QDialog(parent),current_(std::move(current)),lan_(lan),target_(target),path_(path),cpe_path_(cpe_path),storage_(storage),history_key_(history_key),observations_(saved),observed_at_(saved_at) {
-    setWindowTitle(QStringLiteral("Services and CVE applicability — ")+q(ipv4(target_)));
+    setWindowTitle(QStringLiteral("Services and CVE applicability: ")+q(ipv4(target_)));
     if(screen()) resize(qMax(360,qMin(1160,screen()->availableGeometry().width()-40)),qMax(300,qMin(820,screen()->availableGeometry().height()-60)));
     auto* layout=new QVBoxLayout(this);
     auto* note=new QLabel(QStringLiteral("TCP inspection targets only this selected LAN address. Scan checks 19 TCP ports sequentially. Fixed HTTP HEAD on 80, 8000, 8080, 8888; TLS on 443 and 8443, with HEAD only after certificate validation against the selected IP. No certificate bypass, credentials, redirects or exploit attempts. Remote responses are unverified claims."),this);
@@ -84,7 +85,7 @@ ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const 
         auto* content=new QVBoxLayout(&dialog);
         auto* info=new QLabel(QStringLiteral("Source criteria and bounds, not verified device applicability. Copy a public matchCriteriaId to Intelligence → Match Criteria to research its official dictionary associations. Configuration excerpts may be incomplete; open the original CVE for full context."),&dialog);info->setWordWrap(true);content->addWidget(info);
         auto* details=new QPlainTextEdit(&dialog);details->setObjectName(QStringLiteral("matchCriteriaDetails"));details->setReadOnly(true);details->setPlainText(item->data(Qt::UserRole).toString());content->addWidget(details);
-        auto* close=new QPushButton(QStringLiteral("Close"),&dialog);content->addWidget(close);connect(close,&QPushButton::clicked,&dialog,&QDialog::accept);dialog.exec();
+        auto* close=new QPushButton(QStringLiteral("Close"),&dialog);content->addWidget(close);connect(close,&QPushButton::clicked,&dialog,&QDialog::accept);prepare_accessible_dialog(&dialog);dialog.exec();
     });
     remediation_=new QPushButton(QStringLiteral("Research selected remediation…"),this); remediation_->setObjectName(QStringLiteral("researchDeviceRemediation")); layout->addWidget(remediation_);
     connect(remediation_,&QPushButton::clicked,this,[this]{
@@ -127,6 +128,7 @@ void ServiceDialog::choose_cpe(){
         if(!choice) {status_box(&picker,StatusTone::warning,QStringLiteral("Choose product"),QStringLiteral("Select an active entry with supported literal vendor/product identifiers and wait for local loading to finish.")); return;}
         picker.accept();
     });
+    prepare_accessible_dialog(&picker);
     if(picker.exec()!=QDialog::Accepted||!choice||!target_current()) return;
     const QSignalBlocker a(vendor_),b(product_),c(version_),d(part_);
     part_->setCurrentIndex(part_->findData(q(choice->part))); vendor_->setText(q(choice->vendor)); product_->setText(q(choice->name)); version_->clear(); manual_=true; dictionary_candidate_=true; historical_candidate_=false; invalidate_assessment();
@@ -206,7 +208,7 @@ void ServiceDialog::show_history(){
     });
     connect(latest,&QPushButton::clicked,&history,[&]{load({});});connect(next,&QPushButton::clicked,&history,[&]{if(!page.rows.empty()){const auto& last=page.rows.back();load({last.at,last.id});}});
     connect(use,&QPushButton::clicked,&history,[&]{choice=selected_product();if(choice&&target_current())history.accept();});connect(close,&QPushButton::clicked,&history,&QDialog::reject);
-    load({});const auto result=history.exec();
+    load({});prepare_accessible_dialog(&history);const auto result=history.exec();
     disconnect(table,nullptr,&history,nullptr);
     if(result!=QDialog::Accepted||!choice||!target_current())return;
     const QSignalBlocker a(vendor_),b(product_),c(version_),d(part_);part_->setCurrentIndex(0);vendor_->setText(q(choice->vendor));product_->setText(q(choice->name));version_->setText(q(choice->version));manual_=false;dictionary_candidate_=false;historical_candidate_=true;invalidate_assessment();
@@ -246,9 +248,9 @@ void ServiceDialog::complete_assessment(){
     const auto result=job_.get(); poll_.stop();
     if(!target_current()) {invalidate_assessment(); status_message(assessment_status_,StatusTone::warning,QStringLiteral("Device association changed; results discarded.")); return;}
     cursor_=result.next; more_=result.more&&result.error.empty();
-    candidates_->setRowCount(0); for(const auto& candidate:result.rows){const int row=candidates_->rowCount(); candidates_->insertRow(row); cell(candidates_,row,0,q(candidate.id)); cell(candidates_,row,1,result.product_only?QStringLiteral("Product association — applicability undetermined"):candidate.version_match?QStringLiteral("Potential upstream version match"):QStringLiteral("Manual review — conditions unknown")); cell(candidates_,row,2,q(candidate.score)); cell(candidates_,row,3,q(candidate.criteria)); candidates_->item(row,3)->setData(Qt::UserRole,q(candidate.details));}
+    candidates_->setRowCount(0); for(const auto& candidate:result.rows){const int row=candidates_->rowCount(); candidates_->insertRow(row); cell(candidates_,row,0,q(candidate.id)); cell(candidates_,row,1,result.product_only?QStringLiteral("Product association: applicability undetermined"):candidate.version_match?QStringLiteral("Potential upstream version match"):QStringLiteral("Manual review: conditions unknown")); cell(candidates_,row,2,q(candidate.score)); cell(candidates_,row,3,q(candidate.criteria)); candidates_->item(row,3)->setData(Qt::UserRole,q(candidate.details));}
     candidates_->resizeColumnsToContents();
-    status_message(assessment_status_,!result.error.empty()?StatusTone::error:!result.indexed||more_?StatusTone::warning:StatusTone::success,(result.product_only?QStringLiteral("Product-only research; version not evaluated; applicability undetermined. "):QString{})+(historical_candidate_&&!result.product_only?QStringLiteral("Historical reported version only; current applicability undetermined. "):QString{})+(result.indexed?QStringLiteral("Indexed lookup · "):QStringLiteral("Catalog scan (index absent or not current) — use Prepare / refresh local CVE product index for faster research · "))+QStringLiteral("%1 candidate(s) on this page · %2 records examined this pass · %3. No match is not a clean-device guarantee. Catalog updates between pages may affect results. %4").arg(static_cast<qulonglong>(result.rows.size())).arg(result.examined).arg(!result.error.empty()?QStringLiteral("Incomplete / failed"):more_?QStringLiteral("Partial — continue to inspect more records"):(result.indexed?QStringLiteral("Reached end of indexed product candidates"):QStringLiteral("Reached end of current catalog")),q(result.error))); update_controls();
+    status_message(assessment_status_,!result.error.empty()?StatusTone::error:!result.indexed||more_?StatusTone::warning:StatusTone::success,(result.product_only?QStringLiteral("Product-only research; version not evaluated; applicability undetermined. "):QString{})+(historical_candidate_&&!result.product_only?QStringLiteral("Historical reported version only; current applicability undetermined. "):QString{})+(result.indexed?QStringLiteral("Indexed lookup · "):QStringLiteral("Catalog scan (index absent or not current) — use Prepare / refresh local CVE product index for faster research · "))+QStringLiteral("%1 candidate(s) on this page · %2 records examined this pass · %3. No match is not a clean-device guarantee. Catalog updates between pages may affect results. %4").arg(static_cast<qulonglong>(result.rows.size())).arg(result.examined).arg(!result.error.empty()?QStringLiteral("Incomplete / failed"):more_?QStringLiteral("Partial: continue to inspect more records"):(result.indexed?QStringLiteral("Reached end of indexed product candidates"):QStringLiteral("Reached end of current catalog")),q(result.error))); update_controls();
 }
 void ServiceDialog::update_controls(){
     const bool idle=!browsing_&&!scanning_&&!busy(); scan_->setEnabled(idle); history_button_->setEnabled(idle&&storage_&&!history_key_.isEmpty()); browse_button_->setEnabled(idle); stop_->setEnabled(browsing_||scanning_||busy()); evaluate_->setEnabled(idle&&!path_.isEmpty()); product_research_->setEnabled(idle&&!path_.isEmpty()); criteria_detail_->setEnabled(idle&&candidates_->currentRow()>=0); remediation_->setEnabled(idle&&candidates_->currentRow()>=0); index_button_->setEnabled(idle&&!path_.isEmpty()); continue_->setEnabled(idle&&more_); research_->setEnabled(idle&&candidates_->currentRow()>=0); services_->setEnabled(idle); part_->setEnabled(idle); dictionary_->setEnabled(idle&&!cpe_path_.isEmpty()); for(auto* field:{vendor_,product_,version_}) field->setEnabled(idle);
