@@ -115,6 +115,10 @@ int main(){
         check(product_index.indexed&&product_index.product_only&&equal(product_scan,product_index)&&product_index.examined==4,"product-only indexed parity");
         const auto product_ignored=assess(expanded_path,{"fixture","printer_firmware","not-the-installed-version","o"},0,nullptr,ResearchMode::product_only);
         check(equal(product_index,product_ignored),"product-only mode ignores entered version");
+        const auto product_wildcard_version=assess(expanded_path,{"fixture","printer_firmware","*","o"},0,nullptr,ResearchMode::product_only);
+        check(product_wildcard_version.error.empty()&&equal(product_index,product_wildcard_version),"product-only ignores invalid exact version without weakening strict mode");
+        check(!assess(expanded_path,{"fixture","printer_firmware","*","o"}).error.empty(),"exact-version mode still rejects wildcard");
+        check(!assess(expanded_path,{"fixture","printer_firmware","","x"},0,nullptr,ResearchMode::product_only).error.empty(),"product-only invalid part refusal");
         check(!assess(expanded_path,{"*","printer_firmware","","o"},0,nullptr,ResearchMode::product_only).error.empty(),"product wildcard refusal");
         rows.clear();for(unsigned i=0;i<105;++i) rows.push_back(record(96000+i,m(specific,uuid)));
         check(import_page(expanded_path,page(rows)).changed==105,"product-only pagination fixture");

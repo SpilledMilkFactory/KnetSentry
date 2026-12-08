@@ -198,8 +198,11 @@ IndexBuild prepare_product_index(const std::string& path,const std::atomic_bool*
 Assessment assess(const std::string& path,const identity::Product& product,std::int64_t after,const std::atomic_bool* stop,ResearchMode mode) {
     Assessment result; result.next=after; result.product_only=mode==ResearchMode::product_only;
     try {
-        auto validated=product;
-        if(result.product_only) validated.version="1";
+        // Product-only validation uses a literal placeholder, never the supplied version.
+        // Construct it directly to avoid GCC 12's optimized string assignment -Wrestrict diagnostic.
+        const auto validated=result.product_only
+            ? identity::Product{product.vendor,product.name,"1",product.part}
+            : product;
         require(identity::valid_product(validated)&&after>=0,"Choose a CPE part and enter a literal lowercase vendor/product; version-specific mode requires an exact version");
         require(!path.empty()&&path.find('\0')==std::string::npos,"CVE database unavailable");
         Budget budget{Clock::now()+std::chrono::seconds(15),stop};
