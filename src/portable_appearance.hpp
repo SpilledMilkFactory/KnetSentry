@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "ui_scale_geometry.hpp"
 #include <QDir>
 #include <QFileInfo>
 #include <QSettings>
@@ -12,7 +13,6 @@
 #include <mach-o/dyld.h>
 #endif
 namespace ks {
-inline int validated_ui_scale(int value) { return value==125||value==150?value:100; }
 inline QString portable_data_root(QDir dir) {
 #ifdef Q_OS_MACOS
     QDir bundle(dir);

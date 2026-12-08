@@ -58,6 +58,34 @@ struct WindowTest {
         check(matches.size()==1);matches.front()->activated();
     }
     static void run() {
+        // Large work areas must retain the same baseline client dimensions;
+        // constrained work areas must retain the same baseline decoration margins.
+        for(int percent:{100,125,150}) {
+            const auto logical=[percent](int units){return window_logical_units(units,percent);};
+            const auto width=[percent](int available){return startup_window_extent(available,1920,24,320,percent);};
+            const auto height=[percent](int available){return startup_window_extent(available,1080,64,240,percent);};
+            check(width(logical(3840))==logical(1920)&&height(logical(2160))==logical(1080));
+            check(std::abs(width(logical(1920))*percent-1896*100)<=150);
+            check(std::abs(height(logical(1080))*percent-1016*100)<=150);
+            check(std::abs(width(logical(1280))*percent-1256*100)<=150);
+            check(std::abs(height(logical(720))*percent-656*100)<=150);
+            check(width(100)==100&&height(80)==80);
+        }
+        check(startup_window_extent(3840,1920,24,320,999)==1920);
+        // Exercise actual enlarged-page minimum sizes and the startup resize path
+        // in Qt logical units, without changing the running test process's DPI.
+        for(int percent:{125,150}) {
+            qApp->setProperty("ksStartupScale",percent);
+            Window scaled(true);
+            const auto available=scaled.screen()->availableGeometry().size();
+            const QSize expected(startup_window_extent(available.width(),1920,24,320,percent),
+                                 startup_window_extent(available.height(),1080,64,240,percent));
+            scaled.show(); QApplication::processEvents();
+            check(scaled.size()==expected);
+            check(!scaled.approved_&&!scaled.capture_.active());
+        }
+        qApp->setProperty("ksStartupScale",100);
+        std::cout<<"Scale-compensated startup window geometry and enlarged layout constraints: PASS\n";
         const auto system_base = QApplication::palette().color(QPalette::Base);
         Window w(true);
         check(w.width() <= 1920 && w.height() <= 1080);

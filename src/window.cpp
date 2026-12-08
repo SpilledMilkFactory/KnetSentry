@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "status_message.hpp"
 #include "keyboard_navigation.hpp"
+#include "ui_scale_geometry.hpp"
 #include <utility>
 #include "window.hpp"
 #include "traffic_page.hpp"
@@ -214,10 +215,13 @@ Window::Window(bool temporary) : storage_(temporary) {
     apply_colorblind_mode(storage_.colorblind);
     system_style_ = QApplication::style()->objectName();
     setWindowTitle(QStringLiteral("KnetSentry"));
-    // Default 1080p window; leave room for decorations on smaller displays.
-    const auto available = screen() ? screen()->availableGeometry().size() : QSize(1920, 1080);
-    resize(std::min(1920, std::max(320, available.width() - 24)),
-           std::min(1080, std::max(240, available.height() - 64)));
+    // Keep the default client area constant relative to native platform DPI,
+    // independently of the accessibility multiplier applied before QApplication.
+    const int startup_scale=validated_ui_scale(qApp->property("ksStartupScale").toInt());
+    const auto available = screen() ? screen()->availableGeometry().size() :
+        QSize(window_logical_units(1920,startup_scale),window_logical_units(1080,startup_scale));
+    const QSize startup_size(startup_window_extent(available.width(),1920,24,320,startup_scale),
+                             startup_window_extent(available.height(),1080,64,240,startup_scale));
     auto* root = new QWidget(this);
     auto* layout = new QVBoxLayout(root);
     auto* heading_row = new QHBoxLayout;
@@ -404,11 +408,11 @@ Window::Window(bool temporary) : storage_(temporary) {
     for(int percent:{100,125,150})scale_selector->addItem(QString::number(percent)+QLatin1Char('%'),percent);
     scale_selector->setCurrentIndex(scale_selector->findData(storage_.ui_scale));scale_label->setBuddy(scale_selector);
     scale_selector->setAccessibleName(QStringLiteral("UI scale"));
+    scale_selector->setToolTip(QStringLiteral("Scale interface contents after restart without enlarging or shrinking the default main window."));
     appearance->addWidget(scale_label);appearance->addWidget(scale_selector);
     auto* colorblind=new QCheckBox(QStringLiteral("Colorblind mode"),accessibility);colorblind->setObjectName(QStringLiteral("colorblindMode"));colorblind->setChecked(storage_.colorblind);
     appearance->addWidget(colorblind);appearance->addStretch();
     auto* scale_status=new QLabel(accessibility);scale_status->setObjectName(QStringLiteral("uiScaleStatus"));scale_status->setWordWrap(true);
-    const int startup_scale=qMax(100,qApp->property("ksStartupScale").toInt());
     const auto show_scale=[this,scale_status,startup_scale]{
         status_message(scale_status,!storage_.settings_status.isEmpty()?StatusTone::error:storage_.ui_scale!=startup_scale?StatusTone::notice:StatusTone::neutral,
             !storage_.settings_status.isEmpty()?storage_.settings_status:QStringLiteral("Active UI scale: %1% · Saved preference: %2%.").arg(startup_scale).arg(storage_.ui_scale)+
@@ -610,6 +614,8 @@ Window::Window(bool temporary) : storage_(temporary) {
     for (const auto& path : {QStringLiteral("/usr/share/ieee-data/oui.txt"), QStringLiteral("/usr/share/misc/oui.txt")}) {
         if (QFileInfo(path).isFile()) { load_manufacturers(path); if (manufacturers_.size()) break; }
     }
+    // Size after the central widget, scrollable enlarged pages and theme are set.
+    resize(startup_size);
 }
 void Window::apply_theme() {
     if (storage_.theme == Theme::system) {
