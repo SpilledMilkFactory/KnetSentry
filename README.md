@@ -89,4 +89,4 @@ Settings → Accessibility also offers portable 100%, 125% and 150% application 
 
 ## Compact service inspector
 
-The Services and CVE applicability inspector groups history beside inspection controls and match-criteria/remediation actions in one bottom row, prioritizing the two scrollable results tables. Close the inspector using the window close control or Escape.
+The Services and CVE applicability inspector groups history beside inspection controls and match-criteria/remediation actions in one bottom row, prioritizing the two scrollable results tables while reserving a compact separate row for DNS-SD evidence. Close the inspector using the window close control or Escape.

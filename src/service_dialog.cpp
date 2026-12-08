@@ -54,10 +54,11 @@ ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const 
     services_=new QTableWidget(this); services_->setObjectName(QStringLiteral("serviceObservations")); setup(services_,{QStringLiteral("TCP port"),QStringLiteral("Observation"),QStringLiteral("Protocol"),QStringLiteral("Reported CPE product"),QStringLiteral("Version"),QStringLiteral("Response evidence")}); layout->addWidget(services_,1);
     browse_button_=new QPushButton(QStringLiteral("Approve DNS-SD advertisement lookup…"),this);
     browse_button_->setObjectName(QStringLiteral("browseDeviceAdvertisements")); layout->addWidget(browse_button_);
-    advertisements_=new QPlainTextEdit(this); advertisements_->setObjectName(QStringLiteral("deviceAdvertisements")); advertisements_->setReadOnly(true); advertisements_->setMaximumHeight(210);
-    // Keep the scrollable DNS-SD preview compact; give surplus height to the two tables.
-    advertisements_->setMinimumHeight(qMax(75,advertisements_->minimumSizeHint().height()));
-    advertisements_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);
+    advertisements_=new QPlainTextEdit(this); advertisements_->setObjectName(QStringLiteral("deviceAdvertisements")); advertisements_->setReadOnly(true);
+    // Reserve an actual layout row: Ignored can under-allocate the preview and
+    // let its enforced widget height overlap the following assessment label.
+    advertisements_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+    advertisements_->setFixedHeight(qMax(75,advertisements_->minimumSizeHint().height()));
     status_message(advertisements_,StatusTone::notice,QStringLiteral("No lookup performed. Advertisements are responder claims, not verified installed services.")); layout->addWidget(advertisements_);
     connect(browse_button_,&QPushButton::clicked,this,[this]{
         if(browsing_||scanning_||busy()||!target_current()||!lan_.scope.contains(target_)||!still_available(lan_)) return;
@@ -69,7 +70,7 @@ ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const 
             status_message(advertisements_,!complete?StatusTone::warning:rows.isEmpty()?StatusTone::notice:StatusTone::success,QStringLiteral("%1 · UTC %2 · unverified responder claims; advertised endpoints not contacted; absence proves nothing.\n%3").arg(complete?QStringLiteral("Bounded lookup finished"):QStringLiteral("Partial / unavailable"),QDateTime::currentDateTimeUtc().toString(Qt::ISODate),rows.isEmpty()?QStringLiteral("No matching advertisements observed"):rows.join(QLatin1Char('\n')))); save_dns_history(rows,complete); update_controls();
         },[this]{return target_current()&&lan_.scope.contains(target_)&&still_available(lan_);});
     });
-    auto* assessment_note=new QLabel(QStringLiteral("Choose a reported or dictionary product. Research product CVEs without a version, or assess an independently established exact version. Both are offline research; product associations and upstream version leads do not prove installed software or vulnerability."),this); assessment_note->setWordWrap(true); layout->addWidget(assessment_note);
+    auto* assessment_note=new QLabel(QStringLiteral("Choose a reported or dictionary product. Research product CVEs without a version, or assess an independently established exact version. Both are offline research; product associations and upstream version leads do not prove installed software or vulnerability."),this); assessment_note->setObjectName(QStringLiteral("deviceAssessmentDescription")); assessment_note->setWordWrap(true); layout->addWidget(assessment_note);
     dictionary_=new QPushButton(QStringLiteral("Choose product from local CPE dictionary…"),this); dictionary_->setObjectName(QStringLiteral("chooseDeviceCpe")); layout->addWidget(dictionary_);
     connect(dictionary_,&QPushButton::clicked,this,[this]{choose_cpe();});
     auto* input=new QHBoxLayout;
