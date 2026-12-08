@@ -24,6 +24,10 @@ struct Search {
 };
 Import import_page(const std::string& path, const std::string& json, std::int64_t expected_start = -1, int expected_limit = 2000);
 Search search(const std::string& path, const std::string& term, const std::string& after = {});
+// A catalog-local checkpoint, never inferred from the newest individual record.
+struct SyncCheckpoint { std::string utc, error; };
+SyncCheckpoint sync_checkpoint(const std::string& path, bool dictionary);
+std::string save_sync_checkpoint(const std::string& path, bool dictionary, const std::string& utc);
 struct Remediation { std::string text, error; };
 // Read-only research for one retained CVE; never fetch or execute reference content.
 Remediation remediation(const std::string& path, const std::string& id);

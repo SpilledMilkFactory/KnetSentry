@@ -99,6 +99,8 @@ Storage::Storage(bool temporary, qint64 segment_limit, const QString& settings_f
     auto_index = settings_.value(QStringLiteral("autoIndex"), true).toBool();
     const auto stored_theme = settings_.value(QStringLiteral("theme"), QStringLiteral("system")).toString();
     theme = stored_theme == QStringLiteral("light") ? Theme::light : stored_theme == QStringLiteral("dark") ? Theme::dark : Theme::system;
+    discovery_minutes = std::clamp(settings_.value(QStringLiteral("discoveryMinutes"),2).toInt(),1,1440);
+    repeat_discovery = settings_.value(QStringLiteral("repeatDiscovery"),true).toBool();
     raw_days = std::clamp(settings_.value(QStringLiteral("rawDays"), 0).toInt(), 0, 3650);
     index_days = std::clamp(settings_.value(QStringLiteral("indexDays"), 0).toInt(), 0, 3650);
     pressure_days = std::clamp(settings_.value(QStringLiteral("pressureDays"), 0).toInt(), 0, 3650);
@@ -189,6 +191,7 @@ void Storage::persist() {
     };
     settings_.setValue(QStringLiteral("id"), namespace_); store(QStringLiteral("raw"), raw); store(QStringLiteral("indexed"), indexed);
     settings_.setValue(QStringLiteral("theme"), theme == Theme::light ? QStringLiteral("light") : theme == Theme::dark ? QStringLiteral("dark") : QStringLiteral("system"));
+    settings_.setValue(QStringLiteral("discoveryMinutes"),discovery_minutes); settings_.setValue(QStringLiteral("repeatDiscovery"),repeat_discovery);
     settings_.setValue(QStringLiteral("autoIndex"), auto_index); settings_.setValue(QStringLiteral("record"), record); settings_.setValue(QStringLiteral("fullPackets"), full_packets); settings_.setValue(QStringLiteral("rawDays"), raw_days);
     settings_.setValue(QStringLiteral("indexDays"), index_days); settings_.setValue(QStringLiteral("reserve"), reserve_mib); settings_.setValue(QStringLiteral("pressureDays"), pressure_days); settings_.sync();
     if (settings_.status() != QSettings::NoError) settings_status = QStringLiteral("Portable settings could not be saved");

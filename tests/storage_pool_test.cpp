@@ -179,7 +179,7 @@ int main(int argc, char** argv) try {
         CHECK(local.add(local.raw, primary));
         CHECK(!local.raw.back().portable_default);
         local.reserve_mib = 0;
-        local.theme = ks::Theme::dark; local.record = true; local.persist();
+        local.theme = ks::Theme::dark; local.record = true; local.discovery_minutes=7; local.repeat_discovery=false; local.persist();
         CHECK(local.settings_status.isEmpty());
         CHECK(local.save(QStringLiteral("portable-scope"), QByteArray("portable snapshot")));
         local.start_recording(); local.packet(QByteArray(42, 'p'), 42, 6, 1); local.stop_recording();
@@ -194,6 +194,7 @@ int main(int argc, char** argv) try {
     {
         ks::Storage local(false, 128, moved_ini, true);
         CHECK(local.theme == ks::Theme::dark);
+        CHECK(local.discovery_minutes==7&&!local.repeat_discovery);
         CHECK(local.raw.size() == 2 && local.indexed.size() == 1);
         CHECK(local.raw.front().path == QDir(moved).filePath(QStringLiteral("raw")));
         CHECK(local.indexed.front().path == QDir(moved).filePath(QStringLiteral("indexed")));

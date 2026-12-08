@@ -9,7 +9,9 @@
 #include <QByteArray>
 #include <QTimer>
 #include <QElapsedTimer>
+#include <QDateTime>
 #include <future>
+class QCheckBox;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -23,7 +25,7 @@ namespace ks {
 class CvePage : public QWidget {
 public:
     enum class Catalog { cve, cpe, cpe_picker, match };
-    explicit CvePage(const QString& path, QWidget* parent = nullptr, Catalog mode = Catalog::cve, const QString& dictionary_path = {});
+    explicit CvePage(const QString& path, QWidget* parent = nullptr, Catalog mode = Catalog::cve, const QString& dictionary_path = {}, const QString& settings_path = {});
     std::optional<identity::Product> selected_cpe() const;
     ~CvePage() override;
     void import_file(const QString& filename);
@@ -42,6 +44,19 @@ private:
     void start_import(QByteArray bytes, int offset, int count);
     void fetch();
     void begin_bulk(bool modified);
+    void begin_sync(bool automatic);
+    void sync_window(const QDateTime& start);
+    void schedule_check();
+    bool persist_auto_sync(bool enabled);
+    void show_sync_schedule(const QDateTime& covered);
+    QDateTime sync_target_, full_start_, last_covered_;
+    QTimer schedule_timer_;
+    QCheckBox* auto_sync_{};
+    QSpinBox* sync_days_{};
+    QLabel* sync_status_{};
+    QString schedule_key_, settings_path_;
+    bool automatic_run_{};
+    qint64 sync_received_{}, sync_changed_{};
     void request_page(const QUrl& url, int offset, int count);
     void bulk_page();
     int request_wait_ms() const;

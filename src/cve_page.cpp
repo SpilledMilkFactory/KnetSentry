@@ -5,6 +5,10 @@
 #include "remediation_dialog.hpp"
 #include "cve_retry.hpp"
 #include <QAbstractItemView>
+#include <QApplication>
+#include <QCheckBox>
+#include <QInputDialog>
+#include <QSettings>
 #include <QDateTime>
 #include <QFile>
 #include <QFileDialog>
@@ -39,7 +43,8 @@ namespace {
 QString q(const std::string& value) { return QString::fromStdString(value); }
 constexpr auto limit = static_cast<qint64>(cve::max_page_bytes);
 }
-CvePage::CvePage(const QString& path, QWidget* parent, Catalog mode, const QString& dictionary_path) : QWidget(parent), path_(path), dictionary_path_(dictionary_path), mode_(mode) {
+CvePage::CvePage(const QString& path, QWidget* parent, Catalog mode, const QString& dictionary_path, const QString& settings_path) : QWidget(parent), path_(path), dictionary_path_(dictionary_path), mode_(mode) {
+    bool restore_auto_sync=false;
     auto* layout = new QVBoxLayout(this);
     auto* title = new QLabel((is_cpe()?QStringLiteral("CPE intelligence — official product dictionary"):QStringLiteral("CVE intelligence — local vulnerability catalog")), this);
     if(is_match()) title->setText(QStringLiteral("CPE Match Criteria — official NVD dictionary associations"));
@@ -58,15 +63,38 @@ CvePage::CvePage(const QString& path, QWidget* parent, Catalog mode, const QStri
     offset_ = new QSpinBox(box); offset_->setRange(0, std::numeric_limits<int>::max()); offset_->setPrefix(QStringLiteral("Offset: "));
     fetch_ = new QPushButton(QStringLiteral("Fetch NVD page (HTTPS)…"), box);
     web_row->addWidget(remote_term_, 1); web_row->addWidget(offset_); web_row->addWidget(fetch_); controls->addLayout(web_row);
-    auto* note = new QLabel((is_cpe()?QStringLiteral("Fetch individual pages or explicitly start a full paginated CPE dictionary download. No automatic Internet access or API key. Full downloads may require gigabytes of disk and a long time."):QStringLiteral("Fetch individual pages or explicitly start a full paginated CVE download. No automatic Internet access or API key. Full downloads may require gigabytes of disk and a long time.")), box);
+    auto* note = new QLabel((is_cpe()?QStringLiteral("Fetch individual pages or explicitly start a full paginated CPE dictionary download. Automatic sync is optional and explicitly authorized; no API key. Full downloads may require gigabytes of disk and a long time."):QStringLiteral("Fetch individual pages or explicitly start a full paginated CVE download. Optional automatic sync requires authorization; no API key. Full downloads may require gigabytes of disk and a long time.")), box);
+    if(!is_cpe()&&!is_match())note->setText(QStringLiteral("Fetch individual pages or approve a full catalog download. Optional automatic sync requires authorization. No API key."));
     if(is_match()) note->setText(QStringLiteral("Fetch a bounded page by public matchCriteriaId or CVE ID. Use the reported next offset for additional pages. Import saved API JSON pages offline. No full-catalog download is required."));
     note->setWordWrap(true); controls->addWidget(note);
     auto* bulk_row = new QHBoxLayout;
     bulk_button_ = new QPushButton((is_cpe()?QStringLiteral("Download full CPE dictionary…"):QStringLiteral("Download full CVE catalog…")), box); bulk_button_->setObjectName((is_cpe()?QStringLiteral("downloadCpeCatalog"):QStringLiteral("downloadCveCatalog")));
-    update_button_ = new QPushButton(QStringLiteral("Update last 30 days…"), box);
+    update_button_ = new QPushButton(QStringLiteral("Sync now…"), box);
     stop_button_ = new QPushButton(QStringLiteral("Stop download"), box);
     bulk_row->addWidget(bulk_button_); bulk_row->addWidget(update_button_); bulk_row->addWidget(stop_button_); bulk_row->addStretch(); controls->addLayout(bulk_row);
-    auto* bulk_note = new QLabel(QStringLiteral("Full download uses the Offset field (0 starts from the beginning). Record the next offset to resume later; NVD can change between requests, so a finished pass is not a verified point-in-time mirror. Temporary failures retry the same page with bounded backoff. The 30-day update does not cover longer gaps."), box);
+    update_button_->setToolTip(QStringLiteral("Synchronize new and modified NVD records since the last successful sync, regardless of the automatic schedule. Existing unchanged records are preserved. A first sync requires a known full-catalog baseline."));
+    auto* schedule_row=new QHBoxLayout;
+    auto_sync_=new QCheckBox(QStringLiteral("Auto-sync every"),box);
+    sync_days_=new QSpinBox(box); sync_days_->setRange(1,365); sync_days_->setSuffix(QStringLiteral(" days")); sync_days_->setValue(1);
+    auto_sync_->setToolTip(QStringLiteral("Opt in to scheduled NVD synchronization while the application is open. Unchecking revokes approval and cancels an active automatic sync."));
+    auto_sync_->setObjectName(QStringLiteral("autoNvdSync")); sync_days_->setObjectName(QStringLiteral("nvdSyncDays"));
+    sync_status_=new QLabel(QStringLiteral("Automatic sync off (authorization required)."),box); sync_status_->setWordWrap(true); mark_status(sync_status_,StatusTone::notice);
+    schedule_row->addWidget(auto_sync_); schedule_row->addWidget(sync_days_); schedule_row->addWidget(sync_status_,1); controls->addLayout(schedule_row);
+    if(is_match()||local_only()){auto_sync_->hide();sync_days_->hide();sync_status_->hide();}
+    if(!settings_path.isEmpty()&&!path_.isEmpty()&&!is_match()&&!local_only()&&!QFileInfo(settings_path).isSymLink()) {
+        settings_path_=settings_path;
+        schedule_key_=is_cpe()?QStringLiteral("cpeSyncDays"):QStringLiteral("cveSyncDays");
+        QSettings settings(settings_path,QSettings::IniFormat);settings.setFallbacksEnabled(false);
+        sync_days_->setValue(std::clamp(settings.value(schedule_key_,1).toInt(),1,365));
+        restore_auto_sync=settings.status()==QSettings::NoError&&settings.value(schedule_key_+QStringLiteral("Enabled"),false).toBool();
+        connect(sync_days_,&QSpinBox::valueChanged,this,[this,settings_path](int days){
+            const QFileInfo file(settings_path), parent(file.absolutePath());
+            if(file.isSymLink()||!parent.isDir()||!parent.isWritable()||parent.isSymLink()||parent.canonicalFilePath()!=parent.absoluteFilePath()){status_message(sync_status_,StatusTone::error,QStringLiteral("Sync interval could not be saved safely."));return;}
+            QSettings preferences(settings_path,QSettings::IniFormat);preferences.setFallbacksEnabled(false);preferences.setValue(schedule_key_,days);preferences.sync();
+            if(preferences.status()!=QSettings::NoError)status_message(sync_status_,StatusTone::error,QStringLiteral("Sync interval could not be saved."));
+        });
+    }
+    auto* bulk_note = new QLabel(QStringLiteral("Full download uses the Offset field (0 starts from the beginning). Record the next offset to resume later; NVD can change between requests, so a finished pass is not a verified point-in-time mirror. Temporary failures retry the same page with bounded backoff. Sync uses a durable catalog checkpoint; long gaps are split into bounded date windows."), box);
     if(is_match()) {bulk_button_->setObjectName(QStringLiteral("unusedMatchBulk"));bulk_button_->hide();update_button_->hide();bulk_note->hide();stop_button_->setText(QStringLiteral("Stop request"));}
     bulk_note->setWordWrap(true); controls->addWidget(bulk_note); layout->addWidget(box); if(local_only()) box->hide();
     status_ = new QLabel(QStringLiteral("No import performed in this session."), this); status_->setWordWrap(true); status_->setTextFormat(Qt::PlainText); layout->addWidget(status_); mark_status(status_,StatusTone::notice);
@@ -95,10 +123,31 @@ CvePage::CvePage(const QString& path, QWidget* parent, Catalog mode, const QStri
     connect(next_, &QPushButton::clicked, this, [this] { start_search(true); });
     connect(fetch_, &QPushButton::clicked, this, [this] { fetch(); });
     connect(bulk_button_, &QPushButton::clicked, this, [this] { begin_bulk(false); });
-    connect(update_button_, &QPushButton::clicked, this, [this] { begin_bulk(true); });
+    connect(update_button_, &QPushButton::clicked, this, [this] { begin_sync(false); });
+    connect(auto_sync_,&QCheckBox::toggled,this,[this](bool enabled){
+        if(!enabled){
+            schedule_timer_.stop();
+            const bool saved=persist_auto_sync(false);
+            status_message(sync_status_,saved?StatusTone::notice:StatusTone::error,saved?QStringLiteral("Automatic sync off."):QStringLiteral("Automatic sync stopped for this session, but the setting could not be saved. Check settings before restarting."));
+            if(saved&&last_covered_.isValid())show_sync_schedule(last_covered_);
+            if(bulk_&&automatic_run_&&!stopping_)stop_button_->click();
+            return;
+        }
+        const auto checkpoint=cve::sync_checkpoint(path_.toStdString(),is_cpe());
+        const auto covered=QDateTime::fromString(q(checkpoint.utc).left(23)+QStringLiteral("Z"),Qt::ISODateWithMs);
+        if(is_match()||local_only()||!checkpoint.error.empty()||!covered.isValid()||covered.date().year()<1990||covered>QDateTime::currentDateTimeUtc()){
+            const QSignalBlocker blocker(auto_sync_);auto_sync_->setChecked(false);
+            status_message(sync_status_,StatusTone::warning,QStringLiteral("Use Sync now to establish a successful baseline first."));return;
+        }
+        if(QMessageBox::question(this,QStringLiteral("Authorize scheduled NVD sync"),QStringLiteral("Allow automatic HTTPS requests to NVD for this catalog at the selected interval while KnetSentry is open, including future launches if portable settings are available? Only public modification dates and page offsets are sent. Uncheck to revoke approval; Stop download also turns this schedule off."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes){const QSignalBlocker blocker(auto_sync_);auto_sync_->setChecked(false);return;}
+        if(!persist_auto_sync(true)){const QSignalBlocker blocker(auto_sync_);auto_sync_->setChecked(false);status_message(sync_status_,StatusTone::error,QStringLiteral("Automatic sync authorization could not be saved."));return;}
+        show_sync_schedule(covered);schedule_timer_.start();schedule_check();
+    });
+    schedule_timer_.setInterval(60000);connect(&schedule_timer_,&QTimer::timeout,this,[this]{schedule_check();});
+    connect(sync_days_,&QSpinBox::valueChanged,this,[this](int){if(auto_sync_->isChecked())schedule_check();});
     bulk_timer_.setSingleShot(true); connect(&bulk_timer_, &QTimer::timeout, this, [this] { bulk_page(); });
     connect(stop_button_, &QPushButton::clicked, this, [this] {
-        stopping_=true; stop_button_->setEnabled(false); bulk_timer_.stop();
+        stopping_=true; auto_sync_->setChecked(false); stop_button_->setEnabled(false); bulk_timer_.stop();
         if(reply_) reply_->abort();
         else if(!job_.valid()) end_bulk(QStringLiteral("Download stopped"));
         else status_message(status_,StatusTone::notice,QStringLiteral("Stopping after the current page transaction…"));
@@ -108,12 +157,24 @@ CvePage::CvePage(const QString& path, QWidget* parent, Catalog mode, const QStri
     connect(table_, &QTableWidget::currentCellChanged, this, [this](int row,int,int previous,int) { if(row!=previous) start_detail(); });
     poll_.setInterval(50); connect(&poll_, &QTimer::timeout, this, [this] { complete(); });
     set_busy(false);
+    if(!local_only()&&!is_match()&&!path_.isEmpty()&&QFileInfo::exists(path_)){
+        const auto checkpoint=cve::sync_checkpoint(path_.toStdString(),is_cpe());
+        const auto covered=QDateTime::fromString(q(checkpoint.utc).left(23)+QStringLiteral("Z"),Qt::ISODateWithMs);
+        if(!checkpoint.error.empty()||!covered.isValid()||covered.date().year()<1990||covered>QDateTime::currentDateTimeUtc()){
+            status_message(sync_status_,StatusTone::warning,QStringLiteral("No valid sync checkpoint; use Sync now for an existing complete catalog."));
+            if(restore_auto_sync&&!persist_auto_sync(false))status_message(sync_status_,StatusTone::error,QStringLiteral("Invalid checkpoint; automatic sync off, but could not save revocation. Check settings."));
+        } else {
+            if(restore_auto_sync){const QSignalBlocker blocker(auto_sync_);auto_sync_->setChecked(true);schedule_timer_.start();}
+            show_sync_schedule(covered);
+        }
+    }
+    if(restore_auto_sync&&!QFileInfo::exists(path_)&&!persist_auto_sync(false))status_message(sync_status_,StatusTone::error,QStringLiteral("Catalog missing; automatic sync off, but could not save revocation. Check settings."));
     if (!path_.isEmpty() && QFileInfo::exists(path_) && !is_cpe() && !is_match()) start_search(false);
     else if (!path_.isEmpty() && QFileInfo::exists(path_)) status_message(catalog_,StatusTone::notice,QStringLiteral("Local dictionary available. Search to browse."));
     else status_message(catalog_,StatusTone::warning,QStringLiteral("No local catalog yet. Import or fetch a page to begin."));
 }
 CvePage::~CvePage() {
-    poll_.stop(); bulk_timer_.stop();
+    poll_.stop(); bulk_timer_.stop(); schedule_timer_.stop();
     if(reply_) { disconnect(reply_, nullptr, this, nullptr); reply_->abort(); }
     if(job_.valid()) job_.wait();
     if(active_remote_==this) active_remote_=nullptr;
@@ -121,6 +182,7 @@ CvePage::~CvePage() {
 void CvePage::set_busy(bool busy) {
     busy_=busy; const bool ready=!busy&&!bulk_&&!path_.isEmpty();
     bulk_button_->setEnabled(ready&&!is_match()); update_button_->setEnabled(ready&&!is_match()); stop_button_->setEnabled((bulk_||(is_match()&&reply_))&&!stopping_);
+    auto_sync_->setEnabled(!is_match()&&!local_only()&&!path_.isEmpty()&&(ready||auto_sync_->isChecked()));
     import_->setEnabled(ready); search_->setEnabled(ready); fetch_->setEnabled(ready); next_->setEnabled(ready&&more_);
     remote_term_->setEnabled(ready); offset_->setEnabled(ready); term_->setEnabled(ready); table_->setEnabled(ready); if(auto* guidance=findChild<QPushButton*>(QStringLiteral("researchCatalogRemediation"))) guidance->setEnabled(ready&&table_->currentRow()>=0&&table_->item(table_->currentRow(),0));
 }
@@ -207,15 +269,66 @@ void CvePage::fetch() {
     active_remote_=this; request_page(url,offset_->value(),100);
 }
 void CvePage::begin_bulk(bool modified) {
-    if(is_match()) return;
-    if(busy_||bulk_||!remote_available()||!usable_for_import()) return;
-    if(QMessageBox::question(this,QStringLiteral("Download public NVD data"), modified ? (is_cpe()?QStringLiteral("Fetch all CPE records modified in the last 30 days from NVD? Only public dates and pagination are sent."):QStringLiteral("Fetch all CVE records modified in the last 30 days from NVD? Only public dates and pagination are sent.")) : (is_cpe()?QStringLiteral("Download all NVD CPE pages starting at the displayed offset? This may require gigabytes of free space and many requests. Only public pagination is sent. You can stop after any page."):QStringLiteral("Download all NVD CVE pages starting at the displayed offset? This may require gigabytes of free space and many requests. Only public pagination is sent. You can stop after any page.")),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
-    if(!remote_available()) return;
-    active_remote_=this; bulk_=true; stopping_=false; modified_=modified; bulk_count_=is_cpe()?2000:500; bulk_retries_=0; bulk_offset_=modified?0:offset_->value();
-    const auto now=QDateTime::currentDateTimeUtc(); modified_start_=now.addDays(-30).toString(Qt::ISODateWithMs); modified_end_=now.toString(Qt::ISODateWithMs);
-    set_busy(true);
-    if(const auto wait=request_wait_ms(); wait>0) status_message(status_,StatusTone::warning,QStringLiteral("Waiting %1 seconds for NVD request cooldown at offset %2…").arg((wait+999)/1000).arg(bulk_offset_));
-    bulk_page();
+    if(modified){begin_sync(false);return;}
+    if(is_match()||local_only()||busy_||bulk_||!remote_available()||!usable_for_import())return;
+    if(QMessageBox::question(this,QStringLiteral("Download public NVD data"),QStringLiteral("Download all NVD pages starting at the displayed offset? This may require gigabytes of free space and many requests. Only public pagination is sent. You can stop after any page."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+    if(!remote_available())return;
+    active_remote_=this;bulk_=true;stopping_=false;modified_=false;bulk_count_=is_cpe()?2000:500;bulk_retries_=0;bulk_offset_=offset_->value();
+    full_start_=bulk_offset_==0?QDateTime::currentDateTimeUtc():QDateTime{}; automatic_run_=false;
+    set_busy(true);bulk_page();
+}
+bool CvePage::persist_auto_sync(bool enabled) {
+    if(settings_path_.isEmpty())return true; // Isolated pages: session-only consent.
+    const QFileInfo file(settings_path_), parent(file.absolutePath());
+    if(file.isSymLink()||!parent.isDir()||!parent.isWritable()||parent.isSymLink()||parent.canonicalFilePath()!=parent.absoluteFilePath())return false;
+    QSettings preferences(settings_path_,QSettings::IniFormat);preferences.setFallbacksEnabled(false);
+    preferences.setValue(schedule_key_+QStringLiteral("Enabled"),enabled);preferences.sync();
+    return preferences.status()==QSettings::NoError;
+}
+void CvePage::show_sync_schedule(const QDateTime& covered) {
+    last_covered_=covered;
+    const auto suffix=auto_sync_->isChecked()?QStringLiteral(" · next due UTC: ")+covered.addDays(sync_days_->value()).toString(Qt::ISODate):QStringLiteral(" · auto-sync off");
+    const bool due=covered.addDays(sync_days_->value())<=QDateTime::currentDateTimeUtc();
+    status_message(sync_status_,due?StatusTone::warning:StatusTone::success,QStringLiteral("Last covered UTC: ")+covered.toString(Qt::ISODate)+suffix+(due?QStringLiteral(" · sync due"):QString{}));
+}
+void CvePage::schedule_check() {
+    if(!auto_sync_->isChecked()||busy_||bulk_||active_remote_||QApplication::activeModalWidget())return;
+    const auto now=QDateTime::currentDateTimeUtc();
+    const auto checkpoint=cve::sync_checkpoint(path_.toStdString(),is_cpe());
+    const auto last=QDateTime::fromString(q(checkpoint.utc).left(23)+QStringLiteral("Z"),Qt::ISODateWithMs);
+    if(!checkpoint.error.empty()||!last.isValid()||last.date().year()<1990||last>now){auto_sync_->setChecked(false);status_message(sync_status_,StatusTone::warning,QStringLiteral("Automatic sync paused: catalog checkpoint unavailable or invalid."));return;}
+    show_sync_schedule(last);
+    if(last.addDays(sync_days_->value())<=now){
+        if(!usable_for_import()){auto_sync_->setChecked(false);status_message(sync_status_,StatusTone::warning,QStringLiteral("Automatic sync paused: storage unavailable."));return;}
+        begin_sync(true);
+    }
+}
+void CvePage::begin_sync(bool automatic) {
+    if(is_match()||local_only()||busy_||bulk_||!remote_available()||!usable_for_import())return;
+    if(automatic&&!auto_sync_->isChecked())return;
+    const auto checkpoint=cve::sync_checkpoint(path_.toStdString(),is_cpe());
+    if(!checkpoint.error.empty()){status_message(status_,StatusTone::warning,q(checkpoint.error));return;}
+    const auto now=QDateTime::currentDateTimeUtc();
+    auto baseline=QDateTime::fromString(q(checkpoint.utc).left(23)+QStringLiteral("Z"),Qt::ISODateWithMs);
+    if(checkpoint.utc.empty()){
+        if(automatic)return;
+        bool accepted=false;
+        const auto value=QInputDialog::getText(this,QStringLiteral("Establish catalog sync baseline"),QStringLiteral("For an existing complete catalog, enter a UTC date (YYYY-MM-DD) no later than the START of its last full download. This is your coverage assertion, not inferred from individual record dates. If coverage is uncertain, cancel and perform a full download from offset zero."),QLineEdit::Normal,{},&accepted);
+        if(!accepted)return;
+        const auto day=QDate::fromString(value,Qt::ISODate);
+        if(day.isValid()&&day.toString(Qt::ISODate)==value)baseline=QDateTime::fromString(value+QStringLiteral("T00:00:00.000Z"),Qt::ISODateWithMs);
+    }
+    if(!baseline.isValid()||baseline>now||baseline.date().year()<1990){status_message(status_,StatusTone::warning,QStringLiteral("Invalid or future catalog baseline; no synchronization started."));return;}
+    if(!automatic&&QMessageBox::question(this,QStringLiteral("Sync public NVD catalog"),QStringLiteral("Fetch new and modified records since %1 UTC with a two-day overlap? Only public dates and pagination are sent. Existing newer records are preserved.").arg(baseline.toString(Qt::ISODate)),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+    if(!remote_available()||busy_||bulk_)return;
+    active_remote_=this;bulk_=true;stopping_=false;modified_=true;full_start_={};bulk_count_=is_cpe()?2000:500;bulk_retries_=0;
+    sync_target_=now;automatic_run_=automatic;sync_received_=0;sync_changed_=0;sync_window(baseline.addDays(-2));set_busy(true);bulk_page();
+}
+void CvePage::sync_window(const QDateTime& start) {
+    bulk_offset_=0;bulk_retries_=0;
+    modified_start_=start.toString(Qt::ISODateWithMs);
+    modified_end_=std::min(start.addDays(119),sync_target_).toString(Qt::ISODateWithMs);
+    status_message(status_,StatusTone::notice,QStringLiteral("Synchronizing UTC window %1 through %2…").arg(modified_start_,modified_end_));
 }
 int CvePage::request_wait_ms() const {
     const auto spacing=request_clock_.isValid()?std::max<qint64>(0,cve::request_spacing_ms-request_clock_.elapsed()):0;
@@ -241,17 +354,19 @@ bool CvePage::retry_bulk_page(bool timeout, bool transient, qint64 retry_after, 
     bulk_page(); return true;
 }
 void CvePage::end_bulk(const QString& message, StatusTone tone) {
-    bulk_timer_.stop(); bulk_=false; stopping_=false;
+    bulk_timer_.stop(); bulk_=false; stopping_=false; full_start_={}; sync_target_={}; automatic_run_=false;
+    if(tone==StatusTone::error&&auto_sync_->isChecked())auto_sync_->setChecked(false);
     if(active_remote_==this) active_remote_=nullptr;
     if(!modified_) offset_->setValue(bulk_offset_);
-    status_message(status_,tone,message+QStringLiteral(" · next offset %1. Committed pages retained.").arg(bulk_offset_));
+    const auto progress=modified_?QStringLiteral(" · %1 received / %2 new or updated this run. Committed pages retained.%3").arg(sync_received_).arg(sync_changed_).arg(!is_cpe()&&sync_changed_>0?QStringLiteral(" CVE changes may require an approved product-index refresh."):QString{}):QStringLiteral(" · next offset %1. Committed pages retained.").arg(bulk_offset_);
+    status_message(status_,tone==StatusTone::success&&modified_&&!is_cpe()&&sync_changed_>0?StatusTone::warning:tone,message+progress);
     set_busy(false); start_search(false);
 }
 void CvePage::request_page(const QUrl& url, int offset, int count) {
     QNetworkRequest request(url); request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
     request.setAttribute(QNetworkRequest::CookieLoadControlAttribute,QNetworkRequest::Manual); request.setAttribute(QNetworkRequest::CookieSaveControlAttribute,QNetworkRequest::Manual);
     request.setRawHeader("Accept","application/json");
-    received_.clear(); too_large_=false; timed_out_=false; set_busy(true); status_message(status_,StatusTone::notice,QStringLiteral("Fetching NVD page at offset %1 over HTTPS…").arg(offset));
+    received_.clear(); too_large_=false; timed_out_=false; set_busy(true); status_message(status_,StatusTone::notice,QStringLiteral("Fetching NVD page at offset %1 over HTTPS…").arg(offset)+(bulk_&&modified_?QStringLiteral(" UTC window %1 — %2").arg(modified_start_,modified_end_):QString{}));
     request_clock_.start();
     auto* reply=network_->get(request); reply_=reply; reply->setReadBufferSize(limit+1); if(is_match()) stop_button_->setEnabled(true);
     auto* idle=new QTimer(reply); idle->setSingleShot(true); idle->setTimerType(Qt::PreciseTimer);
@@ -321,10 +436,32 @@ void CvePage::complete() {
             if(!r.imported.error.empty()) { const auto error=QStringLiteral("Import failed; no page committed: ")+q(r.imported.error); if(bulk_) end_bulk(error,StatusTone::error); else status_message(status_,StatusTone::error,error); return; }
             if(bulk_) {
                 if(r.imported.next>std::numeric_limits<int>::max()) { end_bulk(QStringLiteral("NVD offset exceeded supported range"),StatusTone::error); return; }
+                if(modified_){sync_received_+=r.imported.received;sync_changed_+=r.imported.changed;}
                 bulk_offset_=static_cast<int>(r.imported.next);
                 bulk_retries_=0;
                 if(!modified_) offset_->setValue(bulk_offset_);
-                if(stopping_||r.imported.next>=r.imported.total) { end_bulk(stopping_?QStringLiteral("Download stopped"):QStringLiteral("NVD reported end of paginated results (not a verified snapshot)"),stopping_?StatusTone::notice:StatusTone::success); return; }
+                if(stopping_) {end_bulk(QStringLiteral("Download stopped; sync checkpoint unchanged"));return;}
+                if(r.imported.next>=r.imported.total) {
+                    if(modified_) {
+                        const auto end=QDateTime::fromString(modified_end_,Qt::ISODateWithMs);
+                        if(!end.isValid()||!sync_target_.isValid()||end>sync_target_){end_bulk(QStringLiteral("Invalid sync window; checkpoint unchanged"),StatusTone::error);return;}
+                        if(end<sync_target_){sync_window(end);set_busy(true);bulk_page();return;}
+                        const auto error=cve::save_sync_checkpoint(path_.toStdString(),is_cpe(),sync_target_.toString(Qt::ISODateWithMs).toStdString());
+                        if(!error.empty()){end_bulk(QStringLiteral("Pages committed but checkpoint save failed: ")+q(error),StatusTone::error);return;}
+                        show_sync_schedule(sync_target_);
+                        end_bulk(QStringLiteral("Incremental sync completed (not a verified snapshot)"),StatusTone::success);return;
+                    }
+                    if(full_start_.isValid()) {
+                        const auto checkpoint=cve::sync_checkpoint(path_.toStdString(),is_cpe());
+                        if(!checkpoint.error.empty()){end_bulk(QStringLiteral("Full pass committed but checkpoint unavailable: ")+q(checkpoint.error),StatusTone::warning);return;}
+                        if(checkpoint.utc.empty()){
+                            const auto error=cve::save_sync_checkpoint(path_.toStdString(),is_cpe(),full_start_.toString(Qt::ISODateWithMs).toStdString());
+                            if(!error.empty()){end_bulk(QStringLiteral("Full pass committed but checkpoint save failed: ")+q(error),StatusTone::warning);return;}
+                            show_sync_schedule(full_start_);
+                        }
+                    }
+                    end_bulk(QStringLiteral("NVD reported end of paginated results (not a verified snapshot)"),StatusTone::success);return;
+                }
                 status_message(status_,StatusTone::success,QStringLiteral("Committed through offset %1 of %2. Waiting for next NVD request…").arg(bulk_offset_).arg(static_cast<qlonglong>(r.imported.total)));
                 set_busy(true); bulk_page(); return;
             }
