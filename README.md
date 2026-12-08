@@ -71,3 +71,12 @@ Authorized DHCP attribution: explicitly import a local IPv4 dnsmasq lease snapsh
 Persistent historical software inventory: completed approved selected-device TCP observations and returned DNS-SD claims are retained locally in `software.sqlite` in the indexed storage pool, with scoped MAC association, timestamps, bounded offline browsing and exact product filtering. Historical evidence is not current installed software or vulnerability proof. See [User guide](docs/USER_GUIDE.md).
 
 Optimized offline product-to-CVE research: explicitly prepare/refresh a resumable derived index in the local CVE database through the selected-device inspector. Ready/current coverage narrows candidate selection before the unchanged conservative version evaluator; incomplete or stale coverage falls back to the original bounded scan. See [User Guide](docs/USER_GUIDE.md#optimized-product-to-cve-lookup).
+
+
+### Expanded CPE applicability and Match Criteria research
+
+The selected-device inspector provides separate offline product-only research and exact-version assessment. Product-only research uses the literal CPE part/vendor/product and does not evaluate an installed version; every returned association has applicability undetermined. Both modes use the existing complete/current product index or bounded scan fallback. The selected candidate detail exposes relevant source match strings, matchCriteriaId UUIDs, version bounds and configuration excerpts. Source excerpts are bounded; consult the complete original CVE for context.
+
+Intelligence → Match Criteria supports explicit targeted NVD Match Criteria API 2.0 requests by public CVE ID or match UUID, or import of saved API JSON pages. The separate portable `cpe_match.sqlite` cache retains official match strings, timestamps, status, bounds, original records and associated dictionary names/UUIDs. Local cross-reference distinguishes active, deprecated, absent and conflicting dictionary records. No full-catalog mirror or automatic fetch is required. No device information is transmitted. Dictionary relationships do not establish installed software or device vulnerability.
+
+Exact-version research remains conservative: unsupported expressions, unresolved environmental conditions and uncertain version bounds require manual review. Arbitrary wildcard/escaped product identities and complete nested Boolean configuration evaluation are not supported. No confirmed-vulnerability verdict is produced.

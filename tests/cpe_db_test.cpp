@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "cpe_db.hpp"
+#include "cpe_match.hpp"
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -48,6 +49,38 @@ int main() {
         found=search(path,""); check(found.rows.size()==100&&found.more&&found.count==105,"bounded first page");
         const auto last=search(path,"",found.rows.back().id); check(last.rows.size()==5&&!last.more&&last.rows.front().id>found.rows.back().id,"keyset continuation");
         check(!import_page(path,page(record(106,name,"2025-02-30T00:00:00.000"),1)).error.empty(),"invalid timestamp");
+        const auto match_path=(dir/"cpe_match.sqlite").string();
+        const std::string mid="00000000-0000-4000-8000-000000000010";
+        const std::string match_record=R"JSON({"matchString":{"matchCriteriaId":"00000000-0000-4000-8000-000000000010","created":"2025-01-01T00:00:00.000","lastModified":"2025-01-02T00:00:00.000","cpeLastModified":"2025-01-02T00:00:00.000","status":"Active","criteria":"cpe:2.3:o:fixture:printer_firmware:*:*:*:*:*:*:*:*","versionStartIncluding":"1.0","versionEndExcluding":"3.0","matches":[{"cpeName":"cpe:2.3:o:fixture:printer_firmware:2.0:*:*:*:*:*:*:*","cpeNameId":"00000000-0000-4000-8000-000000000001"}]}})JSON";
+        auto match_page=[](const std::string& data,int n,int start=0,int total=-1){return "{\"format\":\"NVD_CPEMatchString\",\"version\":\"2.0\",\"startIndex\":"+std::to_string(start)+",\"resultsPerPage\":"+std::to_string(n)+",\"totalResults\":"+std::to_string(total<0?n:total)+",\"matchStrings\":["+data+"]}";};
+        const auto mi=ks::cpe_match::import_page(match_path,match_page(match_record,1,0,2),0,10);
+        check(mi.error.empty()&&mi.changed==1&&mi.next==1&&mi.total==2,"Match Criteria import and continuation");
+        check(ks::cpe_match::import_page(match_path,match_page(match_record,1)).changed==0,"Match Criteria duplicate");
+        const auto mf=ks::cpe_match::search(match_path,"printer_firmware");
+        check(mf.error.empty()&&mf.rows.size()==1&&mf.rows[0].id==mid&&mf.rows[0].status=="Active"&&mf.rows[0].description=="Dictionary links: 1","Match Criteria search and association count");
+        check(ks::cpe_match::search(match_path,"%' OR 1=1").rows.empty(),"literal match search");
+        const auto match_bytes=bytes(match_path);
+        const auto md=ks::cpe_match::detail(match_path,mid,error);
+        check(error.empty()&&md.find("versionStartIncluding")!=std::string::npos&&md.find("00000000-0000-4000-8000-000000000001")!=std::string::npos,"retained source range and CPE dictionary UUID");
+        check(bytes(match_path)==match_bytes,"read-only Match Criteria query");
+        const auto dict_before=bytes(path); const auto ctx=ks::cpe_match::dictionary_context(md,path);
+        check(ctx.find("Local dictionary entry: Deprecated")!=std::string::npos&&ctx.find(name)!=std::string::npos,"exact dictionary UUID/name and deprecation cross-reference");
+        check(bytes(path)==dict_before,"cross-reference does not mutate dictionary");
+        check(ks::cpe_match::dictionary_context(md,(dir/"missing_match.sqlite").string()).find("unavailable")!=std::string::npos&&!std::filesystem::exists(dir/"missing_match.sqlite"),"missing dictionary explicitly unavailable");
+        auto revised=match_record; revised.replace(revised.find("cpeLastModified\":\"2025-01-02")+18,10,"2025-01-03");
+        const auto updated=ks::cpe_match::import_page(match_path,match_page(revised,1));
+        check(updated.error.empty()&&updated.changed==1,"relationship-only revision");
+        check(ks::cpe_match::import_page(match_path,match_page(match_record,1)).changed==0,"old relationship does not roll back newer data");
+        auto inactive=revised; inactive.replace(inactive.find("lastModified\":\"2025-01-02")+15,10,"2025-01-04");inactive.replace(inactive.find("Active"),6,"Inactive");
+        check(ks::cpe_match::import_page(match_path,match_page(inactive,1)).changed==1,"inactive update");
+        check(ks::cpe_match::search(match_path,mid).rows[0].status=="Inactive","inactive status retained");
+        auto malformed=match_record;malformed.replace(malformed.find("00000000-0000-4000-8000-000000000001"),36,"invalid");
+        auto second=match_record;second.replace(second.find(mid),36,"00000000-0000-4000-8000-000000000011");
+        check(!ks::cpe_match::import_page(match_path,match_page(second+","+malformed,2)).error.empty()&&ks::cpe_match::search(match_path,"").count==1,"malformed dictionary association rolls back page");
+        check(!ks::cpe_match::import_page(match_path,match_page(match_record,1),1,10).error.empty(),"Match Criteria offset refusal");
+        check(!ks::cpe_match::import_page(match_path,initial).error.empty(),"wrong catalog format refusal");
+        check(!ks::cpe_match::search((dir/"missing_match.sqlite").string(),"").error.empty()&&!std::filesystem::exists(dir/"missing_match.sqlite"),"no missing catalog creation on read");
+        std::cout<<"Match Criteria atomic import, UUID/range/association provenance, monotonic relationship updates, and offline search: PASS\n";
         std::filesystem::remove_all(dir); std::cout<<"CPE atomic import, deprecation, source retention, literal search, pagination and version-free selection: PASS\n";
     } catch(const std::exception& e) {std::cerr<<e.what()<<'\n'; std::filesystem::remove_all(dir); return 1;}
 }

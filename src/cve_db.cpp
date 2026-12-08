@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "cve_db.hpp"
 #include "cpe_db.hpp"
+#include "cpe_match.hpp"
 #include <sstream>
 #include <sqlite3.h>
 #include <algorithm>
@@ -235,4 +236,103 @@ std::string detail(const std::string& path,const std::string& id,std::string& er
         auto value=text(s.get(),0); field(value,2*1024*1024); return value;
     } catch(const std::exception& e) {error=e.what(); return {};}
 }
+}
+
+namespace ks::cpe_match {
+namespace {
+using namespace ks::cve;
+std::string uuid(std::string id) {
+    for(auto& ch:id) if(ch>='A'&&ch<='F') ch=static_cast<char>(ch-'A'+'a');
+    check(cpe::uuid_ok(id),"Invalid NVD match or dictionary UUID"); return id;
+}
+void criterion(const std::string& value) {
+    field(value,2048); check(value.starts_with("cpe:2.3:")&&std::all_of(value.begin(),value.end(),[](unsigned char ch){return ch>32&&ch<127;}),"Invalid CPE match string");
+    // Abstract match strings may contain wildcard part/vendor/product, unlike dictionary names.
+    unsigned separators=0;
+    for(std::size_t i=0;i<value.size();++i) {if(value[i]=='\\') {check(++i<value.size(),"Dangling CPE escape");} else if(value[i]==':') ++separators;}
+    check(separators==12,"Invalid CPE match component count");
+}
+}
+cve::Import import_page(const std::string& path,const std::string& json,std::int64_t expected_start,int expected_limit) {
+    cve::Import result;
+    try {
+        check(!json.empty()&&json.size()<=max_page_bytes,"NVD JSON page must be 1 byte to 16 MiB");
+        auto deadline=Clock::now()+std::chrono::seconds(30); auto db=open(path,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE,deadline); auto* d=db.get();
+        auto meta=prepare(d,"SELECT json_extract(?1,'$.format'),json_extract(?1,'$.version'),json_type(?1,'$.matchStrings'),json_array_length(?1,'$.matchStrings'),json_extract(?1,'$.startIndex'),json_extract(?1,'$.totalResults'),json_extract(?1,'$.resultsPerPage')");
+        bind(meta.get(),1,json); sqlcheck(sqlite3_step(meta.get())==SQLITE_ROW,d);
+        check(text(meta.get(),0)=="NVD_CPEMatchString"&&text(meta.get(),1)=="2.0"&&text(meta.get(),2)=="array","Expected NVD Match Criteria API 2.0 JSON page");
+        for(int i=3;i<=6;++i) check(sqlite3_column_type(meta.get(),i)==SQLITE_INTEGER,"Invalid Match Criteria pagination");
+        const auto n=sqlite3_column_int64(meta.get(),3),start=sqlite3_column_int64(meta.get(),4),total=sqlite3_column_int64(meta.get(),5),declared=sqlite3_column_int64(meta.get(),6);
+        check(expected_limit>0&&expected_limit<=500&&n>=0&&n<=expected_limit&&start>=0&&total>=start&&n<=total-start&&declared==n&&(expected_start<0||start==expected_start)&&(n>0||start==total),"Unexpected Match Criteria page offset, size or progress"); meta.reset();
+        exec(d,"PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS match_criteria(id TEXT PRIMARY KEY,created TEXT NOT NULL,modified TEXT NOT NULL,cpe_modified TEXT NOT NULL,status TEXT NOT NULL,criteria TEXT NOT NULL,record_json TEXT NOT NULL);");
+        auto rows=prepare(d,R"SQL(SELECT json_type(p.value,'$.matchString'),json_extract(p.value,'$.matchString.matchCriteriaId'),json_extract(p.value,'$.matchString.created'),json_extract(p.value,'$.matchString.lastModified'),json_extract(p.value,'$.matchString.status'),json_extract(p.value,'$.matchString.criteria'),json_extract(p.value,'$.matchString'),json_extract(p.value,'$.matchString.cpeLastModified'),json_type(p.value,'$.matchString.cpeLastModified'),json_type(p.value,'$.matchString.matches') FROM json_each(?,'$.matchStrings') p)SQL");
+        bind(rows.get(),1,json);
+        auto put=prepare(d,"INSERT INTO match_criteria VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET created=excluded.created,modified=excluded.modified,cpe_modified=excluded.cpe_modified,status=excluded.status,criteria=excluded.criteria,record_json=excluded.record_json WHERE excluded.modified>=match_criteria.modified AND excluded.cpe_modified>=match_criteria.cpe_modified AND (excluded.modified>match_criteria.modified OR excluded.cpe_modified>match_criteria.cpe_modified)");
+        auto links=prepare(d,"SELECT json_type(value),json_type(value,'$.cpeName'),json_type(value,'$.cpeNameId'),json_extract(value,'$.cpeName'),json_extract(value,'$.cpeNameId') FROM json_each(?,'$.matches')");
+        auto bounds=prepare(d,"SELECT json_type(?1,'$.versionStartIncluding'),json_type(?1,'$.versionStartExcluding'),json_type(?1,'$.versionEndIncluding'),json_type(?1,'$.versionEndExcluding')");
+        int step,received=0,changed=0;
+        while((step=sqlite3_step(rows.get()))==SQLITE_ROW) {
+            check(text(rows.get(),0)=="object","Invalid Match Criteria object");
+            for(int i=1;i<=6;++i) check(sqlite3_column_type(rows.get(),i)==SQLITE_TEXT,"Invalid Match Criteria field type");
+            const auto id=uuid(text(rows.get(),1)),created=date(text(rows.get(),2)),modified=date(text(rows.get(),3)),status=text(rows.get(),4),value=text(rows.get(),5),record=text(rows.get(),6);
+            const bool has_cpe_date=sqlite3_column_type(rows.get(),8)!=SQLITE_NULL;
+            check(!has_cpe_date||text(rows.get(),8)=="text","Invalid CPE relationship timestamp");
+            const auto cpe_modified=has_cpe_date?date(text(rows.get(),7)):std::string{};
+            check(modified>=created&&(status=="Active"||status=="Inactive"),"Invalid Match Criteria status or dates"); criterion(value); field(record,max_page_bytes);
+            check(sqlite3_column_type(rows.get(),9)==SQLITE_NULL||text(rows.get(),9)=="array","Invalid matching dictionary list");
+            bind(bounds.get(),1,record); sqlcheck(sqlite3_step(bounds.get())==SQLITE_ROW,d);
+            for(int i=0;i<4;++i) check(sqlite3_column_type(bounds.get(),i)==SQLITE_NULL||text(bounds.get(),i)=="text","Invalid Match Criteria version boundary");
+            sqlite3_reset(bounds.get()); sqlite3_clear_bindings(bounds.get());
+            bind(links.get(),1,record); int lr;
+            while((lr=sqlite3_step(links.get()))==SQLITE_ROW) {
+                check(text(links.get(),0)=="object"&&text(links.get(),1)=="text"&&text(links.get(),2)=="text","Invalid dictionary association");
+                check(!cpe::components(text(links.get(),3)).empty(),"Invalid associated dictionary name"); (void)uuid(text(links.get(),4));
+            }
+            sqlcheck(lr==SQLITE_DONE,d); sqlite3_reset(links.get()); sqlite3_clear_bindings(links.get());
+            bind(put.get(),1,id); bind(put.get(),2,created); bind(put.get(),3,modified); bind(put.get(),4,cpe_modified); bind(put.get(),5,status); bind(put.get(),6,value); bind(put.get(),7,record);
+            sqlcheck(sqlite3_step(put.get())==SQLITE_DONE,d); changed+=sqlite3_changes(d); ++received; sqlite3_reset(put.get()); sqlite3_clear_bindings(put.get());
+        }
+        sqlcheck(step==SQLITE_DONE,d); check(received==n,"Incomplete Match Criteria page"); rows.reset(); put.reset(); exec(d,"COMMIT;");
+        result.received=received; result.changed=changed; result.next=start+n; result.total=total;
+    } catch(const std::exception& e){result.error=e.what();}
+    return result;
+}
+cve::Search search(const std::string& path,const std::string& term,const std::string& after) {
+    cve::Search result;
+    try {
+        field(term,256,false); check(after.empty()||cpe::uuid_ok(after),"Invalid Match Criteria cursor");
+        auto deadline=Clock::now()+std::chrono::seconds(20); auto db=open(path,SQLITE_OPEN_READONLY,deadline); auto* d=db.get();
+        auto count=prepare(d,"SELECT count(*) FROM match_criteria"); sqlcheck(sqlite3_step(count.get())==SQLITE_ROW,d); result.count=sqlite3_column_int64(count.get(),0); count.reset();
+        auto rows=prepare(d,"SELECT id,created,modified,status,'Dictionary links: '||COALESCE(json_array_length(record_json,'$.matches'),0),criteria FROM match_criteria WHERE id>? AND (instr(lower(id),lower(?2))>0 OR instr(lower(criteria),lower(?2))>0) ORDER BY id LIMIT 101");
+        bind(rows.get(),1,after); bind(rows.get(),2,term); int step;
+        while((step=sqlite3_step(rows.get()))==SQLITE_ROW) {if(result.rows.size()==static_cast<std::size_t>(page_size)){result.more=true;break;}result.rows.push_back({text(rows.get(),0),text(rows.get(),1),text(rows.get(),2),text(rows.get(),3),text(rows.get(),4),text(rows.get(),5)});}
+        sqlcheck(step==SQLITE_ROW||step==SQLITE_DONE,d);
+    } catch(const std::exception& e){result.error=e.what();result.rows.clear();result.more=false;}
+    return result;
+}
+std::string detail(const std::string& path,const std::string& id,std::string& error) {
+    error.clear();
+    try {const auto normalized=uuid(id);auto deadline=Clock::now()+std::chrono::seconds(5);auto db=open(path,SQLITE_OPEN_READONLY,deadline);auto row=prepare(db.get(),"SELECT record_json FROM match_criteria WHERE id=?");bind(row.get(),1,normalized);check(sqlite3_step(row.get())==SQLITE_ROW,"Match Criteria record unavailable");auto value=text(row.get(),0);field(value,max_page_bytes);return value;}
+    catch(const std::exception& e){error=e.what();return {};}
+}
+std::string dictionary_context(const std::string& record,const std::string& dictionary_path) {
+    try {
+        field(record,max_page_bytes);
+        auto deadline=Clock::now()+std::chrono::seconds(5);auto db=open(dictionary_path,SQLITE_OPEN_READONLY,deadline);auto* d=db.get();
+        auto rows=prepare(d,R"SQL(SELECT json_extract(m.value,'$.cpeNameId'),json_extract(m.value,'$.cpeName'),c.id,c.name,c.deprecated FROM json_each(?,'$.matches') m LEFT JOIN cpes c ON c.id=lower(json_extract(m.value,'$.cpeNameId')) LIMIT 101)SQL");
+        bind(rows.get(),1,record);std::string result="Local CPE dictionary cross-reference (source UUID/name pairs; not installed products):\n";int step;unsigned count=0;
+        while((step=sqlite3_step(rows.get()))==SQLITE_ROW) {
+            if(count==100){result+="Additional pairs omitted from this bounded cross-reference; inspect retained source.\n";break;}
+            ++count;
+            const auto id=text(rows.get(),0),name=text(rows.get(),1); (void)uuid(id);field(name,2048);
+            result+=id+" | "+name+"\n  ";
+            if(sqlite3_column_type(rows.get(),2)==SQLITE_NULL) result+="Not present in local dictionary";
+            else if(text(rows.get(),3)!=name) result+="UUID present but name differs; reconcile catalog revisions";
+            else result+=sqlite3_column_int(rows.get(),4)==1?"Local dictionary entry: Deprecated":"Local dictionary entry: Active";
+            result+='\n';
+        }
+        sqlcheck(step==SQLITE_ROW||step==SQLITE_DONE,d);if(count==0)result+="No dictionary pairs supplied by this source record.\n";return result;
+    } catch(const std::exception& e){return std::string("Local dictionary cross-reference unavailable: ")+e.what()+"\n";}
+}
+
 }

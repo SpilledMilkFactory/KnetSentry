@@ -327,6 +327,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* attack = new AttackPage(storage_.attack_path(), intel);
     intel->addTab(attack, QStringLiteral("MITRE ATT&&CK")); // Escape Qt tab mnemonics.
     intel->insertTab(1,new CvePage(storage_.cpe_path(),intel,CvePage::Catalog::cpe),QStringLiteral("CPE"));
+    intel->insertTab(2,new CvePage(storage_.match_path(),intel,CvePage::Catalog::match,storage_.cpe_path()),QStringLiteral("Match Criteria"));
     tabs->insertTab(4, intel, QStringLiteral("Intelligence"));
     alerts_page_->inspect_attack = [tabs, intel, attack](const QString& id) { tabs->setCurrentWidget(intel); intel->setCurrentWidget(attack); attack->show_technique(id); };
     alerts_page_->summary = [findings_status](const QString& text) { findings_status->setText(QStringLiteral("Saved traffic findings (last analysis): ") + text); };

@@ -44,8 +44,8 @@ struct WindowTest {
         auto* tabs = qobject_cast<QTabWidget*>(w.centralWidget());
         check(tabs && tabs->count() == 6 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Alerts") && tabs->tabText(4) == QStringLiteral("Intelligence") && tabs->tabText(5) == QStringLiteral("Settings"));
         auto* intel_tabs = qobject_cast<QTabWidget*>(tabs->widget(4));
-        check(intel_tabs && intel_tabs->count() == 3 && intel_tabs->tabText(1) == QStringLiteral("CPE") && intel_tabs->tabText(2) == QStringLiteral("MITRE ATT&&CK"));
-        check(QKeySequence::mnemonic(intel_tabs->tabText(2)).isEmpty());
+        check(intel_tabs && intel_tabs->count() == 4 && intel_tabs->tabText(1) == QStringLiteral("CPE") && intel_tabs->tabText(2) == QStringLiteral("Match Criteria") && intel_tabs->tabText(3) == QStringLiteral("MITRE ATT&&CK"));
+        check(QKeySequence::mnemonic(intel_tabs->tabText(3)).isEmpty());
         auto* history = w.findChild<QTableWidget*>(QStringLiteral("packetHistory"));
         check(history && history->rowCount() == 0 && history->columnCount() == 10);
         tabs->setCurrentIndex(1);
@@ -304,7 +304,7 @@ struct WindowTest {
         QTemporaryDir intel; check(intel.isValid());
         const auto json_path=intel.filePath(QStringLiteral("page.json"));
         QFile fixture(json_path); check(fixture.open(QIODevice::WriteOnly));
-        const QByteArray json=R"JSON({"format":"NVD_CVE","version":"2.0","startIndex":0,"resultsPerPage":1,"totalResults":1,"vulnerabilities":[{"cve":{"id":"CVE-2025-99999","published":"2025-01-01T00:00:00.000","lastModified":"2025-01-02T00:00:00.000","vulnStatus":"Analyzed","descriptions":[{"lang":"en","value":"Synthetic offline fixture only"}],"configurations":[{"nodes":[{"operator":"OR","cpeMatch":[{"criteria":"cpe:2.3:a:openbsd:openssh:9.2:p1:*:*:*:*:*:*","vulnerable":true}]}]}]}}]})JSON";
+        const QByteArray json=R"JSON({"format":"NVD_CVE","version":"2.0","startIndex":0,"resultsPerPage":1,"totalResults":1,"vulnerabilities":[{"cve":{"id":"CVE-2025-99999","published":"2025-01-01T00:00:00.000","lastModified":"2025-01-02T00:00:00.000","vulnStatus":"Analyzed","descriptions":[{"lang":"en","value":"Synthetic offline fixture only"}],"configurations":[{"nodes":[{"operator":"OR","cpeMatch":[{"criteria":"cpe:2.3:a:openbsd:openssh:9.2:p1:*:*:*:*:*:*","vulnerable":true,"matchCriteriaId":"00000000-0000-4000-8000-000000000010"}]}]}]}}]})JSON";
         check(fixture.write(json)==json.size()); fixture.close();
         CvePage cves(intel.filePath(QStringLiteral("cve.sqlite")));
         auto* catalog=cves.findChild<QTableWidget*>(QStringLiteral("cveCatalog"));
@@ -337,6 +337,16 @@ struct WindowTest {
         while(picker.busy_&&cve_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
         const auto choice=picker.selected_cpe(); check(choice&&choice->part=="o"&&choice->vendor=="fixture"&&choice->name=="printer_firmware"&&choice->version.empty());
         std::cout << "Offline CPE import, product search and version-free dictionary selection: PASS\n";
+        CvePage match_catalog(intel.filePath(QStringLiteral("cpe_match.sqlite")),nullptr,CvePage::Catalog::match,cpe_path);
+        const QByteArray match_json=R"JSON({"format":"NVD_CPEMatchString","version":"2.0","startIndex":0,"totalResults":1,"resultsPerPage":1,"matchStrings":[{"matchString":{"matchCriteriaId":"00000000-0000-4000-8000-000000000010","created":"2025-01-01T00:00:00.000","lastModified":"2025-01-02T00:00:00.000","cpeLastModified":"2025-01-02T00:00:00.000","status":"Active","criteria":"cpe:2.3:o:fixture:printer_firmware:*:*:*:*:*:*:*:*","matches":[{"cpeName":"cpe:2.3:o:fixture:printer_firmware:2.0:*:*:*:*:*:*:*","cpeNameId":"00000000-0000-4000-8000-000000000001"}]}}]})JSON";
+        check(!match_catalog.bulk_button_->isEnabled());
+        match_catalog.start_import(match_json,0,10); cve_timeout.restart();
+        while(match_catalog.busy_&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(!match_catalog.busy_&&match_catalog.table_->rowCount()==1&&match_catalog.table_->item(0,0)->text()==QStringLiteral("00000000-0000-4000-8000-000000000010"));
+        match_catalog.table_->setCurrentCell(0,0);cve_timeout.restart();
+        while(match_catalog.busy_&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(!match_catalog.busy_&&match_catalog.detail_->toPlainText().contains(QStringLiteral("Local dictionary entry: Active"))&&match_catalog.detail_->toPlainText().contains(QStringLiteral("cpeLastModified")));
+        std::cout<<"Offline official Match Criteria import and local dictionary cross-reference: PASS\n";
         // Cached server evidence is a fixture, never a production device or scan.
         std::map<quint16,ServiceObservation> observed;
         observed.emplace(static_cast<quint16>(22),ServiceObservation{Outcome::open,identity::identify(22,"SSH-2.0-OpenSSH_9.2p1 fixture\r\n")});
@@ -381,6 +391,18 @@ struct WindowTest {
         while(!assess->isEnabled()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
         check(assess->isEnabled()&&assessment_status->text().contains(QStringLiteral("Indexed lookup"))&&candidate_table->rowCount()==1&&candidate_table->item(0,0)->text()==QStringLiteral("CVE-2025-99999"));
         std::cout<<"Offline product index approval, preparation and indexed assessment: PASS\n";
+        auto* product_research=services.findChild<QPushButton*>(QStringLiteral("researchProductCves"));
+        auto* criteria_detail=services.findChild<QPushButton*>(QStringLiteral("viewMatchCriteria"));
+        check(product_research&&criteria_detail);
+        services.findChild<QLineEdit*>(QStringLiteral("cpeVersion"))->clear();
+        assess->click();check(candidate_table->rowCount()==0&&assessment_status->text().contains(QStringLiteral("exact version")));
+        product_research->click();cve_timeout.restart();
+        while(!product_research->isEnabled()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(product_research->isEnabled()&&candidate_table->rowCount()==1&&candidate_table->item(0,1)->text().contains(QStringLiteral("applicability undetermined"))&&assessment_status->text().contains(QStringLiteral("Indexed lookup")));
+        candidate_table->setCurrentCell(0,0);check(criteria_detail->isEnabled());
+        QTimer::singleShot(0,&services,[&]{auto* criteria_text=services.findChild<QPlainTextEdit*>(QStringLiteral("matchCriteriaDetails"));check(criteria_text&&criteria_text->toPlainText().contains(QStringLiteral("00000000-0000-4000-8000-000000000010"))&&criteria_text->toPlainText().contains(QStringLiteral("version not evaluated")));auto* dialog=qobject_cast<QDialog*>(criteria_text->window());check(dialog);dialog->accept();});
+        criteria_detail->click();
+        std::cout<<"Offline product-only assessment and criteria context: PASS\n";
         candidate_table->setCurrentCell(0,0); check(research->isEnabled()); research->click();
         check(services.research_id()==QStringLiteral("CVE-2025-99999"));
         check(cves.show_cve(services.research_id())); cve_timeout.restart();

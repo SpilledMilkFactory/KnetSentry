@@ -3,6 +3,7 @@
 #pragma once
 #include "cve_db.hpp"
 #include "cpe_db.hpp"
+#include "cpe_match.hpp"
 #include <QWidget>
 #include <QByteArray>
 #include <QTimer>
@@ -20,8 +21,8 @@ class QUrl;
 namespace ks {
 class CvePage : public QWidget {
 public:
-    enum class Catalog { cve, cpe, cpe_picker };
-    explicit CvePage(const QString& path, QWidget* parent = nullptr, Catalog mode = Catalog::cve);
+    enum class Catalog { cve, cpe, cpe_picker, match };
+    explicit CvePage(const QString& path, QWidget* parent = nullptr, Catalog mode = Catalog::cve, const QString& dictionary_path = {});
     std::optional<identity::Product> selected_cpe() const;
     ~CvePage() override;
     void import_file(const QString& filename);
@@ -32,7 +33,7 @@ private:
         enum class Kind { imported, searched, detail } kind{Kind::searched};
         cve::Import imported;
         cve::Search searched;
-        std::string detail, error;
+        std::string detail, error, dictionary_context;
     };
     void set_busy(bool busy);
     void start_search(bool next);
@@ -48,9 +49,10 @@ private:
     void complete();
     void show_search(const cve::Search& result);
     bool usable_for_import();
-    QString path_;
+    QString path_, dictionary_path_;
     Catalog mode_;
-    bool is_cpe() const {return mode_!=Catalog::cve;}
+    bool is_cpe() const {return mode_==Catalog::cpe||mode_==Catalog::cpe_picker;}
+    bool is_match() const {return mode_==Catalog::match;}
     bool local_only() const {return mode_==Catalog::cpe_picker;}
     bool remote_available();
     QLabel *status_{}, *catalog_{};
