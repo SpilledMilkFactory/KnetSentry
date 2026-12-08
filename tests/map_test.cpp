@@ -45,6 +45,9 @@
 #include <QAction>
 #include <QLayout>
 #include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QSizePolicy>
 #include <QGridLayout>
 #include <cstdint>
 #include <cstdlib>
@@ -696,6 +699,64 @@ struct WindowTest {
         check(w.storage_.save_history(QStringLiteral("fixture-history-key"),{saved_software}));
         ServiceDialog services(Lan{},a,intel.filePath(QStringLiteral("cve.sqlite")),observed,QDateTime::currentDateTimeUtc(),nullptr,{},QString{},&w.storage_,QStringLiteral("fixture-history-key"));
         auto* history_button=services.findChild<QPushButton*>(QStringLiteral("viewSoftwareHistory"));check(history_button&&history_button->isEnabled());
+        // Check the compact layout in the actual dialog, before opening nested viewers.
+        auto* service_layout=qobject_cast<QVBoxLayout*>(services.layout());
+        auto* inspection_controls=services.findChild<QHBoxLayout*>(QStringLiteral("serviceInspectionControls"));
+        auto* result_controls=services.findChild<QHBoxLayout*>(QStringLiteral("serviceResultControls"));
+        auto* history_status=services.findChild<QLabel*>(QStringLiteral("softwareHistoryStatus"));
+        auto* layout_services=services.findChild<QTableWidget*>(QStringLiteral("serviceObservations"));
+        auto* layout_candidates=services.findChild<QTableWidget*>(QStringLiteral("applicabilityResults"));
+        auto* layout_ads=services.findChild<QPlainTextEdit*>(QStringLiteral("deviceAdvertisements"));
+        check(service_layout&&inspection_controls&&result_controls&&history_status&&layout_services&&layout_candidates&&layout_ads);
+        check(inspection_controls->count()==4&&inspection_controls->itemAt(0)->widget()==services.findChild<QPushButton*>(QStringLiteral("inspectServices")));
+        check(inspection_controls->itemAt(1)->widget()==services.findChild<QPushButton*>(QStringLiteral("stopServiceInspection")));
+        check(inspection_controls->itemAt(2)->widget()==history_button&&inspection_controls->itemAt(3)->widget()==history_status);
+        check(inspection_controls->stretch(3)==1&&history_status->wordWrap()&&status_tone(history_status)==StatusTone::notice);
+        check(history_button->sizePolicy().horizontalPolicy()==QSizePolicy::Fixed);
+        check(service_layout->itemAt(service_layout->count()-1)->layout()==result_controls);
+        check(result_controls->count()==2&&result_controls->stretch(0)==1&&result_controls->stretch(1)==1&&result_controls->spacing()==8);
+        check(result_controls->itemAt(0)->widget()==services.findChild<QPushButton*>(QStringLiteral("viewMatchCriteria")));
+        check(result_controls->itemAt(1)->widget()==services.findChild<QPushButton*>(QStringLiteral("researchDeviceRemediation")));
+        check(service_layout->stretch(service_layout->indexOf(layout_services))==1&&service_layout->stretch(service_layout->indexOf(layout_candidates))==1);
+        check(service_layout->stretch(service_layout->indexOf(layout_ads))==0&&layout_ads->sizePolicy().verticalPolicy()==QSizePolicy::Fixed&&layout_ads->minimumHeight()==layout_ads->maximumHeight()&&layout_ads->minimumHeight()>=75);
+        for(auto* button:services.findChildren<QPushButton*>())check(button->text()!=QStringLiteral("Close"));
+        services.resize(1160,820); services.show(); QApplication::processEvents();
+        check(std::abs(result_controls->itemAt(0)->widget()->width()-result_controls->itemAt(1)->widget()->width())<=1);
+        check(layout_services->viewport()->height()>0&&layout_candidates->viewport()->height()>0);
+        auto* assessment_note=services.findChild<QLabel*>(QStringLiteral("deviceAssessmentDescription"));
+        auto* layout_browse=services.findChild<QPushButton*>(QStringLiteral("browseDeviceAdvertisements"));
+        auto* layout_dictionary=services.findChild<QPushButton*>(QStringLiteral("chooseDeviceCpe"));
+        check(assessment_note&&layout_browse&&layout_dictionary);
+        const auto check_preview_geometry=[&]{
+            service_layout->activate(); QApplication::processEvents();
+            check(layout_ads->height()==layout_ads->minimumHeight());
+            check(layout_ads->viewport()->height()>=layout_ads->fontMetrics().lineSpacing());
+            check(layout_browse->geometry().bottom()<layout_ads->geometry().top());
+            check(layout_ads->geometry().bottom()<assessment_note->geometry().top());
+            check(assessment_note->geometry().bottom()<layout_dictionary->geometry().top());
+            check(layout_services->viewport()->height()>0&&layout_candidates->viewport()->height()>0);
+        };
+        check_preview_geometry();
+        const auto initial_ads=layout_ads->toPlainText();
+        const auto preview_height=layout_ads->height();
+        const auto synthetic_ads=QStringLiteral("Synthetic DNS-SD evidence, no network request.\n").repeated(40);
+        status_message(layout_ads,StatusTone::success,synthetic_ads);
+        check_preview_geometry();
+        check(layout_ads->toPlainText()==synthetic_ads&&layout_ads->verticalScrollBar()->maximum()>0);
+        services.resize(1000,700); check_preview_geometry();
+        check(layout_ads->height()==preview_height&&layout_ads->verticalScrollBar()->maximum()>0);
+        status_message(layout_ads,StatusTone::notice,initial_ads);
+        services.resize(1160,820); check_preview_geometry();
+        std::cout<<"DNS-SD preview height, scrolling and non-overlapping assessment description: PASS\n";
+        const auto initial_history_status=status_plain_text(history_status);
+        status_message(history_status,StatusTone::success,QStringLiteral("Completed TCP inspection saved to historical inventory."));
+        QApplication::processEvents();
+        check(status_tone(history_status)==StatusTone::success&&inspection_controls->itemAt(3)->widget()==history_status);
+        status_message(history_status,StatusTone::notice,initial_history_status);
+        QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
+        QApplication::sendEvent(&services,&escape);check(!services.isVisible()&&services.result()==QDialog::Rejected);
+        services.show(); QApplication::processEvents(); check(services.close()&&!services.isVisible());
+        std::cout<<"Compact inspector controls, expanding tables and Escape dismissal: PASS\n";
         QTimer::singleShot(0,&services,[&]{
             auto* history_table=services.findChild<QTableWidget*>(QStringLiteral("softwareHistoryRows"));
             auto* historical_product=services.findChild<QPushButton*>(QStringLiteral("researchHistoricalProduct"));

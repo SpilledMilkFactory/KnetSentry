@@ -86,3 +86,7 @@ The selected-device inspector and CVE catalog offer offline **Research selected 
 The Traffic heading includes its existing description inline. Right-click a data cell in any application table (including device-inspection/history dialogs) to copy the clicked cell or its row as plain text; left-click row selection is unchanged. Rows copy visible columns in displayed order as tab-separated data. See the [user guide](docs/USER_GUIDE.md#copying-table-data).
 
 Settings → Accessibility also offers portable 100%, 125% and 150% application scaling (applies on relaunch), immediate colorblind status colors with textual/map cues, and an in-place keyboard guide. Main tabs, device actions and table clipboard menus can be reached with keyboard shortcuts; see [accessibility controls and keyboard-only navigation](docs/USER_GUIDE.md#accessibility-controls-and-keyboard-only-navigation).
+
+## Compact service inspector
+
+The Services and CVE applicability inspector groups history beside inspection controls and match-criteria/remediation actions in one bottom row, prioritizing the two scrollable results tables while reserving a compact separate row for DNS-SD evidence. Close the inspector using the window close control or Escape.
