@@ -221,10 +221,24 @@ struct WindowTest {
         auto* interface_panel=network->findChild<QWidget*>(QStringLiteral("networkInterfaceActions"));
         auto* vendor_panel=network->findChild<QWidget*>(QStringLiteral("networkManufacturerPanel"));
         auto* vendor_button=network->findChild<QPushButton*>(QStringLiteral("loadManufacturerList"));
-        check(upper_layout&&dhcp_panel&&interface_panel&&vendor_panel&&vendor_button);
+        auto* options_panel=network->findChild<QWidget*>(QStringLiteral("networkDiscoveryOptions"));
+        auto* capture_panel=network->findChild<QWidget*>(QStringLiteral("networkCapturePanel"));
+        auto* discovery_panel=network->findChild<QWidget*>(QStringLiteral("networkDiscoveryStatusPanel"));
+        check(upper_layout&&dhcp_panel&&interface_panel&&vendor_panel&&vendor_button&&options_panel&&capture_panel&&discovery_panel);
+        check(upper_layout->rowCount()==2&&upper_layout->columnCount()==4);
         check(upper_layout->itemAtPosition(0,0)->widget()==w.interfaces_&&upper_layout->itemAtPosition(0,1)->widget()==w.interfaces_);
-        check(upper_layout->itemAtPosition(0,2)->widget()==interface_panel&&upper_layout->itemAtPosition(1,2)->widget()==dhcp_panel);
-        check(upper_layout->itemAtPosition(1,1)->widget()==vendor_panel&&network_layout->itemAt(2)->widget()==w.progress_);
+        check(upper_layout->itemAtPosition(0,2)->widget()==interface_panel&&upper_layout->itemAtPosition(1,2)->widget()==vendor_panel);
+        check(upper_layout->itemAtPosition(0,3)->widget()==options_panel&&upper_layout->itemAtPosition(1,3)->widget()==dhcp_panel);
+        check(upper_layout->itemAtPosition(1,0)->widget()==discovery_panel&&upper_layout->itemAtPosition(1,1)->widget()==capture_panel);
+        check(network_layout->itemAt(2)->widget()==w.progress_);
+        check(w.interfaces_->sizeAdjustPolicy()==QComboBox::AdjustToMinimumContentsLengthWithIcon&&w.interfaces_->minimumContentsLength()==20);
+        check(options_panel->layout()->itemAt(0)->widget()==w.auto_scan_&&options_panel->layout()->itemAt(1)->widget()==discovery_interval&&options_panel->layout()->itemAt(2)->widget()==w.resolve_names_);
+        check(discovery_panel->layout()->count()==2&&discovery_panel->layout()->itemAt(0)->widget()==w.summary_&&discovery_panel->layout()->itemAt(1)->widget()==w.status_);
+        check(capture_panel->layout()->count()==2&&capture_panel->layout()->itemAt(1)->widget()==w.capture_status_);
+        auto* capture_actions=capture_panel->layout()->itemAt(0)->layout();
+        check(capture_actions&&capture_actions->itemAt(0)->widget()==w.capture_start_&&capture_actions->itemAt(1)->widget()==w.capture_stop_&&capture_actions->itemAt(2)->widget()==w.promiscuous_);
+        check(discovery_panel->layout()->contentsMargins()==QMargins(0,8,0,0)&&capture_panel->layout()->contentsMargins()==QMargins(0,8,0,0));
+        check(interface_panel->maximumWidth()==vendor_panel->maximumWidth());
         check(interface_panel->layout()->contentsMargins().left()==0&&interface_panel->layout()->contentsMargins().right()==0);
         check(dhcp_panel->layout()->contentsMargins()==QMargins(0,8,0,0)&&vendor_panel->layout()->contentsMargins()==QMargins(0,8,0,0));
         check(vendor_panel->maximumWidth()==420&&vendor_button->parentWidget()==vendor_panel&&w.vendor_status_->parentWidget()==vendor_panel);
@@ -238,7 +252,7 @@ struct WindowTest {
         check(inspector_layout->count()==4&&inspector_layout->itemAt(1)->widget()==w.list_&&inspector_layout->itemAt(3)->widget()==w.inspector_&&inspector_layout->stretch(1)==1&&inspector_layout->stretch(3)==1);
         check(w.list_->sizePolicy().verticalPolicy()==QSizePolicy::Expanding&&w.inspector_->sizePolicy().verticalPolicy()==QSizePolicy::Expanding);
         check(splitter->widget(1)->findChildren<QPushButton*>().isEmpty());
-        std::cout<<"Single-line map legend, aligned DHCP/manufacturer controls and equal sidebar stretch: PASS\n";
+        std::cout<<"Single-line map legend, compact Network control columns and equal sidebar stretch: PASS\n";
         {
             QGraphicsScene fixture_scene;
             fixture_scene.setSceneRect(0,0,1600,1600);

@@ -227,14 +227,18 @@ Window::Window(bool temporary) : storage_(temporary) {
     heading_row->addWidget(title, 0, Qt::AlignVCenter); heading_row->addWidget(description, 1);
     heading_row->addWidget(scope_label_, 0, Qt::AlignRight | Qt::AlignBottom);
     layout->addLayout(heading_row);
-    // Shared right column keeps the interface and DHCP button groups equally wide.
+    // Compact upper controls: discovery and capture on the left, aligned action groups on the right.
     auto* upper = new QGridLayout;
     upper->setObjectName(QStringLiteral("networkUpperControls"));
-    upper->setColumnStretch(0, 3); upper->setColumnStretch(1, 1);
+    upper->setColumnStretch(0, 3); upper->setColumnStretch(2, 1);
     auto* interface_panel = new QWidget(root);
     interface_panel->setObjectName(QStringLiteral("networkInterfaceActions"));
+    interface_panel->setMaximumWidth(420);
     auto* controls = new QHBoxLayout(interface_panel); controls->setContentsMargins(0, 0, 0, 0);
     interfaces_ = new QComboBox(root);
+    interfaces_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    interfaces_->setMinimumContentsLength(20);
+    connect(interfaces_, &QComboBox::currentTextChanged, interfaces_, &QWidget::setToolTip);
     auto* reload = new QPushButton(QStringLiteral("Refresh interfaces"), root);
     scan_ = new QPushButton(QStringLiteral("Discover LAN"), root);
     stop_ = new QPushButton(QStringLiteral("Stop"), root);
@@ -242,18 +246,30 @@ Window::Window(bool temporary) : storage_(temporary) {
     controls->addWidget(reload); controls->addWidget(scan_); controls->addWidget(stop_);
     upper->addWidget(interfaces_, 0, 0, 1, 2);
     upper->addWidget(interface_panel, 0, 2);
-    auto* discovery_controls = new QVBoxLayout;
-    upper->addLayout(discovery_controls, 1, 0);
+    auto* discovery_panel = new QWidget(root);
+    discovery_panel->setObjectName(QStringLiteral("networkDiscoveryStatusPanel"));
+    auto* discovery_controls = new QVBoxLayout(discovery_panel);
+    discovery_controls->setContentsMargins(0, 8, 0, 0);
+    upper->addWidget(discovery_panel, 1, 0, Qt::AlignTop);
+    auto* capture_panel = new QWidget(root);
+    capture_panel->setObjectName(QStringLiteral("networkCapturePanel"));
+    auto* capture_layout = new QVBoxLayout(capture_panel);
+    capture_layout->setContentsMargins(0, 8, 0, 0);
+    upper->addWidget(capture_panel, 1, 1, Qt::AlignTop);
     auto* vendor_panel = new QWidget(root);
     vendor_panel->setObjectName(QStringLiteral("networkManufacturerPanel"));
     vendor_panel->setMaximumWidth(420);
     auto* vendor_layout = new QVBoxLayout(vendor_panel); vendor_layout->setContentsMargins(0, 8, 0, 0);
-    upper->addWidget(vendor_panel, 1, 1, Qt::AlignTop);
+    upper->addWidget(vendor_panel, 1, 2, Qt::AlignTop);
     auto* dhcp_panel = new QWidget(root);
     dhcp_panel->setObjectName(QStringLiteral("networkDhcpPanel"));
     auto* dhcp_layout = new QVBoxLayout(dhcp_panel); dhcp_layout->setContentsMargins(0, 8, 0, 0);
-    upper->addWidget(dhcp_panel, 1, 2, Qt::AlignTop);
-    auto* options = new QHBoxLayout;
+    upper->addWidget(dhcp_panel, 1, 3, Qt::AlignTop);
+    auto* options_panel = new QWidget(root);
+    options_panel->setObjectName(QStringLiteral("networkDiscoveryOptions"));
+    auto* options = new QHBoxLayout(options_panel);
+    options->setContentsMargins(0, 0, 0, 0);
+    upper->addWidget(options_panel, 0, 3);
     auto_scan_ = new QCheckBox(QStringLiteral("Repeat every"), root);
     auto_scan_->setChecked(storage_.repeat_discovery);
     auto* repeat_minutes = new QSpinBox(root); repeat_minutes->setObjectName(QStringLiteral("discoveryRepeatMinutes"));
@@ -263,16 +279,17 @@ Window::Window(bool temporary) : storage_(temporary) {
     resolve_names_->setChecked(true);
     resolve_names_->setToolTip(QStringLiteral("Uses the system resolver (queries can leave the LAN), then direct and link-local multicast mDNS PTR and NetBIOS node status for unnamed addresses."));
     options->addWidget(auto_scan_); options->addWidget(repeat_minutes); options->addWidget(resolve_names_); options->addStretch();
-    discovery_controls->addLayout(options);
     auto* traffic_controls = new QHBoxLayout;
     capture_start_ = new QPushButton(QStringLiteral("Start traffic capture"), root);
     capture_stop_ = new QPushButton(QStringLiteral("Stop capture"), root); capture_stop_->setEnabled(false);
     promiscuous_ = new QCheckBox(QStringLiteral("Promiscuous mode"), root);
     promiscuous_->setToolTip(QStringLiteral("Optional: observe additional frames delivered to this interface; not whole-LAN visibility."));
     traffic_controls->addWidget(capture_start_); traffic_controls->addWidget(capture_stop_);
-    traffic_controls->addWidget(promiscuous_); traffic_controls->addStretch(); discovery_controls->addLayout(traffic_controls);
+    traffic_controls->addWidget(promiscuous_); traffic_controls->addStretch(); capture_layout->addLayout(traffic_controls);
     capture_status_ = new QLabel(QStringLiteral("Capture stopped · no traffic measured"), root); mark_status(capture_status_,StatusTone::notice);
-    capture_status_->setTextFormat(Qt::PlainText); capture_status_->setWordWrap(true); discovery_controls->addWidget(capture_status_);
+    capture_status_->setTextFormat(Qt::PlainText); capture_status_->setWordWrap(true);
+    auto capture_policy = capture_status_->sizePolicy(); capture_policy.setHorizontalPolicy(QSizePolicy::Ignored); capture_status_->setSizePolicy(capture_policy);
+    capture_layout->addWidget(capture_status_);
     capture_tick_.setInterval(100);
     connect(&capture_tick_, &QTimer::timeout, this, [this] { poll_capture(); });
     connect(capture_start_, &QPushButton::clicked, this, [this] { start_capture(); });
@@ -412,6 +429,7 @@ Window::Window(bool temporary) : storage_(temporary) {
             if (it != lans_.end()) {
                 const QSignalBlocker blocker(interfaces_);
                 interfaces_->setCurrentIndex(static_cast<int>(std::distance(lans_.begin(), it)));
+                interfaces_->setToolTip(interfaces_->currentText());
                 update_alert_scope(); return;
             }
         }
@@ -548,7 +566,12 @@ void Window::update_alert_scope() {
 void Window::reload_lans() {
     const QSignalBlocker blocker(interfaces_);
     lans_ = available_lans(); interfaces_->clear();
-    for (const auto& lan : lans_) interfaces_->addItem(lan.label + QStringLiteral(" — ") + ip_text(lan.scope.local) + QStringLiteral("  (") + scope_text(lan.scope) + ')');
+    for (const auto& lan : lans_) {
+        const auto label = lan.label + QStringLiteral(" — ") + ip_text(lan.scope.local) + QStringLiteral("  (") + scope_text(lan.scope) + ')';
+        interfaces_->addItem(label);
+        interfaces_->setItemData(interfaces_->count() - 1, label, Qt::ToolTipRole);
+    }
+    interfaces_->setToolTip(interfaces_->currentText());
     scan_->setEnabled(!lans_.empty() && !scanner_.running());
     capture_start_->setEnabled(!lans_.empty() && !capture_.active());
     if (lans_.empty()) status_message(status_,StatusTone::warning,QStringLiteral("No supported private IPv4 /22–/30 interface found. Check your network connection."));
