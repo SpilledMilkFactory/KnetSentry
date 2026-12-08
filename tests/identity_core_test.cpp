@@ -132,8 +132,8 @@ int main(){
             !ks::dhcp::match(*snapshot,lease_ip,"02:ab:00:00:00:02",2000),"no IP-only or expired identity");
         check(ks::dhcp::match(*snapshot,*ks::parse_ipv4("10.77.0.3"),"02:00:00:00:00:03",9999)->hostname.empty(),"no expiry and missing hostname");
         check(!ks::dhcp::parse(lease_row+"2000 02:00:00:00:00:09 10.77.0.2 conflict *\n",lease_scope,1000),"conflicting address refusal");
-        for(const auto* bad : {"-1 02:00:00:00:00:02 10.77.0.2 host *", "18446744073709551616 02:00:00:00:00:02 10.77.0.2 host *", "2000 03:00:00:00:00:02 10.77.0.2 host *", "2000 02:00:00:00:00:02 10.77.0.2 <b> *", "2000 02:00:00:00:00:02 10.77.0.2 host", "2000 02:00:00:00:00:02 10.77.0.2 host * extra", "2000 02:00:00:00:00:02 ::1 host *"})
-            check(!ks::dhcp::parse(bad,lease_scope,1000),"malformed lease refusal");
+        for(const auto* malformed_lease : {"-1 02:00:00:00:00:02 10.77.0.2 host *", "18446744073709551616 02:00:00:00:00:02 10.77.0.2 host *", "2000 03:00:00:00:00:02 10.77.0.2 host *", "2000 02:00:00:00:00:02 10.77.0.2 <b> *", "2000 02:00:00:00:00:02 10.77.0.2 host", "2000 02:00:00:00:00:02 10.77.0.2 host * extra", "2000 02:00:00:00:00:02 ::1 host *"})
+            check(!ks::dhcp::parse(malformed_lease,lease_scope,1000),"malformed lease refusal");
         check(!ks::dhcp::parse(std::string(ks::dhcp::max_bytes+1,' '),lease_scope,1000) &&
             !ks::dhcp::parse(std::string(4097,'\n'),lease_scope,1000) &&
             !ks::dhcp::parse(std::string(1025,' '),lease_scope,1000) &&
