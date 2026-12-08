@@ -35,3 +35,7 @@ The optional local CVE product index is explicitly approved before writing deriv
 ### Match Criteria boundaries
 
 Only explicitly approved public CVE identifiers or match UUIDs and pagination are sent to NVD for targeted Match Criteria requests, under the existing shared HTTPS cooldown and cancellation policy. No LAN-derived identity is automatically submitted. Local imports validate bounded JSON pages and preserve atomic monotonic source updates and association provenance. Local dictionary cross-reference is read-only; original CVE and CPE catalogs are not changed by Match Criteria imports. Product-only results always have undetermined applicability; exact-version results remain potential upstream matches or manual-review candidates. No credentials, new privileges or automatic endpoint access.
+
+### Remediation evidence and UI feedback
+
+Remediation research is local, read-only and explicitly selected by CVE. Source records, reference addresses, tags, and CISA action fields remain untrusted public-intelligence claims; no URL is activated, downloaded or executed. Non-HTTP(S), oversized, non-printable or credential-bearing reference addresses are omitted from this view; displayed HTTP(S) addresses are not a safety endorsement. Rejected CVEs are not remediation guidance. No device evidence is transmitted, no changes to local catalog schema or privileges, and no automatic patch or configuration change. Status colors reflect operation state, not authenticated identity, exploitability or risk. Do not share real device observations in public CI artifacts.

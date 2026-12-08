@@ -53,6 +53,7 @@ private:
     cve::ResearchMode research_mode_{cve::ResearchMode::version_specific};
     QPushButton* product_research_{};
     QPushButton* criteria_detail_{};
+    QPushButton* remediation_{};
     std::uint64_t scan_epoch_{};
     std::map<quint16,ServiceObservation> observations_;
     QDateTime observed_at_;

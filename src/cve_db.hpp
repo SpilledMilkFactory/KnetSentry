@@ -24,5 +24,8 @@ struct Search {
 };
 Import import_page(const std::string& path, const std::string& json, std::int64_t expected_start = -1, int expected_limit = 2000);
 Search search(const std::string& path, const std::string& term, const std::string& after = {});
+struct Remediation { std::string text, error; };
+// Read-only research for one retained CVE; never fetch or execute reference content.
+Remediation remediation(const std::string& path, const std::string& id);
 std::string detail(const std::string& path, const std::string& id, std::string& error);
 }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "status_message.hpp"
 #include "cve_db.hpp"
 #include "cpe_db.hpp"
 #include "cpe_match.hpp"
@@ -45,7 +46,7 @@ private:
     void bulk_page();
     int request_wait_ms() const;
     bool retry_bulk_page(bool timeout, bool transient, qint64 retry_after, const QString& error);
-    void end_bulk(const QString& message);
+    void end_bulk(const QString& message,StatusTone tone=StatusTone::notice);
     void complete();
     void show_search(const cve::Search& result);
     bool usable_for_import();

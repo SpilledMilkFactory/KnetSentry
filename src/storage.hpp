@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "status_message.hpp"
 #include "storage_db.hpp"
 #include "software_history.hpp"
 #include <QFile>
@@ -32,6 +33,9 @@ public:
     QString output_path(const Volume& v, bool is_raw) const { return folder(v, is_raw, false); }
     int raw_days{}, index_days{}, pressure_days{}, reserve_mib{128};
     QString raw_status, index_status;
+    StatusTone raw_state{StatusTone::notice}, index_tone{StatusTone::notice};
+    StatusTone raw_tone() const {return missed||interrupted?strongest_status(raw_state,StatusTone::warning):raw_state;}
+    StatusTone combined_tone() const {return settings_status.isEmpty()?strongest_status(raw_tone(),index_tone):StatusTone::error;}
     quint64 missed{}, interrupted{}, written_packets{}, completed_segments{};
     QString recording_summary() const;
     std::function<void(const QString&)> completed_capture;
@@ -40,6 +44,7 @@ public:
     bool set_device_alias(const QString& key,const QString& alias);
     bool add(std::vector<Volume>& pool, const QString& path);
     QString status(const Volume& volume, bool is_raw) const;
+    StatusTone volume_tone(const Volume& v,bool is_raw) const;
     void start_recording();
     void maintain();
     void stop_recording();

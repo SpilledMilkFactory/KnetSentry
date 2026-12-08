@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "status_message.hpp"
 #include "findings.hpp"
 #include "storage.hpp"
 #include <QWidget>
@@ -21,7 +22,7 @@ public:
     void refresh();
     void invalidate();
     std::function<void(const QString&, Ip, std::int64_t)> inspect;
-    std::function<void(const QString&)> summary;
+    std::function<void(const QString&,StatusTone)> summary;
     std::function<void(const QString&)> inspect_attack;
 private:
     struct Result { std::optional<FindingsReport> report; std::string error; };
@@ -30,7 +31,7 @@ private:
     void finish();
     void selection();
     bool available_path(const QString& path) const;
-    void set_status(const QString& text);
+    void set_status(const QString& text,StatusTone tone=StatusTone::notice);
     Storage& storage_;
     QComboBox* location_{};
     QLineEdit* scope_{};
