@@ -5,6 +5,7 @@
 #include "cve_db.hpp"
 #include "cpe_db.hpp"
 #include "cpe_match.hpp"
+#include "source_detail_loader.hpp"
 #include <QWidget>
 #include <QByteArray>
 #include <QTimer>
@@ -33,10 +34,9 @@ public:
 private:
     friend struct WindowTest;
     struct Result {
-        enum class Kind { imported, searched, detail } kind{Kind::searched};
+        enum class Kind { imported, searched } kind{Kind::searched};
         cve::Import imported;
         cve::Search searched;
-        std::string detail, error, dictionary_context;
     };
     void set_busy(bool busy);
     void start_search(bool next);
@@ -77,6 +77,7 @@ private:
     QPushButton *import_{}, *search_{}, *next_{}, *fetch_{}, *bulk_button_{}, *update_button_{}, *stop_button_{};
     QTableWidget* table_{};
     QPlainTextEdit* detail_{};
+    SourceDetailLoader detail_loader_;
     QNetworkAccessManager* network_{};
     QNetworkReply* reply_{};
     QByteArray received_;

@@ -5,6 +5,7 @@
 #include "service_dialog.hpp"
 #include "cve_page.hpp"
 #include "attack_page.hpp"
+#include "table_copy_menu.hpp"
 #include <QApplication>
 #include <QMessageBox>
 #include <QAbstractButton>
@@ -18,6 +19,7 @@
 #include <QSpinBox>
 #include <QLabel>
 #include <QTableWidget>
+#include <QItemSelectionModel>
 #include <QTemporaryDir>
 #include <QDir>
 #include <QElapsedTimer>
@@ -66,6 +68,61 @@ struct WindowTest {
         check(QKeySequence::mnemonic(intel_tabs->tabText(3)).isEmpty());
         auto* history = w.findChild<QTableWidget*>(QStringLiteral("packetHistory"));
         check(history && history->rowCount() == 0 && history->columnCount() == 10);
+        auto* traffic_title=w.findChild<QLabel*>(QStringLiteral("trafficTitle"));
+        auto* traffic_description=w.findChild<QLabel*>(QStringLiteral("trafficDescription"));
+        auto* traffic_layout=tabs->widget(2)->layout();
+        auto* traffic_heading=traffic_layout&&traffic_layout->itemAt(0) ? traffic_layout->itemAt(0)->layout() : nullptr;
+        check(traffic_title&&traffic_description&&traffic_heading&&traffic_heading->indexOf(traffic_title)==0&&traffic_heading->indexOf(traffic_description)==1);
+        check(traffic_title->text()==QStringLiteral("Saved Network Traffic:")&&traffic_description->wordWrap());
+        const auto main_tables=w.findChildren<QTableWidget*>();
+        check(main_tables.size()==6);
+        for(auto* table:main_tables) check(table->contextMenuPolicy()==Qt::CustomContextMenu&&table->selectionBehavior()==QAbstractItemView::SelectRows);
+        {
+            QTableWidget copy_table(2,4);
+            copy_table.setSelectionBehavior(QAbstractItemView::SelectRows);
+            install_table_copy_menu(&copy_table);
+            copy_table.setItem(0,0,new QTableWidgetItem(QStringLiteral("previous selection")));
+            copy_table.setItem(1,0,new QTableWidgetItem(QStringLiteral("192.0.2.1")));
+            auto* value=new QTableWidgetItem(QStringLiteral("full\tvalue\n\"quoted\""));
+            value->setData(Qt::UserRole,QStringLiteral("private role"));
+            value->setToolTip(QStringLiteral("different tooltip"));
+            copy_table.setItem(1,1,value);
+            copy_table.setItem(1,2,new QTableWidgetItem(QStringLiteral("hidden column")));
+            copy_table.setColumnHidden(2,true);
+            copy_table.horizontalHeader()->moveSection(1,0);
+            copy_table.resize(640,220);copy_table.show();
+            QCoreApplication::processEvents();
+            copy_table.selectRow(0);
+            auto* clipboard=QApplication::clipboard();
+            clipboard->setText(QStringLiteral("unchanged"));
+            const QPoint cell_pos=copy_table.visualItemRect(value).center();
+            copy_table.customContextMenuRequested(QPoint(-1,-1));
+            check(!copy_table.findChild<QMenu*>(QStringLiteral("tableCopyMenu"))&&clipboard->text()==QStringLiteral("unchanged"));
+            auto open_copy=[&] {
+                QContextMenuEvent context(QContextMenuEvent::Mouse,cell_pos,copy_table.viewport()->mapToGlobal(cell_pos));
+                QCoreApplication::sendEvent(copy_table.viewport(),&context);
+                auto* menu=copy_table.findChild<QMenu*>(QStringLiteral("tableCopyMenu"));
+                check(menu&&menu->actions().size()==2);
+                check(menu->actions().at(0)->text()==QStringLiteral("Copy row data to clipboard")&&menu->actions().at(1)->text()==QStringLiteral("Copy cell data to clipboard"));
+                return menu;
+            };
+            auto close_copy=[](QMenu* menu) {menu->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);};
+            auto* menu=open_copy();
+            check(clipboard->text()==QStringLiteral("unchanged"));
+            menu->actions().at(1)->trigger();
+            check(clipboard->text()==QStringLiteral("full\tvalue\n\"quoted\""));
+            close_copy(menu);
+            menu=open_copy();
+            // Simulate a refresh while the menu is open; retain the clicked data.
+            value->setText(QStringLiteral("replacement"));
+            menu->actions().at(0)->trigger();
+            check(clipboard->text()==QStringLiteral("\"full\tvalue\n\"\"quoted\"\"\"\t192.0.2.1\t"));
+            close_copy(menu);
+            check(copy_table.selectionModel()->isRowSelected(0,QModelIndex()));
+            menu=open_copy();close_copy(menu);
+            check(clipboard->text()==QStringLiteral("\"full\tvalue\n\"\"quoted\"\"\"\t192.0.2.1\t"));
+        }
+        std::cout<<"Traffic inline heading and table clipboard cell/row snapshots: PASS\n";
         tabs->setCurrentIndex(1);
         const auto a = *parse_ipv4("192.168.1.2");
         const auto b = *parse_ipv4("192.168.1.10");
@@ -456,6 +513,8 @@ struct WindowTest {
         // real recording/indexing path and verify both constituent links.
         auto* related=w.findChild<QPushButton*>(QStringLiteral("inspectRelatedFinding"));
         check(related && !related->isEnabled());
+        auto* finding_details=w.findChild<QPlainTextEdit*>(QStringLiteral("findingDetails"));
+        check(finding_details&&finding_details->isReadOnly()&&finding_details->minimumHeight()==finding_details->maximumHeight());
         w.storage_.start_recording();
         for (unsigned i=0;i<12;++i) {
             auto packet=legacy; packet[36]=static_cast<char>((22000+i)>>8); packet[37]=static_cast<char>((22000+i)&255);
@@ -471,6 +530,8 @@ struct WindowTest {
             QElapsedTimer wait; wait.start();
             while (!analyze->isEnabled() && wait.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
             check(analyze->isEnabled() && findings->rowCount()==4);
+            const int detail_height=finding_details->height();
+            for(int i=0;i<findings->rowCount();++i){findings->selectRow(i);check(finding_details->height()==detail_height&&findings->isEnabled()&&analyze->isEnabled());}
             for (int i=0;i<findings->rowCount();++i) if (findings->item(i,1)->text()==QStringLiteral("Correlated service-discovery patterns")) {
                 findings->selectRow(i); check(related->isEnabled() && inspect->isEnabled() && attack_button->isEnabled()); return;
             }
@@ -500,9 +561,13 @@ struct WindowTest {
         while(!import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
         check(import->isEnabled()&&catalog->rowCount()==1&&catalog->item(0,0)->text()==QStringLiteral("CVE-2025-99999")&&status_tone(cves.status_)==StatusTone::success);
         catalog->setCurrentCell(0,0); cve_timeout.restart();
-        while(!import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+        check(import->isEnabled()&&catalog->isEnabled()&&!cves.busy_);
+        while(cves.detail_loader_.pending()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
         check(import->isEnabled()&&detail->toPlainText().contains(QStringLiteral("Synthetic offline fixture only")));
         check(catalog->item(0,5)->text()==QStringLiteral("Synthetic offline fixture only"));
+        const auto old_detail=detail->toPlainText();
+        catalog->setCurrentCell(0,3); cves.start_detail();
+        check(!cves.detail_loader_.pending()&&detail->toPlainText()==old_detail&&catalog->isEnabled()&&import->isEnabled());
         std::cout << "Offline CVE JSON import and local intelligence GUI: PASS\n";
         const auto cpe_path=intel.filePath(QStringLiteral("cpe.sqlite"));
         CvePage dictionary(cpe_path,nullptr,CvePage::Catalog::cpe);
@@ -511,6 +576,10 @@ struct WindowTest {
         cve_timeout.restart();
         while(dictionary.busy_&&cve_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
         check(!dictionary.busy_&&dictionary.table_->rowCount()==1&&dictionary.table_->item(0,5)->text()==QStringLiteral("Synthetic Printer Firmware"));
+        dictionary.table_->setCurrentCell(0,0); cve_timeout.restart();
+        check(!dictionary.busy_&&dictionary.table_->isEnabled()&&dictionary.search_->isEnabled());
+        while(dictionary.detail_loader_.pending()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(dictionary.detail_->toPlainText().contains(QStringLiteral("Synthetic Printer Firmware")));
         CvePage picker(cpe_path,nullptr,CvePage::Catalog::cpe_picker);
         check(picker.network_==nullptr&&!picker.remote_available());
         picker.term_->setText(QStringLiteral("printer firmware")); picker.start_search(false); cve_timeout.restart();
@@ -527,7 +596,8 @@ struct WindowTest {
         while(match_catalog.busy_&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
         check(!match_catalog.busy_&&match_catalog.table_->rowCount()==1&&match_catalog.table_->item(0,0)->text()==QStringLiteral("00000000-0000-4000-8000-000000000010"));
         match_catalog.table_->setCurrentCell(0,0);cve_timeout.restart();
-        while(match_catalog.busy_&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(!match_catalog.busy_&&match_catalog.table_->isEnabled()&&match_catalog.search_->isEnabled());
+        while(match_catalog.detail_loader_.pending()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
         check(!match_catalog.busy_&&match_catalog.detail_->toPlainText().contains(QStringLiteral("Local dictionary entry: Active"))&&match_catalog.detail_->toPlainText().contains(QStringLiteral("cpeLastModified")));
         std::cout<<"Offline official Match Criteria import and local dictionary cross-reference: PASS\n";
         // Cached server evidence is a fixture, never a production device or scan.
@@ -541,6 +611,7 @@ struct WindowTest {
             auto* history_table=services.findChild<QTableWidget*>(QStringLiteral("softwareHistoryRows"));
             auto* historical_product=services.findChild<QPushButton*>(QStringLiteral("researchHistoricalProduct"));
             check(history_table&&historical_product&&history_table->rowCount()==1);
+            check(history_table->contextMenuPolicy()==Qt::CustomContextMenu&&history_table->selectionBehavior()==QAbstractItemView::SelectRows);
             check(history_table->item(0,8)->text()==QStringLiteral("9.2p1"));
             history_table->setCurrentCell(0,0);check(historical_product->isEnabled());historical_product->click();
         });
@@ -555,6 +626,7 @@ struct WindowTest {
         auto* ads=services.findChild<QPlainTextEdit*>(QStringLiteral("deviceAdvertisements"));
         check(browse_button&&ads&&ads->toPlainText().startsWith(QStringLiteral("No lookup performed")));
         check(service_table&&candidate_table&&assess&&research&&service_table->rowCount()==1&&candidate_table->rowCount()==0);
+        for(auto* table:{service_table,candidate_table}) check(table->contextMenuPolicy()==Qt::CustomContextMenu&&table->selectionBehavior()==QAbstractItemView::SelectRows);
         service_table->setCurrentCell(0,0); service_table->cellClicked(0,0);
         assess->click(); cve_timeout.restart();
         while(!assess->isEnabled()&&cve_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
@@ -689,9 +761,32 @@ struct WindowTest {
         while(!attack_import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
         check(attack_import->isEnabled()&&attack_table->rowCount()==1);
         attack_table->setCurrentCell(0,0); cve_timeout.restart();
-        while(!attack_import->isEnabled()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+        check(attack_import->isEnabled()&&attack_table->isEnabled());
+        while(attack_detail->toPlainText().isEmpty()&&cve_timeout.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
         check(attack_import->isEnabled()&&attack_detail->toPlainText().contains(QStringLiteral("Offline ATT&CK fixture only")));
         std::cout << "Offline ATT&CK collection import and technique research GUI: PASS\n";
+        QPlainTextEdit preview;
+        SourceDetailLoader loader; loader.bind(&preview);
+        loader.request(QStringLiteral("first"),[]{return SourceDetailLoader::Result{QStringLiteral("obsolete"),{}};});
+        loader.request(QStringLiteral("second"),[]{return SourceDetailLoader::Result{QStringLiteral("intermediate"),{}};});
+        loader.request(QStringLiteral("third"),[]{return SourceDetailLoader::Result{QStringLiteral("latest"),{}};});
+        cve_timeout.restart();
+        while(loader.pending()&&cve_timeout.elapsed()<5000){
+            QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);
+            check(preview.toPlainText().isEmpty()||preview.toPlainText()==QStringLiteral("latest"));
+        }
+        check(!loader.pending()&&preview.toPlainText()==QStringLiteral("latest"));
+        loader.request(QStringLiteral("third"),[]{return SourceDetailLoader::Result{QStringLiteral("unexpected reload"),{}};});
+        check(!loader.pending()&&preview.toPlainText()==QStringLiteral("latest"));
+        loader.request(QStringLiteral("obsolete"),[]{return SourceDetailLoader::Result{QStringLiteral("must not display"),{}};});
+        loader.invalidate(); cve_timeout.restart();
+        while(loader.pending()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(!loader.pending()&&preview.toPlainText().isEmpty());
+        loader.request(QStringLiteral("error"),[]{return SourceDetailLoader::Result{{},QStringLiteral("read failed")};});
+        cve_timeout.restart();
+        while(loader.pending()&&cve_timeout.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,25);QThread::msleep(10);}
+        check(!loader.pending()&&preview.toPlainText()==QStringLiteral("read failed")&&status_tone(&preview)==StatusTone::error);
+        std::cout<<"Intelligence selection stays interactive, latest detail wins and stale reads are discarded: PASS\n";
 
     }
 };

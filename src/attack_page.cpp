@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "status_message.hpp"
+#include "table_copy_menu.hpp"
 #include "attack_page.hpp"
 #include <QAbstractItemView>
 #include <QCheckBox>
@@ -9,6 +10,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QItemSelectionModel>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -43,8 +45,8 @@ AttackPage::AttackPage(const QString& path,QWidget* parent):QWidget(parent),path
     historical_=new QCheckBox(QStringLiteral("Include revoked/deprecated"),this); search_=new QPushButton(QStringLiteral("Search local ATT&CK"),this); search_->setObjectName(QStringLiteral("searchAttack")); next_=new QPushButton(QStringLiteral("Next 100"),this);
     filters->addWidget(term_,1); filters->addWidget(type_); filters->addWidget(historical_); filters->addWidget(search_); filters->addWidget(next_); layout->addLayout(filters);
     catalog_=new QLabel(this); catalog_->setTextFormat(Qt::PlainText); catalog_->setWordWrap(true); layout->addWidget(catalog_);
-    table_=new QTableWidget(0,5,this); table_->setObjectName(QStringLiteral("attackCatalog")); table_->setHorizontalHeaderLabels({QStringLiteral("ATT&CK ID"),QStringLiteral("STIX type"),QStringLiteral("Name"),QStringLiteral("Status"),QStringLiteral("Description (excerpt)")}); table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::SingleSelection); table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(2,280); layout->addWidget(table_,2);
-    detail_=new QPlainTextEdit(this); detail_->setObjectName(QStringLiteral("attackDetail")); detail_->setReadOnly(true); detail_->setPlaceholderText(QStringLiteral("Select an object to inspect its source JSON and related objects.")); layout->addWidget(detail_,1);
+    table_=new QTableWidget(0,5,this); install_table_copy_menu(table_); table_->setObjectName(QStringLiteral("attackCatalog")); table_->setHorizontalHeaderLabels({QStringLiteral("ATT&CK ID"),QStringLiteral("STIX type"),QStringLiteral("Name"),QStringLiteral("Status"),QStringLiteral("Description (excerpt)")}); table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::SingleSelection); table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(2,280); layout->addWidget(table_,2);
+    detail_=new QPlainTextEdit(this); detail_->setObjectName(QStringLiteral("attackDetail")); detail_->setReadOnly(true); detail_->setPlaceholderText(QStringLiteral("Select an object to inspect its source JSON and related objects.")); layout->addWidget(detail_,1); detail_loader_.bind(detail_);
     auto* legal=new QPushButton(QStringLiteral("MITRE ATT&CK license and disclaimers"),this); layout->addWidget(legal); connect(legal,&QPushButton::clicked,this,[this]{QMessageBox box(this); box.setWindowTitle(QStringLiteral("MITRE ATT&CK terms")); box.setTextFormat(Qt::PlainText); box.setText(q(attack::license_text())); box.exec();});
     network_=new QNetworkAccessManager(this);
     connect(import_,&QPushButton::clicked,this,[this]{const auto file=QFileDialog::getOpenFileName(this,QStringLiteral("Import official ATT&CK STIX 2.1 collection"),{},QStringLiteral("JSON (*.json)")); if(!file.isEmpty()&&QMessageBox::question(this,QStringLiteral("Replace selected domain?"),QStringLiteral("Import this collection and replace the selected domain after successful validation? Other domains and CVEs are unchanged."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)==QMessageBox::Yes) import_file(file);});
@@ -61,15 +63,25 @@ AttackPage::AttackPage(const QString& path,QWidget* parent):QWidget(parent),path
 AttackPage::~AttackPage() { poll_.stop(); deadline_.stop(); if(stop_) stop_->store(true); if(reply_) { disconnect(reply_,nullptr,this,nullptr); reply_->abort(); } if(job_.valid()) job_.wait(); }
 QString AttackPage::domain() const {return domain_->currentData().toString();}
 bool AttackPage::writable() { const QFileInfo target(path_),dir(target.absolutePath()); QStorageInfo disk(dir.absoluteFilePath()); if(path_.isEmpty()||target.isSymLink()||dir.isSymLink()||!dir.isDir()||!dir.isWritable()||!disk.isReady()||!disk.isValid()||disk.bytesAvailable()<128LL*1024*1024) { status_message(status_,StatusTone::error,QStringLiteral("Portable ATT&CK storage unavailable or below 128 MiB reserve.")); return false; } return true; }
-void AttackPage::busy(bool value) {busy_=value; const bool ready=!value&&!path_.isEmpty(); domain_->setEnabled(!value); type_->setEnabled(!value); term_->setEnabled(!value); historical_->setEnabled(!value); import_->setEnabled(ready); download_->setEnabled(ready); search_->setEnabled(ready); next_->setEnabled(ready&&more_); table_->setEnabled(!value); stop_button_->setEnabled(value&&(reply_||stop_));}
-void AttackPage::clear_results() {const QSignalBlocker block(table_); table_->setRowCount(0); detail_->clear(); cursor_.clear(); more_=false; next_->setEnabled(false); status_message(catalog_,StatusTone::notice,QStringLiteral("Search the selected local domain."));}
+void AttackPage::busy(bool value) {if(value) detail_loader_.invalidate(); else if(busy_) QTimer::singleShot(0,this,[this]{detail();}); busy_=value; const bool ready=!value&&!path_.isEmpty(); domain_->setEnabled(!value); type_->setEnabled(!value); term_->setEnabled(!value); historical_->setEnabled(!value); import_->setEnabled(ready); download_->setEnabled(ready); search_->setEnabled(ready); next_->setEnabled(ready&&more_); table_->setEnabled(!value); stop_button_->setEnabled(value&&(reply_||stop_));}
+void AttackPage::clear_results() {const QSignalBlocker block(table_); table_->setRowCount(0); detail_loader_.invalidate(); cursor_.clear(); more_=false; next_->setEnabled(false); status_message(catalog_,StatusTone::notice,QStringLiteral("Search the selected local domain."));}
 void AttackPage::search(bool next) {
     if(busy_) return;
     if(path_.isEmpty()||!QFileInfo::exists(path_)) {clear_results(); status_message(catalog_,StatusTone::warning,QStringLiteral("No local ATT&CK catalog yet.")); return;}
     if(!next) {clear_results(); active_domain_=domain(); active_term_=term_->text(); active_type_=type_->currentData().toString(); active_historical_=historical_->isChecked();}
     busy(true); job_=std::async(std::launch::async,[path=path_.toStdString(),d=active_domain_.toStdString(),t=active_term_.toStdString(),type=active_type_.toStdString(),h=active_historical_,after=cursor_.toStdString()]{Result r; r.searched=attack::search(path,d,t,type,h,after); return r;}); poll_.start();
 }
-void AttackPage::detail() {if(busy_||table_->selectedItems().isEmpty()) return; const auto* item=table_->item(table_->currentRow(),0); if(!item) return; busy(true); job_=std::async(std::launch::async,[path=path_.toStdString(),d=domain().toStdString(),id=item->data(Qt::UserRole).toString().toStdString()]{Result r; r.kind=Result::Kind::detail; r.detail=attack::detail(path,d,id,r.error); return r;}); poll_.start();}
+void AttackPage::detail() {
+    if(busy_) return;
+    const auto rows=table_->selectionModel()->selectedRows(0);
+    if(rows.isEmpty()) {detail_loader_.invalidate(); return;}
+    const auto id=rows.front().data(Qt::UserRole).toString();
+    const auto selected_domain=domain();
+    detail_loader_.request(selected_domain+QLatin1Char('/')+id,[path=path_.toStdString(),d=selected_domain.toStdString(),id=id.toStdString()] {
+        std::string error; const auto record=attack::detail(path,d,id,error);
+        return SourceDetailLoader::Result{q(record),q(error)};
+    });
+}
 void AttackPage::show_technique(const QString& id) { if(busy_) {pending_technique_=id; return;} {const QSignalBlocker a(domain_),b(type_),c(term_),d(historical_); domain_->setCurrentIndex(0); type_->setCurrentIndex(1); historical_->setChecked(false); term_->setText(id);} search(); }
 void AttackPage::import_file(const QString& file) {if(busy_||!writable()) return; const QFileInfo info(file); if(!info.isFile()||info.size()<=0||info.size()>static_cast<qint64>(attack::max_bundle)) {status_message(status_,StatusTone::warning,QStringLiteral("Select a STIX JSON collection up to 128 MiB."));return;} start_import(file,{});}
 void AttackPage::start_import(const QString& file,const std::string& version) {stop_=std::make_shared<std::atomic_bool>(false); stopped_=false; busy(true); status_message(status_,StatusTone::notice,QStringLiteral("Importing domain atomically in background…")); job_=std::async(std::launch::async,[path=path_.toStdString(),file=file.toStdString(),d=domain().toStdString(),stop=stop_,version]{Result r; r.kind=Result::Kind::imported; r.imported=attack::import_bundle(path,file,d,*stop,version); return r;}); poll_.start();}
@@ -95,9 +107,8 @@ void AttackPage::finish() {
     poll_.stop(); Result r; try {r=job_.get();} catch(const std::exception& e) {r.error=e.what();} stop_.reset(); file_.reset(); busy(false);
     if(!r.error.empty()) status_message(status_,StatusTone::error,q(r.error));
     else if(r.kind==Result::Kind::imported) {status_message(status_,r.imported.error.empty()?StatusTone::success:StatusTone::error,r.imported.error.empty()?QStringLiteral("Imported version %1: %2 objects. Other domains unchanged.").arg(q(r.imported.version)).arg(r.imported.count):QStringLiteral("Import failed; previous domain retained: ")+q(r.imported.error)); clear_results(); search(); return;}
-    else if(r.kind==Result::Kind::detail) detail_->setPlainText(q(r.detail));
     else {
-        const QSignalBlocker block(table_); table_->setRowCount(0); detail_->clear(); cursor_.clear(); more_=false;
+        const QSignalBlocker block(table_); table_->setRowCount(0); detail_loader_.invalidate(); cursor_.clear(); more_=false;
         if(!r.searched.error.empty()) status_message(catalog_,StatusTone::error,QStringLiteral("Catalog unavailable: ")+q(r.searched.error));
         else if(r.searched.version.empty()) status_message(catalog_,StatusTone::warning,QStringLiteral("Selected domain not imported."));
         else {table_->setRowCount(static_cast<int>(r.searched.rows.size())); int i=0; for(const auto& row:r.searched.rows) {const QStringList cells{q(row.external),q(row.type),q(row.name),q(row.state),q(row.description)}; for(int col=0;col<cells.size();++col) {auto* item=new QTableWidgetItem(cells[col]); if(col==0) item->setData(Qt::UserRole,q(row.id)); table_->setItem(i,col,item);} ++i;} more_=r.searched.more; if(!r.searched.rows.empty()) cursor_=q(r.searched.rows.back().id); status_message(catalog_,StatusTone::success,QStringLiteral("Version %1 · %2 stored objects · %3 displayed%4").arg(q(r.searched.version)).arg(r.searched.count).arg(table_->rowCount()).arg(more_?QStringLiteral(" · more available"):QString{}));}

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "alerts_page.hpp"
+#include "table_copy_menu.hpp"
 #include <QComboBox>
 #include <QDateTime>
 #include <QTimeZone>
@@ -13,6 +14,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QPlainTextEdit>
+#include <QFontMetrics>
 #include <QSignalBlocker>
 #include <QStorageInfo>
 #include <QTableWidget>
@@ -40,11 +43,11 @@ AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), sto
     auto* reload = new QPushButton(QStringLiteral("Refresh locations"), this);
     controls->addWidget(location_, 1); controls->addWidget(scope_); controls->addWidget(reload); controls->addWidget(run_); layout->addLayout(controls);
     status_ = new QLabel(this); status_->setObjectName(QStringLiteral("findingsStatus")); status_->setTextFormat(Qt::PlainText); status_->setWordWrap(true); layout->addWidget(status_);
-    table_ = new QTableWidget(0, 7, this); table_->setObjectName(QStringLiteral("findingsTable"));
+    table_ = new QTableWidget(0, 7, this); install_table_copy_menu(table_); table_->setObjectName(QStringLiteral("findingsTable"));
     table_->setHorizontalHeaderLabels({QStringLiteral("Level"), QStringLiteral("Finding"), QStringLiteral("Source"), QStringLiteral("Destination"), QStringLiteral("TCP port"), QStringLiteral("Count"), QStringLiteral("Last observed (UTC)")});
     table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::SingleSelection); table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->setAlternatingRowColors(true);
     table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(1, 270); table_->setColumnWidth(2, 130); table_->setColumnWidth(3, 130); layout->addWidget(table_, 1);
-    details_ = new QLabel(this); details_->setWordWrap(true); details_->setTextFormat(Qt::PlainText); details_->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(details_);
+    details_ = new QPlainTextEdit(this); details_->setObjectName(QStringLiteral("findingDetails")); details_->setReadOnly(true); details_->setFixedHeight(details_->fontMetrics().lineSpacing()*5+16); layout->addWidget(details_);
     evidence_ = new QPushButton(QStringLiteral("Inspect example in Traffic"), this); evidence_->setObjectName(QStringLiteral("inspectFinding")); evidence_->setEnabled(false); layout->addWidget(evidence_);
     related_ = new QPushButton(QStringLiteral("Inspect second constituent example in Traffic"), this); related_->setObjectName(QStringLiteral("inspectRelatedFinding")); related_->setEnabled(false); layout->addWidget(related_);
     attack_ = new QPushButton(QStringLiteral("Research possible ATT&&CK technique"), this); attack_->setObjectName(QStringLiteral("inspectAttack")); attack_->setEnabled(false); layout->addWidget(attack_);
@@ -147,18 +150,16 @@ void AlertsPage::finish() {
     if (pending_) { pending_ = false; locations(); begin(); }
 }
 void AlertsPage::selection() {
-    const int row = table_->currentRow(); evidence_->setEnabled(!table_->selectedItems().isEmpty() && row >= 0 && static_cast<std::size_t>(row) < findings_.size());
-    attack_->setEnabled(false); related_->setEnabled(false);
-    if (!evidence_->isEnabled()) { details_->clear(); return; }
-    const auto& f = findings_[static_cast<std::size_t>(row)];
-    details_->setText(QStringLiteral("%1\nFirst observed: %2 · Example packet ID: %3 (this index only). Counts are %4, not connection counts.").arg(QString::fromLatin1(finding_detail(f.kind)), utc(f.first_us), number_text(static_cast<std::uint64_t>(f.example_id)), QString::fromLatin1(finding_count_unit(f.kind))));
-    if (f.related_example_id > 0) {
-        related_->setEnabled(true);
-        details_->setText(details_->text() + QStringLiteral("\nConstituents: %1 distinct ports / %2 distinct LAN peers. Second example packet ID: %3 (this index only). Correlation overlaps the individual findings.").arg(QString::number(f.correlated_ports), QString::number(f.correlated_peers), number_text(static_cast<std::uint64_t>(f.related_example_id))));
-    }
-    if (*finding_attack(f.kind)) {
-        details_->setText(details_->text() + QStringLiteral("\nPossible ATT&CK Enterprise association: T1046 (Network Service Discovery). Metadata-only pattern; no confirmed adversary behavior or technique detection claim."));
-        attack_->setEnabled(true);
-    } else details_->setText(details_->text() + QStringLiteral("\nNo supported ATT&CK association for this observation."));
+    const int row=table_->currentRow();
+    const bool valid=!table_->selectedItems().isEmpty()&&row>=0&&static_cast<std::size_t>(row)<findings_.size();
+    evidence_->setEnabled(valid);
+    if(!valid) {related_->setEnabled(false); attack_->setEnabled(false); details_->clear(); return;}
+    const auto& f=findings_[static_cast<std::size_t>(row)];
+    const bool related=f.related_example_id>0, technique=*finding_attack(f.kind)!=0;
+    related_->setEnabled(related); attack_->setEnabled(technique);
+    auto text=QStringLiteral("%1\nFirst observed: %2 · Example packet ID: %3 (this index only). Counts are %4, not connection counts.").arg(QString::fromLatin1(finding_detail(f.kind)),utc(f.first_us),number_text(static_cast<std::uint64_t>(f.example_id)),QString::fromLatin1(finding_count_unit(f.kind)));
+    if(related) text+=QStringLiteral("\nConstituents: %1 distinct ports / %2 distinct LAN peers. Second example packet ID: %3 (this index only). Correlation overlaps the individual findings.").arg(QString::number(f.correlated_ports),QString::number(f.correlated_peers),number_text(static_cast<std::uint64_t>(f.related_example_id)));
+    text+=technique?QStringLiteral("\nPossible ATT&CK Enterprise association: T1046 (Network Service Discovery). Metadata-only pattern; no confirmed adversary behavior or technique detection claim."):QStringLiteral("\nNo supported ATT&CK association for this observation.");
+    if(details_->toPlainText()!=text) details_->setPlainText(text);
 }
 }

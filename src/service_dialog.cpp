@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "status_message.hpp"
+#include "table_copy_menu.hpp"
 #include "service_dialog.hpp"
 #include "cve_page.hpp"
 #include "remediation_dialog.hpp"
@@ -30,7 +31,7 @@ namespace {
 constexpr std::array<quint16,19> inspection_ports{21,22,25,53,80,110,139,143,443,445,554,631,3389,8000,8080,8443,8888,9100,5900};
 QString q(const std::string& s) {return QString::fromStdString(s);}
 void cell(QTableWidget* table,int row,int column,const QString& value) {auto* item=new QTableWidgetItem(value); item->setToolTip(value.toHtmlEscaped()); table->setItem(row,column,item);}
-void setup(QTableWidget* table,const QStringList& columns) {table->setColumnCount(static_cast<int>(columns.size())); table->setHorizontalHeaderLabels(columns); table->setEditTriggers(QAbstractItemView::NoEditTriggers); table->setSelectionBehavior(QAbstractItemView::SelectRows); table->setSelectionMode(QAbstractItemView::SingleSelection); table->horizontalHeader()->setStretchLastSection(true); table->setWordWrap(false);}
+void setup(QTableWidget* table,const QStringList& columns) {install_table_copy_menu(table);table->setColumnCount(static_cast<int>(columns.size())); table->setHorizontalHeaderLabels(columns); table->setEditTriggers(QAbstractItemView::NoEditTriggers); table->setSelectionBehavior(QAbstractItemView::SelectRows); table->setSelectionMode(QAbstractItemView::SingleSelection); table->horizontalHeader()->setStretchLastSection(true); table->setWordWrap(false);}
 }
 ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const std::map<quint16,ServiceObservation>& saved,const QDateTime& saved_at,QWidget* parent,std::function<bool()> current,const QString& cpe_path,Storage* storage,const QString& history_key)
     :QDialog(parent),current_(std::move(current)),lan_(lan),target_(target),path_(path),cpe_path_(cpe_path),storage_(storage),history_key_(history_key),observations_(saved),observed_at_(saved_at) {

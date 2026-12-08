@@ -13,6 +13,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QTableWidget;
+class QPlainTextEdit;
 namespace ks {
 class AlertsPage final : public QWidget {
 public:
@@ -35,7 +36,8 @@ private:
     Storage& storage_;
     QComboBox* location_{};
     QLineEdit* scope_{};
-    QLabel *status_{}, *details_{};
+    QLabel* status_{};
+    QPlainTextEdit* details_{};
     QPushButton *run_{}, *evidence_{}, *related_{}, *attack_{};
     QTableWidget* table_{};
     QTimer poll_;
