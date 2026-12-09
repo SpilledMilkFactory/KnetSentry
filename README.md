@@ -97,3 +97,7 @@ Settings → Accessibility also offers portable 100%, 125% and 150% application 
 ## Compact service inspector
 
 The Services and CVE applicability inspector groups history beside inspection controls and match-criteria/remediation actions in one bottom row, prioritizing the two scrollable results tables while reserving a compact separate row for DNS-SD evidence. Close the inspector using the window close control or Escape.
+
+### Capture-session provenance and appliance direction
+
+Dashboard → **View recent capture sessions…** displays the local checkpoint history. Completed PCAPs are associated by basename with the session UUID in `capture_sessions.sqlite`. Coverage remains unverified. The target self-contained Pi appliance will use a transparent two-interface Linux bridge without a mandatory external TAP/mirror, endpoint agent or per-device DNS change; inline support is planned, not yet implemented. See the [architecture](docs/ARCHITECTURE.md) and [product vision](PRODUCT_VISION.md).

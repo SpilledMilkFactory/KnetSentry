@@ -91,6 +91,8 @@ struct WindowTest {
         std::cout<<"Scale-compensated startup window geometry and enlarged layout constraints: PASS\n";
         const auto system_base = QApplication::palette().color(QPalette::Base);
         Window w(true);
+        check(w.findChild<QPushButton*>(QStringLiteral("captureSessionsButton")) != nullptr);
+        check(w.capture_session_id_.isEmpty() && w.capture_provenance_status().isEmpty());
         check(w.width() <= 1920 && w.height() <= 1080);
         if (w.screen() && w.screen()->availableGeometry().width() >= 1944 && w.screen()->availableGeometry().height() >= 1144) check(w.size() == QSize(1920, 1080));
         auto* tabs = qobject_cast<QTabWidget*>(w.centralWidget());

@@ -21,7 +21,8 @@ std::vector<MonitorInterface> monitor_interfaces(const Lan& lan);
 bool monitor_interface_available(const Lan& lan, const MonitorInterface& source);
 struct CaptureStats {
     std::uint64_t rejected{}, full_batches{};
-    std::optional<unsigned> kernel_drops;
+    std::uint64_t counter_sample_ms{};
+    std::optional<unsigned> kernel_drops, kernel_received, interface_drops;
     double bits_per_second{};
     bool rate_available{}, batch_limited{};
 };

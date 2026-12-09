@@ -52,6 +52,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonDocument>
+#include <QUuid>
 #include <fstream>
 #include <filesystem>
 #include <iterator>
@@ -387,6 +388,20 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* heading = new QLabel(QStringLiteral("Network overview"), dashboard); auto heading_font = heading->font(); heading_font.setPointSize(heading_font.pointSize()+6); heading_font.setBold(true); heading->setFont(heading_font); dash->addWidget(heading);
     for (auto** label : {&dashboard_summary_, &dashboard_discovery_, &dashboard_capture_, &dashboard_storage_}) { *label = new QLabel(dashboard); (*label)->setTextFormat(Qt::PlainText); (*label)->setWordWrap(true); (*label)->setTextInteractionFlags(Qt::TextSelectableByMouse); dash->addWidget(*label); }
     auto* go = new QPushButton(QStringLiteral("Open Network"), dashboard); dash->addWidget(go);
+    auto* sessions = new QPushButton(QStringLiteral("View recent capture sessions…"),dashboard); sessions->setObjectName(QStringLiteral("captureSessionsButton")); dash->addWidget(sessions);
+    connect(sessions,&QPushButton::clicked,this,[this] {
+        QString error; const auto rows=storage_.capture_sessions(error);
+        QDialog dialog(this); dialog.setWindowTitle(QStringLiteral("Saved capture-session provenance"));
+        auto* layout=new QVBoxLayout(&dialog);
+        auto* description=new QLabel(QStringLiteral("Last 20 saved session checkpoints, not live status. An active checkpoint may indicate an interrupted session. Coverage is unverified; missing records do not prove no activity."),&dialog);
+        description->setWordWrap(true); layout->addWidget(description);
+        auto* view=new QPlainTextEdit(&dialog); view->setReadOnly(true); layout->addWidget(view);
+        QStringList reports;
+        for (const auto& row:rows) reports.append(QString::fromUtf8(row.data.data(),static_cast<qsizetype>(row.data.size())));
+        view->setPlainText(!error.isEmpty()?error:reports.isEmpty()?QStringLiteral("No saved sessions."):reports.join(QStringLiteral("\n\n")));
+        auto* close=new QDialogButtonBox(QDialogButtonBox::Close,&dialog); layout->addWidget(close);
+        connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject); dialog.resize(760,520); dialog.exec();
+    });
     auto* findings_status = new QLabel(QStringLiteral("Saved traffic findings: not analyzed yet"), dashboard); findings_status->setTextFormat(Qt::PlainText); findings_status->setWordWrap(true); dash->addWidget(findings_status);
     auto* go_alerts = new QPushButton(QStringLiteral("Open Alerts"), dashboard); dash->addWidget(go_alerts); dash->addStretch();
     tabs->addTab(scrollable_page(dashboard,tabs), QStringLiteral("Dashboard")); tabs->addTab(scrollable_page(root,tabs), QStringLiteral("Network"));
@@ -481,7 +496,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     connect(go_alerts, &QPushButton::clicked, this, [tabs] { tabs->setCurrentIndex(3); });
     connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](int) { if (alerts_page_ && (tabs->currentIndex() == 3 || tabs->currentIndex() == 0)) alerts_page_->refresh(); });
     open_saved_traffic_ = [this, tabs](Ip address) { tabs->setCurrentIndex(2); traffic_page_->select_address(address); };
-    storage_.completed_capture = [this](const QString& path) { traffic_page_->schedule(path); };
+    storage_.completed_capture = [this](const QString& path) { save_capture_segment(path); traffic_page_->schedule(path); };
     setCentralWidget(tabs);
     tabs->setAccessibleName(QStringLiteral("Main navigation"));intel->setAccessibleName(QStringLiteral("Intelligence catalogs"));
     interfaces_->setAccessibleName(QStringLiteral("Network interface"));repeat_minutes->setAccessibleName(QStringLiteral("Discovery repeat interval in minutes"));
@@ -669,7 +684,7 @@ void Window::changeEvent(QEvent* event) {
     if (event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
         refresh_map_palette();
 }
-Window::~Window() { storage_.completed_capture = {}; traffic_page_->index_changed = {}; auto* alerts = alerts_page_; alerts_page_ = nullptr; delete alerts; delete traffic_page_; traffic_page_ = nullptr; capture_tick_.stop(); save_inventory(); storage_.stop_recording(); capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop(); }
+Window::~Window() { storage_.completed_capture = [this](const QString& path) { save_capture_segment(path); }; traffic_page_->index_changed = {}; auto* alerts = alerts_page_; alerts_page_ = nullptr; delete alerts; delete traffic_page_; traffic_page_ = nullptr; capture_tick_.stop(); save_inventory(); storage_.stop_recording(); if (capture_.active()) checkpoint_capture(QStringLiteral("stopped"),QStringLiteral("Application closed")); storage_.completed_capture = {}; capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop(); }
 bool Window::empty_on_start() const { return devices_.empty() && nodes_.empty() && !approved_ && !scanner_.running() && !capture_.active() && links_.empty(); }
 void Window::update_alert_scope() {
     const int index = interfaces_->currentIndex();
@@ -755,12 +770,59 @@ void Window::start_capture() {
         stop_capture(QStringLiteral("Capture unavailable: ") + error + QStringLiteral(" Discovery remains available."),StatusTone::error); return;
     }
     capture_source_text_ = input;
-    storage_.start_recording();
+    capture_session_id_=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    capture_checkpoint_ms_=0; capture_provenance_gap_=false;
+    capture_session_metadata_=QJsonObject{
+        {QStringLiteral("session_id"),capture_session_id_},
+        {QStringLiteral("started_utc"),QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+        {QStringLiteral("scope"),scope_text(lan.scope)}, {QStringLiteral("local_ip"),ip_text(lan.scope.local)},
+        {QStringLiteral("management_interface"),lan.name}, {QStringLiteral("management_index"),lan.index},
+        {QStringLiteral("management_mac"),lan.mac}, {QStringLiteral("capture_interface"),source?source->name:lan.name},
+        {QStringLiteral("capture_index"),source?source->index:lan.index}, {QStringLiteral("capture_mac"),source?source->mac:lan.mac},
+        {QStringLiteral("mode"),source?QStringLiteral("dedicated_receive"):QStringLiteral("ordinary_host")},
+        {QStringLiteral("direction"),source?QStringLiteral("ingress_only"):QStringLiteral("default")},
+        {QStringLiteral("promiscuous_requested"),promisc}, {QStringLiteral("recording_requested"),storage_.record},
+        {QStringLiteral("snaplen"),storage_.record&&storage_.full_packets?65535:96},
+        {QStringLiteral("coverage"),QStringLiteral("unverified; untagged unicast IPv4 within approved scope only")},
+        {QStringLiteral("filter"),QString::fromStdString(capture_filter(lan.scope))}
+    };
+    storage_.start_recording(); checkpoint_capture(QStringLiteral("active"));
     if (storage_.recording()) capture_.recorded = [this](const QByteArray& data, quint32 wire, quint32 sec, quint32 usec) { storage_.packet(data, wire, sec, usec); };
     scope_label_->setText(scope_text(lan.scope));
     auto& self = ensure(lan.scope.local); self.local = true; set_mac(lan.scope.local, lan.mac); self.hostname = QHostInfo::localHostName().left(253); self.hostname_source=QStringLiteral("Local OS"); update_device(lan.scope.local);
     capture_start_->setEnabled(false); capture_stop_->setEnabled(true); promiscuous_->setEnabled(false); stop_->setEnabled(true);
-    last_render_ms_ = 0; set_capture_status(storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::success,QStringLiteral("Capture active · waiting for first measurement\n") + capture_source_text_ + QStringLiteral("\nRaw: ") + storage_.recording_summary()); capture_tick_.start(100); update_dashboard();
+    last_render_ms_ = 0; set_capture_status(strongest_status(storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::success,capture_provenance_gap_?StatusTone::warning:StatusTone::neutral),QStringLiteral("Capture active · waiting for first measurement\n") + capture_source_text_ + QStringLiteral("\nRaw: ") + storage_.recording_summary() + capture_provenance_status()); capture_tick_.start(100); update_dashboard();
+}
+QString Window::capture_provenance_status() const {
+    if (capture_session_id_.isEmpty()) return {};
+    return QStringLiteral("\nSession %1 · provenance %2 · coverage unverified").arg(capture_session_id_,capture_provenance_gap_?QStringLiteral("incomplete / write failure"):QStringLiteral("checkpoint saved"));
+}
+void Window::save_capture_segment(const QString& path) {
+    if (capture_session_id_.isEmpty()) return;
+    const auto name=QFileInfo(path).fileName();
+    const QJsonObject link{{QStringLiteral("session_id"),capture_session_id_},{QStringLiteral("completed_pcap"),name},
+        {QStringLiteral("finalized_utc"),QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}};
+    if (!storage_.save_capture_provenance(QStringLiteral("segment:")+name,QJsonDocument(link).toJson(QJsonDocument::Compact))) capture_provenance_gap_=true;
+}
+void Window::checkpoint_capture(const QString& state,const QString& reason) {
+    if (capture_session_id_.isEmpty()) return;
+    auto row=capture_session_metadata_; const auto& t=capture_.traffic(); const auto& s=capture_.stats();
+    const auto count=[&row](const char* key,quint64 n){row.insert(QString::fromLatin1(key),QString::number(n));};
+    row.insert(QStringLiteral("state"),state); row.insert(QStringLiteral("reason"),reason.left(512));
+    row.insert(QStringLiteral("checkpoint_utc"),QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+    row.insert(QStringLiteral("provenance_gap"),capture_provenance_gap_);
+    count("elapsed_ms",capture_.elapsed_ms()); count("inbound_packets",t.inbound.packets); count("outbound_packets",t.outbound.packets); count("lan_packets",t.local.packets);
+    count("inbound_bytes",t.inbound.bytes); count("outbound_bytes",t.outbound.bytes); count("lan_bytes",t.local.bytes);
+    count("non_host_packets",t.non_host_packets); count("non_host_inbound",t.non_host_inbound); count("non_host_outbound",t.non_host_outbound);
+    count("rejected",s.rejected); count("poll_budget_hits",s.full_batches); count("omitted_link_packets",t.omitted_link_packets);
+    row.insert(QStringLiteral("kernel_drops"),s.kernel_drops?QJsonValue(QString::number(*s.kernel_drops)):QJsonValue(QJsonValue::Null));
+    row.insert(QStringLiteral("pcap_received"),s.kernel_received?QJsonValue(QString::number(*s.kernel_received)):QJsonValue(QJsonValue::Null));
+    row.insert(QStringLiteral("pcap_interface_drops"),s.interface_drops?QJsonValue(QString::number(*s.interface_drops)):QJsonValue(QJsonValue::Null));
+    count("counter_sample_elapsed_ms",s.counter_sample_ms); count("flushed_packets",storage_.written_packets); count("unsaved_packets",storage_.missed);
+    count("completed_segments",storage_.completed_segments); count("partial_segments",storage_.interrupted);
+    row.insert(QStringLiteral("raw_status"),storage_.raw_status.left(1024));
+    if (!storage_.save_capture_provenance(QStringLiteral("session:")+capture_session_id_,QJsonDocument(row).toJson(QJsonDocument::Indented))) capture_provenance_gap_=true;
+    capture_checkpoint_ms_=capture_.elapsed_ms();
 }
 void Window::set_capture_status(StatusTone tone, const QString& text, bool detailed) {
     // Preserve the original grouped report for Dashboard and the full-text tooltip.
@@ -778,12 +840,12 @@ void Window::set_capture_status(StatusTone tone, const QString& text, bool detai
 }
 void Window::stop_capture(const QString& reason,StatusTone tone) {
     const bool had_report = capture_.active() || !capture_status_->isHidden();
-    capture_tick_.stop(); if (capture_.active()) { dirty_ = true; save_inventory(); } storage_.stop_recording(); capture_.recorded = {}; capture_.stop(); clear_links();
+    capture_tick_.stop(); if (capture_.active()) { dirty_ = true; save_inventory(); } storage_.stop_recording(); if (capture_.active()) checkpoint_capture(tone==StatusTone::error?QStringLiteral("error"):QStringLiteral("stopped"),reason); capture_.recorded = {}; capture_.stop(); clear_links();
     for (auto& [address, device] : devices_) if (device.passive) { device.passive = device.passive_source = false; sync_device(address); }
     capture_start_->setEnabled(interfaces_->count() > 0); capture_stop_->setEnabled(false); promiscuous_->setEnabled(true);
-    const auto result_tone = strongest_status(tone,storage_.raw_tone());
-    set_capture_status(result_tone, reason + (capture_source_text_.isEmpty() ? QString{} : QStringLiteral("\nLast input: ") + capture_source_text_) + QStringLiteral("\nRaw: ") + storage_.recording_summary(), had_report || result_tone >= StatusTone::warning);
-    capture_source_text_.clear();
+    const auto result_tone = strongest_status(strongest_status(tone,storage_.raw_tone()),capture_provenance_gap_?StatusTone::warning:StatusTone::neutral);
+    set_capture_status(result_tone, reason + (capture_source_text_.isEmpty() ? QString{} : QStringLiteral("\nLast input: ") + capture_source_text_) + QStringLiteral("\nRaw: ") + storage_.recording_summary() + capture_provenance_status(), had_report || result_tone >= StatusTone::warning);
+    capture_source_text_.clear(); capture_session_id_.clear(); capture_provenance_gap_=false;
     update_dashboard(); stop_->setEnabled(approved_.has_value());
     if (!approved_ && displayed_lan_) scope_label_->setText(QStringLiteral("Snapshot: ") + scope_text(displayed_lan_->scope));
     update_summary(); update_inspector();
@@ -795,17 +857,17 @@ void Window::poll_capture() {
     if (capture_tick_.interval() != interval) capture_tick_.setInterval(interval);
     const auto now = capture_.elapsed_ms();
     if (now - last_render_ms_ < 1000) return;
-    last_render_ms_ = now; storage_.flush_monitoring(now); dirty_ = true;
+    last_render_ms_ = now; storage_.flush_monitoring(now); if (now>=capture_checkpoint_ms_ && now-capture_checkpoint_ms_>=60000) checkpoint_capture(QStringLiteral("active")); dirty_ = true;
     const auto& traffic = capture_.traffic(); const auto& stats = capture_.stats();
     render_traffic(traffic, now);
     const auto rate = stats.rate_available ? QString::number(stats.bits_per_second / 1000.0, 'f', 1) + QStringLiteral(" kbit/s") : QStringLiteral("measuring");
-    set_capture_status(strongest_status((!stats.kernel_drops.has_value()||stats.kernel_drops.value_or(0)||stats.rejected||traffic.omitted_link_packets||stats.full_batches)?StatusTone::warning:StatusTone::success,storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::neutral),QStringLiteral("Capture active · %1 observed · In %2 B | Out %3 B | LAN %4 B · Kernel drops: %5 · Rejected: %6 · Omitted link packets: %7\nTCP %8 | UDP %9 | ICMP %10 | Other %11 packets · Poll budget hits %12 · up to 128 recent local pairs")
+    set_capture_status(strongest_status((capture_provenance_gap_||!stats.kernel_drops.has_value()||stats.kernel_drops.value_or(0)||stats.rejected||traffic.omitted_link_packets||stats.full_batches)?StatusTone::warning:StatusTone::success,storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::neutral),QStringLiteral("Capture active · %1 observed · In %2 B | Out %3 B | LAN %4 B · Kernel drops: %5 · Rejected: %6 · Omitted link packets: %7\nTCP %8 | UDP %9 | ICMP %10 | Other %11 packets · Poll budget hits %12 · up to 128 recent local pairs")
         .arg(rate).arg(static_cast<qulonglong>(traffic.inbound.bytes)).arg(static_cast<qulonglong>(traffic.outbound.bytes)).arg(static_cast<qulonglong>(traffic.local.bytes))
         .arg(stats.kernel_drops ? QString::number(*stats.kernel_drops) : QStringLiteral("unknown"))
         .arg(static_cast<qulonglong>(stats.rejected)).arg(static_cast<qulonglong>(traffic.omitted_link_packets))
         .arg(static_cast<qulonglong>(traffic.protocols[0].packets)).arg(static_cast<qulonglong>(traffic.protocols[1].packets))
         .arg(static_cast<qulonglong>(traffic.protocols[2].packets)).arg(static_cast<qulonglong>(traffic.protocols[3].packets))
-        .arg(static_cast<qulonglong>(stats.full_batches)) + QStringLiteral("\n") + capture_source_text_ + QStringLiteral("\nRaw: ") + storage_.recording_summary());
+        .arg(static_cast<qulonglong>(stats.full_batches)) + QStringLiteral("\n") + capture_source_text_ + QStringLiteral("\nRaw: ") + storage_.recording_summary() + capture_provenance_status() + QStringLiteral(" · Non-host observations: %1 (not coverage proof)").arg(static_cast<qulonglong>(traffic.non_host_packets)));
     update_dashboard();
 }
 void Window::clear_links() {

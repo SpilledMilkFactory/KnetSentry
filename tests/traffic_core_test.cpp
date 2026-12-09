@@ -67,8 +67,12 @@ int main() {
         check(mirrored && t.observe(*mirrored, 0));
     }
     check(t.inbound.packets == 1 && t.outbound.packets == 1 && t.local.packets == 1);
+    check(t.non_host_packets == 3 && t.non_host_inbound == 1 && t.non_host_outbound == 1);
     check(t.addresses().size() == 2 && !t.addresses().contains(a) && !t.addresses().contains(remote));
     check(!ipv4_packet(frame(remote, ip("198.51.100.1")),74,scope));
+    check(t.observe({a,remote,20,6},1) && t.non_host_packets==3);
+    t.reset(scope); check(t.non_host_packets==0 && t.non_host_inbound==0 && t.non_host_outbound==0);
+    std::cout << "Non-host observation counters and session reset: PASS\n";
     std::cout << "Third-party mirrored IPv4 traffic and scope exclusion: PASS\n";
     std::cout << "Scoped Ethernet IPv4 metadata, directional totals, protocol counts and bounded links: PASS\n";
 }

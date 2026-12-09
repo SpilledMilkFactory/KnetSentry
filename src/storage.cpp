@@ -133,6 +133,30 @@ QString Storage::attack_path() const {
     if (temporary_ || portable_root_.isEmpty() || !portable_ready()) return {};
     return QDir(portable_root_).filePath(QStringLiteral("attack.sqlite"));
 }
+QString Storage::capture_provenance_path() const {
+    if (temporary_ || portable_root_.isEmpty() || !portable_ready()) return {};
+    return QDir(portable_root_).filePath(QStringLiteral("capture_sessions.sqlite"));
+}
+bool Storage::save_capture_provenance(const QString& key, const QByteArray& json) {
+    const auto path=capture_provenance_path();
+    if (path.isEmpty()) return false;
+    const QFileInfo info(path); const QStorageInfo disk(portable_root_);
+    if (info.isSymLink() || (info.exists() && !info.isFile()) || !disk.isValid() || !disk.isReady() ||
+        disk.bytesAvailable()<static_cast<qint64>(reserve_mib)*1024*1024+131072 || json.size()>32768) return false;
+    const auto now=QDateTime::currentMSecsSinceEpoch(); std::string error;
+    if (!save_snapshot(path.toUtf8().toStdString(),key.toUtf8().toStdString(),{now,json.toStdString()},
+                       index_days ? now-static_cast<qint64>(index_days)*86400000 : 0,error,true)) return false;
+    QFile::setPermissions(path,QFileDevice::ReadOwner|QFileDevice::WriteOwner);
+    return true;
+}
+std::vector<Snapshot> Storage::capture_sessions(QString& error) const {
+    error.clear(); const auto path=capture_provenance_path();
+    if (path.isEmpty() || QFileInfo(path).isSymLink()) { error=QStringLiteral("Capture provenance storage unavailable"); return {}; }
+    if (!QFileInfo::exists(path)) return {};
+    std::string message;
+    auto rows=recent_capture_sessions(path.toUtf8().toStdString(),index_days ? QDateTime::currentMSecsSinceEpoch()-static_cast<qint64>(index_days)*86400000 : 0,message);
+    error=QString::fromStdString(message); return rows;
+}
 Storage::~Storage() { stop_recording(); }
 namespace {
 QString alias_setting(const QString& key) {
@@ -317,6 +341,13 @@ void Storage::flush_batch(bool open_empty) {
 }
 void Storage::stop_recording() { const bool was = recording_; flush(); close_segment(); recording_ = false; if (was && raw_state==StatusTone::success)raw_state=StatusTone::notice; if (was) raw_status = QStringLiteral("Stopped · ") + raw_status + (written_packets == 0 ? QStringLiteral(" · No packets written") : QString{}); }
 void Storage::maintain() {
+    const auto provenance=capture_provenance_path();
+    if (index_days>0 && !provenance.isEmpty() && QFileInfo(provenance).isFile() && !QFileInfo(provenance).isSymLink()) {
+        std::string error;
+        if (!prune_snapshots(provenance.toUtf8().toStdString(),QDateTime::currentMSecsSinceEpoch()-static_cast<qint64>(index_days)*86400000,error)) {
+            index_tone=StatusTone::warning; index_status=QStringLiteral("Capture provenance retention not completed");
+        }
+    }
     if (raw_days > 0) for (const auto& v : raw) { const auto dir = folder(v, true, false); if (!dir.isEmpty()) prune(v, dir); }
     if (index_days > 0) for (const auto& v : indexed) {
         const auto dir = folder(v, false, false); if (dir.isEmpty()) continue;
