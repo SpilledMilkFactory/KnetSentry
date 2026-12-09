@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "capture.hpp"
+#include "inline_bridge.hpp"
+#include <QFileInfo>
 #include <algorithm>
 #include <QByteArray>
 #include <QNetworkInterface>
@@ -14,6 +16,8 @@ std::vector<MonitorInterface> monitor_interfaces(const Lan& lan) {
 #ifdef Q_OS_LINUX
     for (const auto& iface : QNetworkInterface::allInterfaces()) {
         const auto flags = iface.flags();
+        // An enslaved bridge port is not an independent mirror receiver.
+        if (!bridge_interface_name(iface.name().toStdString()) || QFileInfo::exists(QStringLiteral("/sys/class/net/") + iface.name() + QStringLiteral("/master"))) continue;
         if (iface.name().isEmpty() || iface.index() <= 0 || iface.name() == lan.name || iface.index() == lan.index ||
             iface.type() != QNetworkInterface::Ethernet || !flags.testFlag(QNetworkInterface::IsUp) ||
             !flags.testFlag(QNetworkInterface::IsRunning) || flags.testFlag(QNetworkInterface::IsLoopBack) ||
@@ -35,6 +39,38 @@ bool monitor_interface_available(const Lan& lan, const MonitorInterface& source)
     const auto candidates = monitor_interfaces(lan);
     return std::find(candidates.begin(), candidates.end(), source) != candidates.end();
 }
+std::vector<InlineBridge> inline_bridge_choices(const Lan& lan) {
+#ifdef Q_OS_LINUX
+    if (!still_available(lan) || !normalize_mac(lan.mac.toStdString())) return {};
+    const auto ports = inline_bridge_ports("/sys/class/net", lan.name.toStdString());
+    if (!ports || !bridge_attribute_is(std::filesystem::path("/sys/class/net") / lan.name.toStdString() / "ifindex", std::to_string(lan.index))) return {};
+    std::array<MonitorInterface, 2> identities;
+    for (std::size_t i = 0; i < ports->size(); ++i) {
+        const auto iface = QNetworkInterface::interfaceFromName(QString::fromStdString((*ports)[i]));
+        const auto flags = iface.flags();
+        if (!iface.isValid() || iface.index() <= 0 || iface.index() == lan.index ||
+            !bridge_attribute_is(std::filesystem::path("/sys/class/net") / (*ports)[i] / "ifindex", std::to_string(iface.index())) ||
+            iface.type() != QNetworkInterface::Ethernet || !flags.testFlag(QNetworkInterface::IsUp) ||
+            !flags.testFlag(QNetworkInterface::IsRunning) || flags.testFlag(QNetworkInterface::IsLoopBack) ||
+            !normalize_mac(iface.hardwareAddress().toStdString())) return {};
+        const auto entries = iface.addressEntries();
+        if (std::any_of(entries.begin(), entries.end(), [](const QNetworkAddressEntry& entry) {
+            const auto ip = entry.ip();
+            return ip.protocol() != QAbstractSocket::IPv6Protocol || !ip.isLinkLocal();
+        })) return {};
+        identities[i] = {iface.name(), iface.hardwareAddress(), iface.index()};
+    }
+    if (identities[0].index == identities[1].index) return {};
+    return {{identities[0], identities[1]}, {identities[1], identities[0]}};
+#else
+    (void)lan;
+    return {};
+#endif
+}
+bool inline_bridge_available(const Lan& lan, const InlineBridge& topology) {
+    const auto choices = inline_bridge_choices(lan);
+    return std::find(choices.begin(), choices.end(), topology) != choices.end();
+}
 struct Capture::Backend {
 #ifdef KS_HAVE_PCAP
     pcap_t* handle{};
@@ -44,11 +80,14 @@ struct Capture::Backend {
 Capture::Capture() = default;
 Capture::~Capture() = default;
 bool Capture::active() const { return static_cast<bool>(backend_); }
-void Capture::stop() { backend_.reset(); monitor_.reset(); traffic_.reset(lan_.scope); stats_ = {}; clock_.invalidate(); }
+void Capture::stop() { backend_.reset(); monitor_.reset(); bridge_.reset(); traffic_.reset(lan_.scope); stats_ = {}; clock_.invalidate(); }
 std::uint64_t Capture::elapsed_ms() const { return clock_.isValid() ? static_cast<std::uint64_t>(std::max<qint64>(0, clock_.elapsed())) : 0; }
-bool Capture::start(const Lan& lan, bool promiscuous, QString& error, bool full_packets, const std::optional<MonitorInterface>& source) {
+bool Capture::start(const Lan& lan, bool promiscuous, QString& error, bool full_packets, const std::optional<MonitorInterface>& source, const std::optional<InlineBridge>& bridge) {
     stop();
     if (!still_available(lan)) { error = QStringLiteral("Selected interface changed; refresh interfaces and approve again."); return false; }
+    if (bridge && (source || !promiscuous || !inline_bridge_available(lan, *bridge))) {
+        error = QStringLiteral("Inline bridge topology invalid or changed; approve a validated two-port bridge again."); return false;
+    }
     if (source && (!promiscuous || !monitor_interface_available(lan, *source))) {
         error = QStringLiteral("Dedicated monitor interface unavailable or changed; refresh and approve again."); return false;
     }
@@ -57,12 +96,13 @@ bool Capture::start(const Lan& lan, bool promiscuous, QString& error, bool full_
     pcap_if_t* devices = nullptr;
     if (pcap_findalldevs(&devices, errbuf) != 0) { error = QString::fromLocal8Bit(errbuf); return false; }
     std::unique_ptr<pcap_if_t, decltype(&pcap_freealldevs)> device_list(devices, &pcap_freealldevs);
+    const auto input = bridge ? std::optional<MonitorInterface>{bridge->gateway} : source;
     QByteArray name;
     unsigned matches = 0;
     for (auto* dev = devices; dev; dev = dev->next) {
         if (!dev->name) continue;
-        if (source) {
-            if (QString::fromLocal8Bit(dev->name) == source->name) { name = QByteArray(dev->name); ++matches; }
+        if (input) {
+            if (QString::fromLocal8Bit(dev->name) == input->name) { name = QByteArray(dev->name); ++matches; }
             continue;
         }
 #ifndef Q_OS_WIN
@@ -92,6 +132,11 @@ bool Capture::start(const Lan& lan, bool promiscuous, QString& error, bool full_
     if (source && pcap_setdirection(handle, PCAP_D_IN) != 0) {
         error = QStringLiteral("Dedicated capture requires ingress-only support: ") + QString::fromLocal8Bit(pcap_geterr(handle)); return false;
     }
+    // Observe only the gateway-facing member, in both directions. Do not also
+    // capture the bridge master or other member, which would duplicate forwarding.
+    if (bridge && pcap_setdirection(handle, PCAP_D_INOUT) != 0) {
+        error = QStringLiteral("Inline capture requires bidirectional support: ") + QString::fromLocal8Bit(pcap_geterr(handle)); return false;
+    }
     const auto filter = QByteArray::fromStdString(capture_filter(lan.scope));
     if (filter.isEmpty()) { error = QStringLiteral("Invalid approved capture scope."); return false; }
     bpf_program program{};
@@ -99,8 +144,8 @@ bool Capture::start(const Lan& lan, bool promiscuous, QString& error, bool full_
     const int installed = pcap_setfilter(handle, &program); pcap_freecode(&program);
     if (installed != 0) { error = QString::fromLocal8Bit(pcap_geterr(handle)); return false; }
     if (pcap_setnonblock(handle, 1, errbuf) != 0) { error = QString::fromLocal8Bit(errbuf); return false; }
-    if (!still_available(lan) || (source && !monitor_interface_available(lan, *source))) { error = QStringLiteral("Interface changed during capture setup."); return false; }
-    monitor_ = source;
+    if (!still_available(lan) || (source && !monitor_interface_available(lan, *source)) || (bridge && !inline_bridge_available(lan, *bridge))) { error = QStringLiteral("Interface changed during capture setup."); return false; }
+    monitor_ = source; bridge_ = bridge;
     lan_ = lan; traffic_.reset(lan.scope); stats_ = {}; last_ms_ = last_bytes_ = 0; clock_.start();
     backend_ = std::move(candidate); return true;
 #else
@@ -113,8 +158,8 @@ bool Capture::poll(QString& error) {
 #ifdef KS_HAVE_PCAP
     const auto now = elapsed_ms();
     // Check the approved interface before consuming each batch.
-    if (!still_available(lan_) || (monitor_ && !monitor_interface_available(lan_, *monitor_))) {
-        error = QStringLiteral("Approved LAN or dedicated input changed; fresh approval required."); return false;
+    if (!still_available(lan_) || (monitor_ && !monitor_interface_available(lan_, *monitor_)) || (bridge_ && !inline_bridge_available(lan_, *bridge_))) {
+        error = QStringLiteral("Approved LAN, dedicated input or inline bridge changed; fresh approval required."); return false;
     }
     auto* handle = backend_->handle;
     const unsigned budget = snaplen_ > 96 ? 64u : 256u;

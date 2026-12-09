@@ -1,13 +1,61 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "discovery_core.hpp"
+#ifdef __linux__
+#include "inline_bridge.hpp"
+#endif
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <set>
 #include <sstream>
 static void check(bool value) { if (!value) std::abort(); }
+#ifdef __linux__
+static void bridge_topology_fixture() {
+    namespace fs = std::filesystem;
+    char pattern[] = "/tmp/ks-bridge-XXXXXX";
+    const auto* created = mkdtemp(pattern);
+    check(created != nullptr);
+    struct Cleanup { fs::path path; ~Cleanup() { std::error_code ec; fs::remove_all(path, ec); } } cleanup{created};
+    const auto root = cleanup.path;
+    const auto write = [&](const fs::path& path, std::string_view value) {
+        fs::create_directories(path.parent_path());
+        std::ofstream out(path); out << value; check(static_cast<bool>(out));
+    };
+    write(root / "ksbr/bridge/vlan_filtering", "0\n");
+    fs::create_directories(root / "ksbr/brif");
+    check(!ks::inline_bridge_ports(root, "ksbr"));
+    check(!ks::inline_bridge_ports(root, "../ksbr"));
+    const auto add = [&](const std::string& name) {
+        const auto port = root / name;
+        write(port / "brport/state", "3\n");
+        write(port / "carrier", "1\n");
+        write(port / "type", "1\n");
+        fs::create_directory_symlink(root / "ksbr", port / "master");
+        fs::create_directory_symlink(port, root / "ksbr/brif" / name);
+    };
+    add("gwport"); check(!ks::inline_bridge_ports(root, "ksbr"));
+    add("lanport");
+    const auto valid = ks::inline_bridge_ports(root, "ksbr");
+    check(valid && (*valid)[0] == "gwport" && (*valid)[1] == "lanport");
+    write(root / "lanport/brport/state", "2\n"); check(!ks::inline_bridge_ports(root, "ksbr"));
+    write(root / "lanport/brport/state", "3\n");
+    write(root / "gwport/carrier", "0\n"); check(!ks::inline_bridge_ports(root, "ksbr"));
+    write(root / "gwport/carrier", "1\n");
+    write(root / "ksbr/bridge/vlan_filtering", "1\n"); check(!ks::inline_bridge_ports(root, "ksbr"));
+    write(root / "ksbr/bridge/vlan_filtering", "0\n");
+    fs::remove(root / "gwport/master"); check(!ks::inline_bridge_ports(root, "ksbr"));
+    fs::create_directory_symlink(root / "ksbr", root / "gwport/master");
+    write(root / "gwport/type", "1 extra\n"); check(!ks::inline_bridge_ports(root, "ksbr"));
+    write(root / "gwport/type", "1\n"); check(ks::inline_bridge_ports(root, "ksbr") == valid);
+    add("thirdport"); check(!ks::inline_bridge_ports(root, "ksbr"));
+    std::cout << "Inline bridge sysfs topology, membership, forwarding, carrier and VLAN refusal: PASS\n";
+}
+#endif
 int main() {
+#ifdef __linux__
+    bridge_topology_fixture();
+#endif
     using namespace ks;
     const auto local = parse_ipv4("192.168.1.12");
     check(local.has_value());
