@@ -477,7 +477,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     alerts_page_->inspect_attack = [tabs, intel, attack](const QString& id) { tabs->setCurrentIndex(4); intel->setCurrentWidget(attack); attack->show_technique(id); };
     alerts_page_->summary = [findings_status](const QString& text,StatusTone tone) { status_message(findings_status,tone,QStringLiteral("Saved traffic findings (last analysis): ") + text); };
     alerts_page_->inspect = [this, tabs](const QString& path, Ip address, std::int64_t id) { tabs->setCurrentIndex(2); traffic_page_->select_evidence(path, address, id); };
-    traffic_page_->index_changed = [this, tabs] { if (alerts_page_ && (tabs->currentIndex() == 3 || tabs->currentIndex() == 0)) alerts_page_->refresh(); else if (alerts_page_) alerts_page_->invalidate(); };
+    traffic_page_->index_changed = [this, tabs] { if (alerts_page_ && (capture_.active() || tabs->currentIndex() == 3 || tabs->currentIndex() == 0)) alerts_page_->refresh(); else if (alerts_page_) alerts_page_->invalidate(); };
     connect(go_alerts, &QPushButton::clicked, this, [tabs] { tabs->setCurrentIndex(3); });
     connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](int) { if (alerts_page_ && (tabs->currentIndex() == 3 || tabs->currentIndex() == 0)) alerts_page_->refresh(); });
     open_saved_traffic_ = [this, tabs](Ip address) { tabs->setCurrentIndex(2); traffic_page_->select_address(address); };
@@ -726,21 +726,41 @@ void Window::start_capture() {
     const int index = interfaces_->currentIndex();
     if (index < 0 || static_cast<std::size_t>(index) >= lans_.size()) return;
     const auto lan = lans_[static_cast<std::size_t>(index)];
-    const bool promisc = promiscuous_->isChecked();
-    const auto message = QStringLiteral("Capture visible IPv4 traffic on %1 (%2)?\n\nOnly approve a LAN you are authorized to monitor. The selected interface may not see traffic between other devices. %3\n%4 Short header buffers may contain payload bytes; only address and length metadata is analyzed. Stop capture, change interface or close the app to end observation.")
-        .arg(lan.label, scope_text(lan.scope), promisc ? QStringLiteral("Promiscuous mode requested.") : QStringLiteral("Promiscuous mode disabled."), storage_.record ? (storage_.full_packets ? QStringLiteral("Raw PCAP recording enabled: full captured frames up to 65,535 bytes, including sensitive payloads, will be saved.") : QStringLiteral("Raw PCAP recording enabled: accepted snapshots up to 96 bytes will be saved to configured locations.")) : QStringLiteral("Raw PCAP recording disabled."));
-    if (QMessageBox::question(this, QStringLiteral("Approve passive capture"), message, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+    std::optional<MonitorInterface> source;
+    const auto candidates = monitor_interfaces(lan);
+    if (!candidates.empty()) {
+        QStringList choices{QStringLiteral("Selected LAN interface (ordinary host visibility)")};
+        for (const auto& candidate : candidates)
+            choices.append(QStringLiteral("Dedicated TAP/mirror input: %1 (index %2)").arg(candidate.name).arg(candidate.index));
+        bool accepted = false;
+        const auto choice = QInputDialog::getItem(this, QStringLiteral("Capture input"),
+            QStringLiteral("Choose an authorized capture input. Dedicated inputs require an externally configured LAN-side TAP or mirror; coverage is not verified."), choices, 0, false, &accepted);
+        if (!accepted) return;
+        const auto selected = choices.indexOf(choice);
+        if (selected < 0) return;
+        if (selected > 0) source = candidates.at(static_cast<std::size_t>(selected - 1));
+    }
+    const bool promisc = source.has_value() || promiscuous_->isChecked();
+    const auto input = source ? QStringLiteral("Dedicated input %1 (ingress only; TAP/mirror coverage unverified)").arg(source->name)
+                              : QStringLiteral("LAN interface %1 (ordinary host visibility; coverage unverified)").arg(lan.name);
+    const auto message = QStringLiteral("Capture visible IPv4 traffic for %1 (%2)?\n\n%3. Only approve traffic you are authorized to monitor. Promiscuous mode cannot establish full visibility. Dedicated inputs require external configuration; KnetSentry does not configure, bridge or transmit on them. %4\n%5 Short header buffers may contain payload bytes; only metadata is analyzed. Stop capture, change interface or close the app to end observation.")
+        .arg(lan.label, scope_text(lan.scope), input, promisc ? QStringLiteral("Promiscuous mode requested.") : QStringLiteral("Promiscuous mode disabled."), storage_.record ? (storage_.full_packets ? QStringLiteral("Raw PCAP recording enabled: full captured frames up to 65,535 bytes, including sensitive payloads, will be saved.") : QStringLiteral("Raw PCAP recording enabled: accepted snapshots up to 96 bytes will be saved to configured locations.")) : QStringLiteral("Raw PCAP recording disabled."));
+    QMessageBox approval(QMessageBox::Question, QStringLiteral("Approve passive capture"), message, QMessageBox::Yes | QMessageBox::No, this);
+    approval.setTextFormat(Qt::PlainText); approval.setDefaultButton(QMessageBox::No);
+    if (approval.exec() != QMessageBox::Yes) return;
+    if (interfaces_->currentIndex() != index || static_cast<std::size_t>(index) >= lans_.size() || lans_[static_cast<std::size_t>(index)] != lan) return;
     if (!displayed_lan_ || *displayed_lan_ != lan) { cancel(); reset_map(); displayed_lan_ = lan; }
     QString error;
-    if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets)) {
+    if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets, source)) {
         stop_capture(QStringLiteral("Capture unavailable: ") + error + QStringLiteral(" Discovery remains available."),StatusTone::error); return;
     }
+    capture_source_text_ = input;
     storage_.start_recording();
     if (storage_.recording()) capture_.recorded = [this](const QByteArray& data, quint32 wire, quint32 sec, quint32 usec) { storage_.packet(data, wire, sec, usec); };
     scope_label_->setText(scope_text(lan.scope));
     auto& self = ensure(lan.scope.local); self.local = true; set_mac(lan.scope.local, lan.mac); self.hostname = QHostInfo::localHostName().left(253); self.hostname_source=QStringLiteral("Local OS"); update_device(lan.scope.local);
     capture_start_->setEnabled(false); capture_stop_->setEnabled(true); promiscuous_->setEnabled(false); stop_->setEnabled(true);
-    last_render_ms_ = 0; set_capture_status(storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::success,QStringLiteral("Capture active · waiting for first measurement\nRaw: ") + storage_.recording_summary()); capture_tick_.start(); update_dashboard();
+    last_render_ms_ = 0; set_capture_status(storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::success,QStringLiteral("Capture active · waiting for first measurement\n") + capture_source_text_ + QStringLiteral("\nRaw: ") + storage_.recording_summary()); capture_tick_.start(100); update_dashboard();
 }
 void Window::set_capture_status(StatusTone tone, const QString& text, bool detailed) {
     // Preserve the original grouped report for Dashboard and the full-text tooltip.
@@ -762,7 +782,8 @@ void Window::stop_capture(const QString& reason,StatusTone tone) {
     for (auto& [address, device] : devices_) if (device.passive) { device.passive = device.passive_source = false; sync_device(address); }
     capture_start_->setEnabled(interfaces_->count() > 0); capture_stop_->setEnabled(false); promiscuous_->setEnabled(true);
     const auto result_tone = strongest_status(tone,storage_.raw_tone());
-    set_capture_status(result_tone, reason + QStringLiteral("\nRaw: ") + storage_.recording_summary(), had_report || result_tone >= StatusTone::warning);
+    set_capture_status(result_tone, reason + (capture_source_text_.isEmpty() ? QString{} : QStringLiteral("\nLast input: ") + capture_source_text_) + QStringLiteral("\nRaw: ") + storage_.recording_summary(), had_report || result_tone >= StatusTone::warning);
+    capture_source_text_.clear();
     update_dashboard(); stop_->setEnabled(approved_.has_value());
     if (!approved_ && displayed_lan_) scope_label_->setText(QStringLiteral("Snapshot: ") + scope_text(displayed_lan_->scope));
     update_summary(); update_inspector();
@@ -770,19 +791,21 @@ void Window::stop_capture(const QString& reason,StatusTone tone) {
 void Window::poll_capture() {
     QString error;
     if (!capture_.poll(error)) { stop_capture(QStringLiteral("Capture stopped: ") + error,StatusTone::error); return; }
+    const int interval = capture_.stats().batch_limited ? 10 : 100;
+    if (capture_tick_.interval() != interval) capture_tick_.setInterval(interval);
     const auto now = capture_.elapsed_ms();
     if (now - last_render_ms_ < 1000) return;
-    last_render_ms_ = now; storage_.flush(); dirty_ = true;
+    last_render_ms_ = now; storage_.flush_monitoring(now); dirty_ = true;
     const auto& traffic = capture_.traffic(); const auto& stats = capture_.stats();
     render_traffic(traffic, now);
     const auto rate = stats.rate_available ? QString::number(stats.bits_per_second / 1000.0, 'f', 1) + QStringLiteral(" kbit/s") : QStringLiteral("measuring");
-    set_capture_status(strongest_status((stats.kernel_drops.value_or(0)||stats.rejected||traffic.omitted_link_packets)?StatusTone::warning:StatusTone::success,storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::neutral),QStringLiteral("Capture active · %1 observed · In %2 B | Out %3 B | LAN %4 B · Kernel drops: %5 · Rejected: %6 · Omitted link packets: %7\nTCP %8 | UDP %9 | ICMP %10 | Other %11 packets · Full poll batches %12 · up to 128 recent local pairs")
+    set_capture_status(strongest_status((!stats.kernel_drops.has_value()||stats.kernel_drops.value_or(0)||stats.rejected||traffic.omitted_link_packets||stats.full_batches)?StatusTone::warning:StatusTone::success,storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::neutral),QStringLiteral("Capture active · %1 observed · In %2 B | Out %3 B | LAN %4 B · Kernel drops: %5 · Rejected: %6 · Omitted link packets: %7\nTCP %8 | UDP %9 | ICMP %10 | Other %11 packets · Poll budget hits %12 · up to 128 recent local pairs")
         .arg(rate).arg(static_cast<qulonglong>(traffic.inbound.bytes)).arg(static_cast<qulonglong>(traffic.outbound.bytes)).arg(static_cast<qulonglong>(traffic.local.bytes))
         .arg(stats.kernel_drops ? QString::number(*stats.kernel_drops) : QStringLiteral("unknown"))
         .arg(static_cast<qulonglong>(stats.rejected)).arg(static_cast<qulonglong>(traffic.omitted_link_packets))
         .arg(static_cast<qulonglong>(traffic.protocols[0].packets)).arg(static_cast<qulonglong>(traffic.protocols[1].packets))
         .arg(static_cast<qulonglong>(traffic.protocols[2].packets)).arg(static_cast<qulonglong>(traffic.protocols[3].packets))
-        .arg(static_cast<qulonglong>(stats.full_batches)) + QStringLiteral("\nRaw: ") + storage_.recording_summary());
+        .arg(static_cast<qulonglong>(stats.full_batches)) + QStringLiteral("\n") + capture_source_text_ + QStringLiteral("\nRaw: ") + storage_.recording_summary());
     update_dashboard();
 }
 void Window::clear_links() {

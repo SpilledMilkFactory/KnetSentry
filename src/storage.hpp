@@ -54,6 +54,9 @@ public:
     void stop_recording();
     void packet(const QByteArray& data, quint32 wire, quint32 sec, quint32 usec);
     void flush();
+    // Monotonic capture-session elapsed time, supplied by the capture clock.
+    // Finalize nonempty files periodically so indexing need not wait for Stop.
+    void flush_monitoring(quint64 elapsed_ms);
     bool recording() const { return recording_; }
     bool save(const QString& scope, const QByteArray& data);
     std::optional<Snapshot> load(const QString& scope);
@@ -77,7 +80,7 @@ private:
     QFile file_;
     std::optional<Volume> current_;
     QByteArray batch_;
-    quint64 batch_packets_{};
+    quint64 batch_packets_{}, last_monitor_rotation_ms_{};
 };
 QWidget* storage_panel(Storage& storage, QWidget* parent, std::function<void()> changed);
 }

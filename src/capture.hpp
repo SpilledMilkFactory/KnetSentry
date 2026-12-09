@@ -6,13 +6,24 @@
 #include <QElapsedTimer>
 #include <QByteArray>
 #include <memory>
+#include <optional>
 
 namespace ks {
+// Dedicated receive input, independent of the authorized discovery scope.
+struct MonitorInterface {
+    QString name, mac;
+    int index{};
+    bool operator==(const MonitorInterface&) const = default;
+};
+// Linux only: active Ethernet interfaces without IPv4 or non-link-local IPv6.
+// Eligibility is not proof of an actual TAP, mirror, or receive-only OS configuration.
+std::vector<MonitorInterface> monitor_interfaces(const Lan& lan);
+bool monitor_interface_available(const Lan& lan, const MonitorInterface& source);
 struct CaptureStats {
     std::uint64_t rejected{}, full_batches{};
     std::optional<unsigned> kernel_drops;
     double bits_per_second{};
-    bool rate_available{};
+    bool rate_available{}, batch_limited{};
 };
 // The pcap handle belongs to the GUI thread. Each nonblocking poll has a fixed work budget.
 class Capture final {
@@ -22,7 +33,8 @@ public:
     Capture(const Capture&) = delete;
     Capture& operator=(const Capture&) = delete;
     std::function<void(const QByteArray&, quint32, quint32, quint32)> recorded;
-    bool start(const Lan& lan, bool promiscuous, QString& error, bool full_packets = false);
+    bool start(const Lan& lan, bool promiscuous, QString& error, bool full_packets = false,
+               const std::optional<MonitorInterface>& source = {});
     void stop();
     bool active() const;
     bool poll(QString& error);
@@ -35,6 +47,7 @@ private:
     Traffic traffic_;
     CaptureStats stats_;
     Lan lan_;
+    std::optional<MonitorInterface> monitor_;
     QElapsedTimer clock_;
     unsigned snaplen_{96};
     std::uint64_t last_ms_{}, last_bytes_{};

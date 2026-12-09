@@ -129,6 +129,30 @@ int main(int argc, char** argv) try {
         idle.stop_recording();
     }
     std::cout << "PCAP session start, empty header, disabled recording and storage refusal: PASS\n";
+    {
+        CHECK(root.mkdir(QStringLiteral("continuous-recording")));
+        ks::Storage continuous(true, 1024*1024, root.filePath(QStringLiteral("continuous.ini")));
+        continuous.reserve_mib = 0;
+        CHECK(continuous.add(continuous.raw, root.filePath(QStringLiteral("continuous-recording"))));
+        std::vector<QString> completed;
+        continuous.completed_capture = [&](const QString& path) { completed.push_back(path); };
+        continuous.record = true; continuous.start_recording();
+        continuous.flush_monitoring(60000); CHECK(completed.empty()); // no idle churn
+        continuous.packet(QByteArray(42, 'x'), 42, 1, 1);
+        continuous.flush_monitoring(119999); CHECK(completed.empty());
+        continuous.flush_monitoring(120000);
+        CHECK(continuous.recording() && completed.size() == 1 && QFileInfo(completed.front()).size() == 82);
+        continuous.flush_monitoring(180000); CHECK(completed.size() == 1);
+        continuous.packet(QByteArray(42, 'y'), 42, 2, 1);
+        continuous.flush_monitoring(179999); CHECK(completed.size() == 1); // no unsigned underflow
+        continuous.flush_monitoring(240000);
+        CHECK(completed.size() == 2 && completed[0] != completed[1] && continuous.written_packets == 2 && continuous.missed == 0);
+        continuous.stop_recording(); CHECK(completed.size() == 2);
+        continuous.start_recording(); continuous.packet(QByteArray(42, 'z'),42,3,1);
+        continuous.flush_monitoring(60000); CHECK(completed.size() == 3 && continuous.recording());
+        continuous.stop_recording();
+    }
+    std::cout << "Continuous capture time rotation, idle suppression, callback and session reset: PASS\n";
     // Round-trip against an explicit INI path, not global QSettings format/path
     // overrides: the organization/application constructor uses NativeFormat.
     CHECK(!QFileInfo::exists(settings_file)); // Temporary mode never persists.

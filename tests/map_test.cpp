@@ -575,8 +575,10 @@ struct WindowTest {
         // Actual TCP metadata from the writer, not a prepopulated finding.
         const auto legacy = QByteArray::fromHex("0000000000000000000000000800450000280000000040060000c0a80102c0a8010a04d2001700000000");
         check(legacy.size() == 42);
-        w.storage_.start_recording(); w.storage_.packet(legacy, 54, 102, 1); w.storage_.stop_recording();
-        run_index();
+        w.storage_.start_recording(); w.storage_.packet(legacy, 54, 102, 1); w.storage_.flush_monitoring(60000);
+        check(w.storage_.recording() && w.storage_.completed_segments == 1);
+        run_index(); // a finalized segment is indexable without ending the recording session
+        check(w.storage_.recording()); w.storage_.stop_recording();
         auto* analysis_scope = w.findChild<QLineEdit*>(QStringLiteral("findingsScope"));
         auto* analyze = w.findChild<QPushButton*>(QStringLiteral("analyzeFindings"));
         auto* findings = w.findChild<QTableWidget*>(QStringLiteral("findingsTable"));
@@ -600,7 +602,7 @@ struct WindowTest {
         check(attack_button && !attack_button->isEnabled()); // legacy port is not a technique match
         check(history->item(0, 5)->text() == QStringLiteral("23") && history->currentRow() == 0);
         analysis_scope->setText(QStringLiteral("invalid")); check(findings->rowCount() == 0 && !inspect->isEnabled());
-        std::cout << "Actual indexed TCP finding, scope invalidation and evidence navigation: PASS\n";
+        std::cout << "Actual indexed TCP finding, scope invalidation and evidence navigation: PASS\nContinuous recording time rotation feeds the index before Stop: PASS\n";
         // A single source contributes both qualified diversity rules. Use the
         // real recording/indexing path and verify both constituent links.
         auto* related=w.findChild<QPushButton*>(QStringLiteral("inspectRelatedFinding"));

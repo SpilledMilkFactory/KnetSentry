@@ -3,11 +3,38 @@
 #include "capture.hpp"
 #include <algorithm>
 #include <QByteArray>
+#include <QNetworkInterface>
 #ifdef KS_HAVE_PCAP
 #include <pcap.h>
 #endif
 
 namespace ks {
+std::vector<MonitorInterface> monitor_interfaces(const Lan& lan) {
+    std::vector<MonitorInterface> result;
+#ifdef Q_OS_LINUX
+    for (const auto& iface : QNetworkInterface::allInterfaces()) {
+        const auto flags = iface.flags();
+        if (iface.name().isEmpty() || iface.index() <= 0 || iface.name() == lan.name || iface.index() == lan.index ||
+            iface.type() != QNetworkInterface::Ethernet || !flags.testFlag(QNetworkInterface::IsUp) ||
+            !flags.testFlag(QNetworkInterface::IsRunning) || flags.testFlag(QNetworkInterface::IsLoopBack) ||
+            !normalize_mac(iface.hardwareAddress().toStdString())) continue;
+        const auto entries = iface.addressEntries();
+        if (std::any_of(entries.begin(), entries.end(), [](const QNetworkAddressEntry& entry) {
+            const auto ip = entry.ip();
+            return ip.protocol() != QAbstractSocket::IPv6Protocol || !ip.isLinkLocal();
+        })) continue;
+        result.push_back({iface.name(), iface.hardwareAddress(), iface.index()});
+    }
+    std::sort(result.begin(), result.end(), [](const MonitorInterface& a, const MonitorInterface& b) { return a.index < b.index; });
+#else
+    (void)lan;
+#endif
+    return result;
+}
+bool monitor_interface_available(const Lan& lan, const MonitorInterface& source) {
+    const auto candidates = monitor_interfaces(lan);
+    return std::find(candidates.begin(), candidates.end(), source) != candidates.end();
+}
 struct Capture::Backend {
 #ifdef KS_HAVE_PCAP
     pcap_t* handle{};
@@ -17,11 +44,14 @@ struct Capture::Backend {
 Capture::Capture() = default;
 Capture::~Capture() = default;
 bool Capture::active() const { return static_cast<bool>(backend_); }
-void Capture::stop() { backend_.reset(); traffic_.reset(lan_.scope); stats_ = {}; clock_.invalidate(); }
+void Capture::stop() { backend_.reset(); monitor_.reset(); traffic_.reset(lan_.scope); stats_ = {}; clock_.invalidate(); }
 std::uint64_t Capture::elapsed_ms() const { return clock_.isValid() ? static_cast<std::uint64_t>(std::max<qint64>(0, clock_.elapsed())) : 0; }
-bool Capture::start(const Lan& lan, bool promiscuous, QString& error, bool full_packets) {
+bool Capture::start(const Lan& lan, bool promiscuous, QString& error, bool full_packets, const std::optional<MonitorInterface>& source) {
     stop();
     if (!still_available(lan)) { error = QStringLiteral("Selected interface changed; refresh interfaces and approve again."); return false; }
+    if (source && (!promiscuous || !monitor_interface_available(lan, *source))) {
+        error = QStringLiteral("Dedicated monitor interface unavailable or changed; refresh and approve again."); return false;
+    }
 #ifdef KS_HAVE_PCAP
     char errbuf[PCAP_ERRBUF_SIZE]{};
     pcap_if_t* devices = nullptr;
@@ -31,6 +61,10 @@ bool Capture::start(const Lan& lan, bool promiscuous, QString& error, bool full_
     unsigned matches = 0;
     for (auto* dev = devices; dev; dev = dev->next) {
         if (!dev->name) continue;
+        if (source) {
+            if (QString::fromLocal8Bit(dev->name) == source->name) { name = QByteArray(dev->name); ++matches; }
+            continue;
+        }
 #ifndef Q_OS_WIN
         if (QString::fromLocal8Bit(dev->name) != lan.name) continue;
 #endif
@@ -40,7 +74,7 @@ bool Capture::start(const Lan& lan, bool promiscuous, QString& error, bool full_
             }
         }
     }
-    if (matches != 1) { error = QStringLiteral("No unique capture interface matches the selected IPv4 address. Check capture permissions and adapter support."); return false; }
+    if (matches != 1) { error = QStringLiteral("No unique capture interface matches the approved input. Check capture permissions and adapter support."); return false; }
     auto candidate = std::make_unique<Backend>();
     candidate->handle = pcap_create(name.constData(), errbuf);
     if (!candidate->handle) { error = QString::fromLocal8Bit(errbuf); return false; }
@@ -53,13 +87,20 @@ bool Capture::start(const Lan& lan, bool promiscuous, QString& error, bool full_
     const int result = pcap_activate(handle);
     if (result != 0) { error = QString::fromLocal8Bit(pcap_statustostr(result)) + QStringLiteral(": ") + QString::fromLocal8Bit(pcap_geterr(handle)); return false; }
     if (pcap_datalink(handle) != DLT_EN10MB) { error = QStringLiteral("This version supports Ethernet-style IPv4 capture only."); return false; }
+    // Both original traffic directions arrive as ingress on a mirror/TAP receiver.
+    // Do not observe locally transmitted frames on the dedicated input.
+    if (source && pcap_setdirection(handle, PCAP_D_IN) != 0) {
+        error = QStringLiteral("Dedicated capture requires ingress-only support: ") + QString::fromLocal8Bit(pcap_geterr(handle)); return false;
+    }
     const auto filter = QByteArray::fromStdString(capture_filter(lan.scope));
+    if (filter.isEmpty()) { error = QStringLiteral("Invalid approved capture scope."); return false; }
     bpf_program program{};
     if (pcap_compile(handle, &program, filter.constData(), 1, PCAP_NETMASK_UNKNOWN) != 0) { error = QString::fromLocal8Bit(pcap_geterr(handle)); return false; }
     const int installed = pcap_setfilter(handle, &program); pcap_freecode(&program);
     if (installed != 0) { error = QString::fromLocal8Bit(pcap_geterr(handle)); return false; }
     if (pcap_setnonblock(handle, 1, errbuf) != 0) { error = QString::fromLocal8Bit(errbuf); return false; }
-    if (!still_available(lan)) { error = QStringLiteral("Interface changed during capture setup."); return false; }
+    if (!still_available(lan) || (source && !monitor_interface_available(lan, *source))) { error = QStringLiteral("Interface changed during capture setup."); return false; }
+    monitor_ = source;
     lan_ = lan; traffic_.reset(lan.scope); stats_ = {}; last_ms_ = last_bytes_ = 0; clock_.start();
     backend_ = std::move(candidate); return true;
 #else
@@ -72,22 +113,27 @@ bool Capture::poll(QString& error) {
 #ifdef KS_HAVE_PCAP
     const auto now = elapsed_ms();
     // Check the approved interface before consuming each batch.
-    if (!still_available(lan_)) { error = QStringLiteral("Capture stopped: selected interface changed."); stop(); return false; }
+    if (!still_available(lan_) || (monitor_ && !monitor_interface_available(lan_, *monitor_))) {
+        error = QStringLiteral("Approved LAN or dedicated input changed; fresh approval required."); return false;
+    }
     auto* handle = backend_->handle;
     const unsigned budget = snaplen_ > 96 ? 64u : 256u;
+    QElapsedTimer work; work.start();
     unsigned processed = 0;
     for (; processed < budget; ++processed) {
+        if (processed != 0 && work.elapsed() >= 8) break;
         pcap_pkthdr* header = nullptr; const u_char* data = nullptr;
         const int result = pcap_next_ex(handle, &header, &data);
         if (result == 0) break;
-        if (result < 0) { error = QString::fromLocal8Bit(pcap_geterr(handle)); stop(); return false; }
+        if (result < 0) { error = QString::fromLocal8Bit(pcap_geterr(handle)); return false; }
         if (!header || !data || header->caplen > snaplen_) { ++stats_.rejected; continue; }
         const auto packet = ipv4_packet(std::span<const std::uint8_t>(data, header->caplen), header->len, lan_.scope);
         if (!packet || !traffic_.observe(*packet, now)) ++stats_.rejected;
         else if (recorded && header->ts.tv_sec >= 0 && static_cast<std::uint64_t>(header->ts.tv_sec) <= 0xffffffffULL && header->ts.tv_usec >= 0 && header->ts.tv_usec < 1000000)
             recorded(QByteArray(reinterpret_cast<const char*>(data), static_cast<qsizetype>(header->caplen)), header->len, static_cast<quint32>(header->ts.tv_sec), static_cast<quint32>(header->ts.tv_usec));
     }
-    if (processed == budget) ++stats_.full_batches;
+    stats_.batch_limited = processed == budget || (processed != 0 && work.elapsed() >= 8);
+    if (stats_.batch_limited) ++stats_.full_batches;
     if (now - last_ms_ >= 1000) {
         traffic_.expire_links(now);
         stats_.bits_per_second = static_cast<double>(traffic_.bytes() - last_bytes_) * 8000.0 / static_cast<double>(now - last_ms_);

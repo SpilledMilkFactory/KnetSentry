@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "discovery.hpp"
+#include "capture.hpp"
 #include "identity_network.hpp"
 #include <QCoreApplication>
 #include <QEventLoop>
@@ -81,6 +82,16 @@ static void tls_regression() {
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     ks::install_network_proxy_policy();
+    const ks::MonitorInterface invalid{QString{}, QString{}, 0};
+    const ks::Lan synthetic{QStringLiteral("fixture"), QStringLiteral("fixture"), QString{}, 0, *ks::Scope::create(*ks::parse_ipv4("192.168.1.2"),24)};
+    check(!ks::monitor_interface_available(synthetic, invalid));
+    for (const auto& lan : ks::available_lans()) {
+        check(!ks::monitor_interface_available(lan, {lan.name,lan.mac,lan.index}));
+        check(!ks::monitor_interface_available(lan, invalid));
+        ks::Capture refused; QString error;
+        check(!refused.start(lan, true, error, false, invalid) && !refused.active() && !error.isEmpty());
+    }
+    std::cout << "Dedicated monitor source refuses invalid and management identities: PASS\n";
     // The anonymous TCP query is the QSslSocket inner bind path; the
     // non-loopback documentation address checks policy without any traffic.
     const auto direct = [](const QNetworkProxyQuery& query) {
