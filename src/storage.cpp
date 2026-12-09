@@ -240,7 +240,7 @@ void Storage::prune(const Volume& v, const QString& dir) {
 }
 void Storage::start_recording() {
     stop_recording(); missed = interrupted = written_packets = completed_segments = 0;
-    last_capture_path_.clear(); recording_ = record; snaplen_ = full_packets ? 65535u : 96u;
+    last_capture_path_.clear(); last_monitor_rotation_ms_ = 0; recording_ = record; snaplen_ = full_packets ? 65535u : 96u;
     raw_state=StatusTone::notice; raw_status = recording_ ? QStringLiteral("Waiting for packets") : QStringLiteral("Recording disabled for this session");
     // Open a real PCAP header immediately, even before the first accepted frame.
     // An empty completed PCAP is valid and explicitly reported as zero packets.
@@ -267,6 +267,19 @@ void Storage::close_segment() {
     current_.reset();
 }
 void Storage::flush() { flush_batch(false); }
+void Storage::flush_monitoring(quint64 elapsed_ms) {
+    flush();
+    if (!recording_ || elapsed_ms < last_monitor_rotation_ms_ || elapsed_ms - last_monitor_rotation_ms_ < 60000) return;
+    last_monitor_rotation_ms_ = elapsed_ms;
+    // Never generate periodic empty files. The next accepted frame opens a new segment.
+    if (!file_.isOpen() || file_.size() <= 24) return;
+    const auto before = completed_segments;
+    close_segment();
+    if (completed_segments != before) {
+        raw_state = StatusTone::notice;
+        raw_status = QStringLiteral("Segment finalized; waiting for next packet");
+    }
+}
 void Storage::flush_batch(bool open_empty) {
     if (batch_.isEmpty() && (!open_empty || file_.isOpen())) return;
     const qint64 needed = static_cast<qint64>(reserve_mib) * 1024 * 1024 + batch_.size() + 24;

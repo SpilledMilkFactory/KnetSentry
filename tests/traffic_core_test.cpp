@@ -59,5 +59,16 @@ int main() {
     t.expire_links(10006); check(t.links().empty());
     check(t.observe({a, b, 20, 6}, 10007) && t.links().size() == 1);
     t.reset(forged); check(!t.observe(*packet, 0) && t.addresses().empty() && t.bytes() == 0);
+    // Mirrored gateway traffic need not involve the management workstation.
+    t.reset(scope);
+    const auto c = ip("192.168.1.4");
+    for (const auto& observed : {frame(b, remote), frame(remote, c), frame(b, c)}) {
+        const auto mirrored = ipv4_packet(observed, 74, scope);
+        check(mirrored && t.observe(*mirrored, 0));
+    }
+    check(t.inbound.packets == 1 && t.outbound.packets == 1 && t.local.packets == 1);
+    check(t.addresses().size() == 2 && !t.addresses().contains(a) && !t.addresses().contains(remote));
+    check(!ipv4_packet(frame(remote, ip("198.51.100.1")),74,scope));
+    std::cout << "Third-party mirrored IPv4 traffic and scope exclusion: PASS\n";
     std::cout << "Scoped Ethernet IPv4 metadata, directional totals, protocol counts and bounded links: PASS\n";
 }

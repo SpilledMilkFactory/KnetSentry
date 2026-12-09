@@ -155,7 +155,7 @@ private:
     QCheckBox *auto_scan_{}, *resolve_names_{}, *promiscuous_{};
     QLabel *status_{}, *summary_{}, *scope_label_{}, *vendor_status_{}, *gateway_status_{}, *capture_status_{};
     QLabel* capture_idle_status_{};
-    QString capture_status_text_;
+    QString capture_status_text_, capture_source_text_;
     QProgressBar* progress_{};
     QGraphicsScene* scene_{};
     MapView* view_{};
