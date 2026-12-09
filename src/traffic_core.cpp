@@ -47,7 +47,7 @@ std::string capture_filter(const Scope& scope) {
 void Traffic::reset(const Scope& scope) {
     scope_ = Scope::create(scope.local, scope.prefix);
     if (scope_ != scope) scope_.reset();
-    addresses_.clear(); links_.clear(); inbound = {}; outbound = {}; local = {}; protocols = {}; omitted_link_packets = 0;
+    addresses_.clear(); links_.clear(); inbound = {}; outbound = {}; local = {}; protocols = {}; omitted_link_packets = 0; non_host_packets = non_host_inbound = non_host_outbound = 0;
 }
 void Traffic::expire_links(std::uint64_t elapsed_ms) {
     std::erase_if(links_, [elapsed_ms](const auto& entry) {
@@ -57,6 +57,11 @@ void Traffic::expire_links(std::uint64_t elapsed_ms) {
 bool Traffic::observe(const Packet& packet, std::uint64_t elapsed_ms) {
     if (!scope_ || !scoped(packet, *scope_)) return false;
     const bool source = scope_->contains(packet.source), destination = scope_->contains(packet.destination);
+    if (packet.source != scope_->local && packet.destination != scope_->local) {
+        ++non_host_packets;
+        if (source && !destination) ++non_host_outbound;
+        if (!source && destination) ++non_host_inbound;
+    }
     const std::size_t protocol_index = packet.protocol == 6 ? 0 : packet.protocol == 17 ? 1 : packet.protocol == 1 ? 2 : 3;
     protocols[protocol_index].add(packet.bytes);
     if (source) addresses_[packet.source].sent.add(packet.bytes);

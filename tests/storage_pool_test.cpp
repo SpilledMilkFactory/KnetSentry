@@ -25,6 +25,24 @@ void check(bool value, const char* expression, int line) {
 int main(int argc, char** argv) try {
     QCoreApplication app(argc, argv);
     QTemporaryDir temp; CHECK(temp.isValid()); QDir root(temp.path());
+    CHECK(root.mkdir(QStringLiteral("provenance-fixture")));
+    const auto provenance_ini=root.filePath(QStringLiteral("provenance-fixture/settings.ini"));
+    {
+        ks::Storage provenance(false,128,provenance_ini,true); provenance.reserve_mib=0;
+        QString error; CHECK(provenance.capture_sessions(error).empty()&&error.isEmpty());
+        CHECK(provenance.save_capture_provenance(QStringLiteral("session:fixture"),QByteArray("{\"state\":\"active\"}")));
+        CHECK(provenance.save_capture_provenance(QStringLiteral("segment:fixture.pcap"),QByteArray("{\"session_id\":\"fixture\"}")));
+        CHECK(provenance.save_capture_provenance(QStringLiteral("session:fixture"),QByteArray("{\"state\":\"stopped\"}")));
+    }
+    {
+        ks::Storage provenance(false,128,provenance_ini,true); QString error;
+        const auto rows=provenance.capture_sessions(error);
+        CHECK(error.isEmpty()&&rows.size()==1&&rows.front().data=="{\"state\":\"stopped\"}");
+        CHECK(root.rename(QStringLiteral("provenance-fixture"),QStringLiteral("provenance-offline")));
+        CHECK(!provenance.save_capture_provenance(QStringLiteral("session:fixture"),QByteArray("{}")));
+        CHECK(!QFileInfo::exists(root.filePath(QStringLiteral("provenance-fixture"))));
+    }
+    std::cout << "Portable capture provenance persistence and unavailable root refusal: PASS\n";
     const auto alias_ini=root.filePath(QStringLiteral("alias-fixture.ini"));
     {
         ks::Storage aliases(false,128,alias_ini);

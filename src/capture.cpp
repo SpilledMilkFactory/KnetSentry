@@ -139,8 +139,8 @@ bool Capture::poll(QString& error) {
         stats_.bits_per_second = static_cast<double>(traffic_.bytes() - last_bytes_) * 8000.0 / static_cast<double>(now - last_ms_);
         stats_.rate_available = true; last_ms_ = now; last_bytes_ = traffic_.bytes();
         pcap_stat counters{};
-        if (pcap_stats(handle, &counters) == 0) stats_.kernel_drops = counters.ps_drop;
-        else stats_.kernel_drops.reset();
+        if (pcap_stats(handle, &counters) == 0) { stats_.kernel_drops = counters.ps_drop; stats_.kernel_received=counters.ps_recv; stats_.interface_drops=counters.ps_ifdrop; stats_.counter_sample_ms=now; }
+        else { stats_.kernel_drops.reset(); stats_.kernel_received.reset(); stats_.interface_drops.reset(); }
     }
     return true;
 #else

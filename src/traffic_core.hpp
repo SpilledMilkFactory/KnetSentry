@@ -37,6 +37,8 @@ public:
     const auto& addresses() const { return addresses_; }
     const auto& links() const { return links_; }
     Count inbound, outbound, local;
+    // Accepted packets with neither endpoint equal to the approved host IP. Not proof of coverage.
+    std::uint64_t non_host_packets{}, non_host_inbound{}, non_host_outbound{};
     std::array<Count, 4> protocols{}; // TCP, UDP, ICMP, other
     std::uint64_t omitted_link_packets{};
     std::uint64_t bytes() const { return inbound.bytes + outbound.bytes + local.bytes; }

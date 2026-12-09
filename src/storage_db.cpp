@@ -30,13 +30,13 @@ bool bind_text(sqlite3_stmt* s, int i, const std::string& value) {
 }
 }
 bool save_snapshot(const std::string& path, const std::string& scope, const Snapshot& value,
-                   std::int64_t cutoff, std::string& error) {
+                   std::int64_t cutoff, std::string& error, bool replace_older) {
     error.clear();
     if (scope.empty() || scope.size() > 1024 || value.data.size() > 2 * 1024 * 1024 || value.time <= 0) { error = "Snapshot exceeds bounds"; return false; }
     auto db = open(path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, error);
     if (!db) return false;
     if (!exec(db.get(), "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS inventory(scope TEXT PRIMARY KEY, updated INTEGER NOT NULL, snapshot TEXT NOT NULL); BEGIN IMMEDIATE;", error)) return false;
-    auto stmt = prepare(db.get(), "INSERT INTO inventory VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET updated=excluded.updated,snapshot=excluded.snapshot WHERE excluded.updated>=inventory.updated", error);
+    auto stmt = prepare(db.get(), replace_older ? "INSERT INTO inventory VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET updated=excluded.updated,snapshot=excluded.snapshot" : "INSERT INTO inventory VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET updated=excluded.updated,snapshot=excluded.snapshot WHERE excluded.updated>=inventory.updated", error);
     bool ok = stmt && bind_text(stmt.get(), 1, scope) && sqlite3_bind_int64(stmt.get(), 2, value.time) == SQLITE_OK && bind_text(stmt.get(), 3, value.data) && sqlite3_step(stmt.get()) == SQLITE_DONE;
     stmt.reset();
     if (ok && cutoff > 0) {
@@ -70,4 +70,19 @@ std::optional<Snapshot> load_snapshot(const std::string& path, const std::string
     if (!text || size < 0 || size > 2 * 1024 * 1024) { error = "Invalid snapshot"; return {}; }
     return Snapshot{sqlite3_column_int64(stmt.get(), 0), std::string(reinterpret_cast<const char*>(text), static_cast<std::size_t>(size))};
 }
+std::vector<Snapshot> recent_capture_sessions(const std::string& path, std::int64_t cutoff, std::string& error) {
+    error.clear(); std::vector<Snapshot> rows;
+    auto db = open(path, SQLITE_OPEN_READONLY, error); if (!db) return rows;
+    auto stmt = prepare(db.get(), "SELECT updated,snapshot FROM inventory WHERE scope GLOB 'session:*' AND updated>=? ORDER BY updated DESC,scope DESC LIMIT 20", error);
+    if (!stmt || sqlite3_bind_int64(stmt.get(), 1, cutoff) != SQLITE_OK) { if (error.empty()) error=sqlite3_errmsg(db.get()); return {}; }
+    int rc;
+    while ((rc=sqlite3_step(stmt.get())) == SQLITE_ROW) {
+        const int size=sqlite3_column_bytes(stmt.get(),1); const auto* text=sqlite3_column_text(stmt.get(),1);
+        if (!text || size<1 || size>32768) { error="Invalid capture checkpoint"; return {}; }
+        rows.push_back({sqlite3_column_int64(stmt.get(),0),std::string(reinterpret_cast<const char*>(text),static_cast<std::size_t>(size))});
+    }
+    if (rc!=SQLITE_DONE) { error=sqlite3_errmsg(db.get()); return {}; }
+    return rows;
+}
+
 }

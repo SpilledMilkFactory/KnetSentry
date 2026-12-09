@@ -72,6 +72,22 @@ int main() {
     check(ks::prune_software(history,350,error));
     page=ks::load_software(history,"scoped-mac-a",{400,"scan-c-100"},0);check(page.rows.empty()&&page.error.empty());
     std::cout << "Historical software atomic batches, versions, address changes, isolation, exact product filter, pagination and retention: PASS\n";
+    const auto ledger=(path/"capture_sessions.sqlite").string();
+    check(ks::save_snapshot(ledger,"session:a",{100,"active"},0,error,true));
+    check(ks::save_snapshot(ledger,"segment:capture-a.pcap",{110,"session:a"},0,error,true));
+    // Wall clock rollback must not lose a session's final state.
+    check(ks::save_snapshot(ledger,"session:a",{90,"stopped"},0,error,true));
+    check(ks::save_snapshot(ledger,"session:b",{120,"active"},0,error,true));
+    auto recent=ks::recent_capture_sessions(ledger,0,error);
+    check(error.empty()&&recent.size()==2&&recent.front().data=="active"&&recent.back().data=="stopped");
+    check(ks::load_snapshot(ledger,"segment:capture-a.pcap",error)->data=="session:a");
+    check(ks::recent_capture_sessions(ledger,100,error).size()==1);
+    for(int i=0;i<25;++i) check(ks::save_snapshot(ledger,"session:fixture-"+std::to_string(i),{200+i,"fixture"},0,error,true));
+    check(ks::recent_capture_sessions(ledger,0,error).size()==20);
+    check(ks::prune_snapshots(ledger,200,error)&&!ks::load_snapshot(ledger,"segment:capture-a.pcap",error));
+    check(ks::recent_capture_sessions((path/"missing.sqlite").string(),0,error).empty()&&!error.empty());
+    check(!fs::exists(path/"missing.sqlite"));
+    std::cout << "Capture checkpoint replacement, segment linkage, bounded history and read-only refusal: PASS\n";
     fs::remove_all(path);
     std::cout << "SQLite snapshot persistence, monotonic replacement, retention and write refusal: PASS\n";
 }

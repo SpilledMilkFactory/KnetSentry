@@ -5,6 +5,7 @@
 #include "discovery.hpp"
 #include "identity_network.hpp"
 #include "capture.hpp"
+#include <QJsonObject>
 #include "storage.hpp"
 #include "dhcp.hpp"
 #include <QGraphicsLineItem>
@@ -91,6 +92,9 @@ private:
     void start_capture();
     void stop_capture(const QString& reason,StatusTone tone=StatusTone::notice);
     void poll_capture();
+    void checkpoint_capture(const QString& state, const QString& reason = {});
+    void save_capture_segment(const QString& path);
+    QString capture_provenance_status() const;
     void set_capture_status(StatusTone tone, const QString& text, bool detailed = true);
     void render_traffic(const Traffic& traffic, std::uint64_t now);
     void clear_links();
@@ -156,6 +160,10 @@ private:
     QLabel *status_{}, *summary_{}, *scope_label_{}, *vendor_status_{}, *gateway_status_{}, *capture_status_{};
     QLabel* capture_idle_status_{};
     QString capture_status_text_, capture_source_text_;
+    QString capture_session_id_;
+    QJsonObject capture_session_metadata_;
+    quint64 capture_checkpoint_ms_{};
+    bool capture_provenance_gap_{};
     QProgressBar* progress_{};
     QGraphicsScene* scene_{};
     MapView* view_{};
