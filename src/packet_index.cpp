@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "packet_index.hpp"
 #include "traffic_core.hpp"
+#include "index_address.hpp"
 #include <sqlite3.h>
 #include <algorithm>
 #include <array>
@@ -52,12 +53,25 @@ CREATE INDEX IF NOT EXISTS packets_protocol ON packets(protocol,id);
 CREATE INDEX IF NOT EXISTS packets_time ON packets(time_us);
 CREATE INDEX IF NOT EXISTS packets_source_port ON packets(source_port,id) WHERE source_port IS NOT NULL;
 CREATE INDEX IF NOT EXISTS packets_destination_port ON packets(destination_port,id) WHERE destination_port IS NOT NULL;
+)sql";
+constexpr const char* view_schema=R"sql(
 CREATE VIEW IF NOT EXISTS packet_details AS SELECT p.id,s.segment,p.ordinal,p.time_us,
  strftime('%Y-%m-%d %H:%M:%S',time_us/1000000,'unixepoch') || printf('.%06d',time_us%1000000) AS time_utc,
- printf('%d.%d.%d.%d', (source>>24)&255,(source>>16)&255,(source>>8)&255,source&255) AS source_ip,
- printf('%d.%d.%d.%d', (destination>>24)&255,(destination>>16)&255,(destination>>8)&255,destination&255) AS destination_ip,
+ CASE WHEN typeof(source)='text' THEN source ELSE printf('%d.%d.%d.%d', (source>>24)&255,(source>>16)&255,(source>>8)&255,source&255) END AS source_ip,
+ CASE WHEN typeof(destination)='text' THEN destination ELSE printf('%d.%d.%d.%d', (destination>>24)&255,(destination>>16)&255,(destination>>8)&255,destination&255) END AS destination_ip,
  protocol,source_port,destination_port,ip_bytes,captured_bytes,wire_bytes FROM packets p JOIN capture_segments s ON p.segment_id=s.segment_id;
 )sql";
+bool ensure_view(sqlite3* db,std::string& error) {
+    auto query=prepare(db,"SELECT sql FROM sqlite_master WHERE type='view' AND name='packet_details'",error);
+    if (!query) return false;
+    const auto rc=sqlite3_step(query.get());
+    if (rc==SQLITE_ROW) {
+        const auto* value=sqlite3_column_text(query.get(),0);
+        if (value && std::string_view(reinterpret_cast<const char*>(value)).find("typeof(source)")!=std::string_view::npos) return true;
+        query.reset(); if (!exec(db,"DROP VIEW packet_details",error)) return false;
+    } else if (rc!=SQLITE_DONE) return false;
+    query.reset(); return exec(db,view_schema,error);
+}
 SegmentStatus lookup(sqlite3* db, const std::string& segment, std::string& error) {
     auto check = prepare(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('packets','capture_segments')", error);
     if (!check || sqlite3_step(check.get()) != SQLITE_ROW) return SegmentStatus::unavailable;
@@ -96,11 +110,16 @@ bool read_exact(std::ifstream& f, std::span<std::uint8_t> out) {
 // interface/subnet metadata, so do not infer a scope, direction or service identity.
 bool decode(std::span<const std::uint8_t> frame, unsigned wire, IndexedPacket& p) {
     const auto m = ethernet_ipv4(frame, wire);
-    if (!m) return false;
-    p.source = m->packet.source; p.destination = m->packet.destination;
-    p.protocol = m->packet.protocol; p.ip_bytes = m->packet.bytes;
+    if (m) {
+        p.source=m->packet.source; p.destination=m->packet.destination;
+        p.protocol=m->packet.protocol; p.ip_bytes=m->packet.bytes;
+        p.source_port=m->source_port; p.destination_port=m->destination_port;
+    } else if (const auto v6=ethernet_ipv6(frame,wire)) {
+        p.source=v6->packet.source; p.destination=v6->packet.destination;
+        p.protocol=v6->packet.protocol; p.ip_bytes=v6->packet.bytes;
+        p.source_port=v6->source_port; p.destination_port=v6->destination_port;
+    } else return false;
     p.wire_bytes = wire; p.captured_bytes = static_cast<unsigned>(frame.size());
-    p.source_port = m->source_port; p.destination_port = m->destination_port;
     return true;
 }
 }
@@ -133,7 +152,7 @@ ImportStatus import_capture(const std::filesystem::path& file, const std::string
         return invalid("Unsupported PCAP version, snap length or link type");
     if (stop.load()) return ImportStatus::cancelled;
     auto db = open_db(db_path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, error);
-    if (!db || !exec(db.get(), "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;", error) || !exec(db.get(), schema, error)) return ImportStatus::unavailable;
+    if (!db || !exec(db.get(), "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;", error) || !exec(db.get(), schema, error) || !ensure_view(db.get(),error)) return ImportStatus::unavailable;
     // Closing an uncommitted connection rolls back the complete segment on all error paths.
     const auto prior = lookup(db.get(), segment, error);
     if (prior == SegmentStatus::present) return ImportStatus::already;
@@ -166,8 +185,8 @@ ImportStatus import_capture(const std::filesystem::path& file, const std::string
         IndexedPacket p; p.time_us = static_cast<std::int64_t>(sec) * 1000000 + fraction / (nano ? 1000 : 1);
         if (p.time_us < cutoff_us || !decode(bytes, wire, p)) { ++counts.skipped; continue; }
         auto* s = insert.get();
-        if (!number(s, 1, segment_id) || !number(s, 2, ordinal) || !number(s, 3, p.time_us) || !number(s, 4, p.source) ||
-            !number(s, 5, p.destination) || !number(s, 6, p.protocol) || !optional_port(s, 7, p.source_port) ||
+        if (!number(s, 1, segment_id) || !number(s, 2, ordinal) || !number(s, 3, p.time_us) || !bind_address(s, 4, p.source) ||
+            !bind_address(s, 5, p.destination) || !number(s, 6, p.protocol) || !optional_port(s, 7, p.source_port) ||
             !optional_port(s, 8, p.destination_port) || !number(s, 9, p.ip_bytes) || !number(s, 10, p.captured_bytes) ||
             !number(s, 11, p.wire_bytes) || sqlite3_step(s) != SQLITE_DONE || sqlite3_reset(s) != SQLITE_OK) {
             error = sqlite3_errmsg(db.get()); return ImportStatus::unavailable;
@@ -203,7 +222,7 @@ std::optional<std::vector<IndexedPacket>> query_packets(const std::string& path,
     auto s = prepare(db.get(), sql.c_str(), error); if (!s) return {};
     int bind = 3;
     if (!number(s.get(), 1, q.before) || !number(s.get(), 2, q.cutoff_us)) return {};
-    if (q.address) { if (!number(s.get(), bind++, *q.address) || !number(s.get(), bind++, *q.address)) return {}; }
+    if (q.address) { if (!bind_address(s.get(), bind++, *q.address) || !bind_address(s.get(), bind++, *q.address)) return {}; }
     if (q.protocol && !number(s.get(), bind++, *q.protocol)) return {};
     if (q.port) { if (!number(s.get(), bind++, *q.port) || !number(s.get(), bind, *q.port)) return {}; }
     std::vector<IndexedPacket> rows;
@@ -213,11 +232,12 @@ std::optional<std::vector<IndexedPacket>> query_packets(const std::string& path,
         if (rc != SQLITE_ROW) { error = sqlite3_errmsg(db.get()); return {}; }
         const auto n = [&](int col) { return sqlite3_column_int64(s.get(), col); };
         const auto* name = sqlite3_column_text(s.get(), 1);
-        if (!name || sqlite3_column_bytes(s.get(), 1) != 49 || n(0) <= 0 || n(2) <= 0 || n(3) < 0 || n(4) < 0 || n(4) > UINT32_MAX || n(5) < 0 || n(5) > UINT32_MAX || n(6) < 0 || n(6) > 255 || n(9) < 20 || n(9) > 65535 || n(10) < 34 || n(10) > 65535 || n(11) < n(10) || n(11) > UINT32_MAX ||
+        const auto source=read_address(s.get(),4), destination=read_address(s.get(),5);
+        if (!name || sqlite3_column_bytes(s.get(), 1) != 49 || n(0) <= 0 || n(2) <= 0 || n(3) < 0 || !source || !destination || source->value.index()!=destination->value.index() || n(6) < 0 || n(6) > 255 || n(9) < (source && source->value.index()==1?40:20) || n(9) > (source && source->value.index()==1?65575:65535) || n(10) < (source && source->value.index()==1?54:34) || n(10) > 65535 || n(11) < n(10) || n(11) > UINT32_MAX ||
             (sqlite3_column_type(s.get(), 7) != SQLITE_NULL && (n(7) < 0 || n(7) > 65535)) || (sqlite3_column_type(s.get(), 8) != SQLITE_NULL && (n(8) < 0 || n(8) > 65535))) { error = "Invalid indexed packet row"; return {}; }
         IndexedPacket p; p.id = n(0); p.segment = reinterpret_cast<const char*>(name); p.ordinal = n(2); p.time_us = n(3);
         if (!valid_segment(p.segment)) { error = "Invalid indexed capture name"; return {}; }
-        p.source = static_cast<Ip>(n(4)); p.destination = static_cast<Ip>(n(5)); p.protocol = static_cast<unsigned>(n(6));
+        p.source = *source; p.destination = *destination; p.protocol = static_cast<unsigned>(n(6));
         if (sqlite3_column_type(s.get(), 7) != SQLITE_NULL) p.source_port = static_cast<unsigned>(n(7));
         if (sqlite3_column_type(s.get(), 8) != SQLITE_NULL) p.destination_port = static_cast<unsigned>(n(8));
         p.ip_bytes = static_cast<unsigned>(n(9)); p.captured_bytes = static_cast<unsigned>(n(10)); p.wire_bytes = static_cast<unsigned>(n(11));

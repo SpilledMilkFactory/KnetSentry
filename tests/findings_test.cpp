@@ -123,6 +123,21 @@ void run() {
     report=analyze_findings(path,scope,0,stop,error);
     CHECK(report && report->total_findings==3);
     for(const auto& f:report->findings) if(f.kind==FindingKind::discovery_correlation) CHECK(f.related_example_id>0 && f.related_example_id!=f.example_id);
+    sql(raw,"DELETE FROM packets; BEGIN");
+    const auto v6=[](std::string_view value){return *parse_ipv6(value);};
+    const Scope6 s6{v6("fd77::2"),64}; const auto a6=v6("fd77::3"), b6=v6("fd77::4");
+    const auto row6=[&](const Ip6& source,const Ip6& dest,unsigned port,std::int64_t when){
+        const auto text="INSERT INTO packets(time_us,source,destination,protocol,destination_port) VALUES("+std::to_string(when)+",'"+ipv6(source)+"','"+ipv6(dest)+"',6,"+std::to_string(port)+")";
+        sql(raw,text.c_str());
+    };
+    for(unsigned i=0;i<12;++i) row6(a6,b6,5000+i,t);
+    for(unsigned i=0;i<8;++i) {auto d6=b6; d6[15]=static_cast<std::uint8_t>(40+i); row6(a6,d6,8443,t);}
+    for(unsigned i=0;i<12;++i) {auto d6=v6("2001:db8::1"); d6[15]=static_cast<std::uint8_t>(20+i); row6(s6.local,d6,443,t);}
+    sql(raw,"COMMIT");
+    report=analyze_findings(path,scope,0,stop,error); CHECK(report && report->scoped==0 && report->findings.empty());
+    report=analyze_findings(path,scope,0,stop,error,{s6}); CHECK(report && report->total_findings==3 && report->correlations==1);
+    for(const auto& finding:report->findings) CHECK(finding.source==a6);
+    std::cout << "IPv6 fan-out correlation, self exclusion and explicit scope: PASS\n";
     sql(raw, "INSERT INTO packets(time_us,source,destination,protocol,destination_port) VALUES(1200000002,'bad',1,6,23)");
     CHECK(!analyze_findings(path, scope, 0, stop, error));
     CHECK(!analyze_findings((tmp.path / "absent.sqlite").string(), scope, 0, stop, error));

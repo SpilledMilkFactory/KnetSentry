@@ -640,6 +640,24 @@ struct WindowTest {
         analysis_scope->setText(QStringLiteral("invalid")); check(!related->isEnabled());
         std::cout << "Correlated discovery finding and both constituent evidence links: PASS\n";
 
+        // Actual IPv6 packet metadata, user scope and Alerts -> Traffic evidence.
+        auto* analysis_scope6=w.findChild<QLineEdit*>(QStringLiteral("findingsScope6"));
+        check(analysis_scope6);
+        QByteArray six(74,'\0'); six[12]=static_cast<char>(0x86); six[13]=static_cast<char>(0xdd); six[14]=0x60; six[19]=20; six[20]=6;
+        const auto peer6=*parse_ipv6("fd77::3"), remote6=*parse_ipv6("2001:db8::1");
+        for (std::size_t i=0;i<peer6.size();++i) {six[22+static_cast<qsizetype>(i)]=static_cast<char>(peer6[i]); six[38+static_cast<qsizetype>(i)]=static_cast<char>(remote6[i]);}
+        six[54]=0x04; six[55]=static_cast<char>(0xd2); six[56]=1; six[57]=static_cast<char>(0xbd);
+        w.storage_.start_recording(); w.storage_.packet(six,74,106,1); w.storage_.stop_recording(); run_index();
+        analysis_scope->setText(QStringLiteral("192.168.1.35/24")); analysis_scope6->setText(QStringLiteral("fd77::2/64")); tabs->setCurrentIndex(3);
+        analysis_timeout.restart(); while (!analyze->isEnabled() && analysis_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
+        check(analyze->isEnabled()); int ipv6_row=-1;
+        for (int row=0;row<findings->rowCount();++row) if (findings->item(row,2)->text()==QString::fromStdString(ipv6(peer6))) ipv6_row=row;
+        check(ipv6_row>=0 && findings->item(ipv6_row,4)->text()==QStringLiteral("445"));
+        findings->selectRow(ipv6_row); check(inspect->isEnabled()); inspect->click();
+        check(tabs->currentIndex()==2 && history->rowCount()==1 && history->item(0,1)->text()==QString::fromStdString(ipv6(peer6)) && history->item(0,5)->text()==QStringLiteral("445"));
+        analysis_scope6->clear(); analysis_scope->setText(QStringLiteral("invalid"));
+        std::cout << "Offline IPv6 Traffic and Alerts scope/evidence navigation: PASS\n";
+
         // No network access or production portable database in the fixture.
         QTemporaryDir intel; check(intel.isValid());
         const auto json_path=intel.filePath(QStringLiteral("page.json"));

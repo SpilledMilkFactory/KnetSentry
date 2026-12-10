@@ -83,7 +83,7 @@ static void tls_regression() {
 }
 #ifdef Q_OS_LINUX
 // Explicit privileged namespace fixture only; never executed by ordinary CTest.
-static int inline_fixture(bool expect_loss) {
+static int inline_fixture(bool expect_loss, bool expect_ipv6) {
     const auto lans = ks::available_lans();
     const auto lan = std::find_if(lans.begin(), lans.end(), [](const ks::Lan& entry) {
         return entry.name == QStringLiteral("ksbr0") && entry.scope.local == *ks::parse_ipv4("10.77.0.2") && entry.scope.prefix == 24;
@@ -91,6 +91,7 @@ static int inline_fixture(bool expect_loss) {
     check(lan != lans.end());
     const auto choices = ks::inline_bridge_choices(*lan);
     check(choices.size() == 2);
+    if (expect_ipv6) check(std::any_of(lan->ipv6_scopes.begin(),lan->ipv6_scopes.end(),[](const auto& scope){return scope.local==*ks::parse_ipv6("fd77:77::2") && scope.prefix==64;}));
     const auto topology = std::find_if(choices.begin(), choices.end(), [](const ks::InlineBridge& item) {
         return item.gateway.name == QStringLiteral("gwport") && item.downstream.name == QStringLiteral("lanport");
     });
@@ -116,7 +117,8 @@ static int inline_fixture(bool expect_loss) {
                 if (matched_at < 0) matched_at = elapsed.elapsed();
                 if (elapsed.elapsed() - matched_at >= 500) {
                     check(traffic.non_host_packets == 6 && traffic.protocols[2].packets == 6);
-                    capture.stop(); std::cout << "Inline single-port bidirectional capture, six observations: PASS\n"; return 0;
+                    check(traffic.ipv6_total.packets==(expect_ipv6?6u:0u));
+                    capture.stop(); std::cout << (expect_ipv6?"Inline IPv6 single-port bidirectional capture, six observations: PASS\n":"Inline single-port bidirectional capture, six observations: PASS\n"); return 0;
                 }
             }
         }
@@ -129,8 +131,8 @@ int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     ks::install_network_proxy_policy();
 #ifdef Q_OS_LINUX
-    if (argc == 2 && (app.arguments().at(1) == QStringLiteral("--inline-fixture") || app.arguments().at(1) == QStringLiteral("--inline-loss-fixture")))
-        return inline_fixture(app.arguments().at(1) == QStringLiteral("--inline-loss-fixture"));
+    if (argc == 2 && (app.arguments().at(1) == QStringLiteral("--inline-fixture") || app.arguments().at(1) == QStringLiteral("--inline-loss-fixture") || app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture")))
+        return inline_fixture(app.arguments().at(1) == QStringLiteral("--inline-loss-fixture"), app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture"));
 #endif
     const ks::MonitorInterface invalid{QString{}, QString{}, 0};
     const ks::Lan synthetic{QStringLiteral("fixture"), QStringLiteral("fixture"), QString{}, 0, *ks::Scope::create(*ks::parse_ipv4("192.168.1.2"),24)};

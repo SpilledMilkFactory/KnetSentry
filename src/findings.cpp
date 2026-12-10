@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "findings.hpp"
+#include "index_address.hpp"
 #include <sqlite3.h>
 #include <algorithm>
 #include <array>
@@ -13,8 +14,8 @@ namespace {
 using Db = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 using Stmt = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
 struct Budget { const std::atomic_bool& stop; std::chrono::steady_clock::time_point deadline; };
-struct Group { Finding finding; std::set<std::uint32_t> distinct; std::int64_t alternate_id{}; };
-using Key = std::tuple<FindingKind, Ip, Ip, unsigned, std::int64_t>;
+struct Group { Finding finding; std::set<Address> distinct; std::int64_t alternate_id{}; };
+using Key = std::tuple<FindingKind, Address, Address, unsigned, std::int64_t>;
 constexpr std::int64_t minute = 60000000;
 bool endpoint(Ip ip, const Scope& scope) {
     return ip != scope.network && ip != scope.broadcast && (ip >> 24) != 0 && (ip >> 24) != 127 && (ip >> 24) < 224;
@@ -58,10 +59,10 @@ const char* finding_count_unit(FindingKind kind) {
     }
 }
 std::optional<FindingsReport> analyze_findings(const std::string& path, const Scope& scope,
-    std::int64_t cutoff_us, const std::atomic_bool& stop, std::string& error) {
+    std::int64_t cutoff_us, const std::atomic_bool& stop, std::string& error, const std::vector<Scope6>& scopes6) {
     error.clear();
     const auto valid = Scope::create(scope.local, scope.prefix);
-    if (!valid || *valid != scope || cutoff_us < 0 || stop.load()) { error = "Invalid or cancelled analysis"; return {}; }
+    if (!valid || *valid != scope || !valid_scopes6(scopes6) || cutoff_us < 0 || stop.load()) { error = "Invalid or cancelled analysis"; return {}; }
     sqlite3* raw = nullptr;
     const auto rc = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, nullptr);
     Db db(raw, sqlite3_close);
@@ -89,6 +90,9 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
     latest.reset();
     auto rows = prepare("SELECT id,time_us,source,destination,protocol,destination_port FROM packets WHERE time_us >= ? AND time_us <= ? ORDER BY time_us DESC,id DESC LIMIT 20001");
     if (!rows || sqlite3_bind_int64(rows.get(), 1, report.start_us) != SQLITE_OK || sqlite3_bind_int64(rows.get(), 2, report.end_us) != SQLITE_OK) return fail();
+    const auto contains=[&](const Address& a){if (const auto* ip=std::get_if<Ip>(&a.value)) return scope.contains(*ip); return local6(scopes6,std::get<Ip6>(a.value));};
+    const auto self=[&](const Address& a){if (const auto* ip=std::get_if<Ip>(&a.value)) return *ip==scope.local; return host6(scopes6,std::get<Ip6>(a.value));};
+    const auto usable=[&](const Address& a){if (const auto* ip=std::get_if<Ip>(&a.value)) return endpoint(*ip,scope); return unicast6(std::get<Ip6>(a.value));};
     std::map<Key, Group> groups;
     for (;;) {
         if (stop.load() || std::chrono::steady_clock::now() >= budget.deadline) { error = "Analysis cancelled or time budget exceeded"; return {}; }
@@ -99,19 +103,20 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
         ++report.examined;
         const auto n = [&](int c) { return sqlite3_column_int64(rows.get(), c); };
         bool typed = true;
-        for (int c = 0; c < 5; ++c) typed = typed && sqlite3_column_type(rows.get(), c) == SQLITE_INTEGER;
+        for (int c : {0,1,4}) typed = typed && sqlite3_column_type(rows.get(), c) == SQLITE_INTEGER;
+        const auto source=read_address(rows.get(),2), destination=read_address(rows.get(),3);
         const auto pt = sqlite3_column_type(rows.get(), 5);
-        if (!typed || n(0) <= 0 || n(1) < report.start_us || n(1) > report.end_us || n(2) < 0 || n(2) > UINT32_MAX || n(3) < 0 || n(3) > UINT32_MAX || n(4) < 0 || n(4) > 255 || (pt != SQLITE_NULL && (pt != SQLITE_INTEGER || n(5) < 0 || n(5) > 65535))) {
+        if (!typed || n(0) <= 0 || n(1) < report.start_us || n(1) > report.end_us || !source || !destination || source->value.index()!=destination->value.index() || n(4) < 0 || n(4) > 255 || (pt != SQLITE_NULL && (pt != SQLITE_INTEGER || n(5) < 0 || n(5) > 65535))) {
             error = "Invalid indexed packet row"; return {};
         }
-        const auto src = static_cast<Ip>(n(2)), dst = static_cast<Ip>(n(3));
-        const auto src_local = scope.contains(src), dst_local = scope.contains(dst);
-        if ((!src_local && !dst_local) || !endpoint(src, scope) || !endpoint(dst, scope) || src == dst) continue;
+        const auto src = *source, dst = *destination;
+        const auto src_local = contains(src), dst_local = contains(dst);
+        if ((!src_local && !dst_local) || !usable(src) || !usable(dst) || src == dst) continue;
         ++report.scoped;
         if (n(4) != 6 || pt == SQLITE_NULL) continue;
         const auto port = static_cast<unsigned>(n(5));
         const std::int64_t time = n(1), id = n(0);
-        const auto add = [&](FindingKind kind, Ip destination, unsigned key_port, std::int64_t bucket, std::optional<std::uint32_t> distinct) {
+        const auto add = [&](FindingKind kind, Address destination, unsigned key_port, std::int64_t bucket, std::optional<Address> distinct) {
             auto [it, inserted] = groups.try_emplace(Key{kind, src, destination, key_port, bucket});
             auto& g = it->second;
             if (inserted) g.finding = {kind, src, destination, key_port, 0, time, time, id};
@@ -120,13 +125,13 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
             if (distinct) { if (g.distinct.insert(*distinct).second) ++g.finding.count; }
             else ++g.finding.count;
         };
-        if (dst_local && src != scope.local && dst != scope.local && port != 0) {
-            add(FindingKind::port_fanout, dst, 0, time/minute, port);
+        if (dst_local && !self(src) && !self(dst) && port != 0) {
+            add(FindingKind::port_fanout, dst, 0, time/minute, Address{static_cast<Ip>(port)});
             add(FindingKind::peer_fanout, 0, port, time/minute, dst);
         }
-        if (src_local && !dst_local && src != scope.local && port != 0) {
+        if (src_local && !dst_local && !self(src) && port != 0) {
             add(FindingKind::external_fanout, 0, 0, time/minute, dst);
-            add(FindingKind::recurring_external, dst, port, 0, static_cast<std::uint32_t>(time/minute - report.start_us/minute));
+            add(FindingKind::recurring_external, dst, port, 0, Address{static_cast<Ip>(time/minute - report.start_us/minute)});
         }
         if (port == 21 || port == 23 || port == 110 || port == 143) add(FindingKind::legacy_port, dst, port, 0, {});
         if (port == 445 && src_local != dst_local) add(FindingKind::external_smb, dst, port, 0, {});
@@ -144,7 +149,7 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
     struct Candidate { Finding finding; std::int64_t alternate_id; };
     std::vector<Candidate> discovery;
     for (const auto& f : report.findings)
-        if (scope.contains(f.source) && (f.kind == FindingKind::port_fanout || f.kind == FindingKind::peer_fanout)) {
+        if (contains(f.source) && (f.kind == FindingKind::port_fanout || f.kind == FindingKind::peer_fanout)) {
             const auto& group = groups.at(Key{f.kind,f.source,f.destination,f.port,f.last_us/minute});
             discovery.push_back({f,group.alternate_id});
         }
@@ -153,8 +158,8 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
         return std::tuple{a.last_us,a.kind,a.source,a.destination,a.port,a.example_id} <
                std::tuple{b.last_us,b.kind,b.source,b.destination,b.port,b.example_id};
     });
-    std::map<Ip, std::array<std::optional<Candidate>,2>> recent;
-    std::map<Ip, Finding> correlations;
+    std::map<Address, std::array<std::optional<Candidate>,2>> recent;
+    std::map<Address, Finding> correlations;
     for (const auto& candidate : discovery) {
         const auto& f=candidate.finding;
         if (stop.load() || std::chrono::steady_clock::now() >= budget.deadline) { error = "Analysis cancelled or time budget exceeded"; return {}; }

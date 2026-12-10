@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "discovery_core.hpp"
+#include "ip_address.hpp"
 #include <QObject>
 #include <QHostAddress>
 #include <QTcpSocket>
@@ -15,6 +15,7 @@ struct Lan {
     QString name, label, mac;
     int index{};
     Scope scope;
+    std::vector<Scope6> ipv6_scopes{};
     bool operator==(const Lan&) const = default;
 };
 std::vector<Lan> available_lans();

@@ -64,6 +64,7 @@ QString protocol_name(unsigned n) {
     if (n == 6) return QStringLiteral("TCP");
     if (n == 17) return QStringLiteral("UDP");
     if (n == 1) return QStringLiteral("ICMP");
+    if (n == 58) return QStringLiteral("ICMPv6");
     return QStringLiteral("IP %1").arg(n);
 }
 QString port(std::optional<unsigned> n) { return n ? QString::number(*n) : QStringLiteral("—"); }
@@ -163,8 +164,8 @@ TrafficPage::TrafficPage(Storage& storage, bool temporary, QWidget* parent) : QW
     auto* filters = new QHBoxLayout;
     locations_ = new QComboBox(this); locations_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); locations_->setMinimumContentsLength(18);
     auto* reload = new QPushButton(QStringLiteral("Refresh locations"), this);
-    address_ = new QLineEdit(this); address_->setPlaceholderText(QStringLiteral("Exact IPv4 (optional)")); address_->setMaxLength(15);
-    protocol_ = new QComboBox(this); protocol_->addItem(QStringLiteral("All protocols"), -1); protocol_->addItem(QStringLiteral("TCP"), 6); protocol_->addItem(QStringLiteral("UDP"), 17); protocol_->addItem(QStringLiteral("ICMP"), 1);
+    address_ = new QLineEdit(this); address_->setPlaceholderText(QStringLiteral("Exact IPv4/IPv6 (optional)")); address_->setMaxLength(39);
+    protocol_ = new QComboBox(this); protocol_->addItem(QStringLiteral("All protocols"), -1); protocol_->addItem(QStringLiteral("TCP"), 6); protocol_->addItem(QStringLiteral("UDP"), 17); protocol_->addItem(QStringLiteral("ICMP"), 1); protocol_->addItem(QStringLiteral("ICMPv6"), 58);
     port_ = new QLineEdit(this); port_->setPlaceholderText(QStringLiteral("Port (optional)")); port_->setMaxLength(5); port_->setMaximumWidth(125);
     auto* search = new QPushButton(QStringLiteral("Search / newest"), this); older_ = new QPushButton(QStringLiteral("Older rows"), this); older_->setEnabled(false);
     filters->addWidget(locations_, 1); filters->addWidget(reload); filters->addWidget(address_); filters->addWidget(protocol_); filters->addWidget(port_); filters->addWidget(search); filters->addWidget(older_); layout->addLayout(filters);
@@ -200,15 +201,15 @@ void TrafficPage::schedule(const QString& path) {
     arm();
 }
 void TrafficPage::select_address(Ip address) {
-    address_->setText(QString::fromStdString(ipv4(address))); protocol_->setCurrentIndex(0); port_->clear();
+    address_->setText(QString::fromStdString(address_text(address))); protocol_->setCurrentIndex(0); port_->clear();
     refresh_locations(); show_page(false);
 }
-void TrafficPage::select_evidence(const QString& path, Ip address, std::int64_t id) {
+void TrafficPage::select_evidence(const QString& path, Address address, std::int64_t id) {
     refresh_locations();
     const int found = locations_->findData(path);
     if (found < 0) { table_->setRowCount(0); older_->setEnabled(false); status_message(query_status_,StatusTone::warning,QStringLiteral("Finding index is no longer available.")); return; }
     { const QSignalBlocker block(locations_); locations_->setCurrentIndex(found); }
-    address_->setText(QString::fromStdString(ipv4(address))); protocol_->setCurrentIndex(0); port_->clear();
+    address_->setText(QString::fromStdString(address_text(address))); protocol_->setCurrentIndex(0); port_->clear();
     show_page(false, id);
 }
 void TrafficPage::locations_changed() {
@@ -268,8 +269,8 @@ void TrafficPage::show_page(bool older, std::int64_t anchor) {
         query_ = {}; query_.cutoff_us = cutoff(storage_.index_days); query_path_ = path;
         if (anchor > 0 && anchor < std::numeric_limits<std::int64_t>::max()) query_.before = anchor + 1;
         if (!address_->text().trimmed().isEmpty()) {
-            query_.address = parse_ipv4(address_->text().trimmed().toStdString());
-            if (!query_.address) { status_message(query_status_,StatusTone::warning,QStringLiteral("Enter a numeric IPv4 address.")); return; }
+            query_.address = parse_address(address_->text().trimmed().toStdString());
+            if (!query_.address) { status_message(query_status_,StatusTone::warning,QStringLiteral("Enter a numeric IPv4 or IPv6 address.")); return; }
         }
         const int proto = protocol_->currentData().toInt(); if (proto >= 0) query_.protocol = static_cast<unsigned>(proto);
         if (!port_->text().trimmed().isEmpty()) {
@@ -288,7 +289,7 @@ void TrafficPage::show_page(bool older, std::int64_t anchor) {
         const auto time = QDateTime::fromSecsSinceEpoch(p.time_us / 1000000, QTimeZone::utc())
                               .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) +
                           QStringLiteral(".%1").arg(static_cast<qlonglong>(p.time_us % 1000000), 6, 10, QLatin1Char('0'));
-        const QStringList fields{time, QString::fromStdString(ipv4(p.source)), QString::fromStdString(ipv4(p.destination)), protocol_name(p.protocol), port(p.source_port), port(p.destination_port), QString::number(p.ip_bytes), QString::number(p.captured_bytes), QString::number(p.wire_bytes), QString::fromStdString(p.segment) + QStringLiteral(" / ") + QString::number(static_cast<qlonglong>(p.ordinal))};
+        const QStringList fields{time, QString::fromStdString(address_text(p.source)), QString::fromStdString(address_text(p.destination)), protocol_name(p.protocol), port(p.source_port), port(p.destination_port), QString::number(p.ip_bytes), QString::number(p.captured_bytes), QString::number(p.wire_bytes), QString::fromStdString(p.segment) + QStringLiteral(" / ") + QString::number(static_cast<qlonglong>(p.ordinal))};
         for (int col = 0; col < fields.size(); ++col) {
             auto* item = new QTableWidgetItem(fields[col]); item->setToolTip(fields[col] + QStringLiteral(" · Packet ID %1").arg(static_cast<qlonglong>(p.id))); table_->setItem(row, col, item);
         }

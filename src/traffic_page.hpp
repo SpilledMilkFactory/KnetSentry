@@ -24,7 +24,7 @@ public:
     void schedule(const QString& path = {});
     void select_address(Ip address);
     void locations_changed();
-    void select_evidence(const QString& path, Ip address, std::int64_t id);
+    void select_evidence(const QString& path, Address address, std::int64_t id);
     std::function<void()> index_changed;
 private:
     struct JobResult { QString message; StatusTone tone{StatusTone::notice}; };
