@@ -9,7 +9,7 @@ if [[ $# != 1 || $EUID != 0 ]]; then
 fi
 binary=$(realpath -- "$1")
 [[ -f $binary && -x $binary ]] || exit 2
-for cmd in ip ping unshare mount timeout mktemp; do command -v "$cmd" >/dev/null; done
+for cmd in ip ping timeout mktemp; do command -v "$cmd" >/dev/null; done
 umask 077
 work=$(mktemp -d /var/tmp/ks-inline-XXXXXX)
 tag=${work##*-}
@@ -36,17 +36,53 @@ done
 ip -n "$appliance" addr add 10.77.0.2/24 dev ksbr0
 ip -n "$appliance" link set ksbr0 up
 ip -n "$gateway" addr add 10.77.0.1/24 dev gwpeer
-ip -n "$gateway" addr add 198.51.100.1/32 dev lo
+# RFC 5737 TEST-NET-2 address, owned by the simulated gateway only.
+target=198.51.100.1
+ip -n "$gateway" addr add "$target/32" dev lo
 ip -n "$gateway" link set gwpeer up
 ip -n "$client" addr add 10.77.0.3/24 dev lanpeer
 ip -n "$client" link set lanpeer up
-ip -n "$client" route add 198.51.100.1/32 via 10.77.0.1
+ip -n "$client" route add "$target/32" via 10.77.0.1 dev lanpeer
+# ip netns exec supplies a private mount namespace and namespace-local sysfs.
+# Refuse an unexpected sysfs view rather than mounting over /sys again.
+if ! ip netns exec "$appliance" sh -c '
+    test -d /sys/class/net/ksbr0/bridge &&
+    test -e /sys/class/net/ksbr0/brif/gwport &&
+    test -e /sys/class/net/ksbr0/brif/lanport
+'; then
+    echo 'Fixture cannot see the isolated bridge in namespace-local sysfs' >&2
+    exit 1
+fi
+printf 'Namespace-local bridge sysfs: PASS\n'
+# Confirm the synthetic destination has no Internet route; pin every ping to
+# the isolated client veth. No host interface or default route is used.
+for ns in "$appliance" "$gateway" "$client"; do
+    defaults=$(ip -n "$ns" -4 route show default)
+    if [[ -n $defaults ]]; then
+        echo "Unexpected default IPv4 route in $ns; refusing fixture traffic" >&2
+        exit 1
+    fi
+done
+gateway_route=$(ip -n "$gateway" -4 route get "$target")
+if [[ $gateway_route != "local $target dev lo "* ]]; then
+    printf 'Test address is not local to the simulated gateway: %s\n' "$gateway_route" >&2
+    exit 1
+fi
+route=$(ip -n "$client" -4 route get "$target")
+if [[ $route != "$target via 10.77.0.1 dev lanpeer "* ]]; then
+    printf 'Unexpected isolated test route: %s\n' "$route" >&2
+    exit 1
+fi
+printf 'Isolated TEST-NET-2 route (no default IPv4 routes): PASS\n%s\n' "$route"
+fixture_ping() {
+    ip netns exec "$client" ping -n -I lanpeer "$@" "$target"
+}
 # Prime neighbor entries and verify the isolated path before observation.
-ip netns exec "$client" ping -n -c 1 -W 2 198.51.100.1
+fixture_ping -c 1 -W 2
 start_fixture() {
-    # A private mount namespace makes sysfs reflect this network namespace.
-    timeout 15s ip netns exec "$appliance" unshare --mount --propagation private \
-        sh -c 'mount -t sysfs sysfs /sys && exec "$@"' sh "$binary" "$1" >"$work/capture.log" 2>&1 &
+    # ip netns exec already mounts the namespace-specific /sys. A second
+    # mount may fail with EBUSY and prevent the capture binary from starting.
+    timeout 15s ip netns exec "$appliance" "$binary" "$1" >"$work/capture.log" 2>&1 &
     worker=$!
     for ((i=0;i<100;i++)); do
         if grep -qx READY "$work/capture.log"; then return; fi
@@ -61,13 +97,13 @@ finish_fixture() {
     worker=''; cat "$work/capture.log"; return "$rc"
 }
 start_fixture --inline-fixture
-ip netns exec "$client" ping -n -c 3 -i 0.2 -W 2 198.51.100.1
+fixture_ping -c 3 -i 0.2 -W 2
 finish_fixture
-ip netns exec "$client" ping -n -c 1 -W 2 198.51.100.1
+fixture_ping -c 1 -W 2
 echo 'Kernel forwarding after capture process exit: PASS'
 start_fixture --inline-loss-fixture
 ip -n "$appliance" link set lanport down
 finish_fixture
 ip -n "$appliance" link set lanport up
-ip netns exec "$client" ping -n -c 1 -W 2 198.51.100.1
+fixture_ping -c 1 -W 2
 echo 'Isolated bridge topology and forwarding continuity: PASS'
