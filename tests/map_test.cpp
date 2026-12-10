@@ -98,6 +98,17 @@ struct WindowTest {
         std::cout<<"Scale-compensated startup window geometry and enlarged layout constraints: PASS\n";
         const auto system_base = QApplication::palette().color(QPalette::Base);
         Window w(true);
+        QTimer::singleShot(0,&w,[&] {
+            auto* dialog=w.findChild<QDialog*>(QStringLiteral("additionalMonitorScopeDialog"));
+            check(dialog && dialog->width()<=680 && dialog->width()>=320);
+            auto* input=dialog->findChild<QLineEdit*>(QStringLiteral("additionalMonitorScopeInput"));
+            check(input); input->setText(QStringLiteral("30@fd30::/64")); dialog->accept();
+        });
+        const auto scope_text=Window::additional_monitor_scope_dialog(&w);
+        check(scope_text && *scope_text==QStringLiteral("30@fd30::/64"));
+        QTimer::singleShot(0,&w,[&] { auto* dialog=w.findChild<QDialog*>(QStringLiteral("additionalMonitorScopeDialog")); check(dialog); dialog->reject(); });
+        check(!Window::additional_monitor_scope_dialog(&w));
+        std::cout<<"Compact additional monitoring scope dialog, exact input and cancel: PASS\n";
         check(w.findChild<QPushButton*>(QStringLiteral("captureSessionsButton")) != nullptr);
         check(w.capture_session_id_.isEmpty() && w.capture_provenance_status().isEmpty());
         check(w.width() <= 1920 && w.height() <= 1080);

@@ -89,6 +89,8 @@ private:
     void approve();
     void start_scan();
     void cancel(bool stop_traffic = true);
+    static std::optional<QString> additional_monitor_scope_dialog(QWidget* parent);
+    QString capture_queue_status() const;
     void start_capture();
     void stop_capture(const QString& reason,StatusTone tone=StatusTone::notice);
     void poll_capture();
@@ -137,7 +139,7 @@ private:
     QJsonArray last_traffic_;
     QLabel *dashboard_summary_{}, *dashboard_capture_{}, *dashboard_storage_{}, *dashboard_discovery_{};
     Scanner scanner_;
-    Capture capture_;
+    CaptureWorker capture_;
     QTimer capture_tick_;
     std::map<Link, QGraphicsLineItem*> links_;
     std::uint64_t last_render_ms_{};

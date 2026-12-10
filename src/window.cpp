@@ -684,7 +684,15 @@ void Window::changeEvent(QEvent* event) {
     if (event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
         refresh_map_palette();
 }
-Window::~Window() { storage_.completed_capture = [this](const QString& path) { save_capture_segment(path); }; traffic_page_->index_changed = {}; auto* alerts = alerts_page_; alerts_page_ = nullptr; delete alerts; delete traffic_page_; traffic_page_ = nullptr; capture_tick_.stop(); save_inventory(); storage_.stop_recording(); if (capture_.active()) checkpoint_capture(QStringLiteral("stopped"),QStringLiteral("Application closed")); storage_.completed_capture = {}; capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop(); }
+Window::~Window() {
+    capture_tick_.stop();
+    storage_.completed_capture = [this](const QString& path) { save_capture_segment(path); };
+    QString worker_error; const bool worker_ok=capture_.quiesce(worker_error);
+    traffic_page_->index_changed = {}; auto* alerts = alerts_page_; alerts_page_ = nullptr; delete alerts; delete traffic_page_; traffic_page_ = nullptr;
+    save_inventory(); storage_.stop_recording();
+    if (capture_.active()) checkpoint_capture(worker_ok?QStringLiteral("stopped"):QStringLiteral("error"),worker_ok?QStringLiteral("Application closed"):worker_error);
+    storage_.completed_capture = {}; capture_.recorded = {}; capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop();
+}
 bool Window::empty_on_start() const { return devices_.empty() && nodes_.empty() && !approved_ && !scanner_.running() && !capture_.active() && links_.empty(); }
 void Window::update_alert_scope() {
     const int index = interfaces_->currentIndex();
@@ -741,7 +749,29 @@ void Window::cancel(bool stop_traffic) {
     scan_->setEnabled(interfaces_->count() > 0);
     status_message(status_,StatusTone::notice,QStringLiteral("Discovery stopped. Previously observed addresses are a snapshot, not live status.")); update_dashboard();
 }
+std::optional<QString> Window::additional_monitor_scope_dialog(QWidget* parent) {
+    QDialog dialog(parent);
+    dialog.setWindowTitle(QStringLiteral("Additional passive monitoring scopes"));
+    dialog.setObjectName(QStringLiteral("additionalMonitorScopeDialog"));
+    auto* layout=new QVBoxLayout(&dialog);
+    auto* label=new QLabel(QStringLiteral("Optional: enter explicitly authorized VLAN@network/prefix entries separated by semicolons. 0 means observed untagged, 1–4094 are visible single 802.1Q tags. Example: 0@10.20.0.0/24;30@10.30.0.0/24;30@fd30::/64. Blank preserves ordinary selected LAN scope. No active discovery is added. Authorization applies only to this capture session. Tags must be visible in captured frames; do not use an input known to strip VLAN identity."),&dialog);
+    label->setTextFormat(Qt::PlainText); label->setWordWrap(true);
+    label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred); layout->addWidget(label);
+    auto* field=new QLineEdit(&dialog); field->setObjectName(QStringLiteral("additionalMonitorScopeInput"));
+    // Do not truncate pasted scope strings; the parser rejects over-limit input.
+    layout->addWidget(field);
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog); layout->addWidget(buttons);
+    connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    const int width=std::clamp(parent->width()-40,320,680);
+    dialog.resize(width,std::max(180, label->heightForWidth(width-32)+field->sizeHint().height()+buttons->sizeHint().height()+48));
+    dialog.move(parent->frameGeometry().center()-QPoint(dialog.width()/2,dialog.height()/2));
+    field->setFocus();
+    if (dialog.exec()!=QDialog::Accepted) return {};
+    return field->text();
+}
 void Window::start_capture() {
+    if (capture_.active()) return;
     const int index = interfaces_->currentIndex();
     if (index < 0 || static_cast<std::size_t>(index) >= lans_.size()) return;
     const auto lan = lans_[static_cast<std::size_t>(index)];
@@ -767,11 +797,9 @@ void Window::start_capture() {
             else bridge = bridges.at(offset - candidates.size());
         }
     }
-    bool scope_accepted=false;
-    const auto extra_text=QInputDialog::getText(this,QStringLiteral("Additional passive monitoring scopes"),
-        QStringLiteral("Optional: enter explicitly authorized VLAN@network/prefix entries separated by semicolons. 0 means observed untagged, 1–4094 are visible single 802.1Q tags. Example: 0@10.20.0.0/24;30@10.30.0.0/24;30@fd30::/64. Blank preserves ordinary selected LAN scope. No active discovery is added. Authorization applies only to this capture session. Tags must be visible in captured frames; do not use an input known to strip VLAN identity."),QLineEdit::Normal,QString{},&scope_accepted);
-    if (!scope_accepted) return;
-    const auto extra=parse_monitor_prefixes(extra_text.trimmed().toStdString());
+    const auto extra_text = additional_monitor_scope_dialog(this);
+    if (!extra_text) return;
+    const auto extra=parse_monitor_prefixes(extra_text->trimmed().toStdString());
     if (!extra) { QMessageBox::warning(this,QStringLiteral("Invalid monitoring scope"),QStringLiteral("Use up to 16 distinct numeric VLAN@canonical-network/prefix entries; IPv4 must be private /8–/30, IPv6 supported unicast /48–/128.")); return; }
     const bool promisc = bridge.has_value() || source.has_value() || promiscuous_->isChecked();
     const auto input = bridge ? QStringLiteral("Inline bridge %1 · gateway-facing %2 (both directions) · LAN-facing %3 · coverage unverified").arg(lan.name,bridge->gateway.name,bridge->downstream.name)
@@ -785,7 +813,9 @@ void Window::start_capture() {
     if (interfaces_->currentIndex() != index || static_cast<std::size_t>(index) >= lans_.size() || lans_[static_cast<std::size_t>(index)] != lan) return;
     if (!displayed_lan_ || *displayed_lan_ != lan) { cancel(); reset_map(); displayed_lan_ = lan; }
     QString error;
-    if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets, source, bridge,*extra)) {
+    capture_.recorded = {};
+    if (storage_.record) capture_.recorded = [this](const QByteArray& data, quint32 wire, quint32 sec, quint32 usec) { storage_.packet(data, wire, sec, usec); };
+    if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets, source, bridge,*extra, storage_.record)) {
         stop_capture(QStringLiteral("Capture unavailable: ") + error + QStringLiteral(" Discovery remains available."),StatusTone::error); return;
     }
     capture_source_text_ = input + (extra->empty()?QString{}:QStringLiteral(" · Additional passive prefixes: %1").arg(QString::fromStdString(monitor_prefixes_text(*extra))));
@@ -817,11 +847,19 @@ void Window::start_capture() {
         capture_session_metadata_.insert(QStringLiteral("port_role_source"),QStringLiteral("operator-selected; physical placement unverified"));
     }
     storage_.start_recording(); checkpoint_capture(QStringLiteral("active"));
-    if (storage_.recording()) capture_.recorded = [this](const QByteArray& data, quint32 wire, quint32 sec, quint32 usec) { storage_.packet(data, wire, sec, usec); };
     scope_label_->setText(scope_text(lan.scope));
     auto& self = ensure(lan.scope.local); self.local = true; set_mac(lan.scope.local, lan.mac); self.hostname = QHostInfo::localHostName().left(253); self.hostname_source=QStringLiteral("Local OS"); update_device(lan.scope.local);
     capture_start_->setEnabled(false); capture_stop_->setEnabled(true); promiscuous_->setEnabled(false); stop_->setEnabled(true);
     last_render_ms_ = 0; set_capture_status(strongest_status(storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::success,capture_provenance_gap_?StatusTone::warning:StatusTone::neutral),QStringLiteral("Capture active · waiting for first measurement\n") + capture_source_text_ + QStringLiteral("\nRaw: ") + storage_.recording_summary() + capture_provenance_status()); capture_tick_.start(100); update_dashboard();
+}
+QString Window::capture_queue_status() const {
+    const auto& q=capture_.queue_stats();
+    return QStringLiteral(" · Recording queue: %1/%2 frames, %3/%4 bytes · Peak %5 frames / %6 B · Queue drops %7 frames / %8 B · Invalid recording metadata %9")
+        .arg(static_cast<qulonglong>(q.items)).arg(static_cast<qulonglong>(CaptureWorker::max_queue_items))
+        .arg(static_cast<qulonglong>(q.bytes)).arg(static_cast<qulonglong>(CaptureWorker::max_queue_bytes))
+        .arg(static_cast<qulonglong>(q.peak_items)).arg(static_cast<qulonglong>(q.peak_bytes))
+        .arg(static_cast<qulonglong>(q.dropped)).arg(static_cast<qulonglong>(q.dropped_bytes))
+        .arg(static_cast<qulonglong>(capture_.stats().invalid_recording_metadata));
 }
 QString Window::capture_provenance_status() const {
     if (capture_session_id_.isEmpty()) return {};
@@ -846,6 +884,12 @@ void Window::checkpoint_capture(const QString& state,const QString& reason) {
     count("tagged_packets",t.tagged_total.packets); count("tagged_bytes",t.tagged_total.bytes);
     count("ipv6_packets",t.ipv6_total.packets); count("ipv6_bytes",t.ipv6_total.bytes);
     count("non_host_packets",t.non_host_packets); count("non_host_inbound",t.non_host_inbound); count("non_host_outbound",t.non_host_outbound);
+    const auto& q=capture_.queue_stats();
+    count("record_queue_items",q.items); count("record_queue_bytes",q.bytes);
+    count("record_queue_peak_items",q.peak_items); count("record_queue_peak_bytes",q.peak_bytes);
+    count("record_queue_admitted",q.admitted); count("record_queue_delivered",q.removed);
+    count("record_queue_dropped",q.dropped); count("record_queue_dropped_bytes",q.dropped_bytes);
+    count("invalid_recording_metadata",s.invalid_recording_metadata);
     count("rejected",s.rejected); count("poll_budget_hits",s.full_batches); count("omitted_link_packets",t.omitted_link_packets);
     row.insert(QStringLiteral("kernel_drops"),s.kernel_drops?QJsonValue(QString::number(*s.kernel_drops)):QJsonValue(QJsonValue::Null));
     row.insert(QStringLiteral("pcap_received"),s.kernel_received?QJsonValue(QString::number(*s.kernel_received)):QJsonValue(QJsonValue::Null));
@@ -870,13 +914,23 @@ void Window::set_capture_status(StatusTone tone, const QString& text, bool detai
     capture_idle_status_->setVisible(!detailed);
     capture_status_->setVisible(detailed);
 }
-void Window::stop_capture(const QString& reason,StatusTone tone) {
+void Window::stop_capture(const QString& requested_reason,StatusTone tone) {
+    auto reason=requested_reason;
     const bool had_report = capture_.active() || !capture_status_->isHidden();
-    capture_tick_.stop(); if (capture_.active()) { dirty_ = true; save_inventory(); } storage_.stop_recording(); if (capture_.active()) checkpoint_capture(tone==StatusTone::error?QStringLiteral("error"):QStringLiteral("stopped"),reason); capture_.recorded = {}; capture_.stop(); clear_links();
+    capture_tick_.stop();
+    const bool had_capture=capture_.active();
+    QString worker_error;
+    if (!capture_.quiesce(worker_error)) { tone=StatusTone::error; reason=QStringLiteral("Capture stopped: ")+worker_error; }
+    if (had_capture) { dirty_ = true; save_inventory(); }
+    storage_.stop_recording();
+    if (had_capture) checkpoint_capture(tone==StatusTone::error?QStringLiteral("error"):QStringLiteral("stopped"),reason);
+    const auto queue_report=had_capture ? capture_queue_status() : QString{};
+    if (capture_.queue_stats().dropped || capture_.stats().invalid_recording_metadata) tone=strongest_status(tone,StatusTone::warning);
+    capture_.recorded = {}; capture_.stop(); clear_links();
     for (auto& [address, device] : devices_) if (device.passive) { device.passive = device.passive_source = false; sync_device(address); }
     capture_start_->setEnabled(interfaces_->count() > 0); capture_stop_->setEnabled(false); promiscuous_->setEnabled(true);
     const auto result_tone = strongest_status(strongest_status(tone,storage_.raw_tone()),capture_provenance_gap_?StatusTone::warning:StatusTone::neutral);
-    set_capture_status(result_tone, reason + (capture_source_text_.isEmpty() ? QString{} : QStringLiteral("\nLast input: ") + capture_source_text_) + QStringLiteral("\nRaw: ") + storage_.recording_summary() + capture_provenance_status(), had_report || result_tone >= StatusTone::warning);
+    set_capture_status(result_tone, reason + (capture_source_text_.isEmpty() ? QString{} : QStringLiteral("\nLast input: ") + capture_source_text_) + QStringLiteral("\nRaw: ") + storage_.recording_summary() + queue_report + capture_provenance_status(), had_report || result_tone >= StatusTone::warning);
     capture_source_text_.clear(); capture_session_id_.clear(); capture_provenance_gap_=false;
     update_dashboard(); stop_->setEnabled(approved_.has_value());
     if (!approved_ && displayed_lan_) scope_label_->setText(QStringLiteral("Snapshot: ") + scope_text(displayed_lan_->scope));
@@ -885,7 +939,7 @@ void Window::stop_capture(const QString& reason,StatusTone tone) {
 void Window::poll_capture() {
     QString error;
     if (!capture_.poll(error)) { stop_capture(QStringLiteral("Capture stopped: ") + error,StatusTone::error); return; }
-    const int interval = capture_.stats().batch_limited ? 10 : 100;
+    const int interval = capture_.queue_stats().items ? 10 : 100;
     if (capture_tick_.interval() != interval) capture_tick_.setInterval(interval);
     const auto now = capture_.elapsed_ms();
     if (now - last_render_ms_ < 1000) return;
@@ -893,13 +947,13 @@ void Window::poll_capture() {
     const auto& traffic = capture_.traffic(); const auto& stats = capture_.stats();
     render_traffic(traffic, now);
     const auto rate = stats.rate_available ? QString::number(stats.bits_per_second / 1000.0, 'f', 1) + QStringLiteral(" kbit/s") : QStringLiteral("measuring");
-    set_capture_status(strongest_status((capture_provenance_gap_||!stats.kernel_drops.has_value()||stats.kernel_drops.value_or(0)||stats.rejected||traffic.omitted_link_packets||stats.full_batches)?StatusTone::warning:StatusTone::success,storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::neutral),QStringLiteral("Capture active · %1 observed · In %2 B | Out %3 B | LAN %4 B · Kernel drops: %5 · Rejected: %6 · Omitted link packets: %7\nTCP %8 | UDP %9 | ICMP/ICMPv6 %10 | Other %11 packets · Poll budget hits %12 · up to 128 recent local pairs")
+    set_capture_status(strongest_status((capture_provenance_gap_||!stats.kernel_drops.has_value()||stats.kernel_drops.value_or(0)||stats.rejected||traffic.omitted_link_packets||stats.full_batches||capture_.queue_stats().dropped||stats.invalid_recording_metadata)?StatusTone::warning:StatusTone::success,storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::neutral),QStringLiteral("Capture active · %1 observed · In %2 B | Out %3 B | LAN %4 B · Kernel drops: %5 · Rejected: %6 · Omitted link packets: %7\nTCP %8 | UDP %9 | ICMP/ICMPv6 %10 | Other %11 packets · Poll budget hits %12 · up to 128 recent local pairs")
         .arg(rate).arg(static_cast<qulonglong>(traffic.inbound.bytes)).arg(static_cast<qulonglong>(traffic.outbound.bytes)).arg(static_cast<qulonglong>(traffic.local.bytes))
         .arg(stats.kernel_drops ? QString::number(*stats.kernel_drops) : QStringLiteral("unknown"))
         .arg(static_cast<qulonglong>(stats.rejected)).arg(static_cast<qulonglong>(traffic.omitted_link_packets))
         .arg(static_cast<qulonglong>(traffic.protocols[0].packets)).arg(static_cast<qulonglong>(traffic.protocols[1].packets))
         .arg(static_cast<qulonglong>(traffic.protocols[2].packets)).arg(static_cast<qulonglong>(traffic.protocols[3].packets))
-        .arg(static_cast<qulonglong>(stats.full_batches)) + QStringLiteral("\n") + capture_source_text_ + QStringLiteral("\nRaw: ") + storage_.recording_summary() + capture_provenance_status() + QStringLiteral(" · Non-host observations: %1 (not coverage proof) · IPv6: %2 packets / %3 B").arg(static_cast<qulonglong>(traffic.non_host_packets)).arg(static_cast<qulonglong>(traffic.ipv6_total.packets)).arg(static_cast<qulonglong>(traffic.ipv6_total.bytes)) + QStringLiteral(" · Tagged: %1 packets / %2 B").arg(static_cast<qulonglong>(traffic.tagged_total.packets)).arg(static_cast<qulonglong>(traffic.tagged_total.bytes)));
+        .arg(static_cast<qulonglong>(stats.full_batches)) + QStringLiteral("\n") + capture_source_text_ + QStringLiteral("\nRaw: ") + storage_.recording_summary() + capture_provenance_status() + QStringLiteral(" · Non-host observations: %1 (not coverage proof) · IPv6: %2 packets / %3 B").arg(static_cast<qulonglong>(traffic.non_host_packets)).arg(static_cast<qulonglong>(traffic.ipv6_total.packets)).arg(static_cast<qulonglong>(traffic.ipv6_total.bytes)) + QStringLiteral(" · Tagged: %1 packets / %2 B").arg(static_cast<qulonglong>(traffic.tagged_total.packets)).arg(static_cast<qulonglong>(traffic.tagged_total.bytes)) + capture_queue_status());
     update_dashboard();
 }
 void Window::clear_links() {

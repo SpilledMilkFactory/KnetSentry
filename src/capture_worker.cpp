@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: 2026 Chris Sutton
+// SPDX-License-Identifier: MIT
+#include "capture.hpp"
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <thread>
+
+namespace ks {
+struct CaptureWorker::State {
+    struct Frame { QByteArray data; quint32 wire, sec, usec; };
+    CaptureQueue<Frame> queue{max_queue_items, max_queue_bytes};
+    std::mutex mutex;
+    Traffic traffic;
+    CaptureStats stats;
+    std::uint64_t elapsed{}, generation{};
+    QString error;
+    bool failed{};
+    std::atomic<bool> stop_requested{false};
+    std::thread thread;
+    ~State() { stop_requested.store(true); if (thread.joinable()) thread.join(); }
+};
+CaptureWorker::CaptureWorker() = default;
+CaptureWorker::~CaptureWorker() {
+    // Never invoke consumer callbacks from destruction. Window explicitly drains first.
+    state_.reset();
+}
+bool CaptureWorker::active() const { return static_cast<bool>(state_); }
+bool CaptureWorker::start(const Lan& lan, bool promiscuous, QString& error, bool full_packets,
+                          const std::optional<MonitorInterface>& source, const std::optional<InlineBridge>& bridge,
+                          const std::vector<MonitorPrefix>& extra, bool recording) {
+    if (active()) { error=QStringLiteral("Stop the current capture before starting another"); return false; }
+    if (recording && !recorded) { error=QStringLiteral("Recording consumer is unavailable"); return false; }
+    try {
+        state_ = std::make_unique<State>();
+        auto* state = state_.get();
+        std::promise<QString> ready;
+        auto result = ready.get_future();
+        state->thread = std::thread([state, lan, promiscuous, full_packets, source, bridge, extra, recording,
+                                      ready = std::move(ready)]() mutable {
+            bool started = false;
+            try {
+                Capture capture;
+                QString failure;
+                if (recording) capture.recorded = [state](const QByteArray& data, quint32 wire, quint32 sec, quint32 usec) {
+                    state->queue.push({data, wire, sec, usec}, static_cast<std::size_t>(data.size()));
+                };
+                if (!capture.start(lan, promiscuous, failure, full_packets, source, bridge, extra)) {
+                    ready.set_value(failure.isEmpty() ? QStringLiteral("Capture setup failed") : failure); return;
+                }
+                const auto publish = [&] {
+                    auto traffic = capture.traffic();
+                    std::lock_guard lock(state->mutex);
+                    state->traffic = std::move(traffic); state->stats = capture.stats(); state->elapsed = capture.elapsed_ms(); ++state->generation;
+                };
+                publish(); ready.set_value(QString{}); started = true;
+                std::uint64_t published = 0;
+                while (!state->stop_requested.load()) {
+                    if (!capture.poll(failure)) {
+                        publish();
+                        std::lock_guard lock(state->mutex);
+                        state->failed = true; state->error = failure.isEmpty() ? QStringLiteral("Capture polling failed") : failure;
+                        break;
+                    }
+                    const auto now = capture.elapsed_ms();
+                    if (now - published >= 100) { publish(); published = now; }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(capture.stats().batch_limited ? 1 : 20));
+                }
+                publish();
+            } catch (...) {
+                const auto failure = QStringLiteral("Capture worker failed; final observation totals may be incomplete");
+                if (!started) ready.set_value(failure);
+                else { std::lock_guard lock(state->mutex); state->failed = true; state->error = failure; }
+            }
+        });
+        error = result.get();
+        if (!error.isEmpty()) { stop(); return false; }
+        refresh_snapshot(); return true;
+    } catch (...) {
+        stop(); error = QStringLiteral("Unable to start capture worker"); return false;
+    }
+}
+void CaptureWorker::refresh_snapshot() {
+    if (!state_) return;
+    {
+        std::lock_guard lock(state_->mutex);
+        if (generation_ != state_->generation) {
+            traffic_ = state_->traffic; stats_ = state_->stats; elapsed_ms_ = state_->elapsed; generation_ = state_->generation;
+        }
+    }
+    queue_stats_ = state_->queue.counters();
+}
+void CaptureWorker::drain(bool all) {
+    if (!state_) return;
+    QElapsedTimer timer; timer.start();
+    for (unsigned i = 0; all || (i < 128u && timer.elapsed() < 8); ++i) {
+        auto frame = state_->queue.pop();
+        if (!frame) break;
+        if (recorded) recorded(frame->data, frame->wire, frame->sec, frame->usec);
+    }
+}
+bool CaptureWorker::poll(QString& error) {
+    if (!state_) return false;
+    drain(false); refresh_snapshot();
+    std::lock_guard lock(state_->mutex);
+    if (state_->failed) { error = state_->error; return false; }
+    return true;
+}
+bool CaptureWorker::quiesce(QString& error) {
+    if (!state_) return true;
+    state_->stop_requested.store(true);
+    if (state_->thread.joinable()) state_->thread.join();
+    drain(true); refresh_snapshot();
+    std::lock_guard lock(state_->mutex);
+    if (state_->failed) { error = state_->error; return false; }
+    return true;
+}
+void CaptureWorker::stop() {
+    QString ignored; quiesce(ignored); state_.reset();
+    traffic_ = {}; stats_ = {}; queue_stats_ = {}; elapsed_ms_ = generation_ = 0;
+}
+}
