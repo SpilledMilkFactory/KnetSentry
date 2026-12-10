@@ -121,6 +121,40 @@ start_fixture --inline-ipv6-fixture
 fixture_ping6 -c 3 -i 0.2 -W 2
 finish_fixture
 fixture_ping6 -c 1 -W 2
+# Tagged trunk passes through the existing transparent bridge, no VLAN filtering.
+# Build test-only VLAN endpoints after the earlier untagged assertions.
+for vid in 30 31; do
+    ip -n "$gateway" link add link gwpeer name "gwv$vid" type vlan id "$vid"
+    ip -n "$client" link add link lanpeer name "clv$vid" type vlan id "$vid"
+    ip -n "$gateway" link set "gwv$vid" up
+    ip -n "$client" link set "clv$vid" up
+done
+ip -n "$gateway" addr add 10.78.0.1/24 dev gwv30
+ip -n "$client" addr add 10.78.0.3/24 dev clv30
+ip -n "$gateway" addr add 10.78.1.1/24 dev gwv31
+ip -n "$client" addr add 10.78.1.3/24 dev clv31
+ip -n "$gateway" -6 addr add fd78:30::1/64 dev gwv30 nodad
+ip -n "$client" -6 addr add fd78:30::3/64 dev clv30 nodad
+ip -n "$gateway" addr add 10.79.0.1/24 dev gwpeer
+ip -n "$client" addr add 10.79.0.3/24 dev lanpeer
+for ns in "$gateway" "$client" "$appliance"; do
+    [[ -z $(ip -n "$ns" -4 route show default) && -z $(ip -n "$ns" -6 route show default) ]]
+done
+[[ $(ip -n "$client" -4 route get 10.78.0.1) == '10.78.0.1 dev clv30 '* ]]
+[[ $(ip -n "$client" -4 route get 10.78.1.1) == '10.78.1.1 dev clv31 '* ]]
+[[ $(ip -n "$client" -6 route get fd78:30::1) == 'fd78:30::1 '*'dev clv30 '* ]] || { echo 'Unexpected tagged IPv6 route' >&2; exit 1; }
+[[ $(ip -n "$client" -4 route get 10.79.0.1) == '10.79.0.1 dev lanpeer '* ]]
+vlan_ping() { ip netns exec "$client" ping -n -I "$1" -c "$2" -i 0.2 -W 2 "$3"; }
+vlan_ping clv30 1 10.78.0.1
+vlan_ping clv31 1 10.78.1.1
+vlan_ping clv30 1 fd78:30::1
+vlan_ping lanpeer 1 10.79.0.1
+start_fixture --inline-vlan-fixture
+vlan_ping clv31 3 10.78.1.1 # wrong VLAN with an otherwise matching prefix
+vlan_ping clv30 3 10.78.0.1
+vlan_ping clv30 3 fd78:30::1
+vlan_ping lanpeer 3 10.79.0.1
+finish_fixture
 start_fixture --inline-loss-fixture
 ip -n "$appliance" link set lanport down
 finish_fixture

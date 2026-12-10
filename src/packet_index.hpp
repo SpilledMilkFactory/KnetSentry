@@ -13,6 +13,7 @@ struct IndexedPacket {
     unsigned protocol{}, ip_bytes{}, captured_bytes{}, wire_bytes{};
     std::optional<unsigned> source_port, destination_port;
     std::string segment;
+    unsigned vlan{};
 };
 struct ImportResult { std::uint64_t indexed{}, skipped{}; };
 enum class ImportStatus { imported, already, invalid, unavailable, cancelled };
@@ -23,7 +24,7 @@ ImportStatus import_capture(const std::filesystem::path& file, const std::string
                             const std::atomic_bool& stop, ImportResult& result, std::string& error);
 struct PacketQuery {
     std::optional<Address> address;
-    std::optional<unsigned> protocol, port;
+    std::optional<unsigned> protocol, port, vlan;
     std::int64_t before{std::numeric_limits<std::int64_t>::max()}, cutoff_us{};
 };
 // One bounded page, newest insertion IDs first; IDs are shard-local.

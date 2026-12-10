@@ -4,6 +4,25 @@
 #include "ip_address.hpp"
 #include <sqlite3.h>
 namespace ks {
+// Legacy indexes could only store untagged frames. Read them without migration.
+inline std::optional<bool> has_packet_vlan(sqlite3* db) {
+    sqlite3_stmt* stmt=nullptr;
+    if (sqlite3_prepare_v2(db,"PRAGMA table_info(packets)",-1,&stmt,nullptr)!=SQLITE_OK) return {};
+    bool found=false, table=false; int rc;
+    while ((rc=sqlite3_step(stmt))==SQLITE_ROW) {
+        table=true; const auto* name=sqlite3_column_text(stmt,1);
+        if (name && std::string_view(reinterpret_cast<const char*>(name))=="vlan") found=true;
+    }
+    sqlite3_finalize(stmt);
+    if (rc!=SQLITE_DONE || !table) return {};
+    return found;
+}
+inline std::optional<unsigned> read_vlan(sqlite3_stmt* stmt,int column) {
+    if (sqlite3_column_type(stmt,column)!=SQLITE_INTEGER) return {};
+    const auto v=sqlite3_column_int64(stmt,column);
+    if (v<0 || v>4094) return {};
+    return static_cast<unsigned>(v);
+}
 // SQLite's existing INTEGER affinity preserves IPv6 colon-separated TEXT.
 // Require canonical encoding at the read boundary; reject arbitrary coercions.
 inline bool bind_address(sqlite3_stmt* stmt,int column,const Address& address) {

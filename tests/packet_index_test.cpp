@@ -139,6 +139,36 @@ int main() try {
     findings=ks::analyze_findings(db,scope,0,stop,error); CHECK(findings && findings->findings.empty());
     findings=ks::analyze_findings(db,scope,0,stop,error,{{local6,64}}); CHECK(findings && findings->findings.size()==1 && findings->findings.front().kind==ks::FindingKind::external_smb && findings->findings.front().source==peer6);
     CHECK(findings->findings.front().example_id==rows->front().id);
+    // Simulate a genuine pre-VLAN index (the old parser accepted only untagged frames).
+    CHECK(sqlite3_open(db.c_str(),&raw)==SQLITE_OK);
+    CHECK(sqlite3_exec(raw,"DROP VIEW packet_details; ALTER TABLE packets DROP COLUMN vlan; CREATE VIEW packet_details AS SELECT source AS source_ip FROM packets",nullptr,nullptr,nullptr)==SQLITE_OK); sqlite3_close(raw);
+    query={}; query.vlan=0; rows=ks::query_packets(db,query,error); CHECK(rows && rows->size()==2);
+    const auto old_id=rows->back().id; query.vlan=30; rows=ks::query_packets(db,query,error); CHECK(rows && rows->empty());
+    const auto tag_name="capture-00000000-0000-0000-0000-000000000011.pcap";
+    {
+        std::ofstream f(temp.path/tag_name,std::ios::binary); header(f);
+        auto v4=frame(); v4[36]=0; v4[37]=23;
+        const auto write_tag=[&](const auto& original,unsigned vid,unsigned wire){
+            std::vector<std::uint8_t> v(original.begin(),original.begin()+12);
+            v.insert(v.end(),{0x81,0,static_cast<std::uint8_t>(vid>>8),static_cast<std::uint8_t>(vid)}); v.insert(v.end(),original.begin()+12,original.end());
+            write_num(f,601); write_num(f,0); write_num(f,static_cast<unsigned>(v.size())); write_num(f,wire+4); f.write(reinterpret_cast<const char*>(v.data()),static_cast<std::streamsize>(v.size()));
+        };
+        write_tag(v4,30,54); write_tag(v4,31,54); write_tag(v4,0,54);
+        std::array<std::uint8_t,74> v6{}; v6[12]=0x86; v6[13]=0xdd; v6[14]=0x60; v6[19]=20; v6[20]=6;
+        std::copy(peer6.begin(),peer6.end(),v6.begin()+22); std::copy(remote6.begin(),remote6.end(),v6.begin()+38); v6[57]=23;
+        write_tag(v6,30,74);
+    }
+    CHECK(ks::import_capture(temp.path/tag_name,tag_name,db,0,stop,result,error)==ks::ImportStatus::imported && result.indexed==3 && result.skipped==1);
+    CHECK(ks::import_capture(temp.path/tag_name,tag_name,db,0,stop,result,error)==ks::ImportStatus::already);
+    query={}; query.vlan=0; rows=ks::query_packets(db,query,error); CHECK(rows && rows->size()==2 && rows->back().id==old_id);
+    query.vlan=30; rows=ks::query_packets(db,query,error); CHECK(rows && rows->size()==2 && rows->front().source==peer6 && rows->front().vlan==30u);
+    query.vlan=31; rows=ks::query_packets(db,query,error); CHECK(rows && rows->size()==1 && rows->front().vlan==31u);
+    CHECK(scalar(db,"SELECT count(*) FROM packet_details WHERE vlan=30")==2);
+    CHECK(scalar(db,"SELECT count(*) FROM pragma_integrity_check WHERE integrity_check='ok'")==1);
+    const auto extra=ks::parse_monitor_prefixes("30@192.168.1.0/24;30@fd77::/64"); CHECK(extra);
+    findings=ks::analyze_findings(db,scope,0,stop,error,{},*extra); CHECK(findings && findings->findings.size()==2);
+    for (const auto& found:findings->findings) CHECK(found.vlan==30u);
+    std::cout << "Legacy VLAN column migration, tagged PCAP IPv4/IPv6, exact VLAN filter and finding scope: PASS\n";
     std::cout << "Mixed IPv4/IPv6 PCAP import, legacy view upgrade, exact filter, scope and evidence link: PASS\n";
     std::cout << "Actual PCAP import to defensive finding and supporting indexed packet: PASS\n";
     std::cout << "Classic PCAP relational indexing, rollback, duplicate refusal, filters, pagination and retention: PASS\n";

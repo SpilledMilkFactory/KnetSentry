@@ -24,7 +24,7 @@ public:
     void schedule(const QString& path = {});
     void select_address(Ip address);
     void locations_changed();
-    void select_evidence(const QString& path, Address address, std::int64_t id);
+    void select_evidence(const QString& path, Address address, std::int64_t id, unsigned vlan = 0);
     std::function<void()> index_changed;
 private:
     struct JobResult { QString message; StatusTone tone{StatusTone::notice}; };
@@ -42,7 +42,7 @@ private:
     std::shared_ptr<std::atomic_uint64_t> progress_;
     QCheckBox* automatic_{};
     QComboBox *locations_{}, *protocol_{};
-    QLineEdit *address_{}, *port_{};
+    QLineEdit *address_{}, *port_{}, *vlan_{};
     QLabel *status_{}, *query_status_{};
     QPushButton *start_{}, *cancel_{}, *older_{};
     QTableWidget* table_{};

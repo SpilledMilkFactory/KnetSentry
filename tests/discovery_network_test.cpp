@@ -83,7 +83,7 @@ static void tls_regression() {
 }
 #ifdef Q_OS_LINUX
 // Explicit privileged namespace fixture only; never executed by ordinary CTest.
-static int inline_fixture(bool expect_loss, bool expect_ipv6) {
+static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan) {
     const auto lans = ks::available_lans();
     const auto lan = std::find_if(lans.begin(), lans.end(), [](const ks::Lan& entry) {
         return entry.name == QStringLiteral("ksbr0") && entry.scope.local == *ks::parse_ipv4("10.77.0.2") && entry.scope.prefix == 24;
@@ -97,7 +97,14 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6) {
     });
     check(topology != choices.end());
     ks::Capture capture; QString error;
-    if (!capture.start(*lan, true, error, false, {}, *topology)) {
+    const auto extra=ks::parse_monitor_prefixes(expect_vlan?"0@10.79.0.0/24;30@10.78.0.0/16;30@fd78:30::/64":""); check(extra.has_value());
+    unsigned recorded=0;
+    if (expect_vlan) capture.recorded=[&](const QByteArray& data,quint32 wire,quint32,quint32){
+        const auto bytes=std::span(reinterpret_cast<const std::uint8_t*>(data.constData()),static_cast<std::size_t>(data.size()));
+        const auto four=ks::ethernet_ipv4(bytes,wire); const auto six=ks::ethernet_ipv6(bytes,wire);
+        check((four && (four->packet.vlan==30u || four->packet.vlan==0u)) || (six && six->packet.vlan==30u)); ++recorded;
+    };
+    if (!capture.start(*lan, true, error, false, {}, *topology,*extra)) {
         std::cerr << error.toStdString() << '\n'; return 1;
     }
     std::cout << "READY" << std::endl;
@@ -112,6 +119,17 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6) {
         }
         if (!expect_loss) {
             const auto& traffic = capture.traffic();
+            if (expect_vlan) {
+                check(traffic.non_host_packets<=18 && traffic.tagged_total.packets<=12 && traffic.ipv6_total.packets<=6);
+                if (traffic.non_host_packets==18) {
+                    if (matched_at<0) matched_at=elapsed.elapsed();
+                    if (elapsed.elapsed()-matched_at>=500) {
+                        check(traffic.tagged_total.packets==12 && traffic.ipv6_total.packets==6 && traffic.local.packets==18 && recorded==18 && traffic.protocols[2].packets==18 && traffic.addresses().empty() && traffic.links().empty());
+                        capture.stop(); std::cout << "Inline tagged dual-stack and additional untagged subnet, unauthorized tag excluded: PASS\n"; return 0;
+                    }
+                }
+                QThread::msleep(10); continue;
+            }
             check(traffic.non_host_inbound <= 3 && traffic.non_host_outbound <= 3);
             if (traffic.non_host_inbound == 3 && traffic.non_host_outbound == 3) {
                 if (matched_at < 0) matched_at = elapsed.elapsed();
@@ -131,8 +149,8 @@ int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     ks::install_network_proxy_policy();
 #ifdef Q_OS_LINUX
-    if (argc == 2 && (app.arguments().at(1) == QStringLiteral("--inline-fixture") || app.arguments().at(1) == QStringLiteral("--inline-loss-fixture") || app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture")))
-        return inline_fixture(app.arguments().at(1) == QStringLiteral("--inline-loss-fixture"), app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture"));
+    if (argc == 2 && (app.arguments().at(1) == QStringLiteral("--inline-fixture") || app.arguments().at(1) == QStringLiteral("--inline-loss-fixture") || app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture") || app.arguments().at(1) == QStringLiteral("--inline-vlan-fixture")))
+        return inline_fixture(app.arguments().at(1) == QStringLiteral("--inline-loss-fixture"), app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture"), app.arguments().at(1) == QStringLiteral("--inline-vlan-fixture"));
 #endif
     const ks::MonitorInterface invalid{QString{}, QString{}, 0};
     const ks::Lan synthetic{QStringLiteral("fixture"), QStringLiteral("fixture"), QString{}, 0, *ks::Scope::create(*ks::parse_ipv4("192.168.1.2"),24)};

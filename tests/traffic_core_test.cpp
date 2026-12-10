@@ -72,6 +72,44 @@ int main() {
     check(!ipv4_packet(frame(remote, ip("198.51.100.1")),74,scope));
     check(t.observe({a,remote,20,6},1) && t.non_host_packets==3);
     t.reset(scope); check(t.non_host_packets==0 && t.non_host_inbound==0 && t.non_host_outbound==0);
+    // Exercise every legal compressed-word layout, including both edges of
+    // the 16-byte output and the full uncompressed form.
+    for (std::size_t left_count=0;left_count<8;++left_count) {
+        for (std::size_t right_count=0;right_count<8-left_count;++right_count) {
+            std::string literal;
+            Ip6 expected{};
+            for (std::size_t i=0;i<left_count;++i) {
+                if (i) literal+=':';
+                literal+="abcd";
+                expected[2*i]=0xab; expected[2*i+1]=0xcd;
+            }
+            literal+="::";
+            for (std::size_t i=0;i<right_count;++i) {
+                if (i) literal+=':';
+                literal+="1234";
+                const auto offset=16-2*(right_count-i);
+                expected[offset]=0x12; expected[offset+1]=0x34;
+            }
+            check(parse_ipv6(literal)==expected);
+            check(parse_ipv6(ipv6(expected))==expected);
+        }
+    }
+    const Ip6 full{0x20,0x01,0x0d,0xb8,0x12,0x34,0x56,0x78,
+                   0x9a,0xbc,0xde,0xf0,0x00,0x01,0xff,0xff};
+    check(parse_ipv6("2001:db8:1234:5678:9abc:def0:1:ffff")==full);
+    check(parse_scopes6("2001:db8:1234:5678:9abc:def0:1:ffff/128") ==
+          std::vector<Scope6>{{full,128}});
+    check(parse_scopes6("2001::1:2:3:4:5:6/64").has_value());
+    check(parse_scopes6("2001:1:2:3:4:5:6::/64").has_value());
+    for (const auto* malformed : {"1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7",
+          "1:2:3:4:5:6:7:8::", "::1:2:3:4:5:6:7:8", "1:2:3:4::5:6:7:8",
+          "1:2:3:4:5:6:7:", ":1:2:3:4:5:6:7", "1::2::3"}) {
+        check(!parse_ipv6(malformed));
+        check(!parse_scopes6(std::string(malformed)+"/64"));
+    }
+    check(!parse_scopes6("2001:db8:1:2:3:4:5:6::/64"));
+    check(!parse_monitor_prefixes("30@fd30:1:2:3:4:5:6:7::/128"));
+    std::cout << "IPv6 fixed-output bounds, all 36 compressed layouts and excess-word refusal: PASS\n";
     const auto v6=[](std::string_view value){return *parse_ipv6(value);};
     const Scope6 subnet{v6("fd77::2"),64};
     const auto peer=v6("fd77::3"), outside=v6("2001:db8::1");
@@ -104,6 +142,36 @@ int main() {
     six[57]=0; ext=ethernet_ipv6(six,six.size()); check(ext && ext->destination_port==23u);
     six[20]=50; ext=ethernet_ipv6(six,six.size()); check(ext && !ext->destination_port);
     six[19]=0; check(!ethernet_ipv6(six,six.size()));
+    const auto extra=parse_monitor_prefixes("0@10.20.0.0/16;30@10.30.0.0/24;30@fd30::/64;31@10.30.0.0/24");
+    check(extra && extra->size()==4 && parse_monitor_prefixes(monitor_prefixes_text(*extra))==extra);
+    for (const auto* malformed : {"30@10.30.0.1/24","4095@10.30.0.0/24","30@0.0.0.0/0","30@198.51.100.0/24","30@172.0.0.0/8","30@192.0.0.0/8","30@fe80::/64","30@fd30::1/64","30@10.30.0.0/24;","30@10.30.0.0/24;30@10.30.0.0/24","30@10.30.0.0/24 or ip"}) check(!parse_monitor_prefixes(malformed));
+    const auto tag=[](const auto& input,unsigned vid){
+        std::vector<std::uint8_t> tagged(input.begin(),input.begin()+12);
+        tagged.insert(tagged.end(),{0x81,0,static_cast<std::uint8_t>(vid>>8),static_cast<std::uint8_t>(vid)});
+        tagged.insert(tagged.end(),input.begin()+12,input.end()); return tagged;
+    };
+    auto tagged=tag(frame(ip("10.30.0.3"),remote),30);
+    const auto m=ethernet_ipv4(tagged,78); check(m && m->packet.vlan==30u);
+    t.reset(scope,{subnet}); check(!t.observe(m->packet,0));
+    t.reset(scope,{subnet},*extra); check(t.observe(m->packet,0));
+    check(t.observe({ip("10.20.1.3"),remote,40,6},0));
+    check(!t.observe({ip("10.30.0.3"),remote,40,6,32},0));
+    check(!t.observe({ip("10.30.0.3"),remote,40,6},0));
+    check(!t.observe({ip("10.30.0.255"),remote,40,6,30},0));
+    check(!t.observe({b,remote,40,6,30},0));
+    check(t.observe({ip("10.30.0.3"),ip("10.30.0.4"),40,6,31},0));
+    check(t.tagged_total.packets==2 && t.outbound.packets==2 && t.local.packets==1 && t.addresses().empty() && t.links().empty());
+    for (std::size_t i=0;i<38;++i) check(!ethernet_ipv4(std::span(tagged).first(i),78));
+    auto nested=tag(tagged,30); check(!ethernet_ipv4(nested,82));
+    check(!ethernet_ipv4(tag(frame(b,remote),0),78) && !ethernet_ipv4(tag(frame(b,remote),4095),78));
+    six[19]=28; six[20]=6;
+    const auto tagged_peer=v6("fd30::3"); std::copy(tagged_peer.begin(),tagged_peer.end(),six.begin()+22);
+    const auto tagged6=tag(six,30); const auto mv6=ethernet_ipv6(tagged6,tagged6.size());
+    check(mv6 && mv6->packet.vlan==30u && t.observe6(mv6->packet));
+    auto wrong6=mv6->packet; wrong6.vlan=31; check(!t.observe6(wrong6));
+    check(t.tagged_total.packets==3 && t.ipv6_total.packets==1);
+    check(capture_filter(scope,{subnet},*extra).find("vlan and (")!=std::string::npos);
+    std::cout << "Explicit VLAN/prefix approval, dual-stack tags, wrong scope and map isolation: PASS\n";
     std::cout << "IPv6 literal/prefix validation, bounded extension parsing, fragment handling, scoped dual-stack totals: PASS\n";
     std::cout << "Non-host observation counters and session reset: PASS\n";
     std::cout << "Third-party mirrored IPv4 traffic and scope exclusion: PASS\n";

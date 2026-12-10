@@ -138,6 +138,22 @@ void run() {
     report=analyze_findings(path,scope,0,stop,error,{s6}); CHECK(report && report->total_findings==3 && report->correlations==1);
     for(const auto& finding:report->findings) CHECK(finding.source==a6);
     std::cout << "IPv6 fan-out correlation, self exclusion and explicit scope: PASS\n";
+    sql(raw,"DELETE FROM packets; ALTER TABLE packets ADD COLUMN vlan INTEGER NOT NULL DEFAULT 0; BEGIN");
+    const auto tagged_row=[&](unsigned vid,Ip src,Ip dst,unsigned port){
+        const auto text="INSERT INTO packets(time_us,source,destination,protocol,destination_port,vlan) VALUES("+std::to_string(t)+","+std::to_string(src)+","+std::to_string(dst)+",6,"+std::to_string(port)+","+std::to_string(vid)+")";
+        sql(raw,text.c_str());
+    };
+    const auto extra=parse_monitor_prefixes("30@192.168.1.0/24;31@192.168.1.0/24;0@10.20.0.0/24"); CHECK(extra);
+    for (unsigned i=0;i<12;++i) tagged_row(30,a,b,5000+i);
+    for (unsigned i=0;i<8;++i) tagged_row(31,a,ip("192.168.1.40")+i,8443);
+    tagged_row(32,a,b,23); tagged_row(0,ip("10.20.0.2"),x,23);
+    sql(raw,"COMMIT");
+    report=analyze_findings(path,scope,0,stop,error,{},*extra); CHECK(report && report->total_findings==3 && report->correlations==0);
+    for (const auto& f:report->findings) CHECK(f.vlan!=32u);
+    for (unsigned i=0;i<8;++i) tagged_row(30,a,ip("192.168.1.40")+i,8443);
+    report=analyze_findings(path,scope,0,stop,error,{},*extra); CHECK(report && report->correlations==1 && report->total_findings==5);
+    for (const auto& f:report->findings) if(f.kind==FindingKind::discovery_correlation) CHECK(f.vlan==30u);
+    std::cout << "VLAN-isolated findings and correlations with overlapping addresses: PASS\n";
     sql(raw, "INSERT INTO packets(time_us,source,destination,protocol,destination_port) VALUES(1200000002,'bad',1,6,23)");
     CHECK(!analyze_findings(path, scope, 0, stop, error));
     CHECK(!analyze_findings((tmp.path / "absent.sqlite").string(), scope, 0, stop, error));

@@ -44,9 +44,13 @@ AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), sto
     run_ = new QPushButton(QStringLiteral("Analyze saved traffic"), this); run_->setObjectName(QStringLiteral("analyzeFindings"));
     auto* reload = new QPushButton(QStringLiteral("Refresh locations"), this);
     controls->addWidget(location_, 1); controls->addWidget(scope_); controls->addWidget(scope6_,1); controls->addWidget(reload); controls->addWidget(run_); layout->addLayout(controls);
+    extra_=new QLineEdit(this); extra_->setObjectName(QStringLiteral("findingsAdditionalScopes")); extra_->setMaxLength(1024);
+    extra_->setPlaceholderText(QStringLiteral("Additional VLAN@network/prefix scopes (optional; separate with semicolons)"));
+    extra_->setToolTip(QStringLiteral("Offline interpretation only. 0 is untagged. Example: 30@10.30.0.0/24;30@fd30::/64. Findings and correlations remain separate by observed VLAN."));
+    layout->addWidget(extra_); connect(extra_,&QLineEdit::textChanged,this,[this]{invalidate();});
     status_ = new QLabel(this); status_->setObjectName(QStringLiteral("findingsStatus")); status_->setTextFormat(Qt::PlainText); status_->setWordWrap(true); layout->addWidget(status_);
-    table_ = new QTableWidget(0, 7, this); install_table_copy_menu(table_); table_->setObjectName(QStringLiteral("findingsTable"));
-    table_->setHorizontalHeaderLabels({QStringLiteral("Level"), QStringLiteral("Finding"), QStringLiteral("Source"), QStringLiteral("Destination"), QStringLiteral("TCP port"), QStringLiteral("Count"), QStringLiteral("Last observed (UTC)")});
+    table_ = new QTableWidget(0, 8, this); install_table_copy_menu(table_); table_->setObjectName(QStringLiteral("findingsTable"));
+    table_->setHorizontalHeaderLabels({QStringLiteral("Level"), QStringLiteral("Finding"), QStringLiteral("Source"), QStringLiteral("Destination"), QStringLiteral("TCP port"), QStringLiteral("Count"), QStringLiteral("Last observed (UTC)"),QStringLiteral("Observed VLAN")});
     table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::SingleSelection); table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->setAlternatingRowColors(true);
     table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(1, 270); table_->setColumnWidth(2, 130); table_->setColumnWidth(3, 130); layout->addWidget(table_, 1);
     details_ = new QPlainTextEdit(this); details_->setObjectName(QStringLiteral("findingDetails")); details_->setReadOnly(true); details_->setFixedHeight(details_->fontMetrics().lineSpacing()*5+16); layout->addWidget(details_);
@@ -63,14 +67,14 @@ AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), sto
     connect(evidence_, &QPushButton::clicked, this, [this] {
         const int row = table_->currentRow();
         if (inspect && row >= 0 && static_cast<std::size_t>(row) < findings_.size() && available_path(report_path_)) {
-            const auto f = findings_[static_cast<std::size_t>(row)]; inspect(report_path_, f.source, f.example_id);
+            const auto f = findings_[static_cast<std::size_t>(row)]; inspect(report_path_, f.source, f.example_id, f.vlan);
         } else invalidate();
     });
     connect(related_, &QPushButton::clicked, this, [this] {
         const int row = table_->currentRow();
         if (inspect && row >= 0 && static_cast<std::size_t>(row) < findings_.size() && available_path(report_path_)) {
             const auto f = findings_[static_cast<std::size_t>(row)];
-            if (f.related_example_id > 0) inspect(report_path_, f.source, f.related_example_id);
+            if (f.related_example_id > 0) inspect(report_path_, f.source, f.related_example_id, f.vlan);
         } else invalidate();
     });
     poll_.setInterval(100); connect(&poll_, &QTimer::timeout, this, [this] { finish(); });
@@ -83,7 +87,9 @@ void AlertsPage::invalidate() {
     findings_.clear(); report_path_.clear(); table_->setRowCount(0); details_->clear(); evidence_->setEnabled(false); related_->setEnabled(false); attack_->setEnabled(false);
     set_status(QStringLiteral("Analysis needs refresh for the current scope or storage selection."),StatusTone::warning);
 }
+void AlertsPage::use_monitor_prefixes(const std::vector<MonitorPrefix>& extra) { extra_->setText(QString::fromStdString(monitor_prefixes_text(extra))); }
 void AlertsPage::use_lan(const std::optional<Scope>& scope, const std::vector<Scope6>& scopes6) {
+    extra_->clear();
     scope6_->setText(QString::fromStdString(scopes6_text(scopes6)));
     scope_->setText(scope ? ip_text(scope->local) + QLatin1Char('/') + QString::number(scope->prefix) : QString{});
 }
@@ -118,14 +124,16 @@ void AlertsPage::begin() {
     if (!scope) { set_status(QStringLiteral("Enter a usable private IPv4 monitor address and /22–/30 prefix."),StatusTone::warning); return; }
     const auto scopes6=parse_scopes6(scope6_->text().trimmed().toStdString());
     if (!scopes6) { set_status(QStringLiteral("Invalid IPv6 scope; use supported numeric address/prefix entries separated by semicolons."),StatusTone::warning); return; }
+    const auto extra=parse_monitor_prefixes(extra_->text().trimmed().toStdString());
+    if (!extra) { set_status(QStringLiteral("Invalid additional monitoring scopes."),StatusTone::warning); return; }
     job_path_ = location_->currentData().toString();
     if (!available_path(job_path_)) { set_status(QStringLiteral("No available packet index. Index saved captures in Traffic first."),StatusTone::warning); return; }
     const auto cutoff = storage_.index_days > 0 ? std::max<qint64>(0, QDateTime::currentMSecsSinceEpoch() - static_cast<qint64>(storage_.index_days)*86400000)*1000 : 0;
     stop_ = std::make_shared<std::atomic_bool>(false); invalidated_ = false; pending_ = false;
     set_status(QStringLiteral("Analyzing saved traffic in background…")); run_->setEnabled(false);
     try {
-        job_ = std::async(std::launch::async, [path = job_path_.toUtf8().toStdString(), scope = *scope, scopes6 = *scopes6, cutoff, stop = stop_] {
-            Result result; result.report = analyze_findings(path, scope, cutoff, *stop, result.error,scopes6); return result;
+        job_ = std::async(std::launch::async, [path = job_path_.toUtf8().toStdString(), scope = *scope, scopes6 = *scopes6, extra = *extra, cutoff, stop = stop_] {
+            Result result; result.report = analyze_findings(path, scope, cutoff, *stop, result.error,scopes6,extra); return result;
         }); poll_.start();
     } catch (const std::exception& e) { run_->setEnabled(true); set_status(QStringLiteral("Cannot start analysis: ") + QString::fromUtf8(e.what()),StatusTone::error); }
 }
@@ -146,7 +154,7 @@ void AlertsPage::finish() {
             set_status(message,report.row_limit||report.total_findings?StatusTone::warning:!report.has_data||report.scoped==0?StatusTone::notice:StatusTone::success);
             table_->setRowCount(static_cast<int>(findings_.size())); int row = 0;
             for (const auto& f : findings_) {
-                const QStringList cells{f.kind == FindingKind::legacy_port ? QStringLiteral("Info") : QStringLiteral("Review"), QString::fromLatin1(finding_title(f.kind)), ip_text(f.source), f.destination ? ip_text(f.destination) : f.kind == FindingKind::external_fanout ? QStringLiteral("Multiple outside peers") : QStringLiteral("Multiple LAN peers"), f.port ? QString::number(f.port) : QStringLiteral("Multiple"), QString::number(f.count), utc(f.last_us)};
+                const QStringList cells{f.kind == FindingKind::legacy_port ? QStringLiteral("Info") : QStringLiteral("Review"), QString::fromLatin1(finding_title(f.kind)), ip_text(f.source), f.destination ? ip_text(f.destination) : f.kind == FindingKind::external_fanout ? QStringLiteral("Multiple outside peers") : QStringLiteral("Multiple LAN peers"), f.port ? QString::number(f.port) : QStringLiteral("Multiple"), QString::number(f.count), utc(f.last_us), f.vlan?QString::number(f.vlan):QStringLiteral("Untagged")};
                 for (int col = 0; col < cells.size(); ++col) table_->setItem(row, col, new QTableWidgetItem(cells[col]));
                 ++row;
             }
@@ -164,6 +172,7 @@ void AlertsPage::selection() {
     const bool related=f.related_example_id>0, technique=*finding_attack(f.kind)!=0;
     related_->setEnabled(related); attack_->setEnabled(technique);
     auto text=QStringLiteral("%1\nFirst observed: %2 · Example packet ID: %3 (this index only). Counts are %4, not connection counts.").arg(QString::fromLatin1(finding_detail(f.kind)),utc(f.first_us),number_text(static_cast<std::uint64_t>(f.example_id)),QString::fromLatin1(finding_count_unit(f.kind)));
+    text+=QStringLiteral("\nObserved VLAN: ")+(f.vlan?QString::number(f.vlan):QStringLiteral("Untagged"));
     if(related) text+=QStringLiteral("\nConstituents: %1 distinct ports / %2 distinct LAN peers. Second example packet ID: %3 (this index only). Correlation overlaps the individual findings.").arg(QString::number(f.correlated_ports),QString::number(f.correlated_peers),number_text(static_cast<std::uint64_t>(f.related_example_id)));
     text+=technique?QStringLiteral("\nPossible ATT&CK Enterprise association: T1046 (Network Service Discovery). Metadata-only pattern; no confirmed adversary behavior or technique detection claim."):QStringLiteral("\nNo supported ATT&CK association for this observation.");
     if(details_->toPlainText()!=text) details_->setPlainText(text);
