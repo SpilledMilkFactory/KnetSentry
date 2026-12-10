@@ -178,8 +178,11 @@ bool Capture::poll(QString& error) {
         if (const auto packet=ethernet_ipv4(frame,header->len)) accepted=traffic_.observe(packet->packet,now);
         else if (const auto packet6=ethernet_ipv6(frame,header->len)) accepted=traffic_.observe6(packet6->packet);
         if (!accepted) ++stats_.rejected;
-        else if (recorded && header->ts.tv_sec >= 0 && static_cast<std::uint64_t>(header->ts.tv_sec) <= 0xffffffffULL && header->ts.tv_usec >= 0 && header->ts.tv_usec < 1000000)
-            recorded(QByteArray(reinterpret_cast<const char*>(data), static_cast<qsizetype>(header->caplen)), header->len, static_cast<quint32>(header->ts.tv_sec), static_cast<quint32>(header->ts.tv_usec));
+        else if (recorded) {
+            if (header->ts.tv_sec >= 0 && static_cast<std::uint64_t>(header->ts.tv_sec) <= 0xffffffffULL && header->ts.tv_usec >= 0 && header->ts.tv_usec < 1000000)
+                recorded(QByteArray(reinterpret_cast<const char*>(data), static_cast<qsizetype>(header->caplen)), header->len, static_cast<quint32>(header->ts.tv_sec), static_cast<quint32>(header->ts.tv_usec));
+            else ++stats_.invalid_recording_metadata;
+        }
     }
     stats_.batch_limited = processed == budget || (processed != 0 && work.elapsed() >= 8);
     if (stats_.batch_limited) ++stats_.full_batches;

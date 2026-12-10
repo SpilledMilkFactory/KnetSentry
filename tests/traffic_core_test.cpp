@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "traffic_core.hpp"
+#include "capture_queue.hpp"
+#include <atomic>
+#include <thread>
 #include <array>
 #include <cstdlib>
 #include <iostream>
@@ -20,6 +23,34 @@ std::array<std::uint8_t, 34> frame(ks::Ip source, ks::Ip destination) {
 }
 int main() {
     using namespace ks;
+    // Count and byte pressure independently; no external traffic or disk writes.
+    CaptureQueue<unsigned> bounded(3, 10);
+    check(bounded.push(1,4) && bounded.push(2,6));
+    check(!bounded.push(3,1)); // byte saturation
+    check(bounded.pop()==1u && bounded.push(4,1) && bounded.push(5,1));
+    check(!bounded.push(6,1)); // item saturation
+    check(bounded.pop()==2u && bounded.pop()==4u && bounded.pop()==5u && !bounded.pop());
+    check(!bounded.push(7,11) && !bounded.push(8,0));
+    const auto counts=bounded.counters();
+    check(counts.items==0u && counts.bytes==0u && counts.peak_items==3u && counts.peak_bytes==10u);
+    check(counts.admitted==4u && counts.removed==4u && counts.dropped==4u && counts.dropped_bytes==13u);
+    CaptureQueue<unsigned> concurrent(32,128);
+    std::atomic<bool> done=false;
+    std::thread producer([&] {
+        for (unsigned i=1;i<=5000u;++i) concurrent.push(i,4);
+        done.store(true);
+    });
+    unsigned last=0; std::uint64_t received=0;
+    for (;;) {
+        if (const auto next=concurrent.pop()) { check(*next>last); last=*next; ++received; }
+        else if (done.load()) { if (concurrent.counters().items==0u) break; }
+        else std::this_thread::yield();
+    }
+    producer.join();
+    const auto final=concurrent.counters();
+    check(final.admitted+final.dropped==5000u && final.removed==received && final.admitted==received);
+    check(final.items==0u && final.bytes==0u && final.peak_items<=32u && final.peak_bytes<=128u && final.dropped_bytes==final.dropped*4u);
+    std::cout << "Bounded FIFO count/byte saturation, drop-newest, concurrent accounting and drain: PASS\n";
     const auto scope = *Scope::create(ip("192.168.1.2"), 24);
     const auto a = scope.local, b = ip("192.168.1.3"), remote = ip("203.0.113.7");
     const auto f = frame(a, b);

@@ -96,7 +96,7 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan) 
         return item.gateway.name == QStringLiteral("gwport") && item.downstream.name == QStringLiteral("lanport");
     });
     check(topology != choices.end());
-    ks::Capture capture; QString error;
+    ks::CaptureWorker capture; QString error;
     const auto extra=ks::parse_monitor_prefixes(expect_vlan?"0@10.79.0.0/24;30@10.78.0.0/16;30@fd78:30::/64":""); check(extra.has_value());
     unsigned recorded=0;
     if (expect_vlan) capture.recorded=[&](const QByteArray& data,quint32 wire,quint32,quint32){
@@ -104,10 +104,11 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan) 
         const auto four=ks::ethernet_ipv4(bytes,wire); const auto six=ks::ethernet_ipv6(bytes,wire);
         check((four && (four->packet.vlan==30u || four->packet.vlan==0u)) || (six && six->packet.vlan==30u)); ++recorded;
     };
-    if (!capture.start(*lan, true, error, false, {}, *topology,*extra)) {
+    if (!capture.start(*lan, true, error, false, {}, *topology,*extra,expect_vlan)) {
         std::cerr << error.toStdString() << '\n'; return 1;
     }
     std::cout << "READY" << std::endl;
+    if (expect_vlan) QThread::msleep(1000); // capture continues while the consumer is paused
     QElapsedTimer elapsed; elapsed.start();
     qint64 matched_at = -1;
     while (elapsed.elapsed() < 10000) {
@@ -125,6 +126,7 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan) 
                     if (matched_at<0) matched_at=elapsed.elapsed();
                     if (elapsed.elapsed()-matched_at>=500) {
                         check(traffic.tagged_total.packets==12 && traffic.ipv6_total.packets==6 && traffic.local.packets==18 && recorded==18 && traffic.protocols[2].packets==18 && traffic.addresses().empty() && traffic.links().empty());
+                        check(capture.quiesce(error)); check(capture.queue_stats().dropped==0u && capture.queue_stats().items==0u && capture.queue_stats().admitted==18u && capture.queue_stats().removed==18u);
                         capture.stop(); std::cout << "Inline tagged dual-stack and additional untagged subnet, unauthorized tag excluded: PASS\n"; return 0;
                     }
                 }
@@ -136,6 +138,7 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan) 
                 if (elapsed.elapsed() - matched_at >= 500) {
                     check(traffic.non_host_packets == 6 && traffic.protocols[2].packets == 6);
                     check(traffic.ipv6_total.packets==(expect_ipv6?6u:0u));
+                    check(capture.quiesce(error)); check(capture.queue_stats().admitted==0u && capture.queue_stats().dropped==0u);
                     capture.stop(); std::cout << (expect_ipv6?"Inline IPv6 single-port bidirectional capture, six observations: PASS\n":"Inline single-port bidirectional capture, six observations: PASS\n"); return 0;
                 }
             }
@@ -152,6 +155,15 @@ int main(int argc, char** argv) {
     if (argc == 2 && (app.arguments().at(1) == QStringLiteral("--inline-fixture") || app.arguments().at(1) == QStringLiteral("--inline-loss-fixture") || app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture") || app.arguments().at(1) == QStringLiteral("--inline-vlan-fixture")))
         return inline_fixture(app.arguments().at(1) == QStringLiteral("--inline-loss-fixture"), app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture"), app.arguments().at(1) == QStringLiteral("--inline-vlan-fixture"));
 #endif
+    {
+        ks::CaptureWorker worker; QString error;
+        const ks::Lan invalid_lan{QStringLiteral("invalid-worker-fixture"),QString{},QString{},0,*ks::Scope::create(*ks::parse_ipv4("192.168.1.2"),24)};
+        check(!worker.start(invalid_lan,false,error) && !worker.active() && !error.isEmpty());
+        check(!worker.start(invalid_lan,false,error) && !worker.active() && !error.isEmpty());
+        check(worker.quiesce(error)); worker.stop();
+        check(worker.queue_stats().items==0u && worker.elapsed_ms()==0u);
+        std::cout << "Capture worker refused invalid scope, restart and idempotent stop: PASS\n";
+    }
     const ks::MonitorInterface invalid{QString{}, QString{}, 0};
     const ks::Lan synthetic{QStringLiteral("fixture"), QStringLiteral("fixture"), QString{}, 0, *ks::Scope::create(*ks::parse_ipv4("192.168.1.2"),24)};
     check(!ks::monitor_interface_available(synthetic, invalid));
