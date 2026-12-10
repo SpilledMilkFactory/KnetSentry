@@ -15,10 +15,22 @@ std::vector<Lan> available_lans() {
         const auto flags = iface.flags();
         if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning) ||
             flags.testFlag(QNetworkInterface::IsLoopBack) || !flags.testFlag(QNetworkInterface::CanBroadcast)) continue;
-        for (const auto& entry : iface.addressEntries()) {
+        std::vector<Scope6> scopes6;
+        const auto entries=iface.addressEntries();
+        for (const auto& entry:entries) {
+            if (entry.ip().protocol()!=QAbstractSocket::IPv6Protocol || entry.prefixLength()<0) continue;
+            const auto address=entry.ip().toIPv6Address(); Ip6 bytes{};
+            for (std::size_t i=0;i<bytes.size();++i) bytes[i]=address.c[i];
+            const Scope6 candidate{bytes,static_cast<unsigned>(entry.prefixLength())};
+            if (candidate.valid()) scopes6.push_back(candidate);
+        }
+        std::sort(scopes6.begin(),scopes6.end()); scopes6.erase(std::unique(scopes6.begin(),scopes6.end()),scopes6.end());
+        // An excessive set is unsupported rather than silently approving only part of it.
+        if (!valid_scopes6(scopes6)) scopes6.clear();
+        for (const auto& entry : entries) {
             if (entry.ip().protocol() != QAbstractSocket::IPv4Protocol || entry.prefixLength() < 0) continue;
             const auto scope = Scope::create(entry.ip().toIPv4Address(), static_cast<unsigned>(entry.prefixLength()));
-            if (scope) result.push_back({iface.name(), iface.humanReadableName(), iface.hardwareAddress(), iface.index(), *scope});
+            if (scope) result.push_back({iface.name(), iface.humanReadableName(), iface.hardwareAddress(), iface.index(), *scope, scopes6});
         }
     }
     std::sort(result.begin(), result.end(), [](const Lan& a, const Lan& b) {

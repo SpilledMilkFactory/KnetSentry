@@ -19,10 +19,10 @@ class AlertsPage final : public QWidget {
 public:
     explicit AlertsPage(Storage& storage, QWidget* parent = nullptr);
     ~AlertsPage() override;
-    void use_lan(const std::optional<Scope>& scope);
+    void use_lan(const std::optional<Scope>& scope, const std::vector<Scope6>& scopes6 = {});
     void refresh();
     void invalidate();
-    std::function<void(const QString&, Ip, std::int64_t)> inspect;
+    std::function<void(const QString&, Address, std::int64_t)> inspect;
     std::function<void(const QString&,StatusTone)> summary;
     std::function<void(const QString&)> inspect_attack;
 private:
@@ -36,6 +36,7 @@ private:
     Storage& storage_;
     QComboBox* location_{};
     QLineEdit* scope_{};
+    QLineEdit* scope6_{};
     QLabel* status_{};
     QPlainTextEdit* details_{};
     QPushButton *run_{}, *evidence_{}, *related_{}, *attack_{};

@@ -4,6 +4,7 @@
 #include "findings.hpp"
 #include <sqlite3.h>
 #include <array>
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -117,6 +118,28 @@ int main() try {
     query = {}; query.before = findings->findings.front().example_id + 1; query.address = findings->findings.front().source;
     rows = ks::query_packets(db, query, error); CHECK(rows && !rows->empty() && rows->front().id == findings->findings.front().example_id && rows->front().destination_port == 23);
     CHECK(ks::prune_packets(db, 551000000, error)); findings = ks::analyze_findings(db, scope, 0, stop, error); CHECK(findings && !findings->has_data);
+    // Migrate the legacy view without rewriting packet or segment tables.
+    sqlite3* raw=nullptr; CHECK(sqlite3_open(db.c_str(),&raw)==SQLITE_OK);
+    CHECK(sqlite3_exec(raw,"DROP VIEW packet_details; CREATE VIEW packet_details AS SELECT source AS source_ip FROM packets",nullptr,nullptr,nullptr)==SQLITE_OK); sqlite3_close(raw);
+    const auto local6=*ks::parse_ipv6("fd77::2"), peer6=*ks::parse_ipv6("fd77::3"), remote6=*ks::parse_ipv6("2001:db8::1");
+    const auto name6="capture-00000000-0000-0000-0000-000000000010.pcap";
+    {
+        std::ofstream f(temp.path / name6,std::ios::binary); header(f); packet(f,frame(),600);
+        std::array<std::uint8_t,74> v6{}; v6[12]=0x86; v6[13]=0xdd; v6[14]=0x60; v6[19]=20; v6[20]=6;
+        std::copy(peer6.begin(),peer6.end(),v6.begin()+22); std::copy(remote6.begin(),remote6.end(),v6.begin()+38);
+        v6[54]=0xc0; v6[55]=1; v6[56]=1; v6[57]=0xbd; // TCP 445
+        write_num(f,600); write_num(f,0); write_num(f,74); write_num(f,74);
+        f.write(reinterpret_cast<const char*>(v6.data()),static_cast<std::streamsize>(v6.size()));
+    }
+    CHECK(ks::import_capture(temp.path/name6,name6,db,0,stop,result,error)==ks::ImportStatus::imported && result.indexed==2);
+    CHECK(ks::import_capture(temp.path/name6,name6,db,0,stop,result,error)==ks::ImportStatus::already);
+    CHECK(scalar(db,"SELECT count(*) FROM packet_details WHERE source_ip='fd77:0000:0000:0000:0000:0000:0000:0003'")==1);
+    CHECK(scalar(db,"SELECT count(*) FROM packet_details WHERE source_ip='192.168.1.2'")==1);
+    query={}; query.address=peer6; rows=ks::query_packets(db,query,error); CHECK(rows && rows->size()==1 && rows->front().destination==remote6 && rows->front().destination_port==445);
+    findings=ks::analyze_findings(db,scope,0,stop,error); CHECK(findings && findings->findings.empty());
+    findings=ks::analyze_findings(db,scope,0,stop,error,{{local6,64}}); CHECK(findings && findings->findings.size()==1 && findings->findings.front().kind==ks::FindingKind::external_smb && findings->findings.front().source==peer6);
+    CHECK(findings->findings.front().example_id==rows->front().id);
+    std::cout << "Mixed IPv4/IPv6 PCAP import, legacy view upgrade, exact filter, scope and evidence link: PASS\n";
     std::cout << "Actual PCAP import to defensive finding and supporting indexed packet: PASS\n";
     std::cout << "Classic PCAP relational indexing, rollback, duplicate refusal, filters, pagination and retention: PASS\n";
     return 0;

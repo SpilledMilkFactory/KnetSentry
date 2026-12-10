@@ -126,7 +126,7 @@ bool Capture::start(const Lan& lan, bool promiscuous, QString& error, bool full_
     }
     const int result = pcap_activate(handle);
     if (result != 0) { error = QString::fromLocal8Bit(pcap_statustostr(result)) + QStringLiteral(": ") + QString::fromLocal8Bit(pcap_geterr(handle)); return false; }
-    if (pcap_datalink(handle) != DLT_EN10MB) { error = QStringLiteral("This version supports Ethernet-style IPv4 capture only."); return false; }
+    if (pcap_datalink(handle) != DLT_EN10MB) { error = QStringLiteral("This version supports Ethernet-style IP capture only."); return false; }
     // Both original traffic directions arrive as ingress on a mirror/TAP receiver.
     // Do not observe locally transmitted frames on the dedicated input.
     if (source && pcap_setdirection(handle, PCAP_D_IN) != 0) {
@@ -137,7 +137,7 @@ bool Capture::start(const Lan& lan, bool promiscuous, QString& error, bool full_
     if (bridge && pcap_setdirection(handle, PCAP_D_INOUT) != 0) {
         error = QStringLiteral("Inline capture requires bidirectional support: ") + QString::fromLocal8Bit(pcap_geterr(handle)); return false;
     }
-    const auto filter = QByteArray::fromStdString(capture_filter(lan.scope));
+    const auto filter = QByteArray::fromStdString(capture_filter(lan.scope,lan.ipv6_scopes));
     if (filter.isEmpty()) { error = QStringLiteral("Invalid approved capture scope."); return false; }
     bpf_program program{};
     if (pcap_compile(handle, &program, filter.constData(), 1, PCAP_NETMASK_UNKNOWN) != 0) { error = QString::fromLocal8Bit(pcap_geterr(handle)); return false; }
@@ -146,7 +146,7 @@ bool Capture::start(const Lan& lan, bool promiscuous, QString& error, bool full_
     if (pcap_setnonblock(handle, 1, errbuf) != 0) { error = QString::fromLocal8Bit(errbuf); return false; }
     if (!still_available(lan) || (source && !monitor_interface_available(lan, *source)) || (bridge && !inline_bridge_available(lan, *bridge))) { error = QStringLiteral("Interface changed during capture setup."); return false; }
     monitor_ = source; bridge_ = bridge;
-    lan_ = lan; traffic_.reset(lan.scope); stats_ = {}; last_ms_ = last_bytes_ = 0; clock_.start();
+    lan_ = lan; traffic_.reset(lan.scope,lan.ipv6_scopes); stats_ = {}; last_ms_ = last_bytes_ = 0; clock_.start();
     backend_ = std::move(candidate); return true;
 #else
     (void)promiscuous; (void)full_packets;
@@ -172,8 +172,11 @@ bool Capture::poll(QString& error) {
         if (result == 0) break;
         if (result < 0) { error = QString::fromLocal8Bit(pcap_geterr(handle)); return false; }
         if (!header || !data || header->caplen > snaplen_) { ++stats_.rejected; continue; }
-        const auto packet = ipv4_packet(std::span<const std::uint8_t>(data, header->caplen), header->len, lan_.scope);
-        if (!packet || !traffic_.observe(*packet, now)) ++stats_.rejected;
+        const auto frame=std::span<const std::uint8_t>(data,header->caplen);
+        bool accepted=false;
+        if (const auto packet=ipv4_packet(frame,header->len,lan_.scope)) accepted=traffic_.observe(*packet,now);
+        else if (const auto packet6=ethernet_ipv6(frame,header->len)) accepted=traffic_.observe6(packet6->packet);
+        if (!accepted) ++stats_.rejected;
         else if (recorded && header->ts.tv_sec >= 0 && static_cast<std::uint64_t>(header->ts.tv_sec) <= 0xffffffffULL && header->ts.tv_usec >= 0 && header->ts.tv_usec < 1000000)
             recorded(QByteArray(reinterpret_cast<const char*>(data), static_cast<qsizetype>(header->caplen)), header->len, static_cast<quint32>(header->ts.tv_sec), static_cast<quint32>(header->ts.tv_usec));
     }

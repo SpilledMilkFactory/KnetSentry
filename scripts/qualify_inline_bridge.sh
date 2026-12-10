@@ -43,6 +43,13 @@ ip -n "$gateway" link set gwpeer up
 ip -n "$client" addr add 10.77.0.3/24 dev lanpeer
 ip -n "$client" link set lanpeer up
 ip -n "$client" route add "$target/32" via 10.77.0.1 dev lanpeer
+# IPv6 documentation address, gateway-local only; ULA for the virtual LAN.
+target6=2001:db8::1
+ip -n "$appliance" -6 addr add fd77:77::2/64 dev ksbr0 nodad
+ip -n "$gateway" -6 addr add fd77:77::1/64 dev gwpeer nodad
+ip -n "$gateway" -6 addr add "$target6/128" dev lo nodad
+ip -n "$client" -6 addr add fd77:77::3/64 dev lanpeer nodad
+ip -n "$client" -6 route add "$target6/128" via fd77:77::1 dev lanpeer
 # ip netns exec supplies a private mount namespace and namespace-local sysfs.
 # Refuse an unexpected sysfs view rather than mounting over /sys again.
 if ! ip netns exec "$appliance" sh -c '
@@ -58,8 +65,9 @@ printf 'Namespace-local bridge sysfs: PASS\n'
 # the isolated client veth. No host interface or default route is used.
 for ns in "$appliance" "$gateway" "$client"; do
     defaults=$(ip -n "$ns" -4 route show default)
-    if [[ -n $defaults ]]; then
-        echo "Unexpected default IPv4 route in $ns; refusing fixture traffic" >&2
+    defaults6=$(ip -n "$ns" -6 route show default)
+    if [[ -n $defaults || -n $defaults6 ]]; then
+        echo "Unexpected default IP route in $ns; refusing fixture traffic" >&2
         exit 1
     fi
 done
@@ -74,11 +82,19 @@ if [[ $route != "$target via 10.77.0.1 dev lanpeer "* ]]; then
     exit 1
 fi
 printf 'Isolated TEST-NET-2 route (no default IPv4 routes): PASS\n%s\n' "$route"
+gateway_route6=$(ip -n "$gateway" -6 route get "$target6")
+route6=$(ip -n "$client" -6 route get "$target6")
+if [[ $gateway_route6 != "local $target6 "*"dev lo "* || $route6 != "$target6 "*"via fd77:77::1 dev lanpeer "* ]]; then
+    printf 'Unexpected isolated IPv6 routes: %s / %s\n' "$gateway_route6" "$route6" >&2; exit 1
+fi
+printf 'Isolated IPv6 documentation route (no default IPv6 routes): PASS\n%s\n' "$route6"
+fixture_ping6() { ip netns exec "$client" ping -6 -n -I lanpeer "$@" "$target6"; }
 fixture_ping() {
     ip netns exec "$client" ping -n -I lanpeer "$@" "$target"
 }
 # Prime neighbor entries and verify the isolated path before observation.
 fixture_ping -c 1 -W 2
+fixture_ping6 -c 1 -W 2
 start_fixture() {
     # ip netns exec already mounts the namespace-specific /sys. A second
     # mount may fail with EBUSY and prevent the capture binary from starting.
@@ -101,6 +117,10 @@ fixture_ping -c 3 -i 0.2 -W 2
 finish_fixture
 fixture_ping -c 1 -W 2
 echo 'Kernel forwarding after capture process exit: PASS'
+start_fixture --inline-ipv6-fixture
+fixture_ping6 -c 3 -i 0.2 -W 2
+finish_fixture
+fixture_ping6 -c 1 -W 2
 start_fixture --inline-loss-fixture
 ip -n "$appliance" link set lanport down
 finish_fixture

@@ -3,6 +3,7 @@
 #include "traffic_core.hpp"
 #include <pcap.h>
 #include <array>
+#include <algorithm>
 #include <utility>
 #include <cstdlib>
 #include <iostream>
@@ -30,7 +31,20 @@ int main() {
     const bool unrelated = pcap_offline_filter(&program, &header, frame.data()) == 0;
     frame[28] = 1; frame[12] = 0x86; frame[13] = 0xdd;
     const bool non_ipv4 = pcap_offline_filter(&program, &header, frame.data()) == 0;
+    pcap_freecode(&program);
+    const ks::Scope6 scope6{*ks::parse_ipv6("fd77::2"),64};
+    if (pcap_compile(handle,&program,ks::capture_filter(scope,{scope6}).c_str(),1,PCAP_NETMASK_UNKNOWN)!=0) { pcap_close(handle); return 1; }
+    std::array<std::uint8_t,74> six{}; six[12]=0x86; six[13]=0xdd; six[14]=0x60; six[19]=20; six[20]=6;
+    auto peer=*ks::parse_ipv6("fd77::3"), remote=*ks::parse_ipv6("2001:db8::1");
+    std::copy(peer.begin(),peer.end(),six.begin()+22); std::copy(remote.begin(),remote.end(),six.begin()+38);
+    header.caplen=header.len=static_cast<bpf_u_int32>(six.size());
+    const bool v6_out=pcap_offline_filter(&program,&header,six.data())!=0;
+    std::swap_ranges(six.begin()+22,six.begin()+38,six.begin()+38);
+    const bool v6_in=pcap_offline_filter(&program,&header,six.data())!=0;
+    six[38]=0x20; const bool v6_refused=pcap_offline_filter(&program,&header,six.data())==0;
     pcap_freecode(&program); pcap_close(handle);
+    if (!v6_out || !v6_in || !v6_refused) return 1;
+    std::cout << "Actual libpcap dual-stack filter and unrelated IPv6 refusal: PASS\n";
     if (!allowed || !mirrored_out || !mirrored_in || !unrelated || !non_ipv4) return 1;
     std::cout << "Actual libpcap compiled filter, authorized IPv4 and unrelated refusal: PASS\n";
 }

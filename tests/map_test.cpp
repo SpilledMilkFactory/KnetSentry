@@ -52,10 +52,17 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <source_location>
 
 namespace ks {
 struct WindowTest {
-    static void check(bool value) { if (!value) std::abort(); }
+    static void check(bool value, const std::source_location where = std::source_location::current()) {
+        if (!value) {
+            std::cerr << "map_refresh assertion failed at " << where.file_name() << ':' << where.line()
+                      << " (" << where.function_name() << ")" << std::endl;
+            std::abort();
+        }
+    }
     static void shortcut(QWidget* owner,const QString& key) {
         const auto matches=owner->findChildren<QShortcut*>(QStringLiteral("keyboard:")+QKeySequence(key).toString(QKeySequence::PortableText),Qt::FindDirectChildrenOnly);
         check(matches.size()==1);matches.front()->activated();
@@ -480,10 +487,10 @@ struct WindowTest {
             // Saved traffic must use the clicked card, even when selection changes.
             known.actions().at(2)->trigger();
             check(tabs->currentIndex()==2&&w.selected_==b);
-            QLineEdit* address_filter=nullptr;
-            for(auto* field:tabs->widget(2)->findChildren<QLineEdit*>())
-                if(field->placeholderText()==QStringLiteral("Exact IPv4 (optional)")) address_filter=field;
+            auto* address_filter=tabs->widget(2)->findChild<QLineEdit*>(QStringLiteral("packetAddressFilter"));
             check(address_filter&&address_filter->text()==QStringLiteral("192.168.1.2"));
+            check(address_filter->maxLength()==39);
+            std::cout<<"Scoped device Traffic navigation using stable dual-stack address control: PASS\n";
             tabs->setCurrentIndex(1);
             // The fixture LAN is unavailable: opening the inspector still requires a valid interface.
             QTimer::singleShot(0,&w,[&]{
@@ -639,6 +646,26 @@ struct WindowTest {
         check(tabs->currentIndex()==2 && history->currentRow()==0 && history->item(0,5)->text()==QStringLiteral("22011"));
         analysis_scope->setText(QStringLiteral("invalid")); check(!related->isEnabled());
         std::cout << "Correlated discovery finding and both constituent evidence links: PASS\n";
+
+        // Actual IPv6 packet metadata, user scope and Alerts -> Traffic evidence.
+        auto* analysis_scope6=w.findChild<QLineEdit*>(QStringLiteral("findingsScope6"));
+        check(analysis_scope6);
+        QByteArray six(74,'\0'); six[12]=static_cast<char>(0x86); six[13]=static_cast<char>(0xdd); six[14]=0x60; six[19]=20; six[20]=6;
+        const auto peer6=*parse_ipv6("fd77::3"), remote6=*parse_ipv6("2001:db8::1");
+        for (std::size_t i=0;i<peer6.size();++i) {six[22+static_cast<qsizetype>(i)]=static_cast<char>(peer6[i]); six[38+static_cast<qsizetype>(i)]=static_cast<char>(remote6[i]);}
+        six[54]=0x04; six[55]=static_cast<char>(0xd2); six[56]=1; six[57]=static_cast<char>(0xbd);
+        w.storage_.start_recording(); w.storage_.packet(six,74,106,1); w.storage_.stop_recording(); run_index();
+        analysis_scope->setText(QStringLiteral("192.168.1.35/24")); analysis_scope6->setText(QStringLiteral("fd77::2/64")); tabs->setCurrentIndex(3);
+        analysis_timeout.restart(); while (!analyze->isEnabled() && analysis_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
+        check(analyze->isEnabled()); int ipv6_row=-1;
+        for (int row=0;row<findings->rowCount();++row) if (findings->item(row,2)->text()==QString::fromStdString(ipv6(peer6))) ipv6_row=row;
+        check(ipv6_row>=0 && findings->item(ipv6_row,4)->text()==QStringLiteral("445"));
+        findings->selectRow(ipv6_row); check(inspect->isEnabled()); inspect->click();
+        auto* dual_address=tabs->widget(2)->findChild<QLineEdit*>(QStringLiteral("packetAddressFilter"));
+        check(dual_address&&dual_address->text()==QString::fromStdString(ipv6(peer6)));
+        check(tabs->currentIndex()==2 && history->rowCount()==1 && history->currentRow()==0 && history->item(0,1)->text()==QString::fromStdString(ipv6(peer6)) && history->item(0,5)->text()==QStringLiteral("445"));
+        analysis_scope6->clear(); analysis_scope->setText(QStringLiteral("invalid"));
+        std::cout << "Offline IPv6 Traffic and Alerts scope/evidence navigation: PASS\n";
 
         // No network access or production portable database in the fixture.
         QTemporaryDir intel; check(intel.isValid());
@@ -815,7 +842,7 @@ struct WindowTest {
         QObject::connect(&report_poll,&QTimer::timeout,&services,[&]{
             auto* view=services.findChild<QPlainTextEdit*>(QStringLiteral("remediationEvidence"));
             if(view&&!view->toPlainText().isEmpty()) {check(view->toPlainText().contains(QStringLiteral("applicability undetermined"))&&view->toPlainText().contains(QStringLiteral("DEFENSIVE NEXT STEPS"))); auto* dlg=qobject_cast<QDialog*>(view->window());check(dlg);dlg->accept();}
-            else if(report_deadline.elapsed()>5000)std::abort();
+            else check(report_deadline.elapsed()<=5000);
         }); report_poll.start(25); remediation_button->click(); report_poll.stop();
         std::cout<<"Offline remediation view and selected applicability context: PASS\n";
         auto changed_json=json; changed_json.replace("2025-01-02T00:00:00.000","2025-01-03T00:00:00.000");
@@ -946,6 +973,7 @@ struct WindowTest {
 };
 }
 int main(int argc, char** argv) {
+    std::cout << std::unitbuf; // retain completed regression milestones even if a later assertion aborts
     QApplication app(argc, argv);
     ks::install_network_proxy_policy();
     ks::WindowTest::run();

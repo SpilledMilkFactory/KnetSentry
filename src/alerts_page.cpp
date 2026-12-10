@@ -25,23 +25,25 @@
 #include <exception>
 namespace ks {
 namespace {
-QString ip_text(Ip ip) { return QString::fromStdString(ipv4(ip)); }
+QString ip_text(const Address& ip) { return QString::fromStdString(address_text(ip)); }
 QString utc(std::int64_t us) { return QDateTime::fromSecsSinceEpoch(us / 1000000, QTimeZone::utc()).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss 'UTC'")); }
 QString number_text(std::uint64_t n) { return QString::number(static_cast<qulonglong>(n)); }
 }
 AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), storage_(storage) {
     auto* layout = new QVBoxLayout(this);
     auto* title = new QLabel(QStringLiteral("Defensive security findings"), this); auto font = title->font(); font.setPointSize(font.pointSize()+5); font.setBold(true); title->setFont(font); layout->addWidget(title);
-    auto* note = new QLabel(QStringLiteral("Review actual indexed IPv4 traffic, not live alerts or proof of an attack. Analysis uses one indexed location and the latest 15 minutes of retained capture time (up to 20,000 rows). Enter the monitored address/prefix to interpret the LAN; older PCAPs do not record subnet provenance."), this);
+    auto* note = new QLabel(QStringLiteral("Review actual indexed IPv4/IPv6 traffic, not live alerts or proof of an attack. Analysis uses one indexed location and the latest 15 minutes of retained capture time (up to 20,000 rows). Enter the monitored address/prefix to interpret the LAN; older PCAPs do not record subnet provenance."), this);
     note->setWordWrap(true); layout->addWidget(note);
     auto* controls = new QHBoxLayout;
     location_ = new QComboBox(this); location_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); location_->setMinimumContentsLength(16);
     location_->setObjectName(QStringLiteral("findingsLocation"));
     scope_ = new QLineEdit(this); scope_->setPlaceholderText(QStringLiteral("Monitor IPv4/prefix")); scope_->setMaxLength(18); scope_->setObjectName(QStringLiteral("findingsScope"));
     scope_->setToolTip(QStringLiteral("Example: 192.168.1.35/24. Used for offline interpretation and excluding traffic involving the monitor from fan-out rules."));
+    scope6_=new QLineEdit(this); scope6_->setPlaceholderText(QStringLiteral("IPv6 local/prefix (optional)")); scope6_->setMaxLength(704); scope6_->setObjectName(QStringLiteral("findingsScope6"));
+    scope6_->setToolTip(QStringLiteral("Local IPv6 addresses with /48–/128 prefixes; separate entries with semicolons. Blank excludes IPv6 findings. No network activity."));
     run_ = new QPushButton(QStringLiteral("Analyze saved traffic"), this); run_->setObjectName(QStringLiteral("analyzeFindings"));
     auto* reload = new QPushButton(QStringLiteral("Refresh locations"), this);
-    controls->addWidget(location_, 1); controls->addWidget(scope_); controls->addWidget(reload); controls->addWidget(run_); layout->addLayout(controls);
+    controls->addWidget(location_, 1); controls->addWidget(scope_); controls->addWidget(scope6_,1); controls->addWidget(reload); controls->addWidget(run_); layout->addLayout(controls);
     status_ = new QLabel(this); status_->setObjectName(QStringLiteral("findingsStatus")); status_->setTextFormat(Qt::PlainText); status_->setWordWrap(true); layout->addWidget(status_);
     table_ = new QTableWidget(0, 7, this); install_table_copy_menu(table_); table_->setObjectName(QStringLiteral("findingsTable"));
     table_->setHorizontalHeaderLabels({QStringLiteral("Level"), QStringLiteral("Finding"), QStringLiteral("Source"), QStringLiteral("Destination"), QStringLiteral("TCP port"), QStringLiteral("Count"), QStringLiteral("Last observed (UTC)")});
@@ -56,6 +58,7 @@ AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), sto
     connect(reload, &QPushButton::clicked, this, [this] { refresh(); });
     connect(location_, &QComboBox::currentIndexChanged, this, [this] { invalidate(); });
     connect(scope_, &QLineEdit::textChanged, this, [this] { invalidate(); });
+    connect(scope6_, &QLineEdit::textChanged, this, [this] { invalidate(); });
     connect(table_, &QTableWidget::itemSelectionChanged, this, [this] { selection(); });
     connect(evidence_, &QPushButton::clicked, this, [this] {
         const int row = table_->currentRow();
@@ -80,7 +83,8 @@ void AlertsPage::invalidate() {
     findings_.clear(); report_path_.clear(); table_->setRowCount(0); details_->clear(); evidence_->setEnabled(false); related_->setEnabled(false); attack_->setEnabled(false);
     set_status(QStringLiteral("Analysis needs refresh for the current scope or storage selection."),StatusTone::warning);
 }
-void AlertsPage::use_lan(const std::optional<Scope>& scope) {
+void AlertsPage::use_lan(const std::optional<Scope>& scope, const std::vector<Scope6>& scopes6) {
+    scope6_->setText(QString::fromStdString(scopes6_text(scopes6)));
     scope_->setText(scope ? ip_text(scope->local) + QLatin1Char('/') + QString::number(scope->prefix) : QString{});
 }
 bool AlertsPage::available_path(const QString& path) const {
@@ -112,14 +116,16 @@ void AlertsPage::begin() {
     const auto prefix = parts.size() == 2 ? parts[1].toUInt(&ok) : 0u;
     const auto scope = ip && ok ? Scope::create(*ip, prefix) : std::optional<Scope>{};
     if (!scope) { set_status(QStringLiteral("Enter a usable private IPv4 monitor address and /22–/30 prefix."),StatusTone::warning); return; }
+    const auto scopes6=parse_scopes6(scope6_->text().trimmed().toStdString());
+    if (!scopes6) { set_status(QStringLiteral("Invalid IPv6 scope; use supported numeric address/prefix entries separated by semicolons."),StatusTone::warning); return; }
     job_path_ = location_->currentData().toString();
     if (!available_path(job_path_)) { set_status(QStringLiteral("No available packet index. Index saved captures in Traffic first."),StatusTone::warning); return; }
     const auto cutoff = storage_.index_days > 0 ? std::max<qint64>(0, QDateTime::currentMSecsSinceEpoch() - static_cast<qint64>(storage_.index_days)*86400000)*1000 : 0;
     stop_ = std::make_shared<std::atomic_bool>(false); invalidated_ = false; pending_ = false;
     set_status(QStringLiteral("Analyzing saved traffic in background…")); run_->setEnabled(false);
     try {
-        job_ = std::async(std::launch::async, [path = job_path_.toUtf8().toStdString(), scope = *scope, cutoff, stop = stop_] {
-            Result result; result.report = analyze_findings(path, scope, cutoff, *stop, result.error); return result;
+        job_ = std::async(std::launch::async, [path = job_path_.toUtf8().toStdString(), scope = *scope, scopes6 = *scopes6, cutoff, stop = stop_] {
+            Result result; result.report = analyze_findings(path, scope, cutoff, *stop, result.error,scopes6); return result;
         }); poll_.start();
     } catch (const std::exception& e) { run_->setEnabled(true); set_status(QStringLiteral("Cannot start analysis: ") + QString::fromUtf8(e.what()),StatusTone::error); }
 }
