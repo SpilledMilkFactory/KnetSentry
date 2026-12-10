@@ -20,9 +20,10 @@ public:
     explicit AlertsPage(Storage& storage, QWidget* parent = nullptr);
     ~AlertsPage() override;
     void use_lan(const std::optional<Scope>& scope, const std::vector<Scope6>& scopes6 = {});
+    void use_monitor_prefixes(const std::vector<MonitorPrefix>& extra);
     void refresh();
     void invalidate();
-    std::function<void(const QString&, Address, std::int64_t)> inspect;
+    std::function<void(const QString&, Address, std::int64_t, unsigned)> inspect;
     std::function<void(const QString&,StatusTone)> summary;
     std::function<void(const QString&)> inspect_attack;
 private:
@@ -37,6 +38,7 @@ private:
     QComboBox* location_{};
     QLineEdit* scope_{};
     QLineEdit* scope6_{};
+    QLineEdit* extra_{};
     QLabel* status_{};
     QPlainTextEdit* details_{};
     QPushButton *run_{}, *evidence_{}, *related_{}, *attack_{};

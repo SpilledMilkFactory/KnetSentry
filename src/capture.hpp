@@ -43,7 +43,8 @@ public:
     std::function<void(const QByteArray&, quint32, quint32, quint32)> recorded;
     bool start(const Lan& lan, bool promiscuous, QString& error, bool full_packets = false,
                const std::optional<MonitorInterface>& source = {},
-               const std::optional<InlineBridge>& bridge = {});
+               const std::optional<InlineBridge>& bridge = {},
+               const std::vector<MonitorPrefix>& extra = {});
     void stop();
     bool active() const;
     bool poll(QString& error);

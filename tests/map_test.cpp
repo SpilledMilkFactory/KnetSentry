@@ -141,7 +141,7 @@ struct WindowTest {
         std::cout<<"Accessibility scale controls, keyboard navigation shortcuts and enlarged scrolling containers: PASS\n";
 
         auto* history = w.findChild<QTableWidget*>(QStringLiteral("packetHistory"));
-        check(history && history->rowCount() == 0 && history->columnCount() == 10);
+        check(history && history->rowCount() == 0 && history->columnCount() == 11);
         auto* traffic_title=w.findChild<QLabel*>(QStringLiteral("trafficTitle"));
         auto* traffic_description=w.findChild<QLabel*>(QStringLiteral("trafficDescription"));
         auto* traffic_layout=tabs->widget(2)->layout();
@@ -666,6 +666,19 @@ struct WindowTest {
         check(tabs->currentIndex()==2 && history->rowCount()==1 && history->currentRow()==0 && history->item(0,1)->text()==QString::fromStdString(ipv6(peer6)) && history->item(0,5)->text()==QStringLiteral("445"));
         analysis_scope6->clear(); analysis_scope->setText(QStringLiteral("invalid"));
         std::cout << "Offline IPv6 Traffic and Alerts scope/evidence navigation: PASS\n";
+        auto* vlan_filter=w.findChild<QLineEdit*>(QStringLiteral("packetVlanFilter"));
+        auto* extra_scope=w.findChild<QLineEdit*>(QStringLiteral("findingsAdditionalScopes"));
+        check(vlan_filter&&extra_scope&&findings->columnCount()==8);
+        auto tagged=legacy; tagged.insert(12,QByteArray::fromHex("8100001e"));
+        w.storage_.start_recording(); w.storage_.packet(tagged,58,107,1); w.storage_.stop_recording(); run_index();
+        analysis_scope->setText(QStringLiteral("192.168.1.35/24")); extra_scope->setText(QStringLiteral("30@192.168.1.0/24")); tabs->setCurrentIndex(3);
+        analysis_timeout.restart(); while (!analyze->isEnabled() && analysis_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
+        check(analyze->isEnabled()); int tagged_row=-1;
+        for(int row=0;row<findings->rowCount();++row) if(findings->item(row,7)->text()==QStringLiteral("30")) tagged_row=row;
+        check(tagged_row>=0); findings->selectRow(tagged_row); inspect->click();
+        check(tabs->currentIndex()==2 && history->currentRow()==0 && history->item(0,10)->text()==QStringLiteral("30") && vlan_filter->text()==QStringLiteral("30"));
+        extra_scope->clear(); analysis_scope->setText(QStringLiteral("invalid"));
+        std::cout << "Offline VLAN evidence column, authorized analysis scope and navigation: PASS\n";
 
         // No network access or production portable database in the fixture.
         QTemporaryDir intel; check(intel.isValid());

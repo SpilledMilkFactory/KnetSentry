@@ -491,7 +491,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     tabs->insertTab(4, scrollable_page(intel,tabs), QStringLiteral("Intelligence"));
     alerts_page_->inspect_attack = [tabs, intel, attack](const QString& id) { tabs->setCurrentIndex(4); intel->setCurrentWidget(attack); attack->show_technique(id); };
     alerts_page_->summary = [findings_status](const QString& text,StatusTone tone) { status_message(findings_status,tone,QStringLiteral("Saved traffic findings (last analysis): ") + text); };
-    alerts_page_->inspect = [this, tabs](const QString& path, Address address, std::int64_t id) { tabs->setCurrentIndex(2); traffic_page_->select_evidence(path, address, id); };
+    alerts_page_->inspect = [this, tabs](const QString& path, Address address, std::int64_t id, unsigned vlan) { tabs->setCurrentIndex(2); traffic_page_->select_evidence(path, address, id, vlan); };
     traffic_page_->index_changed = [this, tabs] { if (alerts_page_ && (capture_.active() || tabs->currentIndex() == 3 || tabs->currentIndex() == 0)) alerts_page_->refresh(); else if (alerts_page_) alerts_page_->invalidate(); };
     connect(go_alerts, &QPushButton::clicked, this, [tabs] { tabs->setCurrentIndex(3); });
     connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](int) { if (alerts_page_ && (tabs->currentIndex() == 3 || tabs->currentIndex() == 0)) alerts_page_->refresh(); });
@@ -689,6 +689,10 @@ bool Window::empty_on_start() const { return devices_.empty() && nodes_.empty() 
 void Window::update_alert_scope() {
     const int index = interfaces_->currentIndex();
     if (alerts_page_) alerts_page_->use_lan(index >= 0 && static_cast<std::size_t>(index) < lans_.size() ? std::optional<Scope>(lans_[static_cast<std::size_t>(index)].scope) : std::nullopt, index >= 0 && static_cast<std::size_t>(index) < lans_.size() ? lans_[static_cast<std::size_t>(index)].ipv6_scopes : std::vector<Scope6>{});
+    if (alerts_page_ && capture_.active()) {
+        const auto extra=parse_monitor_prefixes(capture_session_metadata_.value(QStringLiteral("additional_monitor_prefixes")).toString().toStdString());
+        if (extra) alerts_page_->use_monitor_prefixes(*extra);
+    }
 }
 void Window::reload_lans() {
     const QSignalBlocker blocker(interfaces_);
@@ -763,22 +767,29 @@ void Window::start_capture() {
             else bridge = bridges.at(offset - candidates.size());
         }
     }
+    bool scope_accepted=false;
+    const auto extra_text=QInputDialog::getText(this,QStringLiteral("Additional passive monitoring scopes"),
+        QStringLiteral("Optional: enter explicitly authorized VLAN@network/prefix entries separated by semicolons. 0 means observed untagged, 1–4094 are visible single 802.1Q tags. Example: 0@10.20.0.0/24;30@10.30.0.0/24;30@fd30::/64. Blank preserves ordinary selected LAN scope. No active discovery is added. Authorization applies only to this capture session. Tags must be visible in captured frames; do not use an input known to strip VLAN identity."),QLineEdit::Normal,QString{},&scope_accepted);
+    if (!scope_accepted) return;
+    const auto extra=parse_monitor_prefixes(extra_text.trimmed().toStdString());
+    if (!extra) { QMessageBox::warning(this,QStringLiteral("Invalid monitoring scope"),QStringLiteral("Use up to 16 distinct numeric VLAN@canonical-network/prefix entries; IPv4 must be private /8–/30, IPv6 supported unicast /48–/128.")); return; }
     const bool promisc = bridge.has_value() || source.has_value() || promiscuous_->isChecked();
     const auto input = bridge ? QStringLiteral("Inline bridge %1 · gateway-facing %2 (both directions) · LAN-facing %3 · coverage unverified").arg(lan.name,bridge->gateway.name,bridge->downstream.name)
                        : source ? QStringLiteral("Dedicated input %1 (ingress only; TAP/mirror coverage unverified)").arg(source->name)
                               : QStringLiteral("LAN interface %1 (ordinary host visibility; coverage unverified)").arg(lan.name);
     const auto message = QStringLiteral("Capture visible scoped IP traffic for %1 (%2)?\n\n%3. Only approve traffic you are authorized to monitor. Promiscuous mode cannot establish full visibility. Inline mode observes one operator-identified gateway-facing bridge port in both directions. Forwarding is provided by the existing OS bridge and continues independently of capture. Dedicated mirror inputs require external configuration. Capture does not change network configuration or inject packets. %4\n%5 Short header buffers may contain payload bytes; only metadata is analyzed. Stop capture, change interface or close the app to end observation.")
         .arg(lan.label, scope_text(lan.scope)+QStringLiteral("; IPv6: ")+(lan.ipv6_scopes.empty()?QStringLiteral("none supported; IPv4 only"):QString::fromStdString(scopes6_text(lan.ipv6_scopes))), input, promisc ? QStringLiteral("Promiscuous mode requested.") : QStringLiteral("Promiscuous mode disabled."), storage_.record ? (storage_.full_packets ? QStringLiteral("Raw PCAP recording enabled: full captured frames up to 65,535 bytes, including sensitive payloads, will be saved.") : QStringLiteral("Raw PCAP recording enabled: accepted snapshots up to 96 bytes will be saved to configured locations.")) : QStringLiteral("Raw PCAP recording disabled."));
-    QMessageBox approval(QMessageBox::Question, QStringLiteral("Approve passive capture"), message, QMessageBox::Yes | QMessageBox::No, this);
+    QMessageBox approval(QMessageBox::Question, QStringLiteral("Approve passive capture"), message + QStringLiteral("\nAdditional passive scopes: ") + (extra->empty()?QStringLiteral("none"):QString::fromStdString(monitor_prefixes_text(*extra))), QMessageBox::Yes | QMessageBox::No, this);
     approval.setTextFormat(Qt::PlainText); approval.setDefaultButton(QMessageBox::No);
     if (approval.exec() != QMessageBox::Yes) return;
     if (interfaces_->currentIndex() != index || static_cast<std::size_t>(index) >= lans_.size() || lans_[static_cast<std::size_t>(index)] != lan) return;
     if (!displayed_lan_ || *displayed_lan_ != lan) { cancel(); reset_map(); displayed_lan_ = lan; }
     QString error;
-    if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets, source, bridge)) {
+    if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets, source, bridge,*extra)) {
         stop_capture(QStringLiteral("Capture unavailable: ") + error + QStringLiteral(" Discovery remains available."),StatusTone::error); return;
     }
-    capture_source_text_ = input;
+    capture_source_text_ = input + (extra->empty()?QString{}:QStringLiteral(" · Additional passive prefixes: %1").arg(QString::fromStdString(monitor_prefixes_text(*extra))));
+    if (alerts_page_) { alerts_page_->use_lan(lan.scope,lan.ipv6_scopes); alerts_page_->use_monitor_prefixes(*extra); }
     capture_session_id_=QUuid::createUuid().toString(QUuid::WithoutBraces);
     capture_checkpoint_ms_=0; capture_provenance_gap_=false;
     capture_session_metadata_=QJsonObject{
@@ -792,9 +803,10 @@ void Window::start_capture() {
         {QStringLiteral("direction"),bridge?QStringLiteral("both_on_gateway_port"):source?QStringLiteral("ingress_only"):QStringLiteral("default")},
         {QStringLiteral("promiscuous_requested"),promisc}, {QStringLiteral("recording_requested"),storage_.record},
         {QStringLiteral("snaplen"),storage_.record&&storage_.full_packets?65535:96},
-        {QStringLiteral("coverage"),QStringLiteral("unverified; untagged scoped IPv4 and supported IPv6 unicast only")},
+        {QStringLiteral("coverage"),QStringLiteral("unverified; scoped unicast; visible single 802.1Q tags only when explicitly approved")},
         {QStringLiteral("ipv6_scopes"),QString::fromStdString(scopes6_text(lan.ipv6_scopes))},
-        {QStringLiteral("filter"),QString::fromStdString(capture_filter(lan.scope,lan.ipv6_scopes))}
+        {QStringLiteral("additional_monitor_prefixes"),QString::fromStdString(monitor_prefixes_text(*extra))},
+        {QStringLiteral("filter"),QString::fromStdString(capture_filter(lan.scope,lan.ipv6_scopes,*extra))}
     };
     if (bridge) {
         capture_session_metadata_.insert(QStringLiteral("bridge_interface"),lan.name);
@@ -831,6 +843,7 @@ void Window::checkpoint_capture(const QString& state,const QString& reason) {
     row.insert(QStringLiteral("provenance_gap"),capture_provenance_gap_);
     count("elapsed_ms",capture_.elapsed_ms()); count("inbound_packets",t.inbound.packets); count("outbound_packets",t.outbound.packets); count("lan_packets",t.local.packets);
     count("inbound_bytes",t.inbound.bytes); count("outbound_bytes",t.outbound.bytes); count("lan_bytes",t.local.bytes);
+    count("tagged_packets",t.tagged_total.packets); count("tagged_bytes",t.tagged_total.bytes);
     count("ipv6_packets",t.ipv6_total.packets); count("ipv6_bytes",t.ipv6_total.bytes);
     count("non_host_packets",t.non_host_packets); count("non_host_inbound",t.non_host_inbound); count("non_host_outbound",t.non_host_outbound);
     count("rejected",s.rejected); count("poll_budget_hits",s.full_batches); count("omitted_link_packets",t.omitted_link_packets);
@@ -886,7 +899,7 @@ void Window::poll_capture() {
         .arg(static_cast<qulonglong>(stats.rejected)).arg(static_cast<qulonglong>(traffic.omitted_link_packets))
         .arg(static_cast<qulonglong>(traffic.protocols[0].packets)).arg(static_cast<qulonglong>(traffic.protocols[1].packets))
         .arg(static_cast<qulonglong>(traffic.protocols[2].packets)).arg(static_cast<qulonglong>(traffic.protocols[3].packets))
-        .arg(static_cast<qulonglong>(stats.full_batches)) + QStringLiteral("\n") + capture_source_text_ + QStringLiteral("\nRaw: ") + storage_.recording_summary() + capture_provenance_status() + QStringLiteral(" · Non-host observations: %1 (not coverage proof) · IPv6: %2 packets / %3 B").arg(static_cast<qulonglong>(traffic.non_host_packets)).arg(static_cast<qulonglong>(traffic.ipv6_total.packets)).arg(static_cast<qulonglong>(traffic.ipv6_total.bytes)));
+        .arg(static_cast<qulonglong>(stats.full_batches)) + QStringLiteral("\n") + capture_source_text_ + QStringLiteral("\nRaw: ") + storage_.recording_summary() + capture_provenance_status() + QStringLiteral(" · Non-host observations: %1 (not coverage proof) · IPv6: %2 packets / %3 B").arg(static_cast<qulonglong>(traffic.non_host_packets)).arg(static_cast<qulonglong>(traffic.ipv6_total.packets)).arg(static_cast<qulonglong>(traffic.ipv6_total.bytes)) + QStringLiteral(" · Tagged: %1 packets / %2 B").arg(static_cast<qulonglong>(traffic.tagged_total.packets)).arg(static_cast<qulonglong>(traffic.tagged_total.bytes)));
     update_dashboard();
 }
 void Window::clear_links() {

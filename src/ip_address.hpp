@@ -52,9 +52,16 @@ inline std::optional<Ip6> parse_ipv6(std::string_view text) {
     if (gap == std::string_view::npos) { if (!words(text,left) || left.size()!=8) return {}; }
     else if (!words(text.substr(0,gap),left) || !words(text.substr(gap+2),right) || left.size()+right.size()>=8) return {};
     Ip6 result{};
-    const auto put = [&result](std::size_t i, unsigned v) { result[2*i]=static_cast<std::uint8_t>(v>>8); result[2*i+1]=static_cast<std::uint8_t>(v); };
-    for (std::size_t i=0;i<left.size();++i) put(i,left[i]);
-    for (std::size_t i=0;i<right.size();++i) put(8-right.size()+i,right[i]);
+    // Emit exactly eight words. The write bound is independent of input lengths;
+    // the validated left/right counts select values, never destination offsets.
+    constexpr std::size_t word_count=Ip6{}.size()/2;
+    for (std::size_t i=0;i<word_count;++i) {
+        unsigned value{};
+        if (i<left.size()) value=left[i];
+        else if (word_count-i<=right.size()) value=right[right.size()-(word_count-i)];
+        result[2*i]=static_cast<std::uint8_t>(value>>8);
+        result[2*i+1]=static_cast<std::uint8_t>(value);
+    }
     return result;
 }
 inline std::optional<Address> parse_address(std::string_view text) {

@@ -15,11 +15,8 @@ using Db = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
 using Stmt = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
 struct Budget { const std::atomic_bool& stop; std::chrono::steady_clock::time_point deadline; };
 struct Group { Finding finding; std::set<Address> distinct; std::int64_t alternate_id{}; };
-using Key = std::tuple<FindingKind, Address, Address, unsigned, std::int64_t>;
+using Key = std::tuple<FindingKind, Address, Address, unsigned, std::int64_t, unsigned>;
 constexpr std::int64_t minute = 60000000;
-bool endpoint(Ip ip, const Scope& scope) {
-    return ip != scope.network && ip != scope.broadcast && (ip >> 24) != 0 && (ip >> 24) != 127 && (ip >> 24) < 224;
-}
 }
 const char* finding_attack(FindingKind kind) {
     return kind == FindingKind::port_fanout || kind == FindingKind::peer_fanout || kind == FindingKind::discovery_correlation ? "T1046" : "";
@@ -59,10 +56,10 @@ const char* finding_count_unit(FindingKind kind) {
     }
 }
 std::optional<FindingsReport> analyze_findings(const std::string& path, const Scope& scope,
-    std::int64_t cutoff_us, const std::atomic_bool& stop, std::string& error, const std::vector<Scope6>& scopes6) {
+    std::int64_t cutoff_us, const std::atomic_bool& stop, std::string& error, const std::vector<Scope6>& scopes6, const std::vector<MonitorPrefix>& extra) {
     error.clear();
     const auto valid = Scope::create(scope.local, scope.prefix);
-    if (!valid || *valid != scope || !valid_scopes6(scopes6) || cutoff_us < 0 || stop.load()) { error = "Invalid or cancelled analysis"; return {}; }
+    if (!valid || *valid != scope || !valid_scopes6(scopes6) || !valid_monitor_prefixes(extra) || cutoff_us < 0 || stop.load()) { error = "Invalid or cancelled analysis"; return {}; }
     sqlite3* raw = nullptr;
     const auto rc = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, nullptr);
     Db db(raw, sqlite3_close);
@@ -88,11 +85,13 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
     report.has_data = true;
     report.start_us = std::max(cutoff_us, std::max<std::int64_t>(0, report.end_us - 15*minute));
     latest.reset();
-    auto rows = prepare("SELECT id,time_us,source,destination,protocol,destination_port FROM packets WHERE time_us >= ? AND time_us <= ? ORDER BY time_us DESC,id DESC LIMIT 20001");
+    const auto has=has_packet_vlan(raw); if (!has) return fail();
+    const auto sql=std::string("SELECT id,time_us,source,destination,protocol,destination_port,")+(*has?"vlan":"0")+" FROM packets WHERE time_us >= ? AND time_us <= ? ORDER BY time_us DESC,id DESC LIMIT 20001";
+    auto rows = prepare(sql.c_str());
     if (!rows || sqlite3_bind_int64(rows.get(), 1, report.start_us) != SQLITE_OK || sqlite3_bind_int64(rows.get(), 2, report.end_us) != SQLITE_OK) return fail();
-    const auto contains=[&](const Address& a){if (const auto* ip=std::get_if<Ip>(&a.value)) return scope.contains(*ip); return local6(scopes6,std::get<Ip6>(a.value));};
-    const auto self=[&](const Address& a){if (const auto* ip=std::get_if<Ip>(&a.value)) return *ip==scope.local; return host6(scopes6,std::get<Ip6>(a.value));};
-    const auto usable=[&](const Address& a){if (const auto* ip=std::get_if<Ip>(&a.value)) return endpoint(*ip,scope); return unicast6(std::get<Ip6>(a.value));};
+    const auto contains=[&](const Address& a,unsigned vlan){return monitored_address(scope,scopes6,extra,vlan,a);};
+    const auto self=[&](const Address& a,unsigned vlan){if (vlan) return false; if (const auto* ip=std::get_if<Ip>(&a.value)) return *ip==scope.local; return host6(scopes6,std::get<Ip6>(a.value));};
+    const auto usable=[&](const Address& a,unsigned vlan){return monitored_endpoint(scope,extra,vlan,a);};
     std::map<Key, Group> groups;
     for (;;) {
         if (stop.load() || std::chrono::steady_clock::now() >= budget.deadline) { error = "Analysis cancelled or time budget exceeded"; return {}; }
@@ -106,30 +105,31 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
         for (int c : {0,1,4}) typed = typed && sqlite3_column_type(rows.get(), c) == SQLITE_INTEGER;
         const auto source=read_address(rows.get(),2), destination=read_address(rows.get(),3);
         const auto pt = sqlite3_column_type(rows.get(), 5);
-        if (!typed || n(0) <= 0 || n(1) < report.start_us || n(1) > report.end_us || !source || !destination || source->value.index()!=destination->value.index() || n(4) < 0 || n(4) > 255 || (pt != SQLITE_NULL && (pt != SQLITE_INTEGER || n(5) < 0 || n(5) > 65535))) {
+        const auto vlan=read_vlan(rows.get(),6);
+        if (!vlan || !typed || n(0) <= 0 || n(1) < report.start_us || n(1) > report.end_us || !source || !destination || source->value.index()!=destination->value.index() || n(4) < 0 || n(4) > 255 || (pt != SQLITE_NULL && (pt != SQLITE_INTEGER || n(5) < 0 || n(5) > 65535))) {
             error = "Invalid indexed packet row"; return {};
         }
         const auto src = *source, dst = *destination;
-        const auto src_local = contains(src), dst_local = contains(dst);
-        if ((!src_local && !dst_local) || !usable(src) || !usable(dst) || src == dst) continue;
+        const auto src_local = contains(src,*vlan), dst_local = contains(dst,*vlan);
+        if ((!src_local && !dst_local) || !usable(src,*vlan) || !usable(dst,*vlan) || src == dst) continue;
         ++report.scoped;
         if (n(4) != 6 || pt == SQLITE_NULL) continue;
         const auto port = static_cast<unsigned>(n(5));
         const std::int64_t time = n(1), id = n(0);
         const auto add = [&](FindingKind kind, Address destination, unsigned key_port, std::int64_t bucket, std::optional<Address> distinct) {
-            auto [it, inserted] = groups.try_emplace(Key{kind, src, destination, key_port, bucket});
+            auto [it, inserted] = groups.try_emplace(Key{kind, src, destination, key_port, bucket,*vlan});
             auto& g = it->second;
-            if (inserted) g.finding = {kind, src, destination, key_port, 0, time, time, id};
+            if (inserted) { g.finding = {kind, src, destination, key_port, 0, time, time, id}; g.finding.vlan=*vlan; }
             if (!inserted && g.alternate_id == 0) g.alternate_id = id;
             g.finding.first_us = std::min(g.finding.first_us, time);
             if (distinct) { if (g.distinct.insert(*distinct).second) ++g.finding.count; }
             else ++g.finding.count;
         };
-        if (dst_local && !self(src) && !self(dst) && port != 0) {
+        if (dst_local && !self(src,*vlan) && !self(dst,*vlan) && port != 0) {
             add(FindingKind::port_fanout, dst, 0, time/minute, Address{static_cast<Ip>(port)});
             add(FindingKind::peer_fanout, 0, port, time/minute, dst);
         }
-        if (src_local && !dst_local && !self(src) && port != 0) {
+        if (src_local && !dst_local && !self(src,*vlan) && port != 0) {
             add(FindingKind::external_fanout, 0, 0, time/minute, dst);
             add(FindingKind::recurring_external, dst, port, 0, Address{static_cast<Ip>(time/minute - report.start_us/minute)});
         }
@@ -149,8 +149,8 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
     struct Candidate { Finding finding; std::int64_t alternate_id; };
     std::vector<Candidate> discovery;
     for (const auto& f : report.findings)
-        if (contains(f.source) && (f.kind == FindingKind::port_fanout || f.kind == FindingKind::peer_fanout)) {
-            const auto& group = groups.at(Key{f.kind,f.source,f.destination,f.port,f.last_us/minute});
+        if (contains(f.source,f.vlan) && (f.kind == FindingKind::port_fanout || f.kind == FindingKind::peer_fanout)) {
+            const auto& group = groups.at(Key{f.kind,f.source,f.destination,f.port,f.last_us/minute,f.vlan});
             discovery.push_back({f,group.alternate_id});
         }
     std::sort(discovery.begin(), discovery.end(), [](const Candidate& lhs, const Candidate& rhs) {
@@ -158,19 +158,19 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
         return std::tuple{a.last_us,a.kind,a.source,a.destination,a.port,a.example_id} <
                std::tuple{b.last_us,b.kind,b.source,b.destination,b.port,b.example_id};
     });
-    std::map<Address, std::array<std::optional<Candidate>,2>> recent;
-    std::map<Address, Finding> correlations;
+    std::map<std::pair<unsigned,Address>, std::array<std::optional<Candidate>,2>> recent;
+    std::map<std::pair<unsigned,Address>, Finding> correlations;
     for (const auto& candidate : discovery) {
         const auto& f=candidate.finding;
         if (stop.load() || std::chrono::steady_clock::now() >= budget.deadline) { error = "Analysis cancelled or time budget exceeded"; return {}; }
-        auto& pair = recent[f.source];
+        auto& pair = recent[{f.vlan,f.source}];
         const std::size_t slot = f.kind == FindingKind::port_fanout ? 0 : 1;
         const auto& other = pair[1-slot];
         if (other && f.last_us - other->finding.last_us <= 5*minute) {
-            correlations[f.source] = {FindingKind::discovery_correlation, f.source, 0, 0, 2,
+            correlations[{f.vlan,f.source}] = {FindingKind::discovery_correlation, f.source, 0, 0, 2,
                 std::min(f.first_us,other->finding.first_us), f.last_us, f.example_id,
                 f.example_id == other->finding.example_id ? other->alternate_id : other->finding.example_id,
-                slot == 0 ? f.count : other->finding.count, slot == 1 ? f.count : other->finding.count};
+                slot == 0 ? f.count : other->finding.count, slot == 1 ? f.count : other->finding.count,f.vlan};
         }
         pair[slot] = candidate;
     }
