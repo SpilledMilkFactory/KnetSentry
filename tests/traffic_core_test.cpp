@@ -85,7 +85,7 @@ int main() {
     six[12]=0x86; six[13]=0xdd; six[14]=0x60; six[19]=28; six[20]=6;
     std::copy(peer.begin(),peer.end(),six.begin()+22); std::copy(outside.begin(),outside.end(),six.begin()+38);
     six[54]=0xc0; six[55]=1; six[56]=1; six[57]=0xbb;
-    const auto m6=ethernet_ipv6(six,six.size()); check(m6 && m6->packet.bytes==68 && m6->destination_port==443);
+    const auto m6=ethernet_ipv6(six,six.size()); check(m6 && m6->packet.bytes==68 && m6->destination_port==443u);
     for (std::size_t i=0;i<54;++i) check(!ethernet_ipv6(std::span(six).first(i),six.size()));
     check(!ethernet_ipv6(six,six.size()-1));
     t.reset(scope,{subnet}); check(t.observe6(m6->packet) && t.ipv6_total.packets==1 && t.outbound.packets==1 && t.non_host_outbound==1);
@@ -96,12 +96,12 @@ int main() {
     t.reset(scope); check(!t.observe6(m6->packet) && t.ipv6_total.packets==0);
     // Hop-by-hop followed by TCP, then noninitial Fragment and opaque ESP.
     six[20]=0; six[54]=6; six[55]=0; six[62]=0xc0; six[63]=1; six[64]=0; six[65]=23;
-    auto ext=ethernet_ipv6(six,six.size()); check(ext && ext->destination_port==23);
+    auto ext=ethernet_ipv6(six,six.size()); check(ext && ext->destination_port==23u);
     check(!ethernet_ipv6(std::span(six).first(60),six.size()));
     six[55]=255; check(!ethernet_ipv6(six,six.size())); six[55]=0;
     six[20]=44; six[54]=6; six[55]=0; six[56]=0; six[57]=8;
     ext=ethernet_ipv6(six,six.size()); check(ext && !ext->source_port && !ext->destination_port);
-    six[57]=0; ext=ethernet_ipv6(six,six.size()); check(ext && ext->destination_port==23);
+    six[57]=0; ext=ethernet_ipv6(six,six.size()); check(ext && ext->destination_port==23u);
     six[20]=50; ext=ethernet_ipv6(six,six.size()); check(ext && !ext->destination_port);
     six[19]=0; check(!ethernet_ipv6(six,six.size()));
     std::cout << "IPv6 literal/prefix validation, bounded extension parsing, fragment handling, scoped dual-stack totals: PASS\n";
