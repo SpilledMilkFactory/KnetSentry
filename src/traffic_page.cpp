@@ -164,7 +164,7 @@ TrafficPage::TrafficPage(Storage& storage, bool temporary, QWidget* parent) : QW
     auto* filters = new QHBoxLayout;
     locations_ = new QComboBox(this); locations_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); locations_->setMinimumContentsLength(18);
     auto* reload = new QPushButton(QStringLiteral("Refresh locations"), this);
-    address_ = new QLineEdit(this); address_->setPlaceholderText(QStringLiteral("Exact IPv4/IPv6 (optional)")); address_->setMaxLength(39);
+    address_ = new QLineEdit(this); address_->setObjectName(QStringLiteral("packetAddressFilter")); address_->setPlaceholderText(QStringLiteral("Exact IPv4/IPv6 (optional)")); address_->setMaxLength(39);
     protocol_ = new QComboBox(this); protocol_->addItem(QStringLiteral("All protocols"), -1); protocol_->addItem(QStringLiteral("TCP"), 6); protocol_->addItem(QStringLiteral("UDP"), 17); protocol_->addItem(QStringLiteral("ICMP"), 1); protocol_->addItem(QStringLiteral("ICMPv6"), 58);
     port_ = new QLineEdit(this); port_->setPlaceholderText(QStringLiteral("Port (optional)")); port_->setMaxLength(5); port_->setMaximumWidth(125);
     auto* search = new QPushButton(QStringLiteral("Search / newest"), this); older_ = new QPushButton(QStringLiteral("Older rows"), this); older_->setEnabled(false);
