@@ -743,22 +743,31 @@ void Window::start_capture() {
     const auto lan = lans_[static_cast<std::size_t>(index)];
     std::optional<MonitorInterface> source;
     const auto candidates = monitor_interfaces(lan);
-    if (!candidates.empty()) {
+    const auto bridges = inline_bridge_choices(lan);
+    std::optional<InlineBridge> bridge;
+    if (!candidates.empty() || !bridges.empty()) {
         QStringList choices{QStringLiteral("Selected LAN interface (ordinary host visibility)")};
         for (const auto& candidate : candidates)
             choices.append(QStringLiteral("Dedicated TAP/mirror input: %1 (index %2)").arg(candidate.name).arg(candidate.index));
+        for (const auto& topology : bridges)
+            choices.append(QStringLiteral("Inline bridge: gateway-facing %1 / LAN-facing %2").arg(topology.gateway.name, topology.downstream.name));
         bool accepted = false;
         const auto choice = QInputDialog::getItem(this, QStringLiteral("Capture input"),
-            QStringLiteral("Choose an authorized capture input. Dedicated inputs require an externally configured LAN-side TAP or mirror; coverage is not verified."), choices, 0, false, &accepted);
+            QStringLiteral("Choose an authorized capture input. For inline mode select the actual gateway-facing port of the existing Linux bridge. Dedicated mirror inputs remain optional. Coverage is not verified."), choices, 0, false, &accepted);
         if (!accepted) return;
         const auto selected = choices.indexOf(choice);
         if (selected < 0) return;
-        if (selected > 0) source = candidates.at(static_cast<std::size_t>(selected - 1));
+        if (selected > 0) {
+            const auto offset = static_cast<std::size_t>(selected - 1);
+            if (offset < candidates.size()) source = candidates.at(offset);
+            else bridge = bridges.at(offset - candidates.size());
+        }
     }
-    const bool promisc = source.has_value() || promiscuous_->isChecked();
-    const auto input = source ? QStringLiteral("Dedicated input %1 (ingress only; TAP/mirror coverage unverified)").arg(source->name)
+    const bool promisc = bridge.has_value() || source.has_value() || promiscuous_->isChecked();
+    const auto input = bridge ? QStringLiteral("Inline bridge %1 · gateway-facing %2 (both directions) · LAN-facing %3 · coverage unverified").arg(lan.name,bridge->gateway.name,bridge->downstream.name)
+                       : source ? QStringLiteral("Dedicated input %1 (ingress only; TAP/mirror coverage unverified)").arg(source->name)
                               : QStringLiteral("LAN interface %1 (ordinary host visibility; coverage unverified)").arg(lan.name);
-    const auto message = QStringLiteral("Capture visible IPv4 traffic for %1 (%2)?\n\n%3. Only approve traffic you are authorized to monitor. Promiscuous mode cannot establish full visibility. Dedicated inputs require external configuration; KnetSentry does not configure, bridge or transmit on them. %4\n%5 Short header buffers may contain payload bytes; only metadata is analyzed. Stop capture, change interface or close the app to end observation.")
+    const auto message = QStringLiteral("Capture visible IPv4 traffic for %1 (%2)?\n\n%3. Only approve traffic you are authorized to monitor. Promiscuous mode cannot establish full visibility. Inline mode observes one operator-identified gateway-facing bridge port in both directions. Forwarding is provided by the existing OS bridge and continues independently of capture. Dedicated mirror inputs require external configuration. Capture does not change network configuration or inject packets. %4\n%5 Short header buffers may contain payload bytes; only metadata is analyzed. Stop capture, change interface or close the app to end observation.")
         .arg(lan.label, scope_text(lan.scope), input, promisc ? QStringLiteral("Promiscuous mode requested.") : QStringLiteral("Promiscuous mode disabled."), storage_.record ? (storage_.full_packets ? QStringLiteral("Raw PCAP recording enabled: full captured frames up to 65,535 bytes, including sensitive payloads, will be saved.") : QStringLiteral("Raw PCAP recording enabled: accepted snapshots up to 96 bytes will be saved to configured locations.")) : QStringLiteral("Raw PCAP recording disabled."));
     QMessageBox approval(QMessageBox::Question, QStringLiteral("Approve passive capture"), message, QMessageBox::Yes | QMessageBox::No, this);
     approval.setTextFormat(Qt::PlainText); approval.setDefaultButton(QMessageBox::No);
@@ -766,7 +775,7 @@ void Window::start_capture() {
     if (interfaces_->currentIndex() != index || static_cast<std::size_t>(index) >= lans_.size() || lans_[static_cast<std::size_t>(index)] != lan) return;
     if (!displayed_lan_ || *displayed_lan_ != lan) { cancel(); reset_map(); displayed_lan_ = lan; }
     QString error;
-    if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets, source)) {
+    if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets, source, bridge)) {
         stop_capture(QStringLiteral("Capture unavailable: ") + error + QStringLiteral(" Discovery remains available."),StatusTone::error); return;
     }
     capture_source_text_ = input;
@@ -777,15 +786,23 @@ void Window::start_capture() {
         {QStringLiteral("started_utc"),QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
         {QStringLiteral("scope"),scope_text(lan.scope)}, {QStringLiteral("local_ip"),ip_text(lan.scope.local)},
         {QStringLiteral("management_interface"),lan.name}, {QStringLiteral("management_index"),lan.index},
-        {QStringLiteral("management_mac"),lan.mac}, {QStringLiteral("capture_interface"),source?source->name:lan.name},
-        {QStringLiteral("capture_index"),source?source->index:lan.index}, {QStringLiteral("capture_mac"),source?source->mac:lan.mac},
-        {QStringLiteral("mode"),source?QStringLiteral("dedicated_receive"):QStringLiteral("ordinary_host")},
-        {QStringLiteral("direction"),source?QStringLiteral("ingress_only"):QStringLiteral("default")},
+        {QStringLiteral("management_mac"),lan.mac}, {QStringLiteral("capture_interface"),bridge?bridge->gateway.name:source?source->name:lan.name},
+        {QStringLiteral("capture_index"),bridge?bridge->gateway.index:source?source->index:lan.index}, {QStringLiteral("capture_mac"),bridge?bridge->gateway.mac:source?source->mac:lan.mac},
+        {QStringLiteral("mode"),bridge?QStringLiteral("inline_bridge"):source?QStringLiteral("dedicated_receive"):QStringLiteral("ordinary_host")},
+        {QStringLiteral("direction"),bridge?QStringLiteral("both_on_gateway_port"):source?QStringLiteral("ingress_only"):QStringLiteral("default")},
         {QStringLiteral("promiscuous_requested"),promisc}, {QStringLiteral("recording_requested"),storage_.record},
         {QStringLiteral("snaplen"),storage_.record&&storage_.full_packets?65535:96},
         {QStringLiteral("coverage"),QStringLiteral("unverified; untagged unicast IPv4 within approved scope only")},
         {QStringLiteral("filter"),QString::fromStdString(capture_filter(lan.scope))}
     };
+    if (bridge) {
+        capture_session_metadata_.insert(QStringLiteral("bridge_interface"),lan.name);
+        capture_session_metadata_.insert(QStringLiteral("gateway_facing_port"),bridge->gateway.name);
+        capture_session_metadata_.insert(QStringLiteral("lan_facing_port"),bridge->downstream.name);
+        capture_session_metadata_.insert(QStringLiteral("lan_facing_index"),bridge->downstream.index);
+        capture_session_metadata_.insert(QStringLiteral("lan_facing_mac"),bridge->downstream.mac);
+        capture_session_metadata_.insert(QStringLiteral("port_role_source"),QStringLiteral("operator-selected; physical placement unverified"));
+    }
     storage_.start_recording(); checkpoint_capture(QStringLiteral("active"));
     if (storage_.recording()) capture_.recorded = [this](const QByteArray& data, quint32 wire, quint32 sec, quint32 usec) { storage_.packet(data, wire, sec, usec); };
     scope_label_->setText(scope_text(lan.scope));

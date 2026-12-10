@@ -13,6 +13,8 @@
 #include "tls_loopback_fixture.hpp"
 #include <cstdlib>
 #include <iostream>
+#include <algorithm>
+#include <QThread>
 static void check(bool value) { if (!value) std::abort(); }
 static ks::Outcome probe(quint16 port) {
     QEventLoop loop;
@@ -79,19 +81,70 @@ static void tls_regression() {
     QSslConfiguration::setDefaultConfiguration(original);
     std::cout << "Loopback HTTPS verified HEAD, untrusted certificate refusal and cancellation: PASS\n";
 }
+#ifdef Q_OS_LINUX
+// Explicit privileged namespace fixture only; never executed by ordinary CTest.
+static int inline_fixture(bool expect_loss) {
+    const auto lans = ks::available_lans();
+    const auto lan = std::find_if(lans.begin(), lans.end(), [](const ks::Lan& entry) {
+        return entry.name == QStringLiteral("ksbr0") && entry.scope.local == *ks::parse_ipv4("10.77.0.2") && entry.scope.prefix == 24;
+    });
+    check(lan != lans.end());
+    const auto choices = ks::inline_bridge_choices(*lan);
+    check(choices.size() == 2);
+    const auto topology = std::find_if(choices.begin(), choices.end(), [](const ks::InlineBridge& item) {
+        return item.gateway.name == QStringLiteral("gwport") && item.downstream.name == QStringLiteral("lanport");
+    });
+    check(topology != choices.end());
+    ks::Capture capture; QString error;
+    if (!capture.start(*lan, true, error, false, {}, *topology)) {
+        std::cerr << error.toStdString() << '\n'; return 1;
+    }
+    std::cout << "READY" << std::endl;
+    QElapsedTimer elapsed; elapsed.start();
+    qint64 matched_at = -1;
+    while (elapsed.elapsed() < 10000) {
+        if (!capture.poll(error)) {
+            if (expect_loss && !error.isEmpty()) {
+                capture.stop(); std::cout << "Inline topology loss refused: PASS\n"; return 0;
+            }
+            std::cerr << error.toStdString() << '\n'; return 1;
+        }
+        if (!expect_loss) {
+            const auto& traffic = capture.traffic();
+            check(traffic.non_host_inbound <= 3 && traffic.non_host_outbound <= 3);
+            if (traffic.non_host_inbound == 3 && traffic.non_host_outbound == 3) {
+                if (matched_at < 0) matched_at = elapsed.elapsed();
+                if (elapsed.elapsed() - matched_at >= 500) {
+                    check(traffic.non_host_packets == 6 && traffic.protocols[2].packets == 6);
+                    capture.stop(); std::cout << "Inline single-port bidirectional capture, six observations: PASS\n"; return 0;
+                }
+            }
+        }
+        QThread::msleep(10);
+    }
+    std::cerr << "Inline fixture timed out\n"; return 1;
+}
+#endif
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     ks::install_network_proxy_policy();
+#ifdef Q_OS_LINUX
+    if (argc == 2 && (app.arguments().at(1) == QStringLiteral("--inline-fixture") || app.arguments().at(1) == QStringLiteral("--inline-loss-fixture")))
+        return inline_fixture(app.arguments().at(1) == QStringLiteral("--inline-loss-fixture"));
+#endif
     const ks::MonitorInterface invalid{QString{}, QString{}, 0};
     const ks::Lan synthetic{QStringLiteral("fixture"), QStringLiteral("fixture"), QString{}, 0, *ks::Scope::create(*ks::parse_ipv4("192.168.1.2"),24)};
     check(!ks::monitor_interface_available(synthetic, invalid));
+    check(ks::inline_bridge_choices(synthetic).empty());
+    check(!ks::inline_bridge_available(synthetic, {invalid, invalid}));
     for (const auto& lan : ks::available_lans()) {
         check(!ks::monitor_interface_available(lan, {lan.name,lan.mac,lan.index}));
         check(!ks::monitor_interface_available(lan, invalid));
         ks::Capture refused; QString error;
+        check(!refused.start(lan, true, error, false, {}, ks::InlineBridge{invalid, invalid}) && !refused.active() && !error.isEmpty());
         check(!refused.start(lan, true, error, false, invalid) && !refused.active() && !error.isEmpty());
     }
-    std::cout << "Dedicated monitor source refuses invalid and management identities: PASS\n";
+    std::cout << "Dedicated monitor source refuses invalid and management identities: PASS\nInline bridge invalid topology refusal: PASS\n";
     // The anonymous TCP query is the QSslSocket inner bind path; the
     // non-loopback documentation address checks policy without any traffic.
     const auto direct = [](const QNetworkProxyQuery& query) {
