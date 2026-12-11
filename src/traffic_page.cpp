@@ -6,6 +6,9 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QApplication>
 #include <QTimeZone>
 #include <QDir>
 #include <QDirIterator>
@@ -163,7 +166,10 @@ TrafficPage::TrafficPage(Storage& storage, bool temporary, QWidget* parent) : QW
     automatic_ = new QCheckBox(QStringLiteral("Automatically index completed recordings"), this); automatic_->setChecked(storage_.auto_index);
     live_ = new QCheckBox(QStringLiteral("Index Live Traffic"), this); live_->setObjectName(QStringLiteral("indexLiveTraffic"));
     live_->setToolTip(QStringLiteral("Show recent authorized packet metadata as it arrives, in a bounded memory-only index. Does not start capture, record packets, or change saved SQLite indexing. Uncheck to clear live observations and return to saved traffic."));
-    controls->addWidget(start_); controls->addWidget(cancel_); controls->addWidget(automatic_); controls->addWidget(live_); controls->addStretch(); layout->addLayout(controls);
+    controls->addWidget(start_); controls->addWidget(cancel_); controls->addWidget(automatic_); controls->addWidget(live_);
+    auto* flows_button = new QPushButton(QStringLiteral("View current flows..."), this);
+    flows_button->setObjectName(QStringLiteral("viewCurrentFlows")); controls->addWidget(flows_button);
+    connect(flows_button,&QPushButton::clicked,this,[this]{show_flows();}); controls->addStretch(); layout->addLayout(controls);
     status_ = new QLabel(QStringLiteral("No indexing pass yet"), this); status_->setTextFormat(Qt::PlainText); status_->setWordWrap(true); status_->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(status_); mark_status(status_,StatusTone::notice);
     auto* filters = new QHBoxLayout;
     locations_ = new QComboBox(this); locations_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); locations_->setMinimumContentsLength(18);
@@ -198,6 +204,55 @@ TrafficPage::TrafficPage(Storage& storage, bool temporary, QWidget* parent) : QW
     connect(live_, &QCheckBox::toggled, this, [this](bool enabled) { set_live_mode(enabled); });
     refresh_locations(); show_page(false);
     if (!temporary_) { retention_.start(); schedule(); if (storage_.index_days > 0) { pending_maintenance_ = true; arm(); } }
+}
+void TrafficPage::show_flows() {
+    QDialog dialog(this); dialog.setWindowTitle(QStringLiteral("Observed network flows"));
+    dialog.resize(1100,600);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* description = new QLabel(QStringLiteral("Session-local passive tuple summaries, not verified connections. A/B are canonical endpoints, not client/server. TCP flags are observed unions, not handshake or delivery proof. Missing TCP/UDP ports are excluded; other protocols use address pairs only. Idle entries expire after 60 seconds; capacity evicts least recently observed. No flow rows are saved to disk."),&dialog);
+    description->setWordWrap(true); layout->addWidget(description);
+    auto* status = new QLabel(&dialog); status->setObjectName(QStringLiteral("flowStatus")); status->setWordWrap(true); layout->addWidget(status);
+    auto* pause = new QCheckBox(QStringLiteral("Pause display (capture continues)"),&dialog); layout->addWidget(pause);
+    auto* table = new QTableWidget(0,12,&dialog); table->setObjectName(QStringLiteral("currentFlows")); install_table_copy_menu(table);
+    table->setHorizontalHeaderLabels({QStringLiteral("Flow ID"),QStringLiteral("Observed VLAN"),QStringLiteral("Protocol"),QStringLiteral("Endpoint A"),QStringLiteral("Endpoint B"),QStringLiteral("A → B packets"),QStringLiteral("B → A packets"),QStringLiteral("A → B IP bytes"),QStringLiteral("B → A IP bytes"),QStringLiteral("Duration ms"),QStringLiteral("Last seen (session ms)"),QStringLiteral("TCP flags A→B / B→A")});
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers); table->setSelectionBehavior(QAbstractItemView::SelectRows); table->setAlternatingRowColors(true);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table->setColumnWidth(3,190); table->setColumnWidth(4,190); layout->addWidget(table,1);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close,&dialog); layout->addWidget(buttons); connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    std::optional<std::uint64_t> revision;
+    const auto endpoint=[](const FlowEndpoint& ep) {
+        auto addr=QString::fromStdString(address_text(ep.address));
+        if (!ep.port) return addr;
+        if (ep.address.value.index()==1) addr=QStringLiteral("[")+addr+QStringLiteral("]");
+        return addr+QStringLiteral(":")+QString::number(*ep.port);
+    };
+    const auto flags=[](std::optional<unsigned> value) {
+        if (!value) return QStringLiteral("unknown");
+        QStringList names;
+        constexpr const char* bits[]{"FIN","SYN","RST","PSH","ACK","URG","ECE","CWR"};
+        for (unsigned i=0;i<8u;++i) if ((*value & (1u<<i))!=0u) names.append(QString::fromLatin1(bits[i]));
+        return names.isEmpty()?QStringLiteral("none set"):names.join(QLatin1Char(' '));
+    };
+    const auto refresh=[&] {
+        if (pause->isChecked() || QApplication::activePopupWidget()) return;
+        const auto snap=flows_->snapshot(revision); if (!snap) return; revision=snap->counters.revision;
+        const auto& c=snap->counters;
+        status_message(status,c.evicted||c.unclassified?StatusTone::warning:c.active?StatusTone::success:StatusTone::notice,
+            QStringLiteral("%1 · %2 displayed / %3 retained (peak %4, limit 4096) · Created %5 · Idle expired %6 · Capacity evicted %7 · Classified packets %8 · Unclassified packets %9")
+            .arg(c.active?QStringLiteral("Capture active"):QStringLiteral("Capture inactive / last session"),number_text(snap->rows.size()),number_text(c.retained),number_text(c.peak),number_text(c.created),number_text(c.expired),number_text(c.evicted),number_text(c.observed),number_text(c.unclassified)));
+        const auto selected=table->currentRow()>=0 && table->item(table->currentRow(),0)?table->item(table->currentRow(),0)->text():QString{};
+        table->setUpdatesEnabled(false); table->setRowCount(static_cast<int>(snap->rows.size()));
+        int selected_row=-1;
+        for (std::size_t i=0;i<snap->rows.size();++i) {
+            const auto& f=snap->rows[i]; const auto id=number_text(f.id);
+            const QStringList values{id,f.key.vlan?QString::number(f.key.vlan):QStringLiteral("Untagged"),protocol_name(f.key.protocol),endpoint(f.key.a),endpoint(f.key.b),number_text(f.ab.count.packets),number_text(f.ba.count.packets),number_text(f.ab.count.bytes),number_text(f.ba.count.bytes),number_text(f.last_ms-f.first_ms),number_text(f.last_ms),f.key.protocol==6?QStringLiteral("%1 / %2").arg(flags(f.ab.tcp_flags),flags(f.ba.tcp_flags)):QStringLiteral("—")};
+            for (int col=0;col<values.size();++col) { auto* cell=table->item(static_cast<int>(i),col); if (!cell) { cell=new QTableWidgetItem; table->setItem(static_cast<int>(i),col,cell); } cell->setText(values.at(col)); }
+            if (id==selected) selected_row=static_cast<int>(i);
+        }
+        if (selected_row>=0) { table->setCurrentCell(selected_row,0); table->selectRow(selected_row); } else { table->clearSelection(); table->setCurrentItem(nullptr); }
+        table->setUpdatesEnabled(true);
+    };
+    QTimer timer; timer.setInterval(1000); connect(&timer,&QTimer::timeout,&dialog,refresh); connect(pause,&QCheckBox::toggled,&dialog,[&](bool paused){if (!paused) refresh();});
+    refresh(); timer.start(); dialog.exec(); timer.stop();
 }
 TrafficPage::~TrafficPage() { live_tick_.stop(); live_index_->set_enabled(false); delay_.stop(); poll_.stop(); retention_.stop(); if (stop_) stop_->store(true); if (job_.valid()) job_.wait(); }
 void TrafficPage::arm() {

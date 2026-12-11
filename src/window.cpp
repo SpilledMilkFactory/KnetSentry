@@ -805,7 +805,7 @@ void Window::start_capture() {
     const auto input = bridge ? QStringLiteral("Inline bridge %1 · gateway-facing %2 (both directions) · LAN-facing %3 · coverage unverified").arg(lan.name,bridge->gateway.name,bridge->downstream.name)
                        : source ? QStringLiteral("Dedicated input %1 (ingress only; TAP/mirror coverage unverified)").arg(source->name)
                               : QStringLiteral("LAN interface %1 (ordinary host visibility; coverage unverified)").arg(lan.name);
-    const auto message = QStringLiteral("Capture visible scoped IP traffic for %1 (%2)?\n\n%3. Only approve traffic you are authorized to monitor. Promiscuous mode cannot establish full visibility. Inline mode observes one operator-identified gateway-facing bridge port in both directions. Forwarding is provided by the existing OS bridge and continues independently of capture. Dedicated mirror inputs require external configuration. Capture does not change network configuration or inject packets. %4\n%5 Short header buffers may contain payload bytes; only metadata is analyzed. Stop capture, change interface or close the app to end observation.")
+    const auto message = QStringLiteral("Capture visible scoped IP traffic for %1 (%2)?\n\n%3. Only approve traffic you are authorized to monitor. Promiscuous mode cannot establish full visibility. Inline mode observes one operator-identified gateway-facing bridge port in both directions. Forwarding is provided by the existing OS bridge and continues independently of capture. Dedicated mirror inputs require external configuration. Capture does not change network configuration or inject packets. %4\n%5 Short header buffers may contain payload bytes; only metadata is analyzed. Bounded flow summaries are retained in memory for this capture session, even with recording and live Traffic disabled; aggregate counts are saved in session provenance. Stop capture, change interface or close the app to end observation.")
         .arg(lan.label, scope_text(lan.scope)+QStringLiteral("; IPv6: ")+(lan.ipv6_scopes.empty()?QStringLiteral("none supported; IPv4 only"):QString::fromStdString(scopes6_text(lan.ipv6_scopes))), input, promisc ? QStringLiteral("Promiscuous mode requested.") : QStringLiteral("Promiscuous mode disabled."), storage_.record ? (storage_.full_packets ? QStringLiteral("Raw PCAP recording enabled: full captured frames up to 65,535 bytes, including sensitive payloads, will be saved.") : QStringLiteral("Raw PCAP recording enabled: accepted snapshots up to 96 bytes will be saved to configured locations.")) : QStringLiteral("Raw PCAP recording disabled."));
     QMessageBox approval(QMessageBox::Question, QStringLiteral("Approve passive capture"), message + QStringLiteral("\nAdditional passive scopes: ") + (extra->empty()?QStringLiteral("none"):QString::fromStdString(monitor_prefixes_text(*extra))), QMessageBox::Yes | QMessageBox::No, this);
     approval.setTextFormat(Qt::PlainText); approval.setDefaultButton(QMessageBox::No);
@@ -815,7 +815,7 @@ void Window::start_capture() {
     QString error;
     capture_.recorded = {};
     if (storage_.record) capture_.recorded = [this](const QByteArray& data, quint32 wire, quint32 sec, quint32 usec) { storage_.packet(data, wire, sec, usec); };
-    if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets, source, bridge,*extra, storage_.record, traffic_page_->live_index())) {
+    if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets, source, bridge,*extra, storage_.record, traffic_page_->live_index(), traffic_page_->flows())) {
         stop_capture(QStringLiteral("Capture unavailable: ") + error + QStringLiteral(" Discovery remains available."),StatusTone::error); return;
     }
     capture_source_text_ = input + (extra->empty()?QString{}:QStringLiteral(" · Additional passive prefixes: %1").arg(QString::fromStdString(monitor_prefixes_text(*extra))));
@@ -890,6 +890,9 @@ void Window::checkpoint_capture(const QString& state,const QString& reason) {
     count("record_queue_admitted",q.admitted); count("record_queue_delivered",q.removed);
     count("record_queue_dropped",q.dropped); count("record_queue_dropped_bytes",q.dropped_bytes);
     count("invalid_recording_metadata",s.invalid_recording_metadata);
+    const auto f=traffic_page_->flows()->counters();
+    count("flows_created",f.created); count("flows_idle_expired",f.expired); count("flows_capacity_evicted",f.evicted);
+    count("flows_retained",f.retained); count("flows_peak",f.peak); count("flow_classified_packets",f.observed); count("flow_unclassified_packets",f.unclassified);
     count("rejected",s.rejected); count("poll_budget_hits",s.full_batches); count("omitted_link_packets",t.omitted_link_packets);
     row.insert(QStringLiteral("kernel_drops"),s.kernel_drops?QJsonValue(QString::number(*s.kernel_drops)):QJsonValue(QJsonValue::Null));
     row.insert(QStringLiteral("pcap_received"),s.kernel_received?QJsonValue(QString::number(*s.kernel_received)):QJsonValue(QJsonValue::Null));

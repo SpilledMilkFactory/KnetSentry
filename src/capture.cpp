@@ -162,6 +162,7 @@ bool Capture::poll(QString& error) {
     if (!still_available(lan_) || (monitor_ && !monitor_interface_available(lan_, *monitor_)) || (bridge_ && !inline_bridge_available(lan_, *bridge_))) {
         error = QStringLiteral("Approved LAN, dedicated input or inline bridge changed; fresh approval required."); return false;
     }
+    if (flows) flows->expire(now);
     auto* handle = backend_->handle;
     const unsigned budget = snaplen_ > 96 ? 64u : 256u;
     QElapsedTimer work; work.start();
@@ -177,9 +178,11 @@ bool Capture::poll(QString& error) {
         bool accepted=false;
         if (const auto packet=ethernet_ipv4(frame,header->len)) {
             accepted=traffic_.observe(packet->packet,now);
+            if (accepted && flows) flows->observe(*packet,now);
             if (accepted && live_index) live_index->observe(*packet,header->caplen,header->len,header->ts.tv_sec,header->ts.tv_usec);
         } else if (const auto packet6=ethernet_ipv6(frame,header->len)) {
             accepted=traffic_.observe6(packet6->packet);
+            if (accepted && flows) flows->observe(*packet6,now);
             if (accepted && live_index) live_index->observe(*packet6,header->caplen,header->len,header->ts.tv_sec,header->ts.tv_usec);
         }
         if (!accepted) ++stats_.rejected;

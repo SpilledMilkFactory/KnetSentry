@@ -3,14 +3,16 @@
 #include "traffic_core.hpp"
 #include "capture_queue.hpp"
 #include "live_traffic_index.hpp"
+#include "flow_tracker.hpp"
 #include <atomic>
 #include <thread>
 #include <array>
 #include <cstdlib>
 #include <iostream>
+#include <source_location>
 
 namespace {
-void check(bool value) { if (!value) std::abort(); }
+void check(bool value, std::source_location loc = std::source_location::current()) { if (!value) { std::cerr << loc.file_name() << ":" << loc.line() << " assertion failed\n"; std::abort(); } }
 ks::Ip ip(std::string_view text) { return *ks::parse_ipv4(text); }
 std::array<std::uint8_t, 34> frame(ks::Ip source, ks::Ip destination) {
     std::array<std::uint8_t, 34> f{};
@@ -155,7 +157,9 @@ int main() {
     six[12]=0x86; six[13]=0xdd; six[14]=0x60; six[19]=28; six[20]=6;
     std::copy(peer.begin(),peer.end(),six.begin()+22); std::copy(outside.begin(),outside.end(),six.begin()+38);
     six[54]=0xc0; six[55]=1; six[56]=1; six[57]=0xbb;
-    const auto m6=ethernet_ipv6(six,six.size()); check(m6 && m6->packet.bytes==68 && m6->destination_port==443u);
+    six[66]=0x50; six[67]=0x12;
+    const auto m6=ethernet_ipv6(six,six.size()); check(m6 && m6->packet.bytes==68 && m6->destination_port==443u && m6->tcp_flags==0x12u);
+    const auto short6=ethernet_ipv6(std::span(six).first(58),six.size()); check(short6 && short6->destination_port==443u && !short6->tcp_flags);
     for (std::size_t i=0;i<54;++i) check(!ethernet_ipv6(std::span(six).first(i),six.size()));
     check(!ethernet_ipv6(six,six.size()-1));
     t.reset(scope,{subnet}); check(t.observe6(m6->packet) && t.ipv6_total.packets==1 && t.outbound.packets==1 && t.non_host_outbound==1);
@@ -233,6 +237,41 @@ int main() {
     live.set_enabled(false); live.observe(*m,38u,78u,102,0); check(live.snapshot()->retained==0u);
     live.set_enabled(true); check(live.snapshot()->rows.empty()); live.end_session();
     std::cout << "Opt-in bounded live metadata, dual-stack/VLAN filters, revision, eviction, concurrency and session isolation: PASS\n";
+
+    auto base=frame(ip("192.168.1.2"),ip("192.168.1.3"));
+    std::vector<std::uint8_t> tcp(base.begin(),base.end()); tcp.resize(74);
+    tcp[34]=0x12; tcp[35]=0x34; tcp[36]=1; tcp[37]=187;
+    tcp[46]=0x50; tcp[47]=0x02;
+    auto first=ethernet_ipv4(tcp,tcp.size()); check(first && first->tcp_flags==2u);
+    auto truncated=ethernet_ipv4(std::span(tcp).first(38),tcp.size()); check(truncated && !truncated->tcp_flags && truncated->source_port);
+    tcp[46]=0x40; check(!ethernet_ipv4(tcp,tcp.size())->tcp_flags); tcp[46]=0x50;
+    tcp[21]=1; check(!ethernet_ipv4(tcp,tcp.size())->source_port && !ethernet_ipv4(tcp,tcp.size())->tcp_flags); tcp[21]=0;
+    FlowTracker flows;
+    flows.observe(*first,0); check(flows.counters().observed==0u);
+    flows.begin_session(); flows.observe(*first,10);
+    auto reverse=*first; std::swap(reverse.packet.source,reverse.packet.destination); std::swap(reverse.source_port,reverse.destination_port); reverse.tcp_flags=0x12u;
+    flows.observe(reverse,20); auto fs=flows.snapshot();
+    check(fs->rows.size()==1u && fs->rows[0].ab.count.packets==1u && fs->rows[0].ba.count.packets==1u);
+    check(fs->rows[0].ab.count.bytes==60u && fs->rows[0].ba.tcp_flags==0x12u && fs->rows[0].ab.tcp_flags==2u);
+    check(fs->rows[0].first_ms==10u && fs->rows[0].last_ms==20u && !flows.snapshot(fs->counters.revision));
+    auto other=*first; other.packet.vlan=30u; flows.observe(other,21); other.packet.vlan=40u; flows.observe(other,22);
+    flows.observe(*mv6,23); auto noports=*first; noports.source_port.reset(); flows.observe(noports,24);
+    check(flows.counters().retained==4u && flows.counters().observed==5u && flows.counters().unclassified==1u);
+    flows.expire(60020); check(flows.counters().expired==1u && flows.counters().retained==3u);
+    flows.observe(*first,60020); check(flows.snapshot()->rows.front().id==5u);
+    flows.end_session(); flows.expire(999999); flows.observe(*first,999999); check(!flows.counters().active && flows.counters().retained==4u);
+    flows.begin_session(); check(flows.counters().created==0u && flows.snapshot()->rows.empty());
+    for (unsigned i=0;i<FlowTracker::capacity;++i) { other=*first; other.source_port=i; flows.observe(other,i); }
+    other=*first; other.source_port=0u; flows.observe(other,4096);
+    other.source_port=5000u; flows.observe(other,4097);
+    fs=flows.snapshot(); check(fs->counters.retained==FlowTracker::capacity && fs->counters.evicted==1u && fs->counters.peak==FlowTracker::capacity && fs->rows.size()==FlowTracker::page_size);
+    other.source_port=1u; flows.observe(other,4098); check(flows.counters().evicted==2u);
+    flows.begin_session();
+    std::atomic_bool flow_done{false};
+    std::thread flow_producer([&]{for (unsigned i=0;i<5000u;++i) { auto item=*first; item.source_port=i; flows.observe(item,i); } flow_done.store(true);});
+    do { auto snapshot=flows.snapshot(); const auto& c=snapshot->counters; check(c.retained<=FlowTracker::capacity && c.created==c.retained+c.expired+c.evicted && snapshot->rows.size()<=FlowTracker::page_size); } while (!flow_done.load());
+    flow_producer.join(); check(flows.counters().observed==5000u && flows.counters().evicted==904u);
+    std::cout << "Stateful bidirectional flow tuples, TCP flag bounds, VLAN/IPv6 isolation, idle expiry, LRU and concurrent snapshots: PASS\n";
 
     std::cout << "IPv6 literal/prefix validation, bounded extension parsing, fragment handling, scoped dual-stack totals: PASS\n";
     std::cout << "Non-host observation counters and session reset: PASS\n";

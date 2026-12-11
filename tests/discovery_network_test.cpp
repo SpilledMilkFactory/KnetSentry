@@ -105,7 +105,8 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan) 
         check((four && (four->packet.vlan==30u || four->packet.vlan==0u)) || (six && six->packet.vlan==30u)); ++recorded;
     };
     auto live=std::make_shared<ks::LiveTrafficIndex>(); live->set_enabled(!expect_loss);
-    if (!capture.start(*lan, true, error, false, {}, *topology,*extra,expect_vlan,live)) {
+    auto flows=std::make_shared<ks::FlowTracker>();
+    if (!capture.start(*lan, true, error, false, {}, *topology,*extra,expect_vlan,live,flows)) {
         std::cerr << error.toStdString() << '\n'; return 1;
     }
     std::cout << "READY" << std::endl;
@@ -131,6 +132,9 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan) 
                         auto page=live->snapshot(); check(page && !page->active && page->received==18u && page->rows.size()==18u && page->evicted==0u && page->invalid==0u);
                         ks::PacketQuery tagged_query; tagged_query.vlan=30u; check(live->snapshot(tagged_query)->rows.size()==12u);
                         tagged_query.vlan=31u; check(live->snapshot(tagged_query)->rows.empty());
+                        const auto flow=flows->snapshot(); check(flow && !flow->counters.active && flow->counters.observed==18u && flow->counters.unclassified==0u && flow->rows.size()==3u);
+                        for (const auto& row:flow->rows) check((row.key.vlan==30u || row.key.vlan==0u) && row.ab.count.packets==3u && row.ba.count.packets==3u);
+                        std::cout << "Worker flow aggregation: three isolated dual-stack/VLAN address pairs: PASS\n";
                         std::cout << "Worker live index: 18 authorized observations; 12 tagged; wrong tag excluded: PASS\n";
                         capture.stop(); std::cout << "Inline tagged dual-stack and additional untagged subnet, unauthorized tag excluded: PASS\n"; return 0;
                     }
@@ -145,6 +149,8 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan) 
                     check(traffic.ipv6_total.packets==(expect_ipv6?6u:0u));
                     check(capture.quiesce(error)); check(capture.queue_stats().admitted==0u && capture.queue_stats().dropped==0u);
                     const auto page=live->snapshot(); check(page && !page->active && page->received==6u && page->rows.size()==6u && page->invalid==0u);
+                    const auto flow=flows->snapshot(); check(flow && !flow->counters.active && flow->counters.observed==6u && flow->rows.size()==1u && flow->rows[0].ab.count.packets==3u && flow->rows[0].ba.count.packets==3u);
+                    std::cout << "Worker bidirectional flow without recording: PASS\n";
                     std::cout << "Worker live index with raw recording disabled: six observations: PASS\n";
                     capture.stop(); std::cout << (expect_ipv6?"Inline IPv6 single-port bidirectional capture, six observations: PASS\n":"Inline single-port bidirectional capture, six observations: PASS\n"); return 0;
                 }

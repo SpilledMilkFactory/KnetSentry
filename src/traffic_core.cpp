@@ -108,10 +108,15 @@ std::optional<PacketMetadata> ethernet_ipv4(std::span<const std::uint8_t> frame,
         for (std::size_t n = 0; n < 4; ++n) value = (value << 8) | ip[offset + n];
         return value;
     };
-    PacketMetadata result{{address(12), address(16), length, ip[9],link->vlan}, {}, {}};
+    PacketMetadata result{{address(12), address(16), length, ip[9],link->vlan}, {}, {}, {}};
     const auto be16 = [&](std::size_t offset) { return (static_cast<unsigned>(ip[offset]) << 8) | ip[offset + 1]; };
     if ((result.packet.protocol == 6 || result.packet.protocol == 17) && (be16(6) & 0x1fffu) == 0 && ip.size() >= ihl + 4 && length >= ihl + 4) {
         result.source_port = be16(ihl); result.destination_port = be16(ihl + 2);
+        if (result.packet.protocol == 6 && ip.size() >= ihl + 20 && length >= ihl + 20) {
+            const auto tcp_length = static_cast<std::size_t>(ip[ihl+12] >> 4) * 4;
+            if (tcp_length >= 20 && tcp_length <= ip.size()-ihl && tcp_length <= length-ihl)
+                result.tcp_flags = ip[ihl+13];
+        }
     }
     return result;
 }
@@ -150,6 +155,10 @@ std::optional<PacketMetadata6> ethernet_ipv6(std::span<const std::uint8_t> frame
     if (!noninitial && (p.protocol==6 || p.protocol==17) && available(4)) {
         result.source_port=(static_cast<unsigned>(ip[offset])<<8)|ip[offset+1];
         result.destination_port=(static_cast<unsigned>(ip[offset+2])<<8)|ip[offset+3];
+        if (p.protocol == 6 && available(20)) {
+            const auto tcp_length = static_cast<std::size_t>(ip[offset+12] >> 4) * 4;
+            if (tcp_length >= 20 && available(tcp_length)) result.tcp_flags = ip[offset+13];
+        }
     }
     return result;
 }

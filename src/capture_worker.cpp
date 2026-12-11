@@ -19,7 +19,8 @@ struct CaptureWorker::State {
     std::atomic<bool> stop_requested{false};
     std::thread thread;
     std::shared_ptr<LiveTrafficIndex> live_index;
-    ~State() { stop_requested.store(true); if (thread.joinable()) thread.join(); if (live_index) live_index->end_session(); }
+    std::shared_ptr<FlowTracker> flows;
+    ~State() { stop_requested.store(true); if (thread.joinable()) thread.join(); if (live_index) live_index->end_session(); if (flows) flows->end_session(); }
 };
 CaptureWorker::CaptureWorker() = default;
 CaptureWorker::~CaptureWorker() {
@@ -29,13 +30,14 @@ CaptureWorker::~CaptureWorker() {
 bool CaptureWorker::active() const { return static_cast<bool>(state_); }
 bool CaptureWorker::start(const Lan& lan, bool promiscuous, QString& error, bool full_packets,
                           const std::optional<MonitorInterface>& source, const std::optional<InlineBridge>& bridge,
-                          const std::vector<MonitorPrefix>& extra, bool recording, std::shared_ptr<LiveTrafficIndex> live_index) {
+                          const std::vector<MonitorPrefix>& extra, bool recording, std::shared_ptr<LiveTrafficIndex> live_index, std::shared_ptr<FlowTracker> flows) {
     if (active()) { error=QStringLiteral("Stop the current capture before starting another"); return false; }
     if (recording && !recorded) { error=QStringLiteral("Recording consumer is unavailable"); return false; }
     try {
         state_ = std::make_unique<State>();
         auto* state = state_.get();
         state->live_index = std::move(live_index);
+        state->flows = std::move(flows);
         std::promise<QString> ready;
         auto result = ready.get_future();
         state->thread = std::thread([state, lan, promiscuous, full_packets, source, bridge, extra, recording,
@@ -44,6 +46,7 @@ bool CaptureWorker::start(const Lan& lan, bool promiscuous, QString& error, bool
             try {
                 Capture capture;
                 capture.live_index = state->live_index;
+                capture.flows = state->flows;
                 QString failure;
                 if (recording) capture.recorded = [state](const QByteArray& data, quint32 wire, quint32 sec, quint32 usec) {
                     state->queue.push({data, wire, sec, usec}, static_cast<std::size_t>(data.size()));
@@ -57,6 +60,7 @@ bool CaptureWorker::start(const Lan& lan, bool promiscuous, QString& error, bool
                     state->traffic = std::move(traffic); state->stats = capture.stats(); state->elapsed = capture.elapsed_ms(); ++state->generation;
                 };
                 if (state->live_index) state->live_index->begin_session();
+                if (state->flows) state->flows->begin_session();
                 publish(); ready.set_value(QString{}); started = true;
                 std::uint64_t published = 0;
                 while (!state->stop_requested.load()) {
@@ -77,6 +81,7 @@ bool CaptureWorker::start(const Lan& lan, bool promiscuous, QString& error, bool
                 else { std::lock_guard lock(state->mutex); state->failed = true; state->error = failure; }
             }
             if (started && state->live_index) state->live_index->end_session();
+            if (started && state->flows) state->flows->end_session();
         });
         error = result.get();
         if (!error.isEmpty()) { stop(); return false; }
@@ -116,6 +121,7 @@ bool CaptureWorker::quiesce(QString& error) {
     state_->stop_requested.store(true);
     if (state_->thread.joinable()) state_->thread.join();
     if (state_->live_index) state_->live_index->end_session();
+    if (state_->flows) state_->flows->end_session();
     drain(true); refresh_snapshot();
     std::lock_guard lock(state_->mutex);
     if (state_->failed) { error = state_->error; return false; }

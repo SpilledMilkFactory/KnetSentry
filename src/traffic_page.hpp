@@ -5,6 +5,7 @@
 #include "storage.hpp"
 #include "packet_index.hpp"
 #include "live_traffic_index.hpp"
+#include "flow_tracker.hpp"
 #include <QWidget>
 #include <QTimer>
 #include <QStringList>
@@ -28,7 +29,9 @@ public:
     void select_evidence(const QString& path, Address address, std::int64_t id, unsigned vlan = 0);
     std::function<void()> index_changed;
     std::shared_ptr<LiveTrafficIndex> live_index() const { return live_index_; }
+    std::shared_ptr<FlowTracker> flows() const { return flows_; }
 private:
+    void show_flows();
     struct JobResult { QString message; StatusTone tone{StatusTone::notice}; };
     void begin();
     void arm();
@@ -42,6 +45,7 @@ private:
     void show_live(bool force = false);
     Storage& storage_;
     QTimer delay_, poll_, retention_, live_tick_;
+    std::shared_ptr<FlowTracker> flows_{std::make_shared<FlowTracker>()};
     std::shared_ptr<LiveTrafficIndex> live_index_{std::make_shared<LiveTrafficIndex>()};
     std::optional<std::uint64_t> live_revision_, live_epoch_;
     PacketQuery live_query_;
