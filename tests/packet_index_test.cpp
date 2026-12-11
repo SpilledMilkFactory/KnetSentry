@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "packet_index.hpp"
+#include "live_traffic_index.hpp"
 #include "findings.hpp"
 #include <sqlite3.h>
 #include <array>
@@ -63,12 +64,25 @@ int main() try {
         packet(f, frame()); packet(f, frame(17)); packet(f, frame(6, true)); packet(f, frame(1)); packet(f, frame(6), 100, true, false, 34);
         auto bad = frame(); bad[14] = 0x65; packet(f, bad);
     }
+    // The live view sees the very same packet before any completed import.
+    // Its sequence is intentionally not a durable packet or segment identity.
+    ks::LiveTrafficIndex live; live.set_enabled(true); live.begin_session();
+    const auto metadata=ks::ethernet_ipv4(frame(),54); CHECK(metadata);
+    live.observe(*metadata,42u,54u,100,123456);
+    const auto live_rows=live.snapshot(); CHECK(live_rows && live_rows->rows.size()==1u && !std::filesystem::exists(db));
     CHECK(import(1) == ks::ImportStatus::imported); CHECK(result.indexed == 5 && result.skipped == 1);
     CHECK(import(1) == ks::ImportStatus::already); CHECK(ks::segment_status(db, name(1), error) == ks::SegmentStatus::present);
     auto rows = ks::query_packets(db, {}, error); CHECK(rows && rows->size() == 5);
     CHECK(rows->back().source == *ks::parse_ipv4("192.168.1.2") && rows->back().destination == *ks::parse_ipv4("192.168.1.10"));
     CHECK(rows->back().time_us == 100123456 && rows->back().source_port == 49153 && rows->back().destination_port == 443);
     CHECK(rows->back().ip_bytes == 40 && rows->back().captured_bytes == 42 && rows->back().wire_bytes == 54);
+    const auto& observed=live_rows->rows.front(); const auto& saved=rows->back();
+    CHECK(observed.segment.empty() && !saved.segment.empty() && observed.time_us==saved.time_us && observed.source==saved.source && observed.destination==saved.destination);
+    CHECK(observed.protocol==saved.protocol && observed.source_port==saved.source_port && observed.destination_port==saved.destination_port && observed.ip_bytes==saved.ip_bytes && observed.captured_bytes==saved.captured_bytes && observed.wire_bytes==saved.wire_bytes && observed.vlan==saved.vlan);
+    live.end_session(); live.set_enabled(false); CHECK(live.snapshot()->rows.empty());
+    CHECK(scalar(db,"SELECT count(*) FROM packets")==5);
+    std::cout << "Live metadata parity, memory-only identity and completed-PCAP duplicate exclusion: PASS\n";
+
     CHECK(!rows->at(2).source_port && !rows->at(0).source_port && !rows->at(1).source_port);
     CHECK(scalar(db, "SELECT count(*) FROM packet_details WHERE source_ip='192.168.1.2' AND destination_ip='192.168.1.10'") == 5);
     ks::PacketQuery query; query.protocol = 17; query.address = *ks::parse_ipv4("192.168.1.10");

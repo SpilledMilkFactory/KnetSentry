@@ -815,7 +815,7 @@ void Window::start_capture() {
     QString error;
     capture_.recorded = {};
     if (storage_.record) capture_.recorded = [this](const QByteArray& data, quint32 wire, quint32 sec, quint32 usec) { storage_.packet(data, wire, sec, usec); };
-    if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets, source, bridge,*extra, storage_.record)) {
+    if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets, source, bridge,*extra, storage_.record, traffic_page_->live_index())) {
         stop_capture(QStringLiteral("Capture unavailable: ") + error + QStringLiteral(" Discovery remains available."),StatusTone::error); return;
     }
     capture_source_text_ = input + (extra->empty()?QString{}:QStringLiteral(" · Additional passive prefixes: %1").arg(QString::fromStdString(monitor_prefixes_text(*extra))));
