@@ -609,6 +609,16 @@ struct WindowTest {
             live->end_session(); live_page.select_address(*parse_ipv4("192.168.1.2"));
             check(!toggle->isChecked() && live_location->isEnabled() && live_table->rowCount()==1 && live_table->item(0,9)->text().endsWith(QStringLiteral(" / 1")));
             check(live->snapshot()->rows.empty());
+            auto flows=live_page.flows(); flows->begin_session(); flows->observe(*meta,100); flows->end_session();
+            auto* flow_button=live_page.findChild<QPushButton*>(QStringLiteral("viewCurrentFlows")); check(flow_button);
+            QTimer::singleShot(0,&live_page,[&]{
+                auto* flow_table=live_page.findChild<QTableWidget*>(QStringLiteral("currentFlows")); check(flow_table && flow_table->rowCount()==1);
+                check(flow_table->item(0,2)->text()==QStringLiteral("UDP") && flow_table->item(0,5)->text()==QStringLiteral("1"));
+                auto* flow_status=live_page.findChild<QLabel*>(QStringLiteral("flowStatus")); check(flow_status && flow_status->text().contains(QStringLiteral("Capture inactive")));
+                auto* dlg=qobject_cast<QDialog*>(flow_table->window()); check(dlg); dlg->reject();
+            });
+            flow_button->click(); check(!toggle->isChecked() && live_table->rowCount()==1);
+            std::cout << "Offline flow viewer, stopped-session metadata and unchanged saved Traffic: PASS\n";
             std::cout << "Offline live Traffic timer, default-off, filters and separate saved evidence: PASS\n";
         }
 

@@ -32,6 +32,7 @@ struct Packet {
 struct PacketMetadata {
     Packet packet;
     std::optional<unsigned> source_port, destination_port;
+    std::optional<unsigned> tcp_flags;
 };
 // Shared structural parser for live and recorded Ethernet IPv4 frames, including a visible single 802.1Q tag.
 // Ports are present only for initial TCP/UDP fragments with captured port bytes.
@@ -39,7 +40,8 @@ std::optional<PacketMetadata> ethernet_ipv4(std::span<const std::uint8_t> header
 // Legacy untagged-only helper. Live multi-scope capture uses Traffic::observe after structural parsing.
 std::optional<Packet> ipv4_packet(std::span<const std::uint8_t> header, std::size_t wire_bytes, const Scope& scope);
 struct Packet6 { Ip6 source{}, destination{}; unsigned bytes{}; std::uint8_t protocol{}; unsigned vlan{}; };
-struct PacketMetadata6 { Packet6 packet; std::optional<unsigned> source_port, destination_port; };
+struct PacketMetadata6 { Packet6 packet; std::optional<unsigned> source_port, destination_port;
+    std::optional<unsigned> tcp_flags; };
 std::optional<PacketMetadata6> ethernet_ipv6(std::span<const std::uint8_t> frame, std::size_t wire_bytes);
 std::string capture_filter(const Scope& scope, const std::vector<Scope6>& ipv6_scopes = {}, const std::vector<MonitorPrefix>& extra = {});
 struct Count {
