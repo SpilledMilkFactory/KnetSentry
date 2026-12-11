@@ -269,7 +269,13 @@ int main() {
     flows.begin_session();
     std::atomic_bool flow_done{false};
     std::thread flow_producer([&]{for (unsigned i=0;i<5000u;++i) { auto item=*first; item.source_port=i; flows.observe(item,i); } flow_done.store(true);});
-    do { auto snapshot=flows.snapshot(); const auto& c=snapshot->counters; check(c.retained<=FlowTracker::capacity && c.created==c.retained+c.expired+c.evicted && snapshot->rows.size()<=FlowTracker::page_size); } while (!flow_done.load());
+    do {
+        const auto snapshot = flows.snapshot();
+        const auto& flow_counts = snapshot->counters;
+        check(flow_counts.retained <= FlowTracker::capacity &&
+              flow_counts.created == flow_counts.retained + flow_counts.expired + flow_counts.evicted &&
+              snapshot->rows.size() <= FlowTracker::page_size);
+    } while (!flow_done.load());
     flow_producer.join(); check(flows.counters().observed==5000u && flows.counters().evicted==904u);
     std::cout << "Stateful bidirectional flow tuples, TCP flag bounds, VLAN/IPv6 isolation, idle expiry, LRU and concurrent snapshots: PASS\n";
 
