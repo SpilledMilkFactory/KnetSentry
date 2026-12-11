@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "window.hpp"
+#include "traffic_page.hpp"
 #include "identity_network.hpp"
 #include "service_dialog.hpp"
 #include "cve_page.hpp"
@@ -14,6 +15,7 @@
 #include <QApplication>
 #include <QMessageBox>
 #include <QAbstractButton>
+#include <QCheckBox>
 #include <QVariant>
 #include <QImage>
 #include <QPainter>
@@ -580,6 +582,36 @@ struct WindowTest {
         check(history->item(0, 1)->text() == QStringLiteral("192.168.1.2"));
         check(history->item(0, 3)->text() == QStringLiteral("UDP") && history->item(0, 5)->text() == QStringLiteral("53"));
         run_index(); check(history->rowCount() == 1 && index_status->text().contains(QStringLiteral("Already indexed 1")));
+        {
+            // Separate visible offscreen page: the production timer, filters,
+            // and saved/live view transitions run without a physical interface.
+            TrafficPage live_page(w.storage_,true); live_page.resize(1000,500); live_page.show();
+            auto* toggle=live_page.findChild<QCheckBox*>(QStringLiteral("indexLiveTraffic"));
+            auto* live_table=live_page.findChild<QTableWidget*>(QStringLiteral("packetHistory"));
+            auto* live_location=live_page.findChild<QComboBox*>(QStringLiteral("packetIndexLocation"));
+            auto* live_filter=live_page.findChild<QLineEdit*>(QStringLiteral("packetVlanFilter"));
+            auto* live_search=live_page.findChild<QPushButton*>(QStringLiteral("packetSearchNewest"));
+            auto* live_status=live_page.findChild<QLabel*>(QStringLiteral("packetQueryStatus"));
+            check(toggle && live_table && live_location && live_filter && live_search && live_status);
+            check(!toggle->isChecked() && live_table->rowCount()==1);
+            auto live=live_page.live_index(); live->begin_session();
+            const auto meta=ethernet_ipv4(std::span(reinterpret_cast<const std::uint8_t*>(packet.constData()),static_cast<std::size_t>(packet.size())),42u); check(meta.has_value());
+            live->observe(*meta,42u,42u,101,1); check(live->snapshot()->rows.empty());
+            toggle->setChecked(true); check(!live_location->isEnabled() && live_table->rowCount()==0);
+            live->observe(*meta,42u,42u,101,1); live->observe(*meta,42u,42u,101,2);
+            QElapsedTimer wait; wait.start();
+            while (live_table->rowCount()!=2 && wait.elapsed()<1500) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
+            check(live_table->rowCount()==2 && live_table->item(0,0)->text()==QStringLiteral("1970-01-01 00:01:41.000002"));
+            check(live_table->item(0,9)->text().startsWith(QStringLiteral("Live / ")) && live_table->item(0,5)->text()==QStringLiteral("53"));
+            live_filter->setText(QStringLiteral("30")); live_search->click(); check(live_table->rowCount()==0);
+            live_filter->setText(QStringLiteral("4095")); live_search->click(); check(live_status->text().contains(QStringLiteral("0–4094")));
+            live_filter->setText(QStringLiteral("0")); live_search->click(); check(live_table->rowCount()==2);
+            live->end_session(); live_page.select_address(*parse_ipv4("192.168.1.2"));
+            check(!toggle->isChecked() && live_location->isEnabled() && live_table->rowCount()==1 && live_table->item(0,9)->text().endsWith(QStringLiteral(" / 1")));
+            check(live->snapshot()->rows.empty());
+            std::cout << "Offline live Traffic timer, default-off, filters and separate saved evidence: PASS\n";
+        }
+
         // The original file remains present while its indexed drive is absent.
         // Its small processing hint prevents a duplicate on the fallback.
         w.storage_.stop_recording();

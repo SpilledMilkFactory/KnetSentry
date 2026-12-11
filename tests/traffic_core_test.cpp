@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "traffic_core.hpp"
 #include "capture_queue.hpp"
+#include "live_traffic_index.hpp"
 #include <atomic>
 #include <thread>
 #include <array>
@@ -203,6 +204,36 @@ int main() {
     check(t.tagged_total.packets==3 && t.ipv6_total.packets==1);
     check(capture_filter(scope,{subnet},*extra).find("vlan and (")!=std::string::npos);
     std::cout << "Explicit VLAN/prefix approval, dual-stack tags, wrong scope and map isolation: PASS\n";
+    // No payload or raw-recording dependency. Admission follows the existing
+    // scope gate, while live filtering and memory limits are independent.
+    LiveTrafficIndex live;
+    live.begin_session(); live.observe(*m,38u,78u,100,1);
+    check(!live.enabled() && live.snapshot()->rows.empty());
+    live.set_enabled(true);
+    live.observe(*m,38u,78u,100,1);
+    live.observe(*mv6,static_cast<unsigned>(tagged6.size()),static_cast<unsigned>(tagged6.size()),100,2);
+    auto page=live.snapshot(); check(page && page->active && page->received==2u && page->rows.size()==2u);
+    check(page->rows.front().source==Address(tagged_peer) && page->rows.front().vlan==30u && page->rows.front().segment.empty());
+    check(page->rows.back().time_us==100000001 && page->rows.back().captured_bytes==38u && page->rows.back().wire_bytes==78u);
+    check(!live.snapshot({},page->revision));
+    PacketQuery filter; filter.address=Address(tagged_peer); filter.vlan=30u; filter.protocol=6u; filter.port=mv6->destination_port;
+    check(live.snapshot(filter)->rows.size()==1u); filter.vlan=31u; check(live.snapshot(filter)->rows.empty());
+    filter={}; filter.cutoff_us=100000002; check(live.snapshot(filter)->rows.size()==1u);
+    live.observe(*m,38u,78u,100,1000000); check(live.snapshot()->invalid==1u);
+    for (std::size_t i=0;i<LiveTrafficIndex::capacity;++i) live.observe(*m,38u,78u,101,0);
+    page=live.snapshot(); check(page->retained==LiveTrafficIndex::capacity && page->evicted==2u && page->rows.size()==LiveTrafficIndex::page_size);
+    check(page->rows.front().id>page->rows.back().id && page->received==LiveTrafficIndex::capacity+2u);
+    live.end_session(); check(!live.snapshot()->active && live.snapshot()->retained==LiveTrafficIndex::capacity);
+    live.observe(*m,38u,78u,101,0); check(live.snapshot()->received==LiveTrafficIndex::capacity+2u);
+    live.begin_session(); check(live.snapshot()->active && live.snapshot()->rows.empty());
+    std::atomic_bool live_done{false};
+    std::thread live_producer([&]{for (unsigned i=0;i<5000u;++i) live.observe(*m,38u,78u,102,i); live_done.store(true);});
+    do { const auto state=live.snapshot(); check(state->retained<=LiveTrafficIndex::capacity && state->rows.size()<=LiveTrafficIndex::page_size && state->received==state->retained+state->evicted); } while (!live_done.load());
+    live_producer.join(); check(live.snapshot()->received==5000u);
+    live.set_enabled(false); live.observe(*m,38u,78u,102,0); check(live.snapshot()->retained==0u);
+    live.set_enabled(true); check(live.snapshot()->rows.empty()); live.end_session();
+    std::cout << "Opt-in bounded live metadata, dual-stack/VLAN filters, revision, eviction, concurrency and session isolation: PASS\n";
+
     std::cout << "IPv6 literal/prefix validation, bounded extension parsing, fragment handling, scoped dual-stack totals: PASS\n";
     std::cout << "Non-host observation counters and session reset: PASS\n";
     std::cout << "Third-party mirrored IPv4 traffic and scope exclusion: PASS\n";

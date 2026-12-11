@@ -4,6 +4,7 @@
 #include "discovery.hpp"
 #include "traffic_core.hpp"
 #include "capture_queue.hpp"
+#include "live_traffic_index.hpp"
 #include <QElapsedTimer>
 #include <QByteArray>
 #include <memory>
@@ -38,6 +39,7 @@ struct CaptureStats {
 // Each nonblocking poll has a fixed work budget.
 class Capture final {
 public:
+    std::shared_ptr<LiveTrafficIndex> live_index;
     Capture();
     ~Capture();
     Capture(const Capture&) = delete;
@@ -79,7 +81,8 @@ public:
     bool start(const Lan&, bool promiscuous, QString& error, bool full_packets = false,
                const std::optional<MonitorInterface>& source = {},
                const std::optional<InlineBridge>& bridge = {},
-               const std::vector<MonitorPrefix>& extra = {}, bool recording = false);
+               const std::vector<MonitorPrefix>& extra = {}, bool recording = false,
+               std::shared_ptr<LiveTrafficIndex> live_index = {});
     bool active() const;
     bool poll(QString& error);
     // Stop acquisition, join, drain the bounded queue and retain final statistics.

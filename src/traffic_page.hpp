@@ -4,6 +4,7 @@
 #include "status_message.hpp"
 #include "storage.hpp"
 #include "packet_index.hpp"
+#include "live_traffic_index.hpp"
 #include <QWidget>
 #include <QTimer>
 #include <QStringList>
@@ -26,6 +27,7 @@ public:
     void locations_changed();
     void select_evidence(const QString& path, Address address, std::int64_t id, unsigned vlan = 0);
     std::function<void()> index_changed;
+    std::shared_ptr<LiveTrafficIndex> live_index() const { return live_index_; }
 private:
     struct JobResult { QString message; StatusTone tone{StatusTone::notice}; };
     void begin();
@@ -33,18 +35,27 @@ private:
     void finished();
     void refresh_locations();
     void show_page(bool older, std::int64_t anchor = 0);
+    bool read_filters(PacketQuery& query);
+    void render_rows(const std::vector<IndexedPacket>& rows, bool live);
+    void set_live_mode(bool enabled, bool refresh = true);
+    void leave_live_mode();
+    void show_live(bool force = false);
     Storage& storage_;
-    QTimer delay_, poll_, retention_;
+    QTimer delay_, poll_, retention_, live_tick_;
+    std::shared_ptr<LiveTrafficIndex> live_index_{std::make_shared<LiveTrafficIndex>()};
+    std::optional<std::uint64_t> live_revision_, live_epoch_;
+    PacketQuery live_query_;
+    bool live_filters_valid_{}, live_paused_{};
     std::future<JobResult> job_;
     std::shared_ptr<std::atomic_bool> stop_;
     bool pending_full_{}, pending_maintenance_{}, temporary_{}, older_page_{};
     QStringList pending_files_;
     std::shared_ptr<std::atomic_uint64_t> progress_;
-    QCheckBox* automatic_{};
+    QCheckBox *automatic_{}, *live_{};
     QComboBox *locations_{}, *protocol_{};
     QLineEdit *address_{}, *port_{}, *vlan_{};
-    QLabel *status_{}, *query_status_{};
-    QPushButton *start_{}, *cancel_{}, *older_{};
+    QLabel *status_{}, *query_status_{}, *title_{}, *description_{};
+    QPushButton *start_{}, *cancel_{}, *older_{}, *reload_{};
     QTableWidget* table_{};
     PacketQuery query_;
     QString query_path_;

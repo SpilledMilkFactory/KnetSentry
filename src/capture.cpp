@@ -175,8 +175,13 @@ bool Capture::poll(QString& error) {
         if (!header || !data || header->caplen > snaplen_) { ++stats_.rejected; continue; }
         const auto frame=std::span<const std::uint8_t>(data,header->caplen);
         bool accepted=false;
-        if (const auto packet=ethernet_ipv4(frame,header->len)) accepted=traffic_.observe(packet->packet,now);
-        else if (const auto packet6=ethernet_ipv6(frame,header->len)) accepted=traffic_.observe6(packet6->packet);
+        if (const auto packet=ethernet_ipv4(frame,header->len)) {
+            accepted=traffic_.observe(packet->packet,now);
+            if (accepted && live_index) live_index->observe(*packet,header->caplen,header->len,header->ts.tv_sec,header->ts.tv_usec);
+        } else if (const auto packet6=ethernet_ipv6(frame,header->len)) {
+            accepted=traffic_.observe6(packet6->packet);
+            if (accepted && live_index) live_index->observe(*packet6,header->caplen,header->len,header->ts.tv_sec,header->ts.tv_usec);
+        }
         if (!accepted) ++stats_.rejected;
         else if (recorded) {
             if (header->ts.tv_sec >= 0 && static_cast<std::uint64_t>(header->ts.tv_sec) <= 0xffffffffULL && header->ts.tv_usec >= 0 && header->ts.tv_usec < 1000000)

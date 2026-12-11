@@ -16,6 +16,8 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QScrollBar>
+#include <QItemSelectionModel>
 #include <QSaveFile>
 #include <QStorageInfo>
 #include <QStringList>
@@ -154,24 +156,26 @@ QString run_job(const std::vector<Location>& raw, const std::vector<Location>& i
 TrafficPage::TrafficPage(Storage& storage, bool temporary, QWidget* parent) : QWidget(parent), storage_(storage), temporary_(temporary) {
     auto* layout = new QVBoxLayout(this);
     auto* heading = new QHBoxLayout;
-    auto* title = new QLabel(QStringLiteral("Saved Network Traffic:"), this); title->setObjectName(QStringLiteral("trafficTitle")); auto font = title->font(); font.setPointSize(font.pointSize()+5); font.setBold(true); title->setFont(font); heading->addWidget(title, 0, Qt::AlignVCenter);
-    auto* note = new QLabel(QStringLiteral("Process completed PCAP files from configured raw folders into SQLite metadata rows. Active partial files and packet payloads are not indexed. Choose a saved indexed location to inspect its records; no network activity is generated."), this); note->setObjectName(QStringLiteral("trafficDescription")); note->setWordWrap(true); heading->addWidget(note, 1); layout->addLayout(heading);
+    title_ = new QLabel(QStringLiteral("Saved Network Traffic:"), this); title_->setObjectName(QStringLiteral("trafficTitle")); auto font = title_->font(); font.setPointSize(font.pointSize()+5); font.setBold(true); title_->setFont(font); heading->addWidget(title_, 0, Qt::AlignVCenter);
+    description_ = new QLabel(QStringLiteral("Process completed PCAP files from configured raw folders into SQLite metadata rows. Active partial files and packet payloads are not indexed. Choose a saved indexed location to inspect its records; no network activity is generated."), this); description_->setObjectName(QStringLiteral("trafficDescription")); description_->setWordWrap(true); heading->addWidget(description_, 1); layout->addLayout(heading);
     auto* controls = new QHBoxLayout;
     start_ = new QPushButton(QStringLiteral("Index saved captures"), this); cancel_ = new QPushButton(QStringLiteral("Cancel indexing"), this); cancel_->setEnabled(false);
     automatic_ = new QCheckBox(QStringLiteral("Automatically index completed recordings"), this); automatic_->setChecked(storage_.auto_index);
-    controls->addWidget(start_); controls->addWidget(cancel_); controls->addWidget(automatic_); controls->addStretch(); layout->addLayout(controls);
+    live_ = new QCheckBox(QStringLiteral("Index Live Traffic"), this); live_->setObjectName(QStringLiteral("indexLiveTraffic"));
+    live_->setToolTip(QStringLiteral("Show recent authorized packet metadata as it arrives, in a bounded memory-only index. Does not start capture, record packets, or change saved SQLite indexing. Uncheck to clear live observations and return to saved traffic."));
+    controls->addWidget(start_); controls->addWidget(cancel_); controls->addWidget(automatic_); controls->addWidget(live_); controls->addStretch(); layout->addLayout(controls);
     status_ = new QLabel(QStringLiteral("No indexing pass yet"), this); status_->setTextFormat(Qt::PlainText); status_->setWordWrap(true); status_->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(status_); mark_status(status_,StatusTone::notice);
     auto* filters = new QHBoxLayout;
     locations_ = new QComboBox(this); locations_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); locations_->setMinimumContentsLength(18);
-    auto* reload = new QPushButton(QStringLiteral("Refresh locations"), this);
+    reload_ = new QPushButton(QStringLiteral("Refresh locations"), this);
     address_ = new QLineEdit(this); address_->setObjectName(QStringLiteral("packetAddressFilter")); address_->setPlaceholderText(QStringLiteral("Exact IPv4/IPv6 (optional)")); address_->setMaxLength(39);
     protocol_ = new QComboBox(this); protocol_->addItem(QStringLiteral("All protocols"), -1); protocol_->addItem(QStringLiteral("TCP"), 6); protocol_->addItem(QStringLiteral("UDP"), 17); protocol_->addItem(QStringLiteral("ICMP"), 1); protocol_->addItem(QStringLiteral("ICMPv6"), 58);
     port_ = new QLineEdit(this); port_->setPlaceholderText(QStringLiteral("Port (optional)")); port_->setMaxLength(5); port_->setMaximumWidth(125);
     vlan_=new QLineEdit(this); vlan_->setObjectName(QStringLiteral("packetVlanFilter")); vlan_->setMaxLength(4); vlan_->setMaximumWidth(105);
     vlan_->setPlaceholderText(QStringLiteral("VLAN (optional)")); vlan_->setToolTip(QStringLiteral("Blank: all observed tags; 0: untagged; 1–4094: exact VLAN ID."));
-    auto* search = new QPushButton(QStringLiteral("Search / newest"), this); older_ = new QPushButton(QStringLiteral("Older rows"), this); older_->setEnabled(false);
-    filters->addWidget(locations_, 1); filters->addWidget(reload); filters->addWidget(address_); filters->addWidget(protocol_); filters->addWidget(port_); filters->addWidget(vlan_); filters->addWidget(search); filters->addWidget(older_); layout->addLayout(filters);
-    query_status_ = new QLabel(this); query_status_->setTextFormat(Qt::PlainText); query_status_->setWordWrap(true); layout->addWidget(query_status_);
+    auto* search = new QPushButton(QStringLiteral("Search / newest"), this); search->setObjectName(QStringLiteral("packetSearchNewest")); older_ = new QPushButton(QStringLiteral("Older rows"), this); older_->setEnabled(false);
+    filters->addWidget(locations_, 1); filters->addWidget(reload_); filters->addWidget(address_); filters->addWidget(protocol_); filters->addWidget(port_); filters->addWidget(vlan_); filters->addWidget(search); filters->addWidget(older_); layout->addLayout(filters);
+    query_status_ = new QLabel(this); query_status_->setObjectName(QStringLiteral("packetQueryStatus")); query_status_->setTextFormat(Qt::PlainText); query_status_->setWordWrap(true); layout->addWidget(query_status_);
     table_ = new QTableWidget(0, 11, this); install_table_copy_menu(table_); table_->setObjectName(QStringLiteral("packetHistory")); table_->setHorizontalHeaderLabels({QStringLiteral("UTC capture time"), QStringLiteral("Source"), QStringLiteral("Destination"), QStringLiteral("Protocol"), QStringLiteral("Src port"), QStringLiteral("Dst port"), QStringLiteral("IP bytes"), QStringLiteral("Captured bytes"), QStringLiteral("Wire bytes"), QStringLiteral("PCAP / record"),QStringLiteral("Observed VLAN")});
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setAlternatingRowColors(true); table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(0, 210); table_->setColumnWidth(1, 125); table_->setColumnWidth(2, 125); layout->addWidget(table_, 1);
     start_->setObjectName(QStringLiteral("indexSavedCaptures")); status_->setObjectName(QStringLiteral("indexStatus")); locations_->setObjectName(QStringLiteral("packetIndexLocation"));
@@ -181,7 +185,7 @@ TrafficPage::TrafficPage(Storage& storage, bool temporary, QWidget* parent) : QW
         storage_.auto_index = enabled; storage_.persist();
         if (enabled) schedule(); else { pending_full_ = false; pending_files_.clear(); if (!pending_maintenance_) delay_.stop(); }
     });
-    connect(reload, &QPushButton::clicked, this, [this] { refresh_locations(); show_page(false); });
+    connect(reload_, &QPushButton::clicked, this, [this] { refresh_locations(); show_page(false); });
     connect(locations_, &QComboBox::currentIndexChanged, this, [this] { show_page(false); });
     connect(search, &QPushButton::clicked, this, [this] { show_page(false); });
     connect(older_, &QPushButton::clicked, this, [this] { show_page(true); });
@@ -189,10 +193,13 @@ TrafficPage::TrafficPage(Storage& storage, bool temporary, QWidget* parent) : QW
     delay_.setSingleShot(true); delay_.setInterval(15000); connect(&delay_, &QTimer::timeout, this, [this] { begin(); });
     poll_.setInterval(250); connect(&poll_, &QTimer::timeout, this, [this] { finished(); });
     retention_.setInterval(60000); connect(&retention_, &QTimer::timeout, this, [this] { if (storage_.index_days > 0) { pending_maintenance_ = true; arm(); } });
+    live_tick_.setInterval(500);
+    connect(&live_tick_, &QTimer::timeout, this, [this] { if (isVisible()) show_live(); });
+    connect(live_, &QCheckBox::toggled, this, [this](bool enabled) { set_live_mode(enabled); });
     refresh_locations(); show_page(false);
     if (!temporary_) { retention_.start(); schedule(); if (storage_.index_days > 0) { pending_maintenance_ = true; arm(); } }
 }
-TrafficPage::~TrafficPage() { delay_.stop(); poll_.stop(); retention_.stop(); if (stop_) stop_->store(true); if (job_.valid()) job_.wait(); }
+TrafficPage::~TrafficPage() { live_tick_.stop(); live_index_->set_enabled(false); delay_.stop(); poll_.stop(); retention_.stop(); if (stop_) stop_->store(true); if (job_.valid()) job_.wait(); }
 void TrafficPage::arm() {
     if (!job_.valid() && !delay_.isActive() && (pending_full_ || pending_maintenance_ || !pending_files_.isEmpty())) delay_.start();
 }
@@ -203,11 +210,13 @@ void TrafficPage::schedule(const QString& path) {
     arm();
 }
 void TrafficPage::select_address(Ip address) {
+    leave_live_mode();
     vlan_->setText(QStringLiteral("0"));
     address_->setText(QString::fromStdString(address_text(address))); protocol_->setCurrentIndex(0); port_->clear();
     refresh_locations(); show_page(false);
 }
 void TrafficPage::select_evidence(const QString& path, Address address, std::int64_t id, unsigned vlan) {
+    leave_live_mode();
     refresh_locations();
     const int found = locations_->findData(path);
     if (found < 0) { table_->setRowCount(0); older_->setEnabled(false); status_message(query_status_,StatusTone::warning,QStringLiteral("Finding index is no longer available.")); return; }
@@ -219,7 +228,10 @@ void TrafficPage::locations_changed() {
     // A job uses a copied configuration. Stop it at the next packet boundary;
     // completed commits remain valid, then start a fresh pass if enabled.
     if (stop_) stop_->store(true);
-    refresh_locations(); show_page(false); schedule();
+    refresh_locations();
+    if (!live_->isChecked()) show_page(false);
+    else { live_query_.cutoff_us=cutoff(storage_.index_days); live_revision_.reset(); }
+    schedule();
     if (storage_.index_days > 0) { pending_maintenance_ = true; arm(); }
 }
 void TrafficPage::begin() {
@@ -249,7 +261,7 @@ void TrafficPage::finished() {
     catch (const std::exception& e) { status_message(status_,StatusTone::error,QStringLiteral("Indexing failed: ") + QString::fromUtf8(e.what())); }
     stop_.reset(); start_->setEnabled(true); cancel_->setEnabled(false);
     const auto old_path = locations_->currentData().toString(); refresh_locations();
-    if (!older_page_ || old_path != locations_->currentData().toString() || storage_.index_days > 0) show_page(false);
+    if (!live_->isChecked() && (!older_page_ || old_path != locations_->currentData().toString() || storage_.index_days > 0)) show_page(false);
     if (index_changed) index_changed();
     arm();
 }
@@ -262,47 +274,126 @@ void TrafficPage::refresh_locations() {
     }
     const int n = locations_->findData(previous); if (n >= 0) locations_->setCurrentIndex(n);
 }
+void TrafficPage::set_live_mode(bool enabled, bool refresh) {
+    live_index_->set_enabled(enabled);
+    live_revision_.reset(); live_epoch_.reset(); live_paused_ = false; live_filters_valid_ = false;
+    title_->setText(enabled ? QStringLiteral("Live Network Traffic:") : QStringLiteral("Saved Network Traffic:"));
+    description_->setText(enabled ? QStringLiteral("Recent authorized packet metadata in memory, not saved evidence. Capture must be started separately. Completed PCAP indexing remains independent.") : QStringLiteral("Process completed PCAP files from configured raw folders into SQLite metadata rows. Active partial files and packet payloads are not indexed. Choose a saved indexed location to inspect its records; no network activity is generated."));
+    locations_->setEnabled(!enabled); reload_->setEnabled(!enabled); older_->setEnabled(false);
+    table_->setRowCount(0); table_->scrollToTop();
+    table_->horizontalHeaderItem(9)->setText(enabled ? QStringLiteral("Live observation (not saved ID)") : QStringLiteral("PCAP / record"));
+    if (enabled) live_tick_.start(); else live_tick_.stop();
+    if (refresh) show_page(false);
+}
+void TrafficPage::leave_live_mode() {
+    if (!live_->isChecked()) return;
+    const QSignalBlocker block(live_); live_->setChecked(false); set_live_mode(false, false);
+}
+bool TrafficPage::read_filters(PacketQuery& query) {
+    query = {}; query.cutoff_us = cutoff(storage_.index_days);
+    if (!address_->text().trimmed().isEmpty()) {
+        query.address = parse_address(address_->text().trimmed().toStdString());
+        if (!query.address) { status_message(query_status_,StatusTone::warning,QStringLiteral("Enter a numeric IPv4 or IPv6 address.")); return false; }
+    }
+    if (!vlan_->text().trimmed().isEmpty()) {
+        bool ok=false; const auto value=vlan_->text().trimmed().toUInt(&ok);
+        if (!ok || value>4094) { status_message(query_status_,StatusTone::warning,QStringLiteral("Enter VLAN 0–4094, or leave blank.")); return false; }
+        query.vlan=value;
+    }
+    const int proto = protocol_->currentData().toInt(); if (proto >= 0) query.protocol = static_cast<unsigned>(proto);
+    if (!port_->text().trimmed().isEmpty()) {
+        bool ok = false; const auto n = port_->text().trimmed().toUInt(&ok);
+        if (!ok || n > 65535) { status_message(query_status_,StatusTone::warning,QStringLiteral("Enter a port from 0 to 65535.")); return false; }
+        query.port = n;
+    }
+    return true;
+}
+void TrafficPage::show_live(bool force) {
+    if (!live_->isChecked() || !live_filters_valid_) return;
+    // A new session must replace even a paused view; do not show stale rows
+    // as observations of the newly approved scope.
+    const auto page = live_index_->snapshot(live_query_, force || live_paused_ ? std::optional<std::uint64_t>{} : live_revision_);
+    const bool reset = page && (!live_epoch_ || *live_epoch_ != page->epoch);
+    // Keep a scrolled table or open copy menu stable; acquisition continues.
+    if (!force && !reset && (table_->verticalScrollBar()->value() > 0 || QApplication::activePopupWidget())) {
+        if (!live_paused_) {
+            live_paused_ = true;
+            status_message(query_status_,StatusTone::notice,QStringLiteral("Live display paused while browsing; capture continues if active. Scroll to top or Search / newest to resume. Memory only; not saved evidence."));
+        }
+        return;
+    }
+    if (!page) return;
+    live_paused_=false; live_revision_=page->revision; live_epoch_=page->epoch;
+    if (reset) { table_->setRowCount(0); table_->scrollToTop(); }
+    render_rows(page->rows,true);
+    const auto tone = page->invalid ? StatusTone::warning : page->active ? StatusTone::success : StatusTone::notice;
+    status_message(query_status_,tone,QStringLiteral("%1 · %2 displayed / %3 retained of %4 observations · %5 evicted at live buffer limit · %6 invalid metadata · memory only; saved SQLite uses completed PCAPs")
+        .arg(page->active ? QStringLiteral("Live capture") : QStringLiteral("No active capture (last live observations, if any)"))
+        .arg(static_cast<qulonglong>(page->rows.size())).arg(static_cast<qulonglong>(page->retained)).arg(number_text(page->received)).arg(number_text(page->evicted)).arg(number_text(page->invalid)));
+}
+void TrafficPage::render_rows(const std::vector<IndexedPacket>& rows, bool live) {
+    // Reuse cells during live refresh, preserving an existing selection by
+    // observation identity rather than leaving it on a different packet.
+    const auto selected = live && table_->currentItem() && table_->currentItem()->isSelected() ? table_->currentItem()->data(Qt::UserRole).toLongLong() : qlonglong{0};
+    const int column = table_->currentColumn();
+    const QSignalBlocker block(table_);
+    table_->setUpdatesEnabled(false);
+    table_->setRowCount(static_cast<int>(rows.size()));
+    int row = 0, selected_row = -1;
+    for (const auto& p : rows) {
+        const auto time = QDateTime::fromSecsSinceEpoch(p.time_us / 1000000, QTimeZone::utc())
+                              .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) +
+                          QStringLiteral(".%1").arg(static_cast<qlonglong>(p.time_us % 1000000), 6, 10, QLatin1Char('0'));
+        const auto identity = live ? QStringLiteral("Live / %1").arg(static_cast<qlonglong>(p.id)) : QString::fromStdString(p.segment) + QStringLiteral(" / ") + QString::number(static_cast<qlonglong>(p.ordinal));
+        const QStringList fields{time, QString::fromStdString(address_text(p.source)), QString::fromStdString(address_text(p.destination)), protocol_name(p.protocol), port(p.source_port), port(p.destination_port), QString::number(p.ip_bytes), QString::number(p.captured_bytes), QString::number(p.wire_bytes), identity,p.vlan?QString::number(p.vlan):QStringLiteral("Untagged")};
+        if (selected != 0 && selected == p.id) selected_row=row;
+        for (int col = 0; col < fields.size(); ++col) {
+            auto* item = table_->item(row,col);
+            if (!item) { item = new QTableWidgetItem; table_->setItem(row,col,item); }
+            const auto id = static_cast<qlonglong>(p.id);
+            if (item->text() != fields[col] || item->data(Qt::UserRole).toLongLong() != id) {
+                item->setText(fields[col]); item->setData(Qt::UserRole,id);
+                item->setToolTip(fields[col] + (live ? QStringLiteral(" · Temporary live observation %1; not a saved packet ID") : QStringLiteral(" · Packet ID %1")).arg(id));
+            }
+        }
+        ++row;
+    }
+    if (live) {
+        table_->clearSelection();
+        if (selected_row >= 0) {
+            table_->setCurrentCell(selected_row, std::max(0,column), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        } else table_->setCurrentCell(-1,-1);
+        table_->scrollToTop();
+    }
+    table_->setUpdatesEnabled(true);
+}
 void TrafficPage::show_page(bool older, std::int64_t anchor) {
+    if (live_->isChecked()) {
+        if (older) return;
+        live_filters_valid_=read_filters(live_query_); live_revision_.reset(); live_paused_=false;
+        table_->setRowCount(0); table_->scrollToTop();
+        if (live_filters_valid_) show_live(true);
+        return;
+    }
     older_page_ = older || anchor > 0; older_->setEnabled(false); table_->setRowCount(0);
     const auto path = locations_->currentData().toString();
     bool valid = false;
     for (const auto& loc : locations(storage_, false)) if (available(loc) && path == database(loc) && QFileInfo(path).isFile() && !QFileInfo(path).isSymLink()) valid = true;
     if (!valid) { status_message(query_status_,StatusTone::warning,QStringLiteral("No available packet index. Index saved captures first.")); return; }
     if (!older) {
-        query_ = {}; query_.cutoff_us = cutoff(storage_.index_days); query_path_ = path;
+        query_path_ = path;
+        if (!read_filters(query_)) return;
         if (anchor > 0 && anchor < std::numeric_limits<std::int64_t>::max()) query_.before = anchor + 1;
-        if (!address_->text().trimmed().isEmpty()) {
-            query_.address = parse_address(address_->text().trimmed().toStdString());
-            if (!query_.address) { status_message(query_status_,StatusTone::warning,QStringLiteral("Enter a numeric IPv4 or IPv6 address.")); return; }
-        }
-        if (!vlan_->text().trimmed().isEmpty()) { bool ok=false; const auto value=vlan_->text().trimmed().toUInt(&ok);
-            if (!ok || value>4094) { status_message(query_status_,StatusTone::warning,QStringLiteral("Enter VLAN 0–4094, or leave blank.")); return; } query_.vlan=value; }
-        const int proto = protocol_->currentData().toInt(); if (proto >= 0) query_.protocol = static_cast<unsigned>(proto);
-        if (!port_->text().trimmed().isEmpty()) {
-            bool ok = false; const auto n = port_->text().trimmed().toUInt(&ok);
-            if (!ok || n > 65535) { status_message(query_status_,StatusTone::warning,QStringLiteral("Enter a port from 0 to 65535.")); return; }
-            query_.port = n;
-        }
     } else {
         if (query_path_ != path || next_before_ <= 0) return;
         query_.before = next_before_; query_.cutoff_us = cutoff(storage_.index_days);
     }
     std::string error; const auto rows = query_packets(path.toUtf8().toStdString(), query_, error);
     if (!rows) { status_message(query_status_,StatusTone::error,QStringLiteral("Query unavailable: ") + QString::fromStdString(error)); return; }
-    table_->setRowCount(static_cast<int>(rows->size())); int row = 0;
-    for (const auto& p : *rows) {
-        const auto time = QDateTime::fromSecsSinceEpoch(p.time_us / 1000000, QTimeZone::utc())
-                              .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) +
-                          QStringLiteral(".%1").arg(static_cast<qlonglong>(p.time_us % 1000000), 6, 10, QLatin1Char('0'));
-        const QStringList fields{time, QString::fromStdString(address_text(p.source)), QString::fromStdString(address_text(p.destination)), protocol_name(p.protocol), port(p.source_port), port(p.destination_port), QString::number(p.ip_bytes), QString::number(p.captured_bytes), QString::number(p.wire_bytes), QString::fromStdString(p.segment) + QStringLiteral(" / ") + QString::number(static_cast<qlonglong>(p.ordinal)),p.vlan?QString::number(p.vlan):QStringLiteral("Untagged")};
-        for (int col = 0; col < fields.size(); ++col) {
-            auto* item = new QTableWidgetItem(fields[col]); item->setToolTip(fields[col] + QStringLiteral(" · Packet ID %1").arg(static_cast<qlonglong>(p.id))); table_->setItem(row, col, item);
-        }
-        ++row;
-    }
+    render_rows(*rows,false);
     if (!rows->empty()) next_before_ = rows->back().id;
     older_->setEnabled(rows->size() == 200);
-    status_message(query_status_,StatusTone::success,QStringLiteral("%1 rows · newest imported first (not capture-time order) · one indexed location · %2").arg(row).arg(path));
+    status_message(query_status_,StatusTone::success,QStringLiteral("%1 rows · newest imported first (not capture-time order) · one indexed location · %2").arg(static_cast<qulonglong>(rows->size())).arg(path));
     if (anchor > 0) {
         if (!rows->empty() && rows->front().id == anchor) { table_->selectRow(0); status_message(query_status_,StatusTone::success,status_plain_text(query_status_) + QStringLiteral(" · Example packet ID %1 selected").arg(static_cast<qlonglong>(anchor))); }
         else status_message(query_status_,StatusTone::warning,status_plain_text(query_status_) + QStringLiteral(" · Example packet is no longer retained; showing older related rows if available."));
