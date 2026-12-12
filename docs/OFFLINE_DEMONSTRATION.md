@@ -140,3 +140,29 @@ For independently generating only the three PCAP files into a **new** directory:
 ```
 
 The generated PCAPs are ignored by Git; the reproducible generator is the public test source. Do not commit private capture files, source catalog files, or normal application settings. This exercise is not physical Pi performance qualification, a test of full NVD synchronization, or proof of comprehensive vulnerability/ATT&CK detection coverage.
+
+## Separate expanded transport-rule demonstration (no network traffic)
+
+The new `--write-rule-fixture` mode of `ks_offline_demo_test` exports just one synthetic 37-record PCAP, separate from the original three-stage demo. It uses 10.77.0.0/24 and TEST-NET-1 addresses, UTC 2026-01-01 00:08:00–00:08:36, and no actual application payload. No sockets, replay or live scans.
+
+From the Release build, create a new ordinary-user portable lab without copying intelligence catalogs or production settings:
+
+```bash
+lab=$(mktemp -d "$HOME/KnetSentry-rules-demo.XXXXXXXX")
+install -m 0700 build/reboot-release/knetsentry "$lab/knetsentry"
+build/reboot-release/ks_offline_demo_test --write-rule-fixture "$lab/fixtures"
+printf '%s\n' "$lab"
+"$lab/knetsentry"
+```
+
+Do not start Network capture or discovery. In Settings verify all paths are inside this new lab, set raw/indexed retention to zero, disable raw recording and disable automatic completed recording indexing in Traffic. Use Settings → raw storage → Open data folder to locate the actual installation-specific raw directory. Copy only the fixture ending `0004.pcap` from the lab `fixtures/` directory into the lab raw directory. Click Traffic → Index saved captures and wait. Expect 37 indexed, zero skipped. Select the lab location in Alerts, use `10.77.0.1/24` with empty IPv6/additional scopes, and Analyze saved traffic. Expect five Review findings, 37 scoped / 37 examined, no correlation or partial warning. Inspect each supporting row; UDP rows must show UDP and the inbound administration row TCP port 3389. Never copy the fixture into your production data directory or replay it.
+
+| Rule | Source | Destination | Port | Count |
+| --- | --- | --- | --- | ---: |
+| UDP port diversity | 10.77.0.20 | 10.77.0.50 | Multiple | 12 |
+| UDP LAN peer diversity | 10.77.0.21 | Multiple LAN peers | 5355 | 8 |
+| UDP outside-subnet diversity | 10.77.0.22 | Multiple outside peers | Multiple | 12 |
+| UDP DNS-port diversity | 10.77.0.23 | Multiple outside peers | 53 | 4 |
+| Inbound administration port | 192.0.2.10 | 10.77.0.30 | 3389 | 1 |
+
+The independent consented DNS pattern-review GUI uses session-local parsed observations, not this PCAP. Its positive/negative synthetic tests are in `traffic_core` and `map_refresh`; do not generate large numbers of failed DNS requests merely for a rendered GUI test. In an ordinary approved session, inspect the new review button and its sample and evidence limits, then disable consent and confirm the button becomes unavailable. No matching pattern is a valid result.

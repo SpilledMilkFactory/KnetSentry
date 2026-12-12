@@ -70,6 +70,45 @@ void run() {
     for (unsigned n = 0; n < 20001; ++n) row(now+1000000, a, b, 17, 53);
     sql(raw, "COMMIT");
     report = analyze_findings(path, scope, 0, stop, error); CHECK(report && report->row_limit && report->examined == findings_row_limit && report->findings.empty());
+    // Expanded transport rules: separate UDP/TCP, exact thresholds, scope,
+    // direction, duplicate exclusion, minute and VLAN separation.
+    sql(raw,"DELETE FROM packets; BEGIN");
+    const auto outside = ip("198.51.100.20"), quiet=ip("192.168.1.7");
+    for (unsigned i=0;i<12u;++i) {
+        row(now,a,b,17,12000u+i);
+        row(now,a,b,17,12000u+i); // repeated packet does not inflate diversity
+        row(now,c,outside+i,17,443);
+        row(now,scope.local,b,17,12000u+i);
+        if (i<11u) row(now,quiet,b,17,13000u+i);
+    }
+    row(now,quiet,b,6,13011); // cannot complete a UDP threshold
+    row(now-60000000,quiet,b,17,13011); // different minute
+    for (unsigned i=0;i<8u;++i) row(now,b,ip("192.168.1.50")+i,17,5000);
+    for (unsigned i=0;i<4u;++i) row(now,a,outside+i,17,53);
+    for (unsigned i=0;i<3u;++i) row(now,quiet,outside+i,17,53);
+    row(now,quiet,outside+3u,6,53); // TCP is not a UDP DNS-port observation
+    row(now,a,outside,17,53); row(now,outside,a,17,53); // duplicate / inbound
+    row(now,outside,b,6,3389); row(now,outside,b,6,3389);
+    row(now,b,outside,6,3389); row(now,a,b,6,3389); row(now,outside,b,17,3389);
+    row(now,outside,b,6,{}); row(now,outside,ip("203.0.113.2"),6,3389);
+    sql(raw,"COMMIT");
+    report=analyze_findings(path,scope,0,stop,error);
+    CHECK(report && report->total_findings==5 && report->correlations==0);
+    unsigned new_rules=0;
+    for (const auto& f:report->findings) {
+        CHECK(f.example_id>0 && f.last_us==now && f.first_us==now && !*finding_attack(f.kind));
+        switch (f.kind) {
+        case FindingKind::udp_port_fanout: CHECK(f.source==a && f.destination==b && f.count==12 && std::string(finding_transport(f.kind))=="UDP"); break;
+        case FindingKind::udp_peer_fanout: CHECK(f.source==b && f.port==5000 && f.count==8); break;
+        case FindingKind::udp_external_fanout: CHECK(f.source==c && f.count==12 && finding_multiple_outside(f.kind)); break;
+        case FindingKind::external_dns_ports: CHECK(f.source==a && f.port==53 && f.count==4 && finding_multiple_outside(f.kind)); break;
+        case FindingKind::inbound_admin_port: CHECK(f.source==outside && f.destination==b && f.port==3389 && f.count==2 && std::string(finding_transport(f.kind))=="TCP"); break;
+        default: CHECK(false);
+        }
+        ++new_rules;
+    }
+    CHECK(new_rules==5);
+    std::cout << "Expanded UDP and inbound administration rules: exact thresholds, duplicate, direction and transport isolation: PASS\n";
     // Limit displayed results independently of scanned rows.
     sql(raw, "DELETE FROM packets; BEGIN");
     for (unsigned n = 0; n < 200; ++n) row(now, a, ip("192.168.1.40")+n, 6, 23);
@@ -154,6 +193,25 @@ void run() {
     report=analyze_findings(path,scope,0,stop,error,{},*extra); CHECK(report && report->correlations==1 && report->total_findings==5);
     for (const auto& f:report->findings) if(f.kind==FindingKind::discovery_correlation) CHECK(f.vlan==30u);
     std::cout << "VLAN-isolated findings and correlations with overlapping addresses: PASS\n";
+    // Same IPv6 addresses in different VLANs cannot combine DNS-port diversity.
+    sql(raw,"DELETE FROM packets; BEGIN");
+    const auto tagged6=[&](unsigned vid,const Ip6& src,const Ip6& dst,unsigned proto,unsigned port){
+        const auto text="INSERT INTO packets(time_us,source,destination,protocol,destination_port,vlan) VALUES("+std::to_string(t)+",'"+ipv6(src)+"','"+ipv6(dst)+"',"+std::to_string(proto)+","+std::to_string(port)+","+std::to_string(vid)+")";
+        sql(raw,text.c_str());
+    };
+    const auto extra6=parse_monitor_prefixes("30@fd77::/64;31@fd77::/64"); CHECK(extra6);
+    for (unsigned i=0;i<4u;++i) {
+        auto dest=v6("2001:db8::1"); dest[15]=static_cast<std::uint8_t>(20u+i);
+        tagged6(i<2u?30u:31u,a6,dest,17,53);
+        tagged6(32,a6,dest,17,53);
+    }
+    sql(raw,"COMMIT");
+    report=analyze_findings(path,scope,0,stop,error,{},*extra6); CHECK(report && report->findings.empty());
+    tagged6(30,a6,v6("2001:db8::16"),17,53); tagged6(30,a6,v6("2001:db8::17"),17,53);
+    tagged6(30,v6("2001:db8::1"),a6,6,5986);
+    report=analyze_findings(path,scope,0,stop,error,{},*extra6); CHECK(report && report->total_findings==2);
+    for (const auto& f:report->findings) CHECK(f.vlan==30u && (f.kind==FindingKind::external_dns_ports || f.kind==FindingKind::inbound_admin_port));
+    std::cout << "Expanded IPv6 and exact VLAN separation: PASS\n";
     sql(raw, "INSERT INTO packets(time_us,source,destination,protocol,destination_port) VALUES(1200000002,'bad',1,6,23)");
     CHECK(!analyze_findings(path, scope, 0, stop, error));
     CHECK(!analyze_findings((tmp.path / "absent.sqlite").string(), scope, 0, stop, error));

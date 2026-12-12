@@ -5,6 +5,7 @@
 #include "live_traffic_index.hpp"
 #include "flow_tracker.hpp"
 #include "passive_metadata.hpp"
+#include "dns_findings.hpp"
 #include <atomic>
 #include <thread>
 #include <array>
@@ -355,6 +356,47 @@ int main() {
     std::atomic<bool> app_done{false}; std::thread app_producer([&]{for (unsigned i=0;i<2000u;++i) application.observe(*parsed4,udp4,slice4,i); app_done.store(true);});
     do { const auto app_view=application.snapshot(); const auto& app_stats=app_view->counters; check(app_stats.observed==app_stats.retained+app_stats.evicted+app_stats.cleared && app_stats.candidates==app_stats.observed+app_stats.unavailable && app_view->rows.size()<=PassiveMetadata::page_size); } while (!app_done.load());
     app_producer.join(); check(application.counters().observed==2000u);
+    // Actual parsed DNS response metadata, with case-folded question diversity.
+    ApplicationSnapshot review_sample; review_sample.counters.enabled=true;
+    const auto review_row=[&](unsigned idx,unsigned code,unsigned review_vlan,unsigned transport,std::uint64_t when,
+                              Address responder,Address recipient,bool response=true,bool upper=false) {
+        auto query=dns_query; query[2]=response?0x81:0x01; query[3]=static_cast<std::uint8_t>(code);
+        // The fixture begins with a one-byte label; replace only that label.
+        query[13]=static_cast<std::uint8_t>((upper?'A':'a')+idx);
+        if (transport==6u) { const auto length=query.size(); query.insert(query.begin(),{static_cast<std::uint8_t>(length>>8),static_cast<std::uint8_t>(length)}); }
+        const auto decoded=parse_application(transport,53,53000,query); check(decoded.has_value());
+        review_sample.rows.push_back({review_sample.rows.size()+1u,when,responder,recipient,review_vlan,transport,53,53000,*decoded});
+    };
+    const Address server{ip("192.168.1.1")}, client{ip("192.168.1.2")};
+    const Address server6{*parse_ipv6("fd30::1")}, client6{*parse_ipv6("fd30::2")};
+    for (unsigned i=0;i<7u;++i) review_row(i,3,30,17,1000,server,client);
+    review_row(0,3,30,17,1001,server,client,true,true); // case duplicate
+    review_row(7,3,31,17,1000,server,client); // VLAN separation
+    review_row(7,3,30,6,1000,server,client); // transport separation
+    review_row(7,3,30,17,60000,server,client); // minute separation
+    review_row(7,3,30,17,1000,server,Address{ip("192.168.1.3")});
+    check(review_dns(review_sample).findings.empty());
+    review_row(7,3,30,17,1002,server,client);
+    for (unsigned i=0;i<5u;++i) review_row(i,2,30,6,2000,server6,client6);
+    for (unsigned i=0;i<4u;++i) review_row(i,5,30,17,3000,server6,client6);
+    review_row(4,0,30,17,3000,server6,client6,false);
+    auto review_report=review_dns(review_sample);
+    check(review_report.total==2u && review_report.findings.size()==2u);
+    check(review_report.findings[0].base_rcode==2u && review_report.findings[0].distinct_names==5u && review_report.findings[0].transport==6u);
+    check(review_report.findings[1].base_rcode==3u && review_report.findings[1].distinct_names==8u && review_report.findings[1].vlan==30u && review_report.findings[1].last_ms==1002u);
+    review_row(4,5,30,17,3000,server6,client6);
+    check(review_dns(review_sample).total==3u);
+    review_sample.rows.back().source_port=53000; check(review_dns(review_sample).total==2u);
+    review_sample.counters.enabled=false; check(review_dns(review_sample).examined==0u && review_dns(review_sample).findings.empty());
+    review_sample.counters.enabled=true; review_sample.rows.resize(PassiveMetadata::page_size+1u,review_sample.rows.front());
+    check(review_dns(review_sample).examined==PassiveMetadata::page_size);
+    review_sample.rows.clear();
+    for (unsigned group=0;group<40u;++group)
+        for (unsigned name_index=0;name_index<5u;++name_index)
+            review_row(name_index,5,group,17,1000,server,client);
+    review_report=review_dns(review_sample);
+    check(review_report.examined==200u && review_report.total==40u && review_report.findings.size()==dns_findings_display_limit);
+    std::cout << "Retained DNS response rules: exact thresholds, case deduplication, direction, time, VLAN, transport, consent and sample bound: PASS\n";
     std::cout << "Passive DNS/TCP framing, DNS compression and RR bounds, privacy-limited HTTP/TLS hints, dual-stack/VLAN transport boundaries, opt-in lifecycle and bounded concurrent metadata: PASS\n";
     std::cout << "IPv6 literal/prefix validation, bounded extension parsing, fragment handling, scoped dual-stack totals: PASS\n";
     std::cout << "Non-host observation counters and session reset: PASS\n";

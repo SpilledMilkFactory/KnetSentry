@@ -50,7 +50,7 @@ AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), sto
     layout->addWidget(extra_); connect(extra_,&QLineEdit::textChanged,this,[this]{invalidate();});
     status_ = new QLabel(this); status_->setObjectName(QStringLiteral("findingsStatus")); status_->setTextFormat(Qt::PlainText); status_->setWordWrap(true); layout->addWidget(status_);
     table_ = new QTableWidget(0, 8, this); install_table_copy_menu(table_); table_->setObjectName(QStringLiteral("findingsTable"));
-    table_->setHorizontalHeaderLabels({QStringLiteral("Level"), QStringLiteral("Finding"), QStringLiteral("Source"), QStringLiteral("Destination"), QStringLiteral("TCP port"), QStringLiteral("Count"), QStringLiteral("Last observed (UTC)"),QStringLiteral("Observed VLAN")});
+    table_->setHorizontalHeaderLabels({QStringLiteral("Level"), QStringLiteral("Finding"), QStringLiteral("Source"), QStringLiteral("Destination"), QStringLiteral("Dst port"), QStringLiteral("Count"), QStringLiteral("Last observed (UTC)"),QStringLiteral("Observed VLAN")});
     table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setSelectionMode(QAbstractItemView::SingleSelection); table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->setAlternatingRowColors(true);
     table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(1, 270); table_->setColumnWidth(2, 130); table_->setColumnWidth(3, 130); layout->addWidget(table_, 1);
     details_ = new QPlainTextEdit(this); details_->setObjectName(QStringLiteral("findingDetails")); details_->setReadOnly(true); details_->setFixedHeight(details_->fontMetrics().lineSpacing()*5+16); layout->addWidget(details_);
@@ -154,7 +154,7 @@ void AlertsPage::finish() {
             set_status(message,report.row_limit||report.total_findings?StatusTone::warning:!report.has_data||report.scoped==0?StatusTone::notice:StatusTone::success);
             table_->setRowCount(static_cast<int>(findings_.size())); int row = 0;
             for (const auto& f : findings_) {
-                const QStringList cells{f.kind == FindingKind::legacy_port ? QStringLiteral("Info") : QStringLiteral("Review"), QString::fromLatin1(finding_title(f.kind)), ip_text(f.source), f.destination ? ip_text(f.destination) : f.kind == FindingKind::external_fanout ? QStringLiteral("Multiple outside peers") : QStringLiteral("Multiple LAN peers"), f.port ? QString::number(f.port) : QStringLiteral("Multiple"), QString::number(f.count), utc(f.last_us), f.vlan?QString::number(f.vlan):QStringLiteral("Untagged")};
+                const QStringList cells{f.kind == FindingKind::legacy_port ? QStringLiteral("Info") : QStringLiteral("Review"), QString::fromLatin1(finding_title(f.kind)), ip_text(f.source), f.destination ? ip_text(f.destination) : finding_multiple_outside(f.kind) ? QStringLiteral("Multiple outside peers") : QStringLiteral("Multiple LAN peers"), f.port ? QString::number(f.port) : QStringLiteral("Multiple"), QString::number(f.count), utc(f.last_us), f.vlan?QString::number(f.vlan):QStringLiteral("Untagged")};
                 for (int col = 0; col < cells.size(); ++col) table_->setItem(row, col, new QTableWidgetItem(cells[col]));
                 ++row;
             }
@@ -172,7 +172,7 @@ void AlertsPage::selection() {
     const bool related=f.related_example_id>0, technique=*finding_attack(f.kind)!=0;
     related_->setEnabled(related); attack_->setEnabled(technique);
     auto text=QStringLiteral("%1\nFirst observed: %2 · Example packet ID: %3 (this index only). Counts are %4, not connection counts.").arg(QString::fromLatin1(finding_detail(f.kind)),utc(f.first_us),number_text(static_cast<std::uint64_t>(f.example_id)),QString::fromLatin1(finding_count_unit(f.kind)));
-    text+=QStringLiteral("\nObserved VLAN: ")+(f.vlan?QString::number(f.vlan):QStringLiteral("Untagged"));
+    text+=QStringLiteral("\nTransport: ")+QString::fromLatin1(finding_transport(f.kind))+QStringLiteral(" · Observed VLAN: ")+(f.vlan?QString::number(f.vlan):QStringLiteral("Untagged"));
     if(related) text+=QStringLiteral("\nConstituents: %1 distinct ports / %2 distinct LAN peers. Second example packet ID: %3 (this index only). Correlation overlaps the individual findings.").arg(QString::number(f.correlated_ports),QString::number(f.correlated_peers),number_text(static_cast<std::uint64_t>(f.related_example_id)));
     text+=technique?QStringLiteral("\nPossible ATT&CK Enterprise association: T1046 (Network Service Discovery). Metadata-only pattern; no confirmed adversary behavior or technique detection claim."):QStringLiteral("\nNo supported ATT&CK association for this observation.");
     if(details_->toPlainText()!=text) details_->setPlainText(text);

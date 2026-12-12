@@ -4,7 +4,8 @@
 #include "traffic_core.hpp"
 #include <atomic>
 namespace ks {
-enum class FindingKind { port_fanout, peer_fanout, legacy_port, external_smb, external_fanout, recurring_external, discovery_correlation };
+enum class FindingKind { port_fanout, peer_fanout, legacy_port, external_smb, external_fanout, recurring_external, discovery_correlation,
+    udp_port_fanout, udp_peer_fanout, udp_external_fanout, external_dns_ports, inbound_admin_port };
 struct Finding {
     FindingKind kind{};
     Address source{}, destination{}; // destination 0 for a multi-peer finding
@@ -26,6 +27,8 @@ inline constexpr std::size_t findings_row_limit = 20000, findings_display_limit 
 std::optional<FindingsReport> analyze_findings(const std::string& db, const Scope& scope,
     std::int64_t cutoff_us, const std::atomic_bool& stop, std::string& error, const std::vector<Scope6>& scopes6 = {}, const std::vector<MonitorPrefix>& extra = {});
 const char* finding_attack(FindingKind kind); // contextual candidate only; empty if unsupported
+const char* finding_transport(FindingKind kind);
+bool finding_multiple_outside(FindingKind kind);
 const char* finding_count_unit(FindingKind kind);
 const char* finding_title(FindingKind kind);
 const char* finding_detail(FindingKind kind);
