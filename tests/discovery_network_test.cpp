@@ -83,7 +83,7 @@ static void tls_regression() {
 }
 #ifdef Q_OS_LINUX
 // Explicit privileged namespace fixture only; never executed by ordinary CTest.
-static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan) {
+static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan, bool expect_dns) {
     const auto lans = ks::available_lans();
     const auto lan = std::find_if(lans.begin(), lans.end(), [](const ks::Lan& entry) {
         return entry.name == QStringLiteral("ksbr0") && entry.scope.local == *ks::parse_ipv4("10.77.0.2") && entry.scope.prefix == 24;
@@ -106,7 +106,8 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan) 
     };
     auto live=std::make_shared<ks::LiveTrafficIndex>(); live->set_enabled(!expect_loss);
     auto flows=std::make_shared<ks::FlowTracker>();
-    if (!capture.start(*lan, true, error, false, {}, *topology,*extra,expect_vlan,live,flows)) {
+    auto metadata=std::make_shared<ks::PassiveMetadata>(); metadata->set_enabled(expect_dns);
+    if (!capture.start(*lan, true, error, false, {}, *topology,*extra,expect_vlan&&!expect_dns,live,flows,metadata)) {
         std::cerr << error.toStdString() << '\n'; return 1;
     }
     std::cout << "READY" << std::endl;
@@ -119,6 +120,29 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan) 
                 capture.stop(); std::cout << "Inline topology loss refused: PASS\n"; return 0;
             }
             std::cerr << error.toStdString() << '\n'; return 1;
+        }
+        if (expect_dns) {
+            const auto counts=metadata->counters();
+            check(counts.candidates<=4u && counts.observed<=3u && counts.unavailable<=1u);
+            if (counts.candidates==4u) {
+                if (matched_at<0) matched_at=elapsed.elapsed();
+                if (elapsed.elapsed()-matched_at>=500) {
+                    check(capture.quiesce(error));
+                    const auto view=metadata->snapshot();
+                    check(view && !view->counters.active && view->counters.candidates==4u && view->counters.observed==3u && view->counters.unavailable==1u && view->rows.size()==3u);
+                    unsigned v4_tagged=0,v6_tagged=0,v4_untagged=0;
+                    for (const auto& item:view->rows) {
+                        check(item.metadata.dns && item.metadata.dns->question=="a.test" && !item.metadata.dns->response);
+                        if (item.vlan==30u && item.source.value.index()==0u) ++v4_tagged;
+                        else if (item.vlan==30u && item.source.value.index()==1u) ++v6_tagged;
+                        else if (item.vlan==0u && item.source.value.index()==0u) ++v4_untagged;
+                        else check(false);
+                    }
+                    check(v4_tagged==1u && v6_tagged==1u && v4_untagged==1u && recorded==0u && capture.queue_stats().admitted==0u);
+                    capture.stop(); std::cout << "Worker passive DNS: authorized dual-stack/VLAN, wrong tag excluded, truncated unknown, recording disabled: PASS\n"; return 0;
+                }
+            }
+            QThread::msleep(10); continue;
         }
         if (!expect_loss) {
             const auto& traffic = capture.traffic();
@@ -165,8 +189,8 @@ int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     ks::install_network_proxy_policy();
 #ifdef Q_OS_LINUX
-    if (argc == 2 && (app.arguments().at(1) == QStringLiteral("--inline-fixture") || app.arguments().at(1) == QStringLiteral("--inline-loss-fixture") || app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture") || app.arguments().at(1) == QStringLiteral("--inline-vlan-fixture")))
-        return inline_fixture(app.arguments().at(1) == QStringLiteral("--inline-loss-fixture"), app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture"), app.arguments().at(1) == QStringLiteral("--inline-vlan-fixture"));
+    if (argc == 2 && (app.arguments().at(1) == QStringLiteral("--inline-fixture") || app.arguments().at(1) == QStringLiteral("--inline-loss-fixture") || app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture") || app.arguments().at(1) == QStringLiteral("--inline-vlan-fixture") || app.arguments().at(1) == QStringLiteral("--inline-dns-fixture")))
+        return inline_fixture(app.arguments().at(1) == QStringLiteral("--inline-loss-fixture"), app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture"), app.arguments().at(1) == QStringLiteral("--inline-vlan-fixture") || app.arguments().at(1) == QStringLiteral("--inline-dns-fixture"), app.arguments().at(1) == QStringLiteral("--inline-dns-fixture"));
 #endif
     {
         ks::CaptureWorker worker; QString error;

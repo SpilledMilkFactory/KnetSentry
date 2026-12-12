@@ -618,6 +618,26 @@ struct WindowTest {
                 auto* dlg=qobject_cast<QDialog*>(flow_table->window()); check(dlg); dlg->reject();
             });
             flow_button->click(); check(!toggle->isChecked() && live_table->rowCount()==1);
+            auto app_metadata=live_page.metadata(); app_metadata->begin_session();
+            auto* metadata_button=live_page.findChild<QPushButton*>(QStringLiteral("viewProtocolMetadata")); check(metadata_button);
+            QTimer::singleShot(0,&live_page,[&]{
+                auto* metadata_table=live_page.findChild<QTableWidget*>(QStringLiteral("protocolMetadataTable"));
+                auto* metadata_toggle=live_page.findChild<QCheckBox*>(QStringLiteral("collectProtocolMetadata"));
+                auto* metadata_status=live_page.findChild<QLabel*>(QStringLiteral("protocolMetadataStatus"));
+                check(metadata_table && metadata_toggle && metadata_status && !metadata_toggle->isChecked() && metadata_table->rowCount()==0);
+                metadata_toggle->setChecked(true);
+                const auto dns=QByteArray::fromHex("123401000001000000000000016104746573740000010001");
+                const auto bytes=std::span(reinterpret_cast<const std::uint8_t*>(dns.constData()),static_cast<std::size_t>(dns.size()));
+                app_metadata->observe(*meta,bytes,TransportSlice{0,bytes.size()},200);
+                app_metadata->end_session();
+                auto* metadata_refresh=live_page.findChild<QPushButton*>(QStringLiteral("refreshProtocolMetadata")); check(metadata_refresh); metadata_refresh->click();
+                check(metadata_table->rowCount()==1 && metadata_table->item(0,7)->text()==QStringLiteral("DNS/UDP") && metadata_table->item(0,8)->text().contains(QStringLiteral("a.test")));
+                check(metadata_status->text().contains(QStringLiteral("Capture inactive")));
+                metadata_toggle->setChecked(false); check(metadata_table->rowCount()==0 && app_metadata->counters().cleared==1u);
+                auto* metadata_dialog=qobject_cast<QDialog*>(metadata_table->window()); check(metadata_dialog); metadata_dialog->reject();
+            });
+            metadata_button->click(); check(!toggle->isChecked() && live_table->rowCount()==1);
+            std::cout << "Offline opt-in protocol metadata viewer, privacy clearing and saved Traffic separation: PASS\n";
             std::cout << "Offline flow viewer, stopped-session metadata and unchanged saved Traffic: PASS\n";
             std::cout << "Offline live Traffic timer, default-off, filters and separate saved evidence: PASS\n";
         }

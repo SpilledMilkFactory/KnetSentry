@@ -6,6 +6,7 @@
 #include "packet_index.hpp"
 #include "live_traffic_index.hpp"
 #include "flow_tracker.hpp"
+#include "passive_metadata.hpp"
 #include <QWidget>
 #include <QTimer>
 #include <QStringList>
@@ -30,7 +31,9 @@ public:
     std::function<void()> index_changed;
     std::shared_ptr<LiveTrafficIndex> live_index() const { return live_index_; }
     std::shared_ptr<FlowTracker> flows() const { return flows_; }
+    std::shared_ptr<PassiveMetadata> metadata() const { return metadata_; }
 private:
+    void show_metadata();
     void show_flows();
     struct JobResult { QString message; StatusTone tone{StatusTone::notice}; };
     void begin();
@@ -45,6 +48,7 @@ private:
     void show_live(bool force = false);
     Storage& storage_;
     QTimer delay_, poll_, retention_, live_tick_;
+    std::shared_ptr<PassiveMetadata> metadata_{std::make_shared<PassiveMetadata>()};
     std::shared_ptr<FlowTracker> flows_{std::make_shared<FlowTracker>()};
     std::shared_ptr<LiveTrafficIndex> live_index_{std::make_shared<LiveTrafficIndex>()};
     std::optional<std::uint64_t> live_revision_, live_epoch_;

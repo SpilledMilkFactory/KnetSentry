@@ -16,6 +16,23 @@ std::optional<Ethernet> ethernet(std::span<const std::uint8_t> f, std::size_t wi
     if (vlan==0 || vlan==4095) return {};
     return Ethernet{18,word(16),vlan};
 }
+// Caller has validated IP boundaries; require complete transport payload and
+// exclude IP fragmentation before interpreting application bytes.
+std::optional<TransportSlice> transport_slice(std::span<const std::uint8_t> frame,
+        std::size_t offset, std::size_t length, unsigned protocol) {
+    if (offset > frame.size() || length > frame.size()-offset) return {};
+    const auto transport=frame.subspan(offset,length);
+    std::size_t header=0;
+    if (protocol==17u) {
+        if (length<8u || ((static_cast<std::size_t>(transport[4])<<8)|transport[5])!=length) return {};
+        header=8;
+    } else if (protocol==6u) {
+        if (length<20u) return {};
+        header=static_cast<std::size_t>(transport[12]>>4)*4;
+        if (header<20u || header>length) return {};
+    } else return {};
+    return TransportSlice{offset+header,length-header};
+}
 Ip mask4(unsigned prefix) { return 0xffffffffu << (32-prefix); }
 bool private4(Ip ip) { return (ip&0xff000000u)==0x0a000000u || (ip&0xfff00000u)==0xac100000u || (ip&0xffff0000u)==0xc0a80000u; }
 bool unicast(Ip address, const Scope& scope) {
@@ -96,7 +113,8 @@ bool monitored_endpoint(const Scope& primary,const std::vector<MonitorPrefix>& e
     }
     return unicast6(std::get<Ip6>(address.value));
 }
-std::optional<PacketMetadata> ethernet_ipv4(std::span<const std::uint8_t> frame, std::size_t wire_bytes) {
+std::optional<PacketMetadata> ethernet_ipv4(std::span<const std::uint8_t> frame, std::size_t wire_bytes, std::optional<TransportSlice>* payload) {
+    if (payload) payload->reset();
     const auto link=ethernet(frame,wire_bytes);
     if (!link || link->type!=0x0800 || frame.size()<link->offset+20) return {};
     const auto ip = frame.subspan(link->offset);
@@ -118,6 +136,8 @@ std::optional<PacketMetadata> ethernet_ipv4(std::span<const std::uint8_t> frame,
                 result.tcp_flags = ip[ihl+13];
         }
     }
+    if (payload && (be16(6)&0xbfffu)==0u)
+        *payload=transport_slice(frame,link->offset+ihl,length-ihl,result.packet.protocol);
     return result;
 }
 std::optional<Packet> ipv4_packet(std::span<const std::uint8_t> frame, std::size_t wire_bytes, const Scope& scope) {
@@ -125,7 +145,8 @@ std::optional<Packet> ipv4_packet(std::span<const std::uint8_t> frame, std::size
     if (!metadata || !scoped(metadata->packet, scope)) return {};
     return metadata->packet;
 }
-std::optional<PacketMetadata6> ethernet_ipv6(std::span<const std::uint8_t> frame, std::size_t wire_bytes) {
+std::optional<PacketMetadata6> ethernet_ipv6(std::span<const std::uint8_t> frame, std::size_t wire_bytes, std::optional<TransportSlice>* slice) {
+    if (slice) slice->reset();
     constexpr std::size_t base=40;
     const auto link=ethernet(frame,wire_bytes);
     if (!link || link->type!=0x86dd || frame.size()<link->offset+base) return {};
@@ -160,6 +181,8 @@ std::optional<PacketMetadata6> ethernet_ipv6(std::span<const std::uint8_t> frame
             if (tcp_length >= 20 && available(tcp_length)) result.tcp_flags = ip[offset+13];
         }
     }
+    if (slice && !fragment && offset<=length)
+        *slice=transport_slice(frame,link->offset+offset,length-offset,p.protocol);
     return result;
 }
 std::string capture_filter(const Scope& scope, const std::vector<Scope6>& ipv6_scopes, const std::vector<MonitorPrefix>& extra) {
