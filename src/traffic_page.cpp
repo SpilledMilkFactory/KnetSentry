@@ -169,7 +169,11 @@ TrafficPage::TrafficPage(Storage& storage, bool temporary, QWidget* parent) : QW
     controls->addWidget(start_); controls->addWidget(cancel_); controls->addWidget(automatic_); controls->addWidget(live_);
     auto* flows_button = new QPushButton(QStringLiteral("View current flows..."), this);
     flows_button->setObjectName(QStringLiteral("viewCurrentFlows")); controls->addWidget(flows_button);
-    connect(flows_button,&QPushButton::clicked,this,[this]{show_flows();}); controls->addStretch(); layout->addLayout(controls);
+    connect(flows_button,&QPushButton::clicked,this,[this]{show_flows();});
+    auto* metadata_button=new QPushButton(QStringLiteral("Protocol metadata..."),this);
+    metadata_button->setObjectName(QStringLiteral("viewProtocolMetadata")); controls->addWidget(metadata_button);
+    connect(metadata_button,&QPushButton::clicked,this,[this]{show_metadata();});
+    controls->addStretch(); layout->addLayout(controls);
     status_ = new QLabel(QStringLiteral("No indexing pass yet"), this); status_->setTextFormat(Qt::PlainText); status_->setWordWrap(true); status_->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(status_); mark_status(status_,StatusTone::notice);
     auto* filters = new QHBoxLayout;
     locations_ = new QComboBox(this); locations_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); locations_->setMinimumContentsLength(18);
@@ -252,6 +256,46 @@ void TrafficPage::show_flows() {
         table->setUpdatesEnabled(true);
     };
     QTimer timer; timer.setInterval(1000); connect(&timer,&QTimer::timeout,&dialog,refresh); connect(pause,&QCheckBox::toggled,&dialog,[&](bool paused){if (!paused) refresh();});
+    refresh(); timer.start(); dialog.exec(); timer.stop();
+}
+void TrafficPage::show_metadata() {
+    QDialog dialog(this); dialog.setWindowTitle(QStringLiteral("Passive DNS and protocol metadata"));
+    dialog.resize(1150,600);
+    auto* layout=new QVBoxLayout(&dialog);
+    auto* description=new QLabel(QStringLiteral("Opt-in, memory-only observations from already authorized capture. DNS names may be sensitive; disabling clears retained rows. DNS data is reported, not verified identity. TCP hints do not establish a stream or negotiated protocol. Incomplete, encrypted DNS, fragmented and unsupported data remain unknown. Capture length and recording are unchanged. Closing this dialog does not disable extraction; consent remains enabled for subsequent sessions until unchecked or application restart."),&dialog);
+    description->setTextFormat(Qt::PlainText); description->setWordWrap(true); layout->addWidget(description);
+    auto* enabled=new QCheckBox(QStringLiteral("Collect passive protocol metadata (including visible DNS names)"),&dialog);
+    enabled->setObjectName(QStringLiteral("collectProtocolMetadata")); enabled->setChecked(metadata_->enabled());
+    auto* options=new QHBoxLayout; options->addWidget(enabled); options->addStretch();
+    auto* refresh_button=new QPushButton(QStringLiteral("Refresh now"),&dialog); refresh_button->setObjectName(QStringLiteral("refreshProtocolMetadata")); options->addWidget(refresh_button); layout->addLayout(options);
+    auto* status=new QLabel(&dialog); status->setObjectName(QStringLiteral("protocolMetadataStatus")); status->setWordWrap(true); layout->addWidget(status);
+    auto* table=new QTableWidget(0,9,&dialog); table->setObjectName(QStringLiteral("protocolMetadataTable")); install_table_copy_menu(table);
+    table->setHorizontalHeaderLabels({QStringLiteral("ID"),QStringLiteral("Session ms"),QStringLiteral("Observed VLAN"),QStringLiteral("Source"),QStringLiteral("Src port"),QStringLiteral("Destination"),QStringLiteral("Dst port"),QStringLiteral("Protocol evidence"),QStringLiteral("Reported metadata / hint")});
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers); table->setSelectionBehavior(QAbstractItemView::SelectRows); table->setAlternatingRowColors(true);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table->horizontalHeader()->setStretchLastSection(true);
+    table->setColumnWidth(3,140); table->setColumnWidth(5,140); table->setColumnWidth(7,150); layout->addWidget(table,1);
+    std::optional<std::uint64_t> revision;
+    const auto refresh=[&] {
+        const auto snap=metadata_->snapshot(revision); if (!snap) return; revision=snap->counters.revision;
+        const auto& counts=snap->counters;
+        status_message(status,counts.unavailable||counts.evicted?StatusTone::warning:counts.active&&counts.enabled?StatusTone::success:StatusTone::notice,
+            QStringLiteral("%1 · %2 · Displayed %3 / retained %4 (limit 1024) · Candidates %5 · Observed %6 · Unavailable %7 · Evicted %8 · Cleared %9")
+            .arg(counts.active?QStringLiteral("Capture active"):QStringLiteral("Capture inactive / last session"),counts.enabled?QStringLiteral("Collection enabled"):QStringLiteral("Collection disabled"),number_text(snap->rows.size()),number_text(counts.retained),number_text(counts.candidates),number_text(counts.observed),number_text(counts.unavailable),number_text(counts.evicted),number_text(counts.cleared)));
+        const auto selected=table->currentRow()>=0 && table->item(table->currentRow(),0)?table->item(table->currentRow(),0)->text():QString{};
+        table->setUpdatesEnabled(false); table->setRowCount(static_cast<int>(snap->rows.size()));
+        int selected_row=-1;
+        for (std::size_t i=0;i<snap->rows.size();++i) {
+            const auto& item=snap->rows[i]; const auto id=number_text(item.id);
+            const QStringList values{id,number_text(item.elapsed_ms),item.vlan?QString::number(item.vlan):QStringLiteral("Untagged"),QString::fromStdString(address_text(item.source)),QString::number(item.source_port),QString::fromStdString(address_text(item.destination)),QString::number(item.destination_port),QString::fromStdString(item.metadata.protocol),QString::fromStdString(item.metadata.summary)};
+            for (int col=0;col<values.size();++col) { auto* cell=table->item(static_cast<int>(i),col); if (!cell) { cell=new QTableWidgetItem; table->setItem(static_cast<int>(i),col,cell); } cell->setText(values.at(col)); cell->setToolTip(values.at(col)); }
+            if (id==selected) selected_row=static_cast<int>(i);
+        }
+        if (selected_row>=0) { table->setCurrentCell(selected_row,0); table->selectRow(selected_row); } else { table->clearSelection(); table->setCurrentItem(nullptr); }
+        table->setUpdatesEnabled(true);
+    };
+    connect(enabled,&QCheckBox::toggled,&dialog,[&](bool value){metadata_->set_enabled(value); refresh();});
+    connect(refresh_button,&QPushButton::clicked,&dialog,refresh);
+    QTimer timer; timer.setInterval(1000); connect(&timer,&QTimer::timeout,&dialog,[&]{if (!QApplication::activePopupWidget()) refresh();});
     refresh(); timer.start(); dialog.exec(); timer.stop();
 }
 TrafficPage::~TrafficPage() { live_tick_.stop(); live_index_->set_enabled(false); delay_.stop(); poll_.stop(); retention_.stop(); if (stop_) stop_->store(true); if (job_.valid()) job_.wait(); }

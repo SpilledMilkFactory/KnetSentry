@@ -4,6 +4,7 @@
 #include "capture_queue.hpp"
 #include "live_traffic_index.hpp"
 #include "flow_tracker.hpp"
+#include "passive_metadata.hpp"
 #include <atomic>
 #include <thread>
 #include <array>
@@ -279,6 +280,82 @@ int main() {
     flow_producer.join(); check(flows.counters().observed==5000u && flows.counters().evicted==904u);
     std::cout << "Stateful bidirectional flow tuples, TCP flag bounds, VLAN/IPv6 isolation, idle expiry, LRU and concurrent snapshots: PASS\n";
 
+    // Passive application metadata: synthetic messages, no external resolver.
+    const std::vector<std::uint8_t> dns_query{0x12,0x34,1,0,0,1,0,0,0,0,0,0,1,'a',4,'t','e','s','t',0,0,1,0,1};
+    const auto query_metadata=parse_application(17u,53000u,53u,dns_query);
+    check(query_metadata && query_metadata->dns && query_metadata->dns->question=="a.test" && !query_metadata->dns->response && query_metadata->dns->transaction==0x1234u);
+    auto dns_response=dns_query; dns_response[2]=0x81; dns_response[3]=0x80; dns_response[7]=1;
+    const std::vector<std::uint8_t> answer_bytes{0xc0,0x0c,0,1,0,1,0,0,0,60,0,4,192,0,2,8};
+    dns_response.insert(dns_response.end(),answer_bytes.begin(),answer_bytes.end());
+    const auto response_metadata=parse_application(17u,53u,53000u,dns_response);
+    check(response_metadata && response_metadata->dns && response_metadata->dns->response && response_metadata->dns->first_address && response_metadata->dns->first_address->address==Address{ip("192.0.2.8")} && response_metadata->dns->first_address->ttl==60u);
+    auto dns_six=dns_response; dns_six[dns_query.size()+3]=28; dns_six[dns_query.size()+11]=16; dns_six.resize(dns_query.size()+12u); dns_six.insert(dns_six.end(),{0x20,1,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,8});
+    const auto six_answer=parse_application(17u,53u,53000u,dns_six);
+    check(six_answer && six_answer->dns && six_answer->dns->first_address && six_answer->dns->first_address->address==*parse_address("2001:db8::8"));
+    for (std::size_t n=0;n<dns_response.size();++n) check(!parse_application(17u,53u,53000u,std::span(dns_response).first(n)));
+    auto bad_dns=dns_response; bad_dns[dns_query.size()+1]=static_cast<std::uint8_t>(dns_query.size()); check(!parse_application(17u,53u,53000u,bad_dns)); // self pointer
+    bad_dns=dns_response; bad_dns[dns_query.size()+1]=13; check(!parse_application(17u,53u,53000u,bad_dns)); // not a label boundary
+    bad_dns=dns_response; bad_dns[2]=static_cast<std::uint8_t>(bad_dns[2]|2u); check(!parse_application(17u,53u,53000u,bad_dns)); // TC flag
+    bad_dns=dns_query; bad_dns[13]=0x1b; check(!parse_application(17u,53000u,53u,bad_dns)); // unsafe text
+    bad_dns=dns_response; bad_dns[7]=33; check(!parse_application(17u,53u,53000u,bad_dns)); // record budget
+    bad_dns=dns_response; bad_dns.push_back(0); check(!parse_application(17u,53u,53000u,bad_dns));
+    check(!parse_application(17u,53000u,5353u,dns_query));
+    std::vector<std::uint8_t> framed_dns{0,static_cast<std::uint8_t>(dns_query.size())}; framed_dns.insert(framed_dns.end(),dns_query.begin(),dns_query.end());
+    check(parse_application(6u,53000u,53u,framed_dns)->protocol=="DNS/TCP segment hint"); framed_dns.push_back(0); check(!parse_application(6u,53000u,53u,framed_dns));
+    const auto as_bytes=[](std::string_view value){return std::span(reinterpret_cast<const std::uint8_t*>(value.data()),value.size());};
+    const auto http_hint=parse_application(6u,53000u,80u,as_bytes("GET /private?secret=123 HTTP/1.1\r\nAuthorization: secret\r\n"));
+    check(http_hint && http_hint->summary=="GET HTTP/1.1" && !http_hint->dns);
+    const auto http_reply=parse_application(6u,80u,53000u,as_bytes("HTTP/1.1 200 private reason\r\n")); check(http_reply && http_reply->summary=="HTTP/1.1 status 200");
+    check(!parse_application(6u,53000u,80u,as_bytes("GET / HTTP/1.1")) && !parse_application(6u,53000u,80u,as_bytes("GET / bad HTTP/1.1\r\n")));
+    const std::array<std::uint8_t,8> tls_record{23,3,3,0,3,0x11,0x22,0x33};
+    const auto tls_hint=parse_application(6u,443u,53000u,tls_record); check(tls_hint && tls_hint->protocol=="TLS record hint" && tls_hint->summary.find("contents unknown")!=std::string::npos);
+    check(!parse_application(6u,443u,53000u,std::span(tls_record).first(7)) && !parse_application(17u,443u,53000u,tls_record));
+    const auto make_udp=[&](bool use_ipv6,bool use_tag) {
+        const std::size_t link=use_tag?18u:14u, ip_header=use_ipv6?40u:20u, udp_length=8u+dns_query.size();
+        std::vector<std::uint8_t> bytes(link+ip_header+udp_length,0);
+        if (use_tag) { bytes[12]=0x81; bytes[15]=30; }
+        bytes[link-2]=static_cast<std::uint8_t>(use_ipv6?0x86:0x08); bytes[link-1]=static_cast<std::uint8_t>(use_ipv6?0xdd:0);
+        bytes[link]=static_cast<std::uint8_t>(use_ipv6?0x60:0x45);
+        if (use_ipv6) { bytes[link+5]=static_cast<std::uint8_t>(udp_length); bytes[link+6]=17; bytes[link+8]=0xfd; bytes[link+23]=3; bytes[link+24]=0xfd; bytes[link+39]=1; }
+        else { bytes[link+3]=static_cast<std::uint8_t>(ip_header+udp_length); bytes[link+9]=17; bytes[link+12]=10; bytes[link+15]=3; bytes[link+16]=10; bytes[link+19]=1; }
+        const auto udp=link+ip_header; bytes[udp]=0xcf; bytes[udp+1]=8; bytes[udp+3]=53; bytes[udp+5]=static_cast<std::uint8_t>(udp_length);
+        std::copy(dns_query.begin(),dns_query.end(),bytes.begin()+static_cast<std::ptrdiff_t>(udp+8u)); return bytes;
+    };
+    auto udp4=make_udp(false,false); auto udp6=make_udp(true,true);
+    std::optional<TransportSlice> slice4,slice6;
+    const auto parsed4=ethernet_ipv4(udp4,udp4.size(),&slice4); const auto parsed6=ethernet_ipv6(udp6,udp6.size(),&slice6);
+    check(parsed4 && slice4 && slice4->offset==42u && slice4->length==dns_query.size());
+    check(parsed6 && slice6 && slice6->offset==66u && parsed6->packet.vlan==30u);
+    std::optional<TransportSlice> incomplete_slice;
+    check(ethernet_ipv4(std::span(udp4).first(udp4.size()-1u),udp4.size(),&incomplete_slice) && !incomplete_slice);
+    auto fragmented4=udp4; fragmented4[20]=0x20; check(ethernet_ipv4(fragmented4,fragmented4.size(),&incomplete_slice) && !incomplete_slice);
+    auto malformed_udp=udp4; malformed_udp[39]--; check(ethernet_ipv4(malformed_udp,malformed_udp.size(),&incomplete_slice) && !incomplete_slice);
+    auto fragmented6=udp6; fragmented6.insert(fragmented6.begin()+58,{17,0,0,1,0,0,0,1}); fragmented6[24]=44; fragmented6[23]=static_cast<std::uint8_t>(fragmented6[23]+8u); check(ethernet_ipv6(fragmented6,fragmented6.size(),&incomplete_slice) && !incomplete_slice);
+    // IPv4 TCP data offset and IPv6 extension transport offsets must bound extraction.
+    auto tcp_frame=udp4; tcp_frame.resize(14u+20u+24u+dns_query.size()); tcp_frame[23]=6;
+    tcp_frame[17]=static_cast<std::uint8_t>(20u+24u+dns_query.size()); tcp_frame[46]=0x60;
+    std::copy(dns_query.begin(),dns_query.end(),tcp_frame.begin()+58);
+    check(ethernet_ipv4(tcp_frame,tcp_frame.size(),&incomplete_slice) && incomplete_slice && incomplete_slice->offset==58u && incomplete_slice->length==dns_query.size());
+    tcp_frame[46]=0x40; check(ethernet_ipv4(tcp_frame,tcp_frame.size(),&incomplete_slice) && !incomplete_slice);
+    auto extension6=udp6; extension6.insert(extension6.begin()+58,{17,0,0,0,0,0,0,0}); extension6[24]=60; extension6[23]=static_cast<std::uint8_t>(extension6[23]+8u);
+    check(ethernet_ipv6(extension6,extension6.size(),&incomplete_slice) && incomplete_slice && incomplete_slice->offset==74u);
+    // A valid DNS-shaped Ethernet pad is outside declared IP/UDP length.
+    auto padded=udp4; padded[17]=28; padded[39]=8; check(ethernet_ipv4(padded,padded.size(),&incomplete_slice) && incomplete_slice && incomplete_slice->length==0u);
+    PassiveMetadata application; application.begin_session(); application.observe(*parsed4,udp4,slice4,1); check(application.counters().candidates==0u);
+    application.set_enabled(true); application.observe(*parsed4,udp4,slice4,2); application.observe(*parsed6,udp6,slice6,3); application.observe(*parsed4,udp4,{},4);
+    auto app_snapshot=application.snapshot(); check(app_snapshot && app_snapshot->rows.size()==2u && app_snapshot->rows.front().vlan==30u && app_snapshot->rows.back().vlan==0u && app_snapshot->counters.unavailable==1u);
+    check(!application.snapshot(app_snapshot->counters.revision));
+    for (std::size_t i=0;i<PassiveMetadata::capacity;++i) application.observe(*parsed4,udp4,slice4,5+i);
+    check(application.counters().evicted==2u && application.counters().retained==PassiveMetadata::capacity && application.snapshot()->rows.size()==PassiveMetadata::page_size);
+    application.end_session(); application.observe(*parsed4,udp4,slice4,9999); check(!application.counters().active && application.counters().observed==PassiveMetadata::capacity+2u);
+    application.set_enabled(false); const auto app_counts=application.counters(); check(app_counts.retained==0u && app_counts.observed==app_counts.cleared+app_counts.evicted && app_counts.candidates==app_counts.observed+app_counts.unavailable);
+    application.set_enabled(true); application.begin_session(); check(application.counters().observed==0u && application.snapshot()->rows.empty());
+    const auto prior_consent=application.consent_generation(); application.set_enabled(false); application.set_enabled(true);
+    application.observe(*parsed4,udp4,slice4,0,prior_consent); check(application.counters().candidates==0u);
+    std::atomic<bool> app_done{false}; std::thread app_producer([&]{for (unsigned i=0;i<2000u;++i) application.observe(*parsed4,udp4,slice4,i); app_done.store(true);});
+    do { const auto app_view=application.snapshot(); const auto& app_stats=app_view->counters; check(app_stats.observed==app_stats.retained+app_stats.evicted+app_stats.cleared && app_stats.candidates==app_stats.observed+app_stats.unavailable && app_view->rows.size()<=PassiveMetadata::page_size); } while (!app_done.load());
+    app_producer.join(); check(application.counters().observed==2000u);
+    std::cout << "Passive DNS/TCP framing, DNS compression and RR bounds, privacy-limited HTTP/TLS hints, dual-stack/VLAN transport boundaries, opt-in lifecycle and bounded concurrent metadata: PASS\n";
     std::cout << "IPv6 literal/prefix validation, bounded extension parsing, fragment handling, scoped dual-stack totals: PASS\n";
     std::cout << "Non-host observation counters and session reset: PASS\n";
     std::cout << "Third-party mirrored IPv4 traffic and scope exclusion: PASS\n";

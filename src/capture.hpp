@@ -6,6 +6,7 @@
 #include "capture_queue.hpp"
 #include "live_traffic_index.hpp"
 #include "flow_tracker.hpp"
+#include "passive_metadata.hpp"
 #include <QElapsedTimer>
 #include <QByteArray>
 #include <memory>
@@ -42,6 +43,7 @@ class Capture final {
 public:
     std::shared_ptr<LiveTrafficIndex> live_index;
     std::shared_ptr<FlowTracker> flows;
+    std::shared_ptr<PassiveMetadata> metadata;
     Capture();
     ~Capture();
     Capture(const Capture&) = delete;
@@ -84,7 +86,8 @@ public:
                const std::optional<MonitorInterface>& source = {},
                const std::optional<InlineBridge>& bridge = {},
                const std::vector<MonitorPrefix>& extra = {}, bool recording = false,
-               std::shared_ptr<LiveTrafficIndex> live_index = {}, std::shared_ptr<FlowTracker> flows = {});
+               std::shared_ptr<LiveTrafficIndex> live_index = {}, std::shared_ptr<FlowTracker> flows = {},
+               std::shared_ptr<PassiveMetadata> metadata = {});
     bool active() const;
     bool poll(QString& error);
     // Stop acquisition, join, drain the bounded queue and retain final statistics.

@@ -9,7 +9,7 @@ if [[ $# != 1 || $EUID != 0 ]]; then
 fi
 binary=$(realpath -- "$1")
 [[ -f $binary && -x $binary ]] || exit 2
-for cmd in ip ping timeout mktemp; do command -v "$cmd" >/dev/null; done
+for cmd in ip ping timeout mktemp python3; do command -v "$cmd" >/dev/null; done
 umask 077
 work=$(mktemp -d /var/tmp/ks-inline-XXXXXX)
 tag=${work##*-}
@@ -154,6 +154,27 @@ vlan_ping clv31 3 10.78.1.1 # wrong VLAN with an otherwise matching prefix
 vlan_ping clv30 3 10.78.0.1
 vlan_ping clv30 3 fd78:30::1
 vlan_ping lanpeer 3 10.79.0.1
+finish_fixture
+# No resolver, external route, or production interface: synthetic datagrams
+# sent only to the existing namespace-local gateway. No response is required.
+start_fixture --inline-dns-fixture
+ip netns exec "$client" python3 - <<'PYDNS'
+import socket
+import struct
+
+def send(family, source, destination, label):
+    query = struct.pack("!6H", 0x1234, 0x0100, 1, 0, 0, 0)
+    query += bytes([len(label)]) + label + b"\x04test\x00\x00\x01\x00\x01"
+    with socket.socket(family, socket.SOCK_DGRAM) as sock:
+        sock.bind((source, 0))
+        sock.sendto(query, (destination, 53))
+
+send(socket.AF_INET, "10.78.0.3", "10.78.0.1", b"a")
+send(socket.AF_INET6, "fd78:30::3", "fd78:30::1", b"a")
+send(socket.AF_INET, "10.79.0.3", "10.79.0.1", b"a")
+send(socket.AF_INET, "10.78.0.3", "10.78.0.1", b"x" * 60)  # >96 captured bytes
+send(socket.AF_INET, "10.78.1.3", "10.78.1.1", b"a")  # unapproved VLAN
+PYDNS
 finish_fixture
 start_fixture --inline-loss-fixture
 ip -n "$appliance" link set lanport down

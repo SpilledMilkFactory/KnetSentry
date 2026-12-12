@@ -176,13 +176,18 @@ bool Capture::poll(QString& error) {
         if (!header || !data || header->caplen > snaplen_) { ++stats_.rejected; continue; }
         const auto frame=std::span<const std::uint8_t>(data,header->caplen);
         bool accepted=false;
-        if (const auto packet=ethernet_ipv4(frame,header->len)) {
+        const auto metadata_generation=metadata?metadata->consent_generation():0u;
+        const bool extract=(metadata_generation&1u)!=0u;
+        std::optional<TransportSlice> payload;
+        if (const auto packet=ethernet_ipv4(frame,header->len,extract?&payload:nullptr)) {
             accepted=traffic_.observe(packet->packet,now);
             if (accepted && flows) flows->observe(*packet,now);
+            if (accepted && extract) metadata->observe(*packet,frame,payload,now,metadata_generation);
             if (accepted && live_index) live_index->observe(*packet,header->caplen,header->len,header->ts.tv_sec,header->ts.tv_usec);
-        } else if (const auto packet6=ethernet_ipv6(frame,header->len)) {
+        } else if (const auto packet6=ethernet_ipv6(frame,header->len,extract?&payload:nullptr)) {
             accepted=traffic_.observe6(packet6->packet);
             if (accepted && flows) flows->observe(*packet6,now);
+            if (accepted && extract) metadata->observe(*packet6,frame,payload,now,metadata_generation);
             if (accepted && live_index) live_index->observe(*packet6,header->caplen,header->len,header->ts.tv_sec,header->ts.tv_usec);
         }
         if (!accepted) ++stats_.rejected;
