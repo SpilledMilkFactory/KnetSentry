@@ -18,6 +18,7 @@ using namespace ks;
 constexpr auto control_name = "capture-00000000-0000-4000-8000-000000000001.pcap";
 constexpr auto positive_name = "capture-00000000-0000-4000-8000-000000000002.pcap";
 constexpr auto expanded_name = "capture-00000000-0000-4000-8000-000000000003.pcap";
+constexpr auto rule_fixture_name = "capture-00000000-0000-4000-8000-000000000004.pcap";
 constexpr Ip lan(unsigned last) { return 0x0a4d0000u + last; } // fictional 10.77.0.0/24
 constexpr Ip outside = 0xc000020au, unrelated = 0xc6336414u; // documentation ranges
 constexpr std::uint32_t base = 1767225600u; // 2026-01-01 00:00:00 UTC
@@ -100,6 +101,15 @@ void write_fixtures(const fs::path& dir) {
         expanded.tcp(lan(41),outside,443);
     }
     check(expanded.count==36,"expanded record count"); expanded.write(dir/expanded_name);
+}
+void write_rule_fixture(const fs::path& dir) {
+    Capture rules(base+480);
+    for (unsigned i=0;i<12u;++i) rules.add(frame(lan(20),lan(50),17,22000u+i));
+    for (unsigned i=0;i<8u;++i) rules.add(frame(lan(21),lan(60u+i),17,5355));
+    for (unsigned i=0;i<12u;++i) rules.add(frame(lan(22),outside+i,17,443));
+    for (unsigned i=0;i<4u;++i) rules.add(frame(lan(23),outside+i,17,53));
+    rules.tcp(outside,lan(30),3389);
+    check(rules.count==37u,"expanded transport fixture record count"); rules.write(dir/rule_fixture_name);
 }
 void copy_cve(const std::string& source, const std::string& id, const fs::path& destination) {
     std::string error; const auto record=cve::detail(source,id,error);
@@ -185,6 +195,19 @@ void qualify(const fs::path& dir) {
     check(prune_packets(db,static_cast<std::int64_t>(base+420)*1000000,error),"retention");
     const auto expired=analyze_findings(db,*scope,0,stop,error); check(expired&&!expired->has_data&&expired->findings.empty(),"expired findings absent");
     check(import(positive_name)==ImportStatus::already&&import(expanded_name)==ImportStatus::already&&query_packets(db,{},error).value().empty(),"retention cannot reintroduce expired rows");
+    // Separate index: leave the established three-stage demonstration intact.
+    write_rule_fixture(dir);
+    const auto rule_db=(dir/"rules.sqlite").string();
+    check(import_capture(dir/rule_fixture_name,rule_fixture_name,rule_db,0,stop,result,error)==ImportStatus::imported&&result.indexed==37u&&result.skipped==0u,"new rule fixture import");
+    const auto rules=analyze_findings(rule_db,*scope,0,stop,error);
+    check(rules&&rules->examined==37u&&rules->scoped==37u&&rules->total_findings==5u&&rules->correlations==0u,"new rule fixture findings");
+    const auto rule_rows=query_packets(rule_db,{},error); check(rule_rows&&rule_rows->size()==37u,"new rule fixture rows");
+    for (const auto& f:rules->findings) {
+        const auto supporting=std::find_if(rule_rows->begin(),rule_rows->end(),[&](const auto& packet){return packet.id==f.example_id;});
+        check(supporting!=rule_rows->end()&&supporting->source==f.source&&supporting->segment==rule_fixture_name&&supporting->time_us==f.last_us,"new rule evidence identity");
+        check(supporting->protocol==(f.kind==FindingKind::inbound_admin_port?6u:17u),"new rule transport identity");
+    }
+    std::cout<<"Expanded transport demonstration: 37 indexed packets, five review findings, exact example IDs: PASS\n";
     std::cout<<"Offline demonstration: 61 records, 60 indexed, 1 skipped; negative control, four findings, supporting packets, independent intelligence, duplicate and retention checks: PASS\n";
     std::cout<<"Expanded demonstration: 96 indexed rows, 95 scoped, nine findings, two distinct correlation examples: PASS\n";
 }
@@ -192,12 +215,16 @@ void qualify(const fs::path& dir) {
 int main(int argc,char** argv) {
     try {
         if(argc==1){Temp tmp;qualify(tmp.dir);return 0;}
+        if(argc==3&&std::string_view(argv[1])=="--write-rule-fixture") {
+            const fs::path dir=argv[2]; check(fs::create_directory(dir),"Fixture destination must be a new directory");
+            write_rule_fixture(dir); std::cout<<"Wrote offline expanded-rule fixture to "<<dir<<" (no network activity)\n"; return 0;
+        }
         if((argc==3||argc==4)&&std::string_view(argv[1])=="--write-fixtures") {
             const fs::path dir=argv[2]; check(fs::create_directory(dir),"Fixture destination must be a new directory");
             write_fixtures(dir);
             if(argc==4) copy_cve(argv[3],"CVE-2024-3094",dir/"cve.sqlite");
             std::cout<<"Wrote deterministic offline fixtures to "<<dir<<" (no network activity)\n"; return 0;
         }
-        throw std::runtime_error("Usage: ks_offline_demo_test [--write-fixtures NEW_DIRECTORY [SOURCE_CVE_DB]]");
+        throw std::runtime_error("Usage: ks_offline_demo_test [--write-fixtures NEW_DIRECTORY [SOURCE_CVE_DB] | --write-rule-fixture NEW_DIRECTORY]");
     }catch(const std::exception& e){std::cerr<<"Offline demo: "<<e.what()<<'\n';return 1;}
 }

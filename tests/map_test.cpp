@@ -624,16 +624,30 @@ struct WindowTest {
                 auto* metadata_table=live_page.findChild<QTableWidget*>(QStringLiteral("protocolMetadataTable"));
                 auto* metadata_toggle=live_page.findChild<QCheckBox*>(QStringLiteral("collectProtocolMetadata"));
                 auto* metadata_status=live_page.findChild<QLabel*>(QStringLiteral("protocolMetadataStatus"));
-                check(metadata_table && metadata_toggle && metadata_status && !metadata_toggle->isChecked() && metadata_table->rowCount()==0);
+                auto* dns_review_button=live_page.findChild<QPushButton*>(QStringLiteral("reviewDnsPatterns"));
+                check(metadata_table && metadata_toggle && metadata_status && dns_review_button && !dns_review_button->isEnabled() && !metadata_toggle->isChecked() && metadata_table->rowCount()==0);
                 metadata_toggle->setChecked(true);
                 const auto dns=QByteArray::fromHex("123401000001000000000000016104746573740000010001");
                 const auto bytes=std::span(reinterpret_cast<const std::uint8_t*>(dns.constData()),static_cast<std::size_t>(dns.size()));
                 app_metadata->observe(*meta,bytes,TransportSlice{0,bytes.size()},200);
-                app_metadata->end_session();
                 auto* metadata_refresh=live_page.findChild<QPushButton*>(QStringLiteral("refreshProtocolMetadata")); check(metadata_refresh); metadata_refresh->click();
                 check(metadata_table->rowCount()==1 && metadata_table->item(0,7)->text()==QStringLiteral("DNS/UDP") && metadata_table->item(0,8)->text().contains(QStringLiteral("a.test")));
-                check(metadata_status->text().contains(QStringLiteral("Capture inactive")));
-                metadata_toggle->setChecked(false); check(metadata_table->rowCount()==0 && app_metadata->counters().cleared==1u);
+                auto response_meta=*meta; std::swap(response_meta.packet.source,response_meta.packet.destination);
+                response_meta.source_port=53u; response_meta.destination_port=53000u;
+                for (unsigned idx=0;idx<8u;++idx) {
+                    auto response=dns; response[2]=static_cast<char>(0x81); response[3]=3; response[13]=static_cast<char>('a'+idx);
+                    const auto response_bytes=std::span(reinterpret_cast<const std::uint8_t*>(response.constData()),static_cast<std::size_t>(response.size()));
+                    app_metadata->observe(response_meta,response_bytes,TransportSlice{0,response_bytes.size()},300u+idx);
+                }
+                app_metadata->end_session(); metadata_refresh->click();
+                check(metadata_status->text().contains(QStringLiteral("Capture inactive")) && dns_review_button->isEnabled() && metadata_table->rowCount()==9);
+                QTimer::singleShot(0,&live_page,[&]{
+                    auto* output=live_page.findChild<QPlainTextEdit*>(QStringLiteral("dnsPatternReview"));
+                    check(output && output->isReadOnly() && output->toPlainText().contains(QStringLiteral("base RCODE 3")) && output->toPlainText().contains(QStringLiteral("8 distinct names")) && !output->toPlainText().contains(QStringLiteral("a.test")));
+                    auto* review_dialog=qobject_cast<QDialog*>(output->window()); check(review_dialog); review_dialog->reject();
+                });
+                dns_review_button->click();
+                metadata_toggle->setChecked(false); check(metadata_table->rowCount()==0 && app_metadata->counters().cleared==9u && !dns_review_button->isEnabled());
                 auto* metadata_dialog=qobject_cast<QDialog*>(metadata_table->window()); check(metadata_dialog); metadata_dialog->reject();
             });
             metadata_button->click(); check(!toggle->isChecked() && live_table->rowCount()==1);
@@ -752,6 +766,20 @@ struct WindowTest {
         check(tabs->currentIndex()==2 && history->currentRow()==0 && history->item(0,10)->text()==QStringLiteral("30") && vlan_filter->text()==QStringLiteral("30"));
         extra_scope->clear(); analysis_scope->setText(QStringLiteral("invalid"));
         std::cout << "Offline VLAN evidence column, authorized analysis scope and navigation: PASS\n";
+
+        // Inbound administration-port finding: actual PCAP and outside-source evidence link.
+        auto admin_packet=legacy; admin_packet.replace(26,4,QByteArray::fromHex("c000020a"));
+        admin_packet[36]=static_cast<char>(3389>>8); admin_packet[37]=static_cast<char>(3389&255);
+        w.storage_.start_recording(); w.storage_.packet(admin_packet,54,108,1); w.storage_.stop_recording(); run_index();
+        analysis_scope->setText(QStringLiteral("192.168.1.35/24")); tabs->setCurrentIndex(3);
+        analysis_timeout.restart(); while (!analyze->isEnabled() && analysis_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
+        check(analyze->isEnabled() && findings->horizontalHeaderItem(4)->text()==QStringLiteral("Dst port"));
+        int admin_row=-1;
+        for (int row=0;row<findings->rowCount();++row) if(findings->item(row,1)->text()==QStringLiteral("Inbound remote-administration-port traffic")) admin_row=row;
+        check(admin_row>=0); findings->selectRow(admin_row); check(inspect->isEnabled() && finding_details->toPlainText().contains(QStringLiteral("Transport: TCP")));
+        inspect->click(); check(tabs->currentIndex()==2 && history->currentRow()==0 && history->item(0,1)->text()==QStringLiteral("192.0.2.10") && history->item(0,5)->text()==QStringLiteral("3389"));
+        analysis_scope->setText(QStringLiteral("invalid"));
+        std::cout << "Expanded defensive findings and outside-source evidence navigation: PASS\n";
 
         // No network access or production portable database in the fixture.
         QTemporaryDir intel; check(intel.isValid());

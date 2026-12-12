@@ -3,6 +3,8 @@
 #include "status_message.hpp"
 #include "table_copy_menu.hpp"
 #include "traffic_page.hpp"
+#include "dns_findings.hpp"
+#include <QPlainTextEdit>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
@@ -267,7 +269,9 @@ void TrafficPage::show_metadata() {
     auto* enabled=new QCheckBox(QStringLiteral("Collect passive protocol metadata (including visible DNS names)"),&dialog);
     enabled->setObjectName(QStringLiteral("collectProtocolMetadata")); enabled->setChecked(metadata_->enabled());
     auto* options=new QHBoxLayout; options->addWidget(enabled); options->addStretch();
-    auto* refresh_button=new QPushButton(QStringLiteral("Refresh now"),&dialog); refresh_button->setObjectName(QStringLiteral("refreshProtocolMetadata")); options->addWidget(refresh_button); layout->addLayout(options);
+    auto* refresh_button=new QPushButton(QStringLiteral("Refresh now"),&dialog); refresh_button->setObjectName(QStringLiteral("refreshProtocolMetadata")); options->addWidget(refresh_button);
+    auto* review_button=new QPushButton(QStringLiteral("Review DNS patterns..."),&dialog);
+    review_button->setObjectName(QStringLiteral("reviewDnsPatterns")); options->addWidget(review_button); layout->addLayout(options);
     auto* status=new QLabel(&dialog); status->setObjectName(QStringLiteral("protocolMetadataStatus")); status->setWordWrap(true); layout->addWidget(status);
     auto* table=new QTableWidget(0,9,&dialog); table->setObjectName(QStringLiteral("protocolMetadataTable")); install_table_copy_menu(table);
     table->setHorizontalHeaderLabels({QStringLiteral("ID"),QStringLiteral("Session ms"),QStringLiteral("Observed VLAN"),QStringLiteral("Source"),QStringLiteral("Src port"),QStringLiteral("Destination"),QStringLiteral("Dst port"),QStringLiteral("Protocol evidence"),QStringLiteral("Reported metadata / hint")});
@@ -278,6 +282,7 @@ void TrafficPage::show_metadata() {
     const auto refresh=[&] {
         const auto snap=metadata_->snapshot(revision); if (!snap) return; revision=snap->counters.revision;
         const auto& counts=snap->counters;
+        review_button->setEnabled(counts.enabled);
         status_message(status,counts.unavailable||counts.evicted?StatusTone::warning:counts.active&&counts.enabled?StatusTone::success:StatusTone::notice,
             QStringLiteral("%1 · %2 · Displayed %3 / retained %4 (limit 1024) · Candidates %5 · Observed %6 · Unavailable %7 · Evicted %8 · Cleared %9")
             .arg(counts.active?QStringLiteral("Capture active"):QStringLiteral("Capture inactive / last session"),counts.enabled?QStringLiteral("Collection enabled"):QStringLiteral("Collection disabled"),number_text(snap->rows.size()),number_text(counts.retained),number_text(counts.candidates),number_text(counts.observed),number_text(counts.unavailable),number_text(counts.evicted),number_text(counts.cleared)));
@@ -293,6 +298,31 @@ void TrafficPage::show_metadata() {
         if (selected_row>=0) { table->setCurrentCell(selected_row,0); table->selectRow(selected_row); } else { table->clearSelection(); table->setCurrentItem(nullptr); }
         table->setUpdatesEnabled(true);
     };
+    connect(review_button,&QPushButton::clicked,&dialog,[&]{
+        DnsFindingsReport report;
+        std::size_t retained=0;
+        {
+            const auto sample=metadata_->snapshot();
+            if (!sample || !sample->counters.enabled) return;
+            retained=sample->counters.retained;
+            report=review_dns(*sample);
+        } // discard the copied DNS names before showing the review
+        QDialog review(&dialog); review.setWindowTitle(QStringLiteral("Retained DNS pattern review")); review.resize(850,450);
+        auto* review_layout=new QVBoxLayout(&review);
+        auto* explanation=new QLabel(QStringLiteral("One-time memory-only review of up to 200 newest retained observations in this session. Fixed session-relative minutes; distinct case-insensitive question names. Reported base RCODE 3: at least 8 names; base RCODE 2 or 5: at least 5 names per code. Groups separate responder, recipient, VLAN and UDP/TCP. TCP is a segment hint. No proof of resolver failure, malicious activity or verified identity. IDs refer to this snapshot only and may expire; no saved Traffic link."),&review);
+        explanation->setWordWrap(true); review_layout->addWidget(explanation);
+        auto* output=new QPlainTextEdit(&review); output->setReadOnly(true); output->setObjectName(QStringLiteral("dnsPatternReview"));
+        QString text=QStringLiteral("%1 examined / %2 retained; %3 eligible response observations; %4 matches (%5 shown). Unavailable, cleared and evicted observations are not analyzed.\n")
+            .arg(number_text(report.examined),number_text(retained),number_text(report.eligible),number_text(report.total),number_text(report.findings.size()));
+        if (report.findings.empty()) text+=QStringLiteral("No matching rule in this sample; not a clean-network guarantee.");
+        for (const auto& f:report.findings) {
+            text+=QStringLiteral("\nReview: base RCODE %1 · %2 distinct names · %3 · VLAN %4\nResponder %5 → recipient %6 · session minute %7 · example observation %8 (at %9 ms)\n")
+                .arg(QString::number(f.base_rcode),number_text(f.distinct_names),f.transport==17u?QStringLiteral("UDP"):QStringLiteral("TCP segment hint"),f.vlan?QString::number(f.vlan):QStringLiteral("Untagged"),QString::fromStdString(address_text(f.responder)),QString::fromStdString(address_text(f.recipient)),number_text(f.minute),number_text(f.example_id),number_text(f.last_ms));
+        }
+        output->setPlainText(text); review_layout->addWidget(output,1);
+        auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close,&review); connect(buttons,&QDialogButtonBox::rejected,&review,&QDialog::reject); review_layout->addWidget(buttons);
+        review.exec();
+    });
     connect(enabled,&QCheckBox::toggled,&dialog,[&](bool value){metadata_->set_enabled(value); refresh();});
     connect(refresh_button,&QPushButton::clicked,&dialog,refresh);
     QTimer timer; timer.setInterval(1000); connect(&timer,&QTimer::timeout,&dialog,[&]{if (!QApplication::activePopupWidget()) refresh();});

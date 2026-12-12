@@ -21,6 +21,16 @@ constexpr std::int64_t minute = 60000000;
 const char* finding_attack(FindingKind kind) {
     return kind == FindingKind::port_fanout || kind == FindingKind::peer_fanout || kind == FindingKind::discovery_correlation ? "T1046" : "";
 }
+const char* finding_transport(FindingKind kind) {
+    switch (kind) {
+    case FindingKind::udp_port_fanout: case FindingKind::udp_peer_fanout:
+    case FindingKind::udp_external_fanout: case FindingKind::external_dns_ports: return "UDP";
+    default: return "TCP";
+    }
+}
+bool finding_multiple_outside(FindingKind kind) {
+    return kind == FindingKind::external_fanout || kind == FindingKind::udp_external_fanout || kind == FindingKind::external_dns_ports;
+}
 const char* finding_title(FindingKind kind) {
     switch (kind) {
     case FindingKind::port_fanout: return "Many TCP destination ports";
@@ -30,6 +40,11 @@ const char* finding_title(FindingKind kind) {
     case FindingKind::external_fanout: return "Many outside-subnet TCP destinations";
     case FindingKind::recurring_external: return "Recurring outside-subnet TCP observations";
     case FindingKind::discovery_correlation: return "Correlated service-discovery patterns";
+    case FindingKind::udp_port_fanout: return "Many UDP destination ports";
+    case FindingKind::udp_peer_fanout: return "Many LAN destinations on one UDP port";
+    case FindingKind::udp_external_fanout: return "Many outside-subnet UDP destinations";
+    case FindingKind::external_dns_ports: return "Multiple outside-subnet UDP DNS-port destinations";
+    case FindingKind::inbound_admin_port: return "Inbound remote-administration-port traffic";
     }
     return "Unknown finding";
 }
@@ -42,13 +57,22 @@ const char* finding_detail(FindingKind kind) {
     case FindingKind::external_fanout: return "At least 12 distinct outside-subnet destination addresses from one LAN source in a fixed UTC minute. Review expected applications and destinations. Outside-subnet does not mean Internet or malicious traffic; monitor source excluded.";
     case FindingKind::recurring_external: return "Same LAN source, outside-subnet destination and TCP destination port observed in at least five distinct UTC minutes in the retained sample. Not proof of periodic beaconing, connection success or command and control; monitor source excluded.";
     case FindingKind::discovery_correlation: return "Both qualified LAN port-diversity and peer-diversity findings share one non-monitor LAN source, with their latest observations at most five minutes apart. Two constituent examples are available. This is overlapping behavioral context, not two independent attacks or proof of compromise.";
+    case FindingKind::udp_port_fanout: return "At least 12 distinct UDP destination ports on one LAN address within a fixed UTC minute. Discovery, normal applications or probing can produce this pattern; no delivery or service identity is established. Monitor endpoints excluded.";
+    case FindingKind::udp_peer_fanout: return "At least 8 distinct LAN destinations on one UDP destination port within a fixed UTC minute. May reflect legitimate discovery or administration; monitor endpoints excluded.";
+    case FindingKind::udp_external_fanout: return "At least 12 distinct outside-subnet UDP destinations from one LAN source within a fixed UTC minute. Normal applications, including media, may produce this pattern. Not evidence of Internet access or malicious activity; monitor source excluded.";
+    case FindingKind::external_dns_ports: return "At least 4 distinct outside-subnet UDP destination addresses on port 53 from one LAN source within a fixed UTC minute. Review expected resolver configuration. Port alone does not establish DNS, resolver identity or policy violation; monitor source excluded.";
+    case FindingKind::inbound_admin_port: return "Outside-subnet source to a LAN destination on TCP port 3389, 5900, 5985 or 5986. These ports are commonly associated with remote administration. Review expected access; port alone does not establish a service, a successful connection or an attack. Outside-subnet does not mean Internet.";
     }
     return "No interpretation available.";
 }
 const char* finding_count_unit(FindingKind kind) {
     switch (kind) {
+    case FindingKind::udp_port_fanout:
     case FindingKind::port_fanout: return "distinct ports";
     case FindingKind::peer_fanout:
+    case FindingKind::udp_peer_fanout:
+    case FindingKind::udp_external_fanout:
+    case FindingKind::external_dns_ports:
     case FindingKind::external_fanout: return "distinct destinations";
     case FindingKind::recurring_external: return "distinct UTC minutes";
     case FindingKind::discovery_correlation: return "constituent rule types";
@@ -113,18 +137,31 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
         const auto src_local = contains(src,*vlan), dst_local = contains(dst,*vlan);
         if ((!src_local && !dst_local) || !usable(src,*vlan) || !usable(dst,*vlan) || src == dst) continue;
         ++report.scoped;
-        if (n(4) != 6 || pt == SQLITE_NULL) continue;
+        if ((n(4) != 6 && n(4) != 17) || pt == SQLITE_NULL) continue;
         const auto port = static_cast<unsigned>(n(5));
         const std::int64_t time = n(1), id = n(0);
-        const auto add = [&](FindingKind kind, Address destination, unsigned key_port, std::int64_t bucket, std::optional<Address> distinct) {
-            auto [it, inserted] = groups.try_emplace(Key{kind, src, destination, key_port, bucket,*vlan});
+        const auto add = [&](FindingKind kind, Address group_destination, unsigned key_port, std::int64_t bucket, std::optional<Address> distinct) {
+            auto [it, inserted] = groups.try_emplace(Key{kind, src, group_destination, key_port, bucket,*vlan});
             auto& g = it->second;
-            if (inserted) { g.finding = {kind, src, destination, key_port, 0, time, time, id}; g.finding.vlan=*vlan; }
+            if (inserted) { g.finding = {kind, src, group_destination, key_port, 0, time, time, id}; g.finding.vlan=*vlan; }
             if (!inserted && g.alternate_id == 0) g.alternate_id = id;
             g.finding.first_us = std::min(g.finding.first_us, time);
             if (distinct) { if (g.distinct.insert(*distinct).second) ++g.finding.count; }
             else ++g.finding.count;
         };
+        if (n(4) == 17) {
+            if (dst_local && !self(src,*vlan) && !self(dst,*vlan) && port != 0) {
+                add(FindingKind::udp_port_fanout, dst, 0, time/minute, Address{static_cast<Ip>(port)});
+                add(FindingKind::udp_peer_fanout, 0, port, time/minute, dst);
+            }
+            if (src_local && !dst_local && !self(src,*vlan) && port != 0) {
+                add(FindingKind::udp_external_fanout, 0, 0, time/minute, dst);
+                if (port == 53) add(FindingKind::external_dns_ports, 0, port, time/minute, dst);
+            }
+            continue;
+        }
+        if (!src_local && dst_local && (port == 3389 || port == 5900 || port == 5985 || port == 5986))
+            add(FindingKind::inbound_admin_port, dst, port, 0, {});
         if (dst_local && !self(src,*vlan) && !self(dst,*vlan) && port != 0) {
             add(FindingKind::port_fanout, dst, 0, time/minute, Address{static_cast<Ip>(port)});
             add(FindingKind::peer_fanout, 0, port, time/minute, dst);
@@ -140,7 +177,11 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
         const auto& f = group.finding;
         if ((f.kind == FindingKind::port_fanout && f.count < 12) || (f.kind == FindingKind::peer_fanout && f.count < 8) ||
             (f.kind == FindingKind::external_fanout && f.count < 12) ||
-            (f.kind == FindingKind::recurring_external && f.count < 5)) continue;
+            (f.kind == FindingKind::recurring_external && f.count < 5) ||
+            (f.kind == FindingKind::udp_port_fanout && f.count < 12) ||
+            (f.kind == FindingKind::udp_peer_fanout && f.count < 8) ||
+            (f.kind == FindingKind::udp_external_fanout && f.count < 12) ||
+            (f.kind == FindingKind::external_dns_ports && f.count < 4)) continue;
         report.findings.push_back(f);
     }
     // Correlate qualified groups before applying the display limit. Sort by latest
@@ -179,8 +220,8 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
     if (stop.load() || std::chrono::steady_clock::now() >= budget.deadline) { error = "Analysis cancelled or time budget exceeded"; return {}; }
     std::sort(report.findings.begin(), report.findings.end(), [](const Finding& a, const Finding& b) {
         // Review-level observations before informational legacy-port matches; newest first.
-        return std::tuple{a.kind == FindingKind::legacy_port, -a.last_us, a.kind, a.source, a.destination, a.port, a.first_us} <
-               std::tuple{b.kind == FindingKind::legacy_port, -b.last_us, b.kind, b.source, b.destination, b.port, b.first_us};
+        return std::tuple{a.kind == FindingKind::legacy_port, -a.last_us, a.kind, a.source, a.destination, a.port, a.first_us, a.vlan, a.example_id} <
+               std::tuple{b.kind == FindingKind::legacy_port, -b.last_us, b.kind, b.source, b.destination, b.port, b.first_us, b.vlan, b.example_id};
     });
     if (stop.load() || std::chrono::steady_clock::now() >= budget.deadline) { error = "Analysis cancelled or time budget exceeded"; return {}; }
     report.total_findings = report.findings.size();
