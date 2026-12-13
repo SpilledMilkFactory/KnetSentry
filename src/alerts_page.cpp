@@ -3,6 +3,7 @@
 #include "alerts_page.hpp"
 #include "table_copy_menu.hpp"
 #include "alert_history.hpp"
+#include "observation_research.hpp"
 #include <QCheckBox>
 #include <QMessageBox>
 #include <QComboBox>
@@ -47,6 +48,7 @@ void AlertsPage::show_live_alerts() {
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table->horizontalHeader()->setStretchLastSection(true); table->setColumnWidth(1,290); table->setColumnWidth(2,150); table->setColumnWidth(3,150); layout->addWidget(table,1);
     auto* details=new QPlainTextEdit(&dialog); details->setObjectName(QStringLiteral("continuousAlertDetails")); details->setReadOnly(true); details->setMinimumHeight(100); layout->addWidget(details);
     auto* refresh_button=new QPushButton(QStringLiteral("Refresh now"),&dialog); refresh_button->setObjectName(QStringLiteral("refreshContinuousAlerts")); layout->addWidget(refresh_button);
+    auto* vulnerability=new QPushButton(QStringLiteral("Research local vulnerability context..."),&dialog); vulnerability->setObjectName(QStringLiteral("researchLiveVulnerability")); layout->addWidget(vulnerability);
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close,&dialog); layout->addWidget(buttons); connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     DetectionSnapshot displayed;
     const auto evidence_text=[](const LiveEvidence& evidence) {
@@ -55,8 +57,10 @@ void AlertsPage::show_live_alerts() {
     };
     const auto select=[&] {
         const int row=table->currentRow();
+        vulnerability->setEnabled(false);
         if (row<0 || static_cast<std::size_t>(row)>=displayed.rows.size()) {details->clear(); return;}
         const auto& alert=displayed.rows[static_cast<std::size_t>(row)];
+        vulnerability->setEnabled(alert.rule!=LiveRule::dns_rcode&&!capture_session_id_.isEmpty()&&capture_started_ms_>0&&displayed.counters.epoch==capture_epoch_);
         auto text=QStringLiteral("%1 · threshold count %2 (at crossing, not a running total).\n%3\n%4")
             .arg(QString::fromLatin1(live_rule_title(alert.rule)),QString::number(alert.count),evidence_text(alert.first),evidence_text(alert.last));
         if (alert.constituent_a) text+=QStringLiteral("\nConstituent alert IDs %1 and %2 (examples above in the same order); overlapping evidence, not independent attacks. Examples retained even if constituent rows are evicted.").arg(number_text(alert.constituent_a),number_text(alert.constituent_b));
@@ -64,6 +68,14 @@ void AlertsPage::show_live_alerts() {
         details->setPlainText(text);
     };
     connect(table,&QTableWidget::itemSelectionChanged,&dialog,select);
+    connect(vulnerability,&QPushButton::clicked,&dialog,[&]{
+        const int row=table->currentRow();if(row<0||static_cast<std::size_t>(row)>=displayed.rows.size())return;
+        const auto snap=detection_->counters();if(snap.epoch!=displayed.counters.epoch||snap.epoch!=capture_epoch_||capture_session_id_.isEmpty())return;
+        const auto alert=displayed.rows[static_cast<std::size_t>(row)];if(alert.rule==LiveRule::dns_rcode)return;
+        const auto at=observation_time(capture_started_ms_,alert.last.elapsed_ms);
+        show_observation_research(&dialog,storage_,{alert.last.source,alert.last.destination,alert.last.vlan,at.value_or(0)},
+            QStringLiteral("Live session %1 · alert %2 · %3 · accepted packet ordinal %4 (session-relative; reference UTC derived from session start)").arg(capture_session_id_,number_text(alert.id),QString::fromLatin1(live_rule_title(alert.rule)),number_text(alert.last.observation)));
+    });
     bool initialized=false;
     const auto refresh=[&] {
         if (QApplication::activePopupWidget()) return;
@@ -92,6 +104,7 @@ void AlertsPage::show_live_alerts() {
 }
 bool AlertsPage::history_requested() const { return history_consent_->isChecked(); }
 void AlertsPage::prepare_history_session(const QString& id,qint64 started_ms) {
+    pending_started_ms_=started_ms;
     detection_->configure_history(history_requested()?id.toStdString():std::string{},started_ms);
 }
 void AlertsPage::flush_history(bool final) {
@@ -129,12 +142,14 @@ void AlertsPage::show_history() {
     auto* remove=new QPushButton(QStringLiteral("Delete selected history"),&dialog);remove->setObjectName(QStringLiteral("deleteHistoryAlert"));
     for(auto* button:{newest,older,open_button,investigate,resolve,remove}) controls->addWidget(button);
     layout->addLayout(controls);
+    auto* vulnerability=new QPushButton(QStringLiteral("Research local vulnerability context..."),&dialog);vulnerability->setObjectName(QStringLiteral("researchHistoryVulnerability"));layout->addWidget(vulnerability);
     auto* prune=new QPushButton(QStringLiteral("Prune oldest 100 alert-only / resolved rows..."),&dialog);layout->addWidget(prune);
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);layout->addWidget(buttons);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     HistoryPage page; std::int64_t cursor=0;
     const auto selected=[&]() -> const HistoryRow* {const auto idx=table->currentRow();return idx>=0&&static_cast<std::size_t>(idx)<page.rows.size()?&page.rows[static_cast<std::size_t>(idx)]:nullptr;};
     const auto select=[&] {
         const auto* row=selected(); const auto state=row?row->state:IncidentState::unassigned;
+        vulnerability->setEnabled(row!=nullptr);
         open_button->setEnabled(row&&(state==IncidentState::unassigned||state==IncidentState::resolved||state==IncidentState::investigating));
         investigate->setEnabled(row&&state==IncidentState::open);resolve->setEnabled(row&&(state==IncidentState::open||state==IncidentState::investigating));remove->setEnabled(row&&(state==IncidentState::unassigned||state==IncidentState::resolved));
         if(!row){details->clear();return;}
@@ -159,6 +174,13 @@ void AlertsPage::show_history() {
     connect(open_button,&QPushButton::clicked,&dialog,[&]{transition(IncidentState::open);});connect(investigate,&QPushButton::clicked,&dialog,[&]{transition(IncidentState::investigating);});connect(resolve,&QPushButton::clicked,&dialog,[&]{transition(IncidentState::resolved);});
     connect(remove,&QPushButton::clicked,&dialog,[&]{const auto* row=selected();if(!row)return;const auto key=row->key,version=row->version;if(QMessageBox::question(&dialog,QStringLiteral("Delete history"),QStringLiteral("Permanently delete this history row and its incident transitions? Other retained evidence is unchanged."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;std::string error;if(!delete_history_row(storage_.alert_history_path(true).toUtf8().toStdString(),key,version,error)){status_message(status,StatusTone::error,QString::fromStdString(error));return;}refresh(cursor,0);});
     connect(prune,&QPushButton::clicked,&dialog,[&]{if(QMessageBox::question(&dialog,QStringLiteral("Prune history"),QStringLiteral("Permanently delete up to 100 oldest alert-only or resolved rows and their transition histories? Open and investigating incidents are protected."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;std::size_t removed{};std::string error;if(!prune_oldest_history(storage_.alert_history_path(true).toUtf8().toStdString(),removed,error)){status_message(status,StatusTone::error,QString::fromStdString(error));return;}refresh(0,0);status_message(status,StatusTone::notice,QStringLiteral("Removed %1 eligible rows. %2").arg(number_text(removed),history_error_));});
+    connect(vulnerability,&QPushButton::clicked,&dialog,[&]{
+        const auto* row=selected();if(!row)return;
+        const auto source=parse_address(row->source),destination=parse_address(row->destination);if(!source||!destination)return;
+        const auto at=observation_time(row->started_ms,row->elapsed_ms);
+        show_observation_research(&dialog,storage_,{*source,*destination,row->vlan,at.value_or(0)},
+            QStringLiteral("History ID %1 · session %2 · alert %3 · %4 (reference UTC derived from session start)").arg(QString::number(static_cast<qlonglong>(row->key)),QString::fromStdString(row->session),number_text(row->alert_id),QString::fromStdString(row->rule)));
+    });
     refresh(0,0);dialog.exec();
 }
 AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), storage_(storage) {
@@ -208,6 +230,13 @@ AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), sto
     evidence_ = new QPushButton(QStringLiteral("Inspect example in Traffic"), this); evidence_->setObjectName(QStringLiteral("inspectFinding")); evidence_->setEnabled(false); layout->addWidget(evidence_);
     related_ = new QPushButton(QStringLiteral("Inspect second constituent example in Traffic"), this); related_->setObjectName(QStringLiteral("inspectRelatedFinding")); related_->setEnabled(false); layout->addWidget(related_);
     attack_ = new QPushButton(QStringLiteral("Research possible ATT&&CK technique"), this); attack_->setObjectName(QStringLiteral("inspectAttack")); attack_->setEnabled(false); layout->addWidget(attack_);
+    vulnerability_=new QPushButton(QStringLiteral("Research local vulnerability context..."),this);vulnerability_->setObjectName(QStringLiteral("researchSavedVulnerability"));vulnerability_->setEnabled(false);layout->addWidget(vulnerability_);
+    connect(vulnerability_,&QPushButton::clicked,this,[this]{
+        const int row=table_->currentRow();if(row<0||static_cast<std::size_t>(row)>=findings_.size()||!available_path(report_path_))return;
+        const auto finding=findings_[static_cast<std::size_t>(row)];
+        show_observation_research(this,storage_,{finding.source,finding.destination,finding.vlan,finding.last_us/1000},
+            QStringLiteral("Saved finding · %1 · example packet ID %2 (selected index only) · reference time is finding last observation, not necessarily the example packet time.\nIndex: %3").arg(QString::fromLatin1(finding_title(finding.kind)),number_text(static_cast<std::uint64_t>(finding.example_id)),report_path_));
+    });
     connect(attack_, &QPushButton::clicked, this, [this] { const int row=table_->currentRow(); if(inspect_attack && row>=0 && static_cast<std::size_t>(row)<findings_.size()) {const auto* id=finding_attack(findings_[static_cast<std::size_t>(row)].kind); if(*id) inspect_attack(QString::fromLatin1(id));} });
     connect(run_, &QPushButton::clicked, this, [this] { refresh(); });
     connect(reload, &QPushButton::clicked, this, [this] { refresh(); });
@@ -235,7 +264,7 @@ AlertsPage::~AlertsPage() { live_tick_.stop(); poll_.stop(); if (stop_) stop_->s
 void AlertsPage::set_status(const QString& text, StatusTone tone) { status_message(status_,tone,text); if (summary) summary(text,tone); }
 void AlertsPage::invalidate() {
     pending_ = false; invalidated_ = true; if (stop_) stop_->store(true);
-    findings_.clear(); report_path_.clear(); table_->setRowCount(0); details_->clear(); evidence_->setEnabled(false); related_->setEnabled(false); attack_->setEnabled(false);
+    findings_.clear(); report_path_.clear(); table_->setRowCount(0); details_->clear(); evidence_->setEnabled(false); related_->setEnabled(false); attack_->setEnabled(false); vulnerability_->setEnabled(false);
     set_status(QStringLiteral("Analysis needs refresh for the current scope or storage selection."),StatusTone::warning);
 }
 void AlertsPage::use_monitor_prefixes(const std::vector<MonitorPrefix>& extra) { extra_->setText(QString::fromStdString(monitor_prefixes_text(extra))); }
@@ -317,8 +346,8 @@ void AlertsPage::finish() {
 void AlertsPage::selection() {
     const int row=table_->currentRow();
     const bool valid=!table_->selectedItems().isEmpty()&&row>=0&&static_cast<std::size_t>(row)<findings_.size();
-    evidence_->setEnabled(valid);
-    if(!valid) {related_->setEnabled(false); attack_->setEnabled(false); details_->clear(); return;}
+    evidence_->setEnabled(valid); vulnerability_->setEnabled(valid);
+    if(!valid) {related_->setEnabled(false); attack_->setEnabled(false); vulnerability_->setEnabled(false); details_->clear(); return;}
     const auto& f=findings_[static_cast<std::size_t>(row)];
     const bool related=f.related_example_id>0, technique=*finding_attack(f.kind)!=0;
     related_->setEnabled(related); attack_->setEnabled(technique);

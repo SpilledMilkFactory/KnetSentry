@@ -4,6 +4,7 @@
 #include "table_copy_menu.hpp"
 #include "traffic_page.hpp"
 #include "dns_findings.hpp"
+#include "observation_research.hpp"
 #include <QPlainTextEdit>
 #include <QCheckBox>
 #include <QComboBox>
@@ -190,6 +191,18 @@ TrafficPage::TrafficPage(Storage& storage, bool temporary, QWidget* parent) : QW
     query_status_ = new QLabel(this); query_status_->setObjectName(QStringLiteral("packetQueryStatus")); query_status_->setTextFormat(Qt::PlainText); query_status_->setWordWrap(true); layout->addWidget(query_status_);
     table_ = new QTableWidget(0, 11, this); install_table_copy_menu(table_); table_->setObjectName(QStringLiteral("packetHistory")); table_->setHorizontalHeaderLabels({QStringLiteral("UTC capture time"), QStringLiteral("Source"), QStringLiteral("Destination"), QStringLiteral("Protocol"), QStringLiteral("Src port"), QStringLiteral("Dst port"), QStringLiteral("IP bytes"), QStringLiteral("Captured bytes"), QStringLiteral("Wire bytes"), QStringLiteral("PCAP / record"),QStringLiteral("Observed VLAN")});
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setAlternatingRowColors(true); table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(0, 210); table_->setColumnWidth(1, 125); table_->setColumnWidth(2, 125); layout->addWidget(table_, 1);
+    vulnerability_=new QPushButton(QStringLiteral("Research selected packet vulnerability context..."),this);vulnerability_->setObjectName(QStringLiteral("researchPacketVulnerability"));layout->addWidget(vulnerability_);vulnerability_->setEnabled(false);
+    connect(table_,&QTableWidget::itemSelectionChanged,this,[this]{update_vulnerability_control();});
+    connect(vulnerability_,&QPushButton::clicked,this,[this]{
+        update_vulnerability_control();if(!vulnerability_->isEnabled())return;
+        const auto packet=displayed_packets_[static_cast<std::size_t>(table_->currentRow())];
+        const bool live=live_->isChecked();
+        if(live){const auto snapshot=live_index_->snapshot(live_query_);if(!snapshot||!live_epoch_||snapshot->epoch!=*live_epoch_||!live_index_->enabled()){show_live(true);return;}}
+        else {bool valid=false;for(const auto& loc:locations(storage_,false))if(available(loc)&&query_path_==database(loc)&&QFileInfo(query_path_).isFile()&&!QFileInfo(query_path_).isSymLink())valid=true;if(!valid||query_path_!=locations_->currentData().toString()||packet.time_us<cutoff(storage_.index_days))return;}
+        const auto origin=live?QStringLiteral("Temporary live observation %1 (not a saved packet ID) · live generation %2").arg(number_text(static_cast<std::uint64_t>(packet.id)),number_text(*live_epoch_)):
+            QStringLiteral("Saved packet ID %1 (selected index only) · %2 / record %3\nIndex: %4").arg(number_text(static_cast<std::uint64_t>(packet.id)),QString::fromStdString(packet.segment),QString::number(static_cast<qlonglong>(packet.ordinal)),query_path_);
+        show_observation_research(this,storage_,{packet.source,packet.destination,packet.vlan,packet.time_us/1000},origin);
+    });
     start_->setObjectName(QStringLiteral("indexSavedCaptures")); status_->setObjectName(QStringLiteral("indexStatus")); locations_->setObjectName(QStringLiteral("packetIndexLocation"));
     connect(start_, &QPushButton::clicked, this, [this] { pending_full_ = true; delay_.stop(); begin(); });
     connect(cancel_, &QPushButton::clicked, this, [this] { pending_full_ = pending_maintenance_ = false; pending_files_.clear(); delay_.stop(); if (stop_) stop_->store(true); });
@@ -348,7 +361,7 @@ void TrafficPage::select_evidence(const QString& path, Address address, std::int
     leave_live_mode();
     refresh_locations();
     const int found = locations_->findData(path);
-    if (found < 0) { table_->setRowCount(0); older_->setEnabled(false); status_message(query_status_,StatusTone::warning,QStringLiteral("Finding index is no longer available.")); return; }
+    if (found < 0) { displayed_packets_.clear();table_->setRowCount(0);update_vulnerability_control(); older_->setEnabled(false); status_message(query_status_,StatusTone::warning,QStringLiteral("Finding index is no longer available.")); return; }
     { const QSignalBlocker block(locations_); locations_->setCurrentIndex(found); }
     address_->setText(QString::fromStdString(address_text(address))); protocol_->setCurrentIndex(0); port_->clear();
     vlan_->setText(QString::number(vlan)); show_page(false, id);
@@ -409,7 +422,7 @@ void TrafficPage::set_live_mode(bool enabled, bool refresh) {
     title_->setText(enabled ? QStringLiteral("Live Network Traffic:") : QStringLiteral("Saved Network Traffic:"));
     description_->setText(enabled ? QStringLiteral("Recent authorized packet metadata in memory, not saved evidence. Capture must be started separately. Completed PCAP indexing remains independent.") : QStringLiteral("Process completed PCAP files from configured raw folders into SQLite metadata rows. Active partial files and packet payloads are not indexed. Choose a saved indexed location to inspect its records; no network activity is generated."));
     locations_->setEnabled(!enabled); reload_->setEnabled(!enabled); older_->setEnabled(false);
-    table_->setRowCount(0); table_->scrollToTop();
+    displayed_packets_.clear();table_->setRowCount(0);update_vulnerability_control(); table_->scrollToTop();
     table_->horizontalHeaderItem(9)->setText(enabled ? QStringLiteral("Live observation (not saved ID)") : QStringLiteral("PCAP / record"));
     if (enabled) live_tick_.start(); else live_tick_.stop();
     if (refresh) show_page(false);
@@ -453,14 +466,19 @@ void TrafficPage::show_live(bool force) {
     }
     if (!page) return;
     live_paused_=false; live_revision_=page->revision; live_epoch_=page->epoch;
-    if (reset) { table_->setRowCount(0); table_->scrollToTop(); }
+    if (reset) { displayed_packets_.clear();table_->setRowCount(0);update_vulnerability_control(); table_->scrollToTop(); }
     render_rows(page->rows,true);
     const auto tone = page->invalid ? StatusTone::warning : page->active ? StatusTone::success : StatusTone::notice;
     status_message(query_status_,tone,QStringLiteral("%1 · %2 displayed / %3 retained of %4 observations · %5 evicted at live buffer limit · %6 invalid metadata · memory only; saved SQLite uses completed PCAPs")
         .arg(page->active ? QStringLiteral("Live capture") : QStringLiteral("No active capture (last live observations, if any)"))
         .arg(static_cast<qulonglong>(page->rows.size())).arg(static_cast<qulonglong>(page->retained)).arg(number_text(page->received)).arg(number_text(page->evicted)).arg(number_text(page->invalid)));
 }
+void TrafficPage::update_vulnerability_control(){
+    const int row=table_->currentRow();
+    vulnerability_->setEnabled(row>=0&&row<table_->rowCount()&&!table_->selectedItems().isEmpty()&&static_cast<std::size_t>(row)<displayed_packets_.size()&&table_->item(row,0)&&table_->item(row,0)->data(Qt::UserRole).toLongLong()==displayed_packets_[static_cast<std::size_t>(row)].id);
+}
 void TrafficPage::render_rows(const std::vector<IndexedPacket>& rows, bool live) {
+    displayed_packets_=rows;
     // Reuse cells during live refresh, preserving an existing selection by
     // observation identity rather than leaving it on a different packet.
     const auto selected = live && table_->currentItem() && table_->currentItem()->isSelected() ? table_->currentItem()->data(Qt::UserRole).toLongLong() : qlonglong{0};
@@ -494,17 +512,17 @@ void TrafficPage::render_rows(const std::vector<IndexedPacket>& rows, bool live)
         } else table_->setCurrentCell(-1,-1);
         table_->scrollToTop();
     }
-    table_->setUpdatesEnabled(true);
+    table_->setUpdatesEnabled(true);update_vulnerability_control();
 }
 void TrafficPage::show_page(bool older, std::int64_t anchor) {
     if (live_->isChecked()) {
         if (older) return;
         live_filters_valid_=read_filters(live_query_); live_revision_.reset(); live_paused_=false;
-        table_->setRowCount(0); table_->scrollToTop();
+        displayed_packets_.clear();table_->setRowCount(0);update_vulnerability_control(); table_->scrollToTop();
         if (live_filters_valid_) show_live(true);
         return;
     }
-    older_page_ = older || anchor > 0; older_->setEnabled(false); table_->setRowCount(0);
+    older_page_ = older || anchor > 0; older_->setEnabled(false); displayed_packets_.clear();table_->setRowCount(0);update_vulnerability_control();
     const auto path = locations_->currentData().toString();
     bool valid = false;
     for (const auto& loc : locations(storage_, false)) if (available(loc) && path == database(loc) && QFileInfo(path).isFile() && !QFileInfo(path).isSymLink()) valid = true;

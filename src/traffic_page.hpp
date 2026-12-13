@@ -35,6 +35,7 @@ public:
 private:
     void show_metadata();
     void show_flows();
+    void update_vulnerability_control();
     struct JobResult { QString message; StatusTone tone{StatusTone::notice}; };
     void begin();
     void arm();
@@ -63,8 +64,9 @@ private:
     QComboBox *locations_{}, *protocol_{};
     QLineEdit *address_{}, *port_{}, *vlan_{};
     QLabel *status_{}, *query_status_{}, *title_{}, *description_{};
-    QPushButton *start_{}, *cancel_{}, *older_{}, *reload_{};
+    QPushButton *start_{}, *cancel_{}, *older_{}, *reload_{}, *vulnerability_{};
     QTableWidget* table_{};
+    std::vector<IndexedPacket> displayed_packets_;
     PacketQuery query_;
     QString query_path_;
     std::int64_t next_before_{};

@@ -596,6 +596,12 @@ struct WindowTest {
             auto* live_status=live_page.findChild<QLabel*>(QStringLiteral("packetQueryStatus"));
             check(toggle && live_table && live_location && live_filter && live_search && live_status);
             check(!toggle->isChecked() && live_table->rowCount()==1);
+            auto* packet_context=live_page.findChild<QPushButton*>(QStringLiteral("researchPacketVulnerability"));check(packet_context);
+            live_table->setCurrentCell(0,0);check(packet_context->isEnabled());
+            QTimer::singleShot(0,&live_page,[&]{
+                auto* context_label=live_page.findChild<QLabel*>(QStringLiteral("observationResearchContext"));check(context_label&&context_label->text().contains(QStringLiteral("Saved packet ID")));
+                auto* research_dialog=qobject_cast<QDialog*>(context_label->window());check(research_dialog);research_dialog->reject();
+            });packet_context->click();
             auto live=live_page.live_index(); live->begin_session();
             const auto meta=ethernet_ipv4(std::span(reinterpret_cast<const std::uint8_t*>(packet.constData()),static_cast<std::size_t>(packet.size())),42u); check(meta.has_value());
             live->observe(*meta,42u,42u,101,1); check(live->snapshot()->rows.empty());
@@ -605,7 +611,12 @@ struct WindowTest {
             while (live_table->rowCount()!=2 && wait.elapsed()<1500) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
             check(live_table->rowCount()==2 && live_table->item(0,0)->text()==QStringLiteral("1970-01-01 00:01:41.000002"));
             check(live_table->item(0,9)->text().startsWith(QStringLiteral("Live / ")) && live_table->item(0,5)->text()==QStringLiteral("53"));
-            live_filter->setText(QStringLiteral("30")); live_search->click(); check(live_table->rowCount()==0);
+            live_table->setCurrentCell(0,0);check(packet_context->isEnabled());
+            QTimer::singleShot(0,&live_page,[&]{
+                auto* context_label=live_page.findChild<QLabel*>(QStringLiteral("observationResearchContext"));check(context_label&&context_label->text().contains(QStringLiteral("Temporary live observation")));
+                auto* research_dialog=qobject_cast<QDialog*>(context_label->window());check(research_dialog);research_dialog->reject();
+            });packet_context->click();
+            live_filter->setText(QStringLiteral("30")); live_search->click(); check(live_table->rowCount()==0&&!packet_context->isEnabled());
             live_filter->setText(QStringLiteral("4095")); live_search->click(); check(live_status->text().contains(QStringLiteral("0–4094")));
             live_filter->setText(QStringLiteral("0")); live_search->click(); check(live_table->rowCount()==2);
             live->end_session(); live_page.select_address(*parse_ipv4("192.168.1.2"));
@@ -662,7 +673,9 @@ struct WindowTest {
         {
             auto detection=w.alerts_page_->detection();
             const auto live_scope=*Scope::create(*parse_ipv4("10.77.0.1"),24);
+            w.alerts_page_->prepare_history_session(QStringLiteral("00000000-0000-4000-8000-000000000007"),1000);
             detection->begin_session(live_scope);
+            w.alerts_page_->set_capture_session_id(QStringLiteral("00000000-0000-4000-8000-000000000007"));
             const auto live_sender=*parse_ipv4("10.77.0.20"), live_target=*parse_ipv4("10.77.0.50");
             for (unsigned idx=0;idx<12u;++idx)
                 detection->observe(PacketMetadata{Packet{live_sender,live_target,40,17,0},49152u,22000u+idx,{}},1000);
@@ -678,6 +691,8 @@ struct WindowTest {
                 check(alert_table && alert_status && alert_details && alert_refresh && alert_table->rowCount()==3);
                 check(alert_status->text().contains(QStringLiteral("Capture inactive")) && alert_table->item(0,1)->text()==QStringLiteral("Correlated UDP discovery patterns"));
                 alert_table->setCurrentCell(0,0); check(alert_details->toPlainText().contains(QStringLiteral("Constituent alert IDs")) && alert_details->toPlainText().contains(QStringLiteral("Accepted packet ordinal")));
+                auto* live_context=w.alerts_page_->findChild<QPushButton*>(QStringLiteral("researchLiveVulnerability"));check(live_context&&live_context->isEnabled());
+                QTimer::singleShot(0,w.alerts_page_,[&]{auto* context_label=w.alerts_page_->findChild<QLabel*>(QStringLiteral("observationResearchContext"));check(context_label&&context_label->text().contains(QStringLiteral("Live session 00000000-0000-4000-8000-000000000007")));auto* research_dialog=qobject_cast<QDialog*>(context_label->window());check(research_dialog);research_dialog->reject();});live_context->click();
                 alert_refresh->click(); check(alert_table->currentRow()==0);
                 detection->begin_session(live_scope); alert_refresh->click(); check(alert_table->rowCount()==0 && alert_details->toPlainText().isEmpty()); detection->end_session();
                 auto* alert_dialog=qobject_cast<QDialog*>(alert_table->window()); check(alert_dialog); alert_dialog->reject();
@@ -699,6 +714,13 @@ struct WindowTest {
                 check(retain&&history_button&&!retain->isChecked()&&!QFileInfo::exists(incident_storage.alert_history_path()));
                 retain->setChecked(true);incident_page.prepare_history_session(QStringLiteral("00000000-0000-4000-8000-000000000001"),1000);
                 auto incident_detector=incident_page.detection();
+                incident_page.set_capture_session_id(QStringLiteral("00000000-0000-4000-8000-000000000001"));
+                const QString association_key=QStringLiteral("02:00:00:00:00:01|10.77.0.0/24|02:00:00:00:00:50");
+                const SoftwareRow prior_claim{500,"prior-ssh-22","10.77.0.50","TCP inspection",22,"Open","SSH","openbsd","openssh","9.2p1","Synthetic history"};
+                auto later_claim=prior_claim;later_claim.at=3000;later_claim.id="later-ssh-22";later_claim.version="9.3p1";
+                check(incident_storage.save_history(association_key,{prior_claim})&&incident_storage.save_history(association_key,{later_claim}));
+                const auto correlation_json=R"JSON({"format":"NVD_CVE","version":"2.0","startIndex":0,"totalResults":2,"resultsPerPage":2,"vulnerabilities":[{"cve":{"id":"CVE-2025-99001","published":"2025-01-01T00:00:00.000","lastModified":"2025-01-02T00:00:00.000","vulnStatus":"Analyzed","descriptions":[{"lang":"en","value":"Synthetic test"}],"configurations":[{"nodes":[{"operator":"OR","cpeMatch":[{"criteria":"cpe:2.3:a:openbsd:openssh:9.2:p1:*:*:*:*:*:*","vulnerable":true}]}]}]}},{"cve":{"id":"CVE-2025-99002","published":"2025-01-01T00:00:00.000","lastModified":"2025-01-02T00:00:00.000","vulnStatus":"Analyzed","descriptions":[{"lang":"en","value":"Synthetic test"}],"configurations":[{"nodes":[{"operator":"OR","cpeMatch":[{"criteria":"cpe:2.3:a:openbsd:openssh:9.3:p1:*:*:*:*:*:*","vulnerable":true}]}]}]}}]})JSON";
+                check(cve::import_page(incident_storage.intelligence_path().toUtf8().toStdString(),correlation_json).changed==2);
                 const auto incident_scope=*Scope::create(*parse_ipv4("10.77.0.1"),24);
                 incident_detector->begin_session(incident_scope);
                 incident_detector->observe(PacketMetadata{Packet{*parse_ipv4("192.0.2.10"),*parse_ipv4("10.77.0.50"),40,6,0},49152u,3389u,{}},1000);
@@ -714,6 +736,24 @@ struct WindowTest {
                     history_table->setCurrentCell(0,0);check(open_incident->isEnabled());open_incident->click();check(history_table->item(0,1)->text()==QStringLiteral("Open")&&!delete_incident->isEnabled());
                     investigate_incident->click();check(history_table->item(0,1)->text()==QStringLiteral("Investigating")&&!delete_incident->isEnabled());
                     resolve_incident->click();check(history_table->item(0,1)->text()==QStringLiteral("Resolved")&&delete_incident->isEnabled());
+                    auto* context_button=incident_page.findChild<QPushButton*>(QStringLiteral("researchHistoryVulnerability"));check(context_button&&context_button->isEnabled());
+                    QTimer::singleShot(0,&incident_page,[&]{
+                        auto* association_table=incident_page.findChild<QTableWidget*>(QStringLiteral("observationSoftwareCandidates"));
+                        auto* result_table=incident_page.findChild<QTableWidget*>(QStringLiteral("observationCveResults"));
+                        auto* product_button=incident_page.findChild<QPushButton*>(QStringLiteral("observationProductResearch"));
+                        auto* version_button=incident_page.findChild<QPushButton*>(QStringLiteral("observationVersionResearch"));
+                        auto* research_status=incident_page.findChild<QLabel*>(QStringLiteral("observationResearchStatus"));
+                        check(association_table&&result_table&&product_button&&version_button&&research_status&&association_table->rowCount()==1);
+                        check(!product_button->isEnabled()&&association_table->item(0,5)->text()==QStringLiteral("9.2p1"));
+                        association_table->setCurrentCell(0,0);check(product_button->isEnabled()&&version_button->isEnabled());
+                        const auto await_research=[&]{QElapsedTimer budget;budget.start();while(!product_button->isEnabled()&&budget.elapsed()<1500){QCoreApplication::processEvents(QEventLoop::AllEvents,10);QThread::msleep(5);}check(product_button->isEnabled());};
+                        product_button->click();await_research();check(result_table->rowCount()==2&&result_table->item(0,1)->text()==QStringLiteral("Product association only"));
+                        version_button->click();await_research();check(result_table->rowCount()==1&&result_table->item(0,0)->text()==QStringLiteral("CVE-2025-99001")&&result_table->item(0,1)->text()==QStringLiteral("Historical upstream version lead"));
+                        check(research_status->text().contains(QStringLiteral("do not establish current applicability")));
+                        auto* research_dialog=qobject_cast<QDialog*>(association_table->window());check(research_dialog);research_dialog->reject();
+                    });context_button->click();
+                    check(history_table->item(0,1)->text()==QStringLiteral("Resolved"));
+                    std::cout<<"Offline persistent incident vulnerability context, prior-only product selection and historical version interpretation: PASS\n";
                     auto* incident_dialog=qobject_cast<QDialog*>(history_table->window());check(incident_dialog);incident_dialog->reject();
                 });history_button->click();
             }
@@ -763,12 +803,15 @@ struct WindowTest {
         check(analyze->isEnabled() && findings->rowCount() == 1);
         check(findings->item(0, 1)->text() == QStringLiteral("Legacy service-port traffic"));
         check(findings->item(0, 4)->text() == QStringLiteral("23"));
-        findings->selectRow(0); check(inspect->isEnabled()); inspect->click();
+        findings->selectRow(0); check(inspect->isEnabled());
+        auto* saved_context=w.findChild<QPushButton*>(QStringLiteral("researchSavedVulnerability"));check(saved_context&&saved_context->isEnabled());
+        QTimer::singleShot(0,&w,[&]{auto* context_label=w.findChild<QLabel*>(QStringLiteral("observationResearchContext"));check(context_label&&context_label->text().contains(QStringLiteral("Saved finding")));auto* research_dialog=qobject_cast<QDialog*>(context_label->window());check(research_dialog);research_dialog->reject();});saved_context->click();
+        inspect->click();
         check(tabs->currentIndex() == 2 && history->rowCount() >= 1);
         auto* attack_button=w.findChild<QPushButton*>(QStringLiteral("inspectAttack"));
         check(attack_button && !attack_button->isEnabled()); // legacy port is not a technique match
         check(history->item(0, 5)->text() == QStringLiteral("23") && history->currentRow() == 0);
-        analysis_scope->setText(QStringLiteral("invalid")); check(findings->rowCount() == 0 && !inspect->isEnabled());
+        analysis_scope->setText(QStringLiteral("invalid")); check(findings->rowCount() == 0 && !inspect->isEnabled()&&!saved_context->isEnabled());
         std::cout << "Actual indexed TCP finding, scope invalidation and evidence navigation: PASS\nContinuous recording time rotation feeds the index before Stop: PASS\n";
         // A single source contributes both qualified diversity rules. Use the
         // real recording/indexing path and verify both constituent links.

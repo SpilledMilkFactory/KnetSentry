@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <set>
 #include <utility>
+#include <chrono>
+#include <limits>
+#include <charconv>
 namespace ks {
 namespace {
 using Db=std::unique_ptr<sqlite3,decltype(&sqlite3_close)>;
@@ -60,6 +63,59 @@ SoftwarePage load_software(const std::string& path,const std::string& key,const 
         if(page.rows.size()==software_page_size){page.more=true;return page;}page.rows.push_back(std::move(row));
     }
     if(rc!=SQLITE_DONE){page.error=sqlite3_errmsg(db.get());page.rows.clear();}return page;
+}
+std::optional<std::int64_t> observation_time(std::int64_t started_ms,std::uint64_t elapsed_ms) {
+    if(started_ms<=0||elapsed_ms>static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()-started_ms))return {};
+    return started_ms+static_cast<std::int64_t>(elapsed_ms);
+}
+bool supported_association(const ObservationAnchor& anchor) {
+    return anchor.vlan==0u&&anchor.at_ms>0&&std::holds_alternative<Ip>(anchor.source.value)&&
+        std::holds_alternative<Ip>(anchor.destination.value)&&(static_cast<bool>(anchor.source)||static_cast<bool>(anchor.destination));
+}
+namespace {
+bool scoped_association_key(const std::string& key,Ip address) {
+    if(!bounded(key,256))return false;
+    const auto left=key.find('|'),right=key.rfind('|');
+    if(left==std::string::npos||right<=left)return false;
+    const auto subnet=std::string_view(key).substr(left+1,right-left-1);
+    const auto slash=subnet.find('/');if(slash==std::string_view::npos)return false;
+    unsigned prefix{};const auto end=subnet.data()+subnet.size();
+    const auto parsed=std::from_chars(subnet.data()+slash+1,end,prefix);
+    if(parsed.ec!=std::errc{}||parsed.ptr!=end)return false;
+    const auto scope=Scope::create(address,prefix);if(!scope)return false;
+    const auto expected=identity::alias_key(*scope,std::string_view(key).substr(0,left),std::string_view(key).substr(right+1));
+    return expected&&*expected==key;
+}
+struct AssociationBudget { std::chrono::steady_clock::time_point deadline; unsigned callbacks{}; };
+int association_progress(void* opaque) {
+    auto& budget=*static_cast<AssociationBudget*>(opaque);
+    return ++budget.callbacks>2000u||std::chrono::steady_clock::now()>=budget.deadline;
+}
+}
+AssociationPage load_observation_candidates(const std::string& path,const ObservationAnchor& anchor,std::int64_t retention_cutoff) {
+    AssociationPage result;
+    if(!supported_association(anchor)||retention_cutoff<0||path.empty()||path.find('\0')!=std::string::npos){result.error="Unsupported observation scope, time or storage";return result;}
+    // No new index or schema migration. Bound the historical scan even on old or malformed stores.
+    AssociationBudget budget{std::chrono::steady_clock::now()+std::chrono::milliseconds(250)};
+    auto db=open_db(path,SQLITE_OPEN_READONLY,result.error);if(!db)return result;
+    sqlite3_busy_timeout(db.get(),0);sqlite3_progress_handler(db.get(),1000,association_progress,&budget);
+    auto stmt=prepare(db.get(),"SELECT observed_ms,id,address,source,port,outcome,protocol,vendor,product,version,device_key FROM software_history WHERE address IN (?,?) AND observed_ms>=? AND observed_ms<=? AND source='TCP inspection' AND outcome='Open' AND vendor<>'' AND product<>'' ORDER BY observed_ms DESC,id DESC LIMIT 21",result.error);
+    const auto source=anchor.source?address_text(anchor.source):std::string{};
+    const auto destination=anchor.destination?address_text(anchor.destination):std::string{};
+    const auto cutoff=std::max(retention_cutoff,std::max<std::int64_t>(1,anchor.at_ms-association_age_ms));
+    if(!stmt||!bind(stmt.get(),1,source)||!bind(stmt.get(),2,destination)||sqlite3_bind_int64(stmt.get(),3,cutoff)!=SQLITE_OK||sqlite3_bind_int64(stmt.get(),4,anchor.at_ms)!=SQLITE_OK){if(result.error.empty())result.error=sqlite3_errmsg(db.get());return result;}
+    int rc;std::size_t examined=0;
+    while((rc=sqlite3_step(stmt.get()))==SQLITE_ROW){
+        if(examined++==association_limit){result.partial=true;return result;}
+        SoftwareRow row{sqlite3_column_int64(stmt.get(),0),read(stmt.get(),1),read(stmt.get(),2),read(stmt.get(),3),sqlite3_column_int(stmt.get(),4),read(stmt.get(),5),read(stmt.get(),6),read(stmt.get(),7),read(stmt.get(),8),read(stmt.get(),9),{}};
+        const auto key=read(stmt.get(),10);const auto ip=parse_ipv4(row.address);
+        if(!valid(row)||!ip||!scoped_association_key(key,*ip)||!identity::valid_product({row.vendor,row.product,"1"})||row.at<cutoff||row.at>anchor.at_ms||(row.address!=source&&row.address!=destination)){
+            result.partial=true;continue;
+        }
+        result.rows.push_back({std::move(row),key,path});
+    }
+    if(rc!=SQLITE_DONE){result.error=sqlite3_errmsg(db.get());result.partial=true;result.rows.clear();}
+    return result;
 }
 bool prune_software(const std::string& path,std::int64_t cutoff,std::string& error){
     error.clear();if(cutoff<=0)return true;auto db=open_db(path,SQLITE_OPEN_READWRITE,error);if(!db)return false;
