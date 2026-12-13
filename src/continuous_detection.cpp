@@ -76,8 +76,8 @@ LiveAlert ContinuousDetection::publish_alert(LiveAlert alert) {
     return alert;
 }
 void ContinuousDetection::correlate(const LiveAlert& alert) {
-    const bool ports=alert.rule==LiveRule::tcp_ports || alert.rule==LiveRule::udp_ports;
-    if (!ports && alert.rule!=LiveRule::tcp_peers && alert.rule!=LiveRule::udp_peers) return;
+    const bool is_port_diversity=alert.rule==LiveRule::tcp_ports || alert.rule==LiveRule::udp_ports;
+    if (!is_port_diversity && alert.rule!=LiveRule::tcp_peers && alert.rule!=LiveRule::udp_peers) return;
     const auto& evidence=alert.last;
     if (!local(evidence.source,evidence.vlan)) return;
     const CorrelationKey key{evidence.vlan,evidence.transport,evidence.source};
@@ -88,7 +88,7 @@ void ContinuousDetection::correlate(const LiveAlert& alert) {
     }
     auto& pair=it->second;
     if (pair.emitted) return;
-    (ports?pair.ports:pair.peers)=alert;
+    (is_port_diversity?pair.ports:pair.peers)=alert;
     if (!pair.ports || !pair.peers) return;
     const auto& a=*pair.ports; const auto& b=*pair.peers;
     auto first=a.last;
