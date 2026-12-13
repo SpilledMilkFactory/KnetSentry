@@ -44,6 +44,7 @@ public:
     std::shared_ptr<LiveTrafficIndex> live_index;
     std::shared_ptr<FlowTracker> flows;
     std::shared_ptr<PassiveMetadata> metadata;
+    std::shared_ptr<ContinuousDetection> detection;
     Capture();
     ~Capture();
     Capture(const Capture&) = delete;
@@ -87,7 +88,7 @@ public:
                const std::optional<InlineBridge>& bridge = {},
                const std::vector<MonitorPrefix>& extra = {}, bool recording = false,
                std::shared_ptr<LiveTrafficIndex> live_index = {}, std::shared_ptr<FlowTracker> flows = {},
-               std::shared_ptr<PassiveMetadata> metadata = {});
+               std::shared_ptr<PassiveMetadata> metadata = {}, std::shared_ptr<ContinuousDetection> detection = {});
     bool active() const;
     bool poll(QString& error);
     // Stop acquisition, join, drain the bounded queue and retain final statistics.

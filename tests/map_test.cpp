@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "window.hpp"
 #include "traffic_page.hpp"
+#include "alerts_page.hpp"
 #include "identity_network.hpp"
 #include "service_dialog.hpp"
 #include "cve_page.hpp"
@@ -654,6 +655,34 @@ struct WindowTest {
             std::cout << "Offline opt-in protocol metadata viewer, privacy clearing and saved Traffic separation: PASS\n";
             std::cout << "Offline flow viewer, stopped-session metadata and unchanged saved Traffic: PASS\n";
             std::cout << "Offline live Traffic timer, default-off, filters and separate saved evidence: PASS\n";
+        }
+
+        // Continuous alert UI is separate from the saved-evidence analysis.
+        {
+            auto detection=w.alerts_page_->detection();
+            const auto live_scope=*Scope::create(*parse_ipv4("10.77.0.1"),24);
+            detection->begin_session(live_scope);
+            const auto live_sender=*parse_ipv4("10.77.0.20"), live_target=*parse_ipv4("10.77.0.50");
+            for (unsigned idx=0;idx<12u;++idx)
+                detection->observe(PacketMetadata{Packet{live_sender,live_target,40,17,0},49152u,22000u+idx,{}},1000);
+            for (unsigned idx=0;idx<7u;++idx)
+                detection->observe(PacketMetadata{Packet{live_sender,*parse_ipv4("10.77.0.60")+idx,40,17,0},49152u,22000u,{}},2000);
+            detection->end_session();
+            auto* live_alert_button=w.alerts_page_->findChild<QPushButton*>(QStringLiteral("viewContinuousAlerts")); check(live_alert_button);
+            QTimer::singleShot(0,w.alerts_page_,[&]{
+                auto* alert_table=w.alerts_page_->findChild<QTableWidget*>(QStringLiteral("continuousAlertTable"));
+                auto* alert_status=w.alerts_page_->findChild<QLabel*>(QStringLiteral("continuousAlertStatus"));
+                auto* alert_details=w.alerts_page_->findChild<QPlainTextEdit*>(QStringLiteral("continuousAlertDetails"));
+                auto* alert_refresh=w.alerts_page_->findChild<QPushButton*>(QStringLiteral("refreshContinuousAlerts"));
+                check(alert_table && alert_status && alert_details && alert_refresh && alert_table->rowCount()==3);
+                check(alert_status->text().contains(QStringLiteral("Capture inactive")) && alert_table->item(0,1)->text()==QStringLiteral("Correlated UDP discovery patterns"));
+                alert_table->setCurrentCell(0,0); check(alert_details->toPlainText().contains(QStringLiteral("Constituent alert IDs")) && alert_details->toPlainText().contains(QStringLiteral("Accepted packet ordinal")));
+                alert_refresh->click(); check(alert_table->currentRow()==0);
+                detection->begin_session(live_scope); alert_refresh->click(); check(alert_table->rowCount()==0 && alert_details->toPlainText().isEmpty()); detection->end_session();
+                auto* alert_dialog=qobject_cast<QDialog*>(alert_table->window()); check(alert_dialog); alert_dialog->reject();
+            });
+            live_alert_button->click();
+            std::cout << "Offline continuous alert viewer, constituent evidence and session reset: PASS\n";
         }
 
         // The original file remains present while its indexed drive is absent.

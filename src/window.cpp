@@ -688,9 +688,12 @@ Window::~Window() {
     capture_tick_.stop();
     storage_.completed_capture = [this](const QString& path) { save_capture_segment(path); };
     QString worker_error; const bool worker_ok=capture_.quiesce(worker_error);
-    traffic_page_->index_changed = {}; auto* alerts = alerts_page_; alerts_page_ = nullptr; delete alerts; delete traffic_page_; traffic_page_ = nullptr;
+    traffic_page_->index_changed = {};
     save_inventory(); storage_.stop_recording();
+    // Final provenance reads the collectors owned by the pages. Keep them alive
+    // until the joined capture and finalized recording have been checkpointed.
     if (capture_.active()) checkpoint_capture(worker_ok?QStringLiteral("stopped"):QStringLiteral("error"),worker_ok?QStringLiteral("Application closed"):worker_error);
+    auto* alerts = alerts_page_; alerts_page_ = nullptr; delete alerts; delete traffic_page_; traffic_page_ = nullptr;
     storage_.completed_capture = {}; capture_.recorded = {}; capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop();
 }
 bool Window::empty_on_start() const { return devices_.empty() && nodes_.empty() && !approved_ && !scanner_.running() && !capture_.active() && links_.empty(); }
@@ -805,7 +808,7 @@ void Window::start_capture() {
     const auto input = bridge ? QStringLiteral("Inline bridge %1 · gateway-facing %2 (both directions) · LAN-facing %3 · coverage unverified").arg(lan.name,bridge->gateway.name,bridge->downstream.name)
                        : source ? QStringLiteral("Dedicated input %1 (ingress only; TAP/mirror coverage unverified)").arg(source->name)
                               : QStringLiteral("LAN interface %1 (ordinary host visibility; coverage unverified)").arg(lan.name);
-    const auto message = QStringLiteral("Capture visible scoped IP traffic for %1 (%2)?\n\n%3. Only approve traffic you are authorized to monitor. Promiscuous mode cannot establish full visibility. Inline mode observes one operator-identified gateway-facing bridge port in both directions. Forwarding is provided by the existing OS bridge and continues independently of capture. Dedicated mirror inputs require external configuration. Capture does not change network configuration or inject packets. %4\n%5 Short header buffers may contain payload bytes; only metadata is analyzed. Bounded flow summaries are retained in memory for this capture session, even with recording and live Traffic disabled; aggregate counts are saved in session provenance. Stop capture, change interface or close the app to end observation.")
+    const auto message = QStringLiteral("Capture visible scoped IP traffic for %1 (%2)?\n\n%3. Only approve traffic you are authorized to monitor. Promiscuous mode cannot establish full visibility. Inline mode observes one operator-identified gateway-facing bridge port in both directions. Forwarding is provided by the existing OS bridge and continues independently of capture. Dedicated mirror inputs require external configuration. Capture does not change network configuration or inject packets. %4\n%5 Short header buffers may contain payload bytes; only metadata is analyzed. Bounded flow summaries and continuous defensive alerts are retained in memory for this capture session, even with recording and live Traffic disabled; aggregate counts are saved in session provenance. DNS response rules run only with separately consented protocol metadata. Stop capture, change interface or close the app to end observation.")
         .arg(lan.label, scope_text(lan.scope)+QStringLiteral("; IPv6: ")+(lan.ipv6_scopes.empty()?QStringLiteral("none supported; IPv4 only"):QString::fromStdString(scopes6_text(lan.ipv6_scopes))), input, promisc ? QStringLiteral("Promiscuous mode requested.") : QStringLiteral("Promiscuous mode disabled."), storage_.record ? (storage_.full_packets ? QStringLiteral("Raw PCAP recording enabled: full captured frames up to 65,535 bytes, including sensitive payloads, will be saved.") : QStringLiteral("Raw PCAP recording enabled: accepted snapshots up to 96 bytes will be saved to configured locations.")) : QStringLiteral("Raw PCAP recording disabled."));
     QMessageBox approval(QMessageBox::Question, QStringLiteral("Approve passive capture"), message + (traffic_page_->metadata()->enabled()?QStringLiteral("\nPassive protocol metadata is enabled: reported DNS names and bounded HTTP/TLS hints are retained in memory; aggregate counts only are saved."):QStringLiteral("\nPassive protocol metadata is disabled; enable separately in Traffic if authorized.")) + QStringLiteral("\nAdditional passive scopes: ") + (extra->empty()?QStringLiteral("none"):QString::fromStdString(monitor_prefixes_text(*extra))), QMessageBox::Yes | QMessageBox::No, this);
     approval.setTextFormat(Qt::PlainText); approval.setDefaultButton(QMessageBox::No);
@@ -815,12 +818,13 @@ void Window::start_capture() {
     QString error;
     capture_.recorded = {};
     if (storage_.record) capture_.recorded = [this](const QByteArray& data, quint32 wire, quint32 sec, quint32 usec) { storage_.packet(data, wire, sec, usec); };
-    if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets, source, bridge,*extra, storage_.record, traffic_page_->live_index(), traffic_page_->flows(), traffic_page_->metadata())) {
+    if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets, source, bridge,*extra, storage_.record, traffic_page_->live_index(), traffic_page_->flows(), traffic_page_->metadata(), alerts_page_->detection())) {
         stop_capture(QStringLiteral("Capture unavailable: ") + error + QStringLiteral(" Discovery remains available."),StatusTone::error); return;
     }
     capture_source_text_ = input + (extra->empty()?QString{}:QStringLiteral(" · Additional passive prefixes: %1").arg(QString::fromStdString(monitor_prefixes_text(*extra))));
     if (alerts_page_) { alerts_page_->use_lan(lan.scope,lan.ipv6_scopes); alerts_page_->use_monitor_prefixes(*extra); }
     capture_session_id_=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    alerts_page_->set_capture_session_id(capture_session_id_);
     capture_checkpoint_ms_=0; capture_provenance_gap_=false;
     capture_session_metadata_=QJsonObject{
         {QStringLiteral("session_id"),capture_session_id_},
@@ -899,6 +903,12 @@ void Window::checkpoint_capture(const QString& state,const QString& reason) {
     count("application_candidates",metadata_counts.candidates); count("application_observed",metadata_counts.observed);
     count("application_unavailable",metadata_counts.unavailable); count("application_evicted",metadata_counts.evicted);
     count("application_cleared",metadata_counts.cleared); count("application_retained",metadata_counts.retained);
+    const auto detection_counts=alerts_page_->detection()->counters();
+    count("detection_accepted",detection_counts.accepted); count("detection_evaluated",detection_counts.evaluated);
+    count("detection_dns_evaluated",detection_counts.dns_evaluated); count("detection_emitted",detection_counts.emitted);
+    count("detection_evicted",detection_counts.evicted); count("detection_cleared",detection_counts.cleared);
+    count("detection_retained",detection_counts.retained); count("detection_group_refused",detection_counts.group_refused);
+    count("detection_correlation_refused",detection_counts.correlation_refused);
     count("rejected",s.rejected); count("poll_budget_hits",s.full_batches); count("omitted_link_packets",t.omitted_link_packets);
     row.insert(QStringLiteral("kernel_drops"),s.kernel_drops?QJsonValue(QString::number(*s.kernel_drops)):QJsonValue(QJsonValue::Null));
     row.insert(QStringLiteral("pcap_received"),s.kernel_received?QJsonValue(QString::number(*s.kernel_received)):QJsonValue(QJsonValue::Null));

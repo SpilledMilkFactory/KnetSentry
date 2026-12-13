@@ -83,7 +83,7 @@ static void tls_regression() {
 }
 #ifdef Q_OS_LINUX
 // Explicit privileged namespace fixture only; never executed by ordinary CTest.
-static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan, bool expect_dns) {
+static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan, bool expect_dns, bool expect_detection) {
     const auto lans = ks::available_lans();
     const auto lan = std::find_if(lans.begin(), lans.end(), [](const ks::Lan& entry) {
         return entry.name == QStringLiteral("ksbr0") && entry.scope.local == *ks::parse_ipv4("10.77.0.2") && entry.scope.prefix == 24;
@@ -104,10 +104,11 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan, 
         const auto four=ks::ethernet_ipv4(bytes,wire); const auto six=ks::ethernet_ipv6(bytes,wire);
         check((four && (four->packet.vlan==30u || four->packet.vlan==0u)) || (six && six->packet.vlan==30u)); ++recorded;
     };
-    auto live=std::make_shared<ks::LiveTrafficIndex>(); live->set_enabled(!expect_loss);
+    auto live=std::make_shared<ks::LiveTrafficIndex>(); live->set_enabled(!expect_loss&&!expect_detection);
     auto flows=std::make_shared<ks::FlowTracker>();
-    auto metadata=std::make_shared<ks::PassiveMetadata>(); metadata->set_enabled(expect_dns);
-    if (!capture.start(*lan, true, error, false, {}, *topology,*extra,expect_vlan&&!expect_dns,live,flows,metadata)) {
+    auto metadata=std::make_shared<ks::PassiveMetadata>(); metadata->set_enabled(expect_dns||expect_detection);
+    auto detection=std::make_shared<ks::ContinuousDetection>();
+    if (!capture.start(*lan, true, error, false, {}, *topology,*extra,expect_vlan&&!expect_dns&&!expect_detection,live,flows,metadata,detection)) {
         std::cerr << error.toStdString() << '\n'; return 1;
     }
     std::cout << "READY" << std::endl;
@@ -120,6 +121,31 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan, 
                 capture.stop(); std::cout << "Inline topology loss refused: PASS\n"; return 0;
             }
             std::cerr << error.toStdString() << '\n'; return 1;
+        }
+        if (expect_detection) {
+            const auto counts=detection->counters();
+            check(counts.emitted<=4u);
+            if (counts.emitted==4u) {
+                if (matched_at<0) matched_at=elapsed.elapsed();
+                if (elapsed.elapsed()-matched_at>=500) {
+                    check(capture.quiesce(error));
+                    const auto view=detection->snapshot(); const auto& traffic=capture.traffic();
+                    check(!view.counters.active && view.rows.size()==4u && view.counters.emitted==4u && view.counters.retained==4u);
+                    check(view.counters.accepted==traffic.inbound.packets+traffic.outbound.packets+traffic.local.packets);
+                    check(view.counters.dns_evaluated==8u && view.counters.group_refused==0u && view.counters.correlation_refused==0u);
+                    for (const auto rule:{ks::LiveRule::udp_ports,ks::LiveRule::udp_peers,ks::LiveRule::udp_correlation,ks::LiveRule::dns_rcode})
+                        check(std::count_if(view.rows.begin(),view.rows.end(),[rule](const auto& alert){return alert.rule==rule;})==1);
+                    for (const auto& alert:view.rows) {
+                        check(alert.first.vlan==30u && alert.last.vlan==30u);
+                        if (alert.rule==ks::LiveRule::udp_correlation) check(alert.constituent_a && alert.constituent_b && alert.constituent_a!=alert.constituent_b && alert.first.observation!=alert.last.observation);
+                        if (alert.rule==ks::LiveRule::dns_rcode) check(alert.count==8u && alert.rcode==3u && alert.first.application && alert.last.application);
+                    }
+                    check(recorded==0u && capture.queue_stats().admitted==0u && !live->enabled());
+                    metadata->set_enabled(false); check(detection->counters().cleared==1u && detection->counters().retained==3u);
+                    capture.stop(); std::cout << "Worker continuous rules: four authorized alerts, distinct UDP correlation, consented DNS, wrong VLAN excluded, recording/live indexing disabled: PASS\n"; return 0;
+                }
+            }
+            QThread::msleep(10); continue;
         }
         if (expect_dns) {
             const auto counts=metadata->counters();
@@ -189,8 +215,8 @@ int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     ks::install_network_proxy_policy();
 #ifdef Q_OS_LINUX
-    if (argc == 2 && (app.arguments().at(1) == QStringLiteral("--inline-fixture") || app.arguments().at(1) == QStringLiteral("--inline-loss-fixture") || app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture") || app.arguments().at(1) == QStringLiteral("--inline-vlan-fixture") || app.arguments().at(1) == QStringLiteral("--inline-dns-fixture")))
-        return inline_fixture(app.arguments().at(1) == QStringLiteral("--inline-loss-fixture"), app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture"), app.arguments().at(1) == QStringLiteral("--inline-vlan-fixture") || app.arguments().at(1) == QStringLiteral("--inline-dns-fixture"), app.arguments().at(1) == QStringLiteral("--inline-dns-fixture"));
+    if (argc == 2 && (app.arguments().at(1) == QStringLiteral("--inline-fixture") || app.arguments().at(1) == QStringLiteral("--inline-loss-fixture") || app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture") || app.arguments().at(1) == QStringLiteral("--inline-vlan-fixture") || app.arguments().at(1) == QStringLiteral("--inline-dns-fixture") || app.arguments().at(1) == QStringLiteral("--inline-detection-fixture")))
+        return inline_fixture(app.arguments().at(1) == QStringLiteral("--inline-loss-fixture"), app.arguments().at(1) == QStringLiteral("--inline-ipv6-fixture"), app.arguments().at(1) == QStringLiteral("--inline-vlan-fixture") || app.arguments().at(1) == QStringLiteral("--inline-dns-fixture") || app.arguments().at(1) == QStringLiteral("--inline-detection-fixture"), app.arguments().at(1) == QStringLiteral("--inline-dns-fixture"), app.arguments().at(1) == QStringLiteral("--inline-detection-fixture"));
 #endif
     {
         ks::CaptureWorker worker; QString error;

@@ -396,6 +396,124 @@ int main() {
             review_row(name_index,5,group,17,1000,server,client);
     review_report=review_dns(review_sample);
     check(review_report.examined==200u && review_report.total==40u && review_report.findings.size()==dns_findings_display_limit);
+    // Continuous detection uses accepted ordinals, bounded groups and independent
+    // session-local evidence. No SQLite, sockets or raw recording involved.
+    ContinuousDetection detector;
+    const auto detection_scope=*Scope::create(ip("10.77.0.1"),24);
+    const auto detection_extra=*parse_monitor_prefixes("30@10.77.0.0/24;30@fd77::/64");
+    detector.begin_session(detection_scope,{},detection_extra);
+    const auto sender=ip("10.77.0.20"), target=ip("10.77.0.50");
+    const auto submit=[&](Ip src,Ip dst,unsigned port_num,unsigned proto,unsigned vlan_id,std::uint64_t when) {
+        detector.observe(PacketMetadata{Packet{src,dst,40,static_cast<std::uint8_t>(proto),vlan_id},49152u,port_num,{}},when);
+    };
+    for (unsigned idx=0;idx<11u;++idx) submit(sender,target,22000u+idx,17u,0u,1000);
+    submit(sender,target,22000,17,0,1000); // duplicate
+    submit(sender,target,22011,6,0,1000); // transport isolation
+    submit(sender,target,22011,17,30,1000); // VLAN isolation
+    submit(sender,target,22011,17,31,1000); // unauthorized
+    check(detector.snapshot().rows.empty());
+    submit(sender,target,22011,17,0,1000);
+    check(detector.snapshot().rows.size()==1u && detector.snapshot().rows.front().rule==LiveRule::udp_ports);
+    for (unsigned idx=0;idx<7u;++idx) submit(sender,ip("10.77.0.60")+idx,22000,17,0,2000);
+    auto detection_view=detector.snapshot();
+    check(detection_view.rows.size()==3u && detection_view.rows.front().rule==LiveRule::udp_correlation);
+    const auto correlation=detection_view.rows.front();
+    check(correlation.constituent_a!=correlation.constituent_b && correlation.first.observation!=correlation.last.observation && correlation.count==2u);
+    for (unsigned idx=0;idx<20u;++idx) submit(sender,target,22000,17,0,2000);
+    check(detector.counters().emitted==3u);
+    // Same source, different fixed five-minute bucket: no stale constituent.
+    for (unsigned idx=0;idx<8u;++idx) submit(sender,ip("10.77.0.60")+idx,22000,17,0,300000);
+    check(detector.counters().emitted==4u && detector.snapshot().rows.front().rule==LiveRule::udp_peers);
+    for (unsigned idx=0;idx<12u;++idx) submit(sender,target,23000u+idx,6,0,300001);
+    check(detector.counters().emitted==5u && detector.snapshot().rows.front().rule==LiveRule::tcp_ports);
+    for (unsigned idx=0;idx<8u;++idx) submit(sender,ip("10.77.0.60")+idx,23000,6,0,300002);
+    check(detector.counters().emitted==7u && detector.snapshot().rows.front().rule==LiveRule::tcp_correlation);
+    // Destination scope and self exclusion. Inbound admin includes monitor.
+    for (unsigned idx=0;idx<12u;++idx) submit(detection_scope.local,target,24000u+idx,17,0,300003);
+    check(detector.counters().emitted==7u);
+    submit(ip("192.0.2.10"),detection_scope.local,3389,6,0,300004);
+    submit(ip("192.0.2.10"),target,445,6,0,300005);
+    submit(sender,target,23,6,0,300006);
+    check(detector.counters().emitted==10u);
+    for (unsigned idx=0;idx<12u;++idx) submit(sender,ip("192.0.2.20")+idx,53,17,0,300007);
+    check(detector.counters().emitted==12u);
+    for (unsigned idx=0;idx<12u;++idx) submit(sender,ip("192.0.2.20")+idx,443,6,0,300008);
+    check(detector.counters().emitted==13u);
+    for (unsigned idx=1;idx<5u;++idx) submit(sender,ip("192.0.2.20"),443,6,0,300008u+60000u*idx);
+    check(detector.counters().emitted==14u && detector.snapshot().rows.front().rule==LiveRule::recurring);
+    detector.end_session(); check(!detector.counters().active && detector.counters().groups==0u);
+    submit(sender,target,23,6,0,600000); check(detector.counters().emitted==14u);
+    detector.begin_session(detection_scope,{},detection_extra); check(detector.counters().emitted==0u && detector.snapshot().rows.empty());
+    // Bounded DNS consent: positive IPv6 tagged response, case deduplication,
+    // clear derived alerts and names on disable; stale consent cannot re-admit.
+    auto dns_detector=std::make_shared<ContinuousDetection>();
+    dns_detector->begin_session(detection_scope,{},detection_extra);
+    PassiveMetadata dns_collector; dns_collector.set_detection(dns_detector); dns_collector.begin_session(); dns_collector.set_enabled(true);
+    PacketMetadata6 dns_packet{Packet6{*parse_ipv6("fd77::1"),*parse_ipv6("fd77::2"),70,17,30},53u,53000u,{}};
+    auto continuous_response=dns_query; continuous_response[2]=0x81; continuous_response[3]=3;
+    for (unsigned idx=0;idx<7u;++idx) { continuous_response[13]=static_cast<std::uint8_t>('a'+idx); dns_collector.observe(dns_packet,continuous_response,TransportSlice{0,continuous_response.size()},1000); }
+    continuous_response[13]='A'; dns_collector.observe(dns_packet,continuous_response,TransportSlice{0,continuous_response.size()},1000);
+    continuous_response[13]='h'; auto wrong_tag=dns_packet; wrong_tag.packet.vlan=31u;
+    dns_collector.observe(wrong_tag,continuous_response,TransportSlice{0,continuous_response.size()},1000);
+    check(dns_detector->snapshot().rows.empty());
+    dns_collector.observe(dns_packet,continuous_response,TransportSlice{0,continuous_response.size()},1000);
+    const auto dns_alerts=dns_detector->snapshot();
+    check(dns_alerts.rows.size()==1u && dns_alerts.rows.front().rule==LiveRule::dns_rcode && dns_alerts.rows.front().rcode==3u && dns_alerts.rows.front().last.application);
+    const auto old_consent=dns_collector.consent_generation(); dns_collector.set_enabled(false);
+    check(dns_detector->counters().cleared==1u && dns_detector->counters().retained==0u && dns_detector->counters().groups==0u);
+    dns_collector.set_enabled(true); dns_collector.observe(dns_packet,continuous_response,TransportSlice{0,continuous_response.size()},1000,old_consent);
+    check(dns_detector->counters().dns_evaluated==9u);
+    dns_collector.observe(dns_packet,continuous_response,TransportSlice{0,continuous_response.size()},1000);
+    check(dns_detector->counters().emitted==1u && dns_detector->counters().retained==0u);
+    // Distinct DNS response codes are independent; a new consent generation
+    // starts a fresh name set; distinct response codes do not share
+    // their group counters.
+    continuous_response[3]=2;
+    for (unsigned idx=0;idx<4u;++idx) { continuous_response[13]=static_cast<std::uint8_t>('a'+idx); dns_collector.observe(dns_packet,continuous_response,TransportSlice{0,continuous_response.size()},1001); }
+    continuous_response[3]=5; continuous_response[13]='e'; dns_collector.observe(dns_packet,continuous_response,TransportSlice{0,continuous_response.size()},1001);
+    check(dns_detector->counters().emitted==1u);
+    continuous_response[3]=2; dns_collector.observe(dns_packet,continuous_response,TransportSlice{0,continuous_response.size()},1001);
+    check(dns_detector->counters().emitted==2u && dns_detector->snapshot().rows.front().rcode==2u);
+    continuous_response[3]=5;
+    for (unsigned idx=0;idx<4u;++idx) { continuous_response[13]=static_cast<std::uint8_t>('a'+idx); dns_collector.observe(dns_packet,continuous_response,TransportSlice{0,continuous_response.size()},1002); }
+    check(dns_detector->counters().emitted==3u && dns_detector->snapshot().rows.front().rcode==5u);
+    dns_collector.set_enabled(false); check(dns_detector->counters().cleared==3u && dns_detector->counters().retained==0u);
+    // Both diversity thresholds may cross on the same packet. The correlation
+    // must preserve two distinct supporting accepted observation ordinals.
+    ContinuousDetection simultaneous;
+    simultaneous.begin_session(detection_scope);
+    for (unsigned idx=0;idx<11u;++idx)
+        simultaneous.observe(PacketMetadata{Packet{sender,target,40,17,0},49152u,22001u+idx,{}},1000);
+    for (unsigned idx=0;idx<7u;++idx)
+        simultaneous.observe(PacketMetadata{Packet{sender,ip("10.77.0.60")+idx,40,17,0},49152u,22000u,{}},1001);
+    check(simultaneous.snapshot().rows.empty());
+    simultaneous.observe(PacketMetadata{Packet{sender,target,40,17,0},49152u,22000u,{}},1002);
+    const auto combined=simultaneous.snapshot();
+    check(combined.rows.size()==3u && combined.rows.front().rule==LiveRule::udp_correlation && combined.rows.front().first.observation!=combined.rows.front().last.observation);
+    // A tagged IPv6 transport group cannot be completed by a different VLAN
+    // or the same IPv4 source. Actual accepted identities remain independent.
+    ContinuousDetection dual_detection;
+    dual_detection.begin_session(detection_scope,{},detection_extra);
+    PacketMetadata6 v6_detect{Packet6{*parse_ipv6("fd77::20"),*parse_ipv6("fd77::50"),60,6,30},49152u,25000u,{}};
+    for (unsigned idx=0;idx<11u;++idx) { v6_detect.destination_port=25000u+idx; dual_detection.observe(v6_detect,1000); }
+    v6_detect.destination_port=25011u; v6_detect.packet.vlan=31u; dual_detection.observe(v6_detect,1000); check(dual_detection.snapshot().rows.empty());
+    v6_detect.packet.vlan=30u; dual_detection.observe(v6_detect,1000); check(dual_detection.snapshot().rows.size()==1u && dual_detection.snapshot().rows.front().last.source.value.index()==1u);
+    // Pressure: refuse new groups, retain dedup state until next window, evict
+    // oldest alert summaries only. Concurrent snapshots remain bounded.
+    std::atomic_bool detection_done=false;
+    std::thread detection_producer([&] {
+        for (unsigned idx=0;idx<2000u;++idx) submit(ip("192.0.2.1")+idx,target,3389,6,0,1000);
+        detection_done.store(true);
+    });
+    do {
+        const auto view=detector.snapshot(); const auto& dc=view.counters;
+        check(dc.groups<=ContinuousDetection::group_limit+ContinuousDetection::recurring_limit+ContinuousDetection::dns_limit && dc.correlations<=ContinuousDetection::correlation_limit);
+        check(dc.emitted==dc.retained+dc.evicted+dc.cleared && view.rows.size()<=ContinuousDetection::alert_limit);
+    } while (!detection_done.load());
+    detection_producer.join();
+    const auto pressure=detector.counters(); check(pressure.group_refused>0u && pressure.evicted>0u && pressure.retained==ContinuousDetection::alert_limit);
+    submit(ip("192.0.2.10"),target,3389,6,0,60000); check(detector.counters().emitted==pressure.emitted+1u);
+    std::cout << "Continuous defensive rules, distinct constituents, session windows, scope/transport separation, DNS consent and bounded concurrent alert accounting: PASS\n";
     std::cout << "Retained DNS response rules: exact thresholds, case deduplication, direction, time, VLAN, transport, consent and sample bound: PASS\n";
     std::cout << "Passive DNS/TCP framing, DNS compression and RR bounds, privacy-limited HTTP/TLS hints, dual-stack/VLAN transport boundaries, opt-in lifecycle and bounded concurrent metadata: PASS\n";
     std::cout << "IPv6 literal/prefix validation, bounded extension parsing, fragment handling, scoped dual-stack totals: PASS\n";
