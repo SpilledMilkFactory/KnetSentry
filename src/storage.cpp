@@ -25,6 +25,7 @@
 #include <QStyle>
 #include <QTimer>
 #include <algorithm>
+#include <tuple>
 namespace ks {
 namespace {
 void le(QByteArray& b, quint32 value, unsigned bytes = 4) {
@@ -420,6 +421,30 @@ bool Storage::save_history(const QString& key,const std::vector<SoftwareRow>& ro
         }
     }
     return false;
+}
+AssociationPage Storage::observation_history(const ObservationAnchor& anchor) {
+    AssociationPage result;
+    if(!supported_association(anchor)){result.error="Only untagged IPv4 observations with a known time support historical-address research";return result;}
+    if(indexed.empty()){result.error="No indexed storage configured";return result;}
+    const auto cutoff=index_days?std::max<qint64>(0,QDateTime::currentMSecsSinceEpoch()-static_cast<qint64>(index_days)*86400000):0;
+    std::size_t examined=0;
+    for(const auto& volume:indexed){
+        if(examined++==association_volume_limit){result.partial=true;break;}
+        const auto dir=folder(volume,false,false);
+        if(dir.isEmpty()){result.partial=true;continue;}
+        const auto path=software_path(dir);const QFileInfo info(path);
+        if(info.isSymLink()||(info.exists()&&!info.isFile())){result.partial=true;continue;}
+        if(!info.exists())continue;
+        auto page=load_observation_candidates(path.toUtf8().toStdString(),anchor,cutoff);
+        result.partial=result.partial||page.partial||!page.error.empty();
+        // Preserve distinct scoped keys and storage origins; never collapse different device associations.
+        for(auto& entry:page.rows)result.rows.push_back(std::move(entry));
+    }
+    std::sort(result.rows.begin(),result.rows.end(),[](const auto& a,const auto& b){
+        return std::tie(a.row.at,a.row.id,a.scoped_key,a.location)>std::tie(b.row.at,b.row.id,b.scoped_key,b.location);
+    });
+    if(result.rows.size()>association_limit){result.partial=true;result.rows.resize(association_limit);}
+    return result;
 }
 SoftwarePage Storage::history(const QString& key,const SoftwareCursor& before,const SoftwareFilter& filter) {
     SoftwarePage result;

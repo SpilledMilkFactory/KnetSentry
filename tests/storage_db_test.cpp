@@ -26,11 +26,19 @@ std::vector<ks::HistoryEvent> history_fixture() {
 }
 int main(int argc,char** argv) {
     namespace fs = std::filesystem;
-    if(argc==3 && std::string_view(argv[1])=="--write-history-fixture") {
+    if(argc==3 && (std::string_view(argv[1])=="--write-history-fixture"||std::string_view(argv[1])=="--write-correlation-fixture")) {
         const fs::path target=argv[2];
         if(!fs::create_directory(target))return 1;
         std::string error;const auto fixture=history_fixture();
         if(fixture.size()!=3u||!ks::append_alert_history((target/"alert_history.sqlite").string(),fixture,error)){std::cerr<<error<<"\n";return 1;}
+        if(std::string_view(argv[1])=="--write-correlation-fixture") {
+            const ks::SoftwareRow prior{1767225599000LL,"correlation-prior-22","10.77.0.20","TCP inspection",22,"Open","SSH","openbsd","openssh","9.2p1","Synthetic historical response"};
+            auto later=prior;later.at=1767225605000LL;later.id="correlation-later-22";later.version="9.3p1";
+            const std::string key="02:00:00:00:00:01|10.77.0.0/24|02:00:00:00:00:20";
+            const auto db=(target/"software.sqlite").string();
+            if(!ks::save_software(db,key,{prior},error)||!ks::save_software(db,key,{later},error)){std::cerr<<error<<"\n";return 1;}
+            std::cout<<"Wrote synthetic prior and later software claims; no network activity\n";
+        }
         std::cout<<"Wrote three synthetic history alerts; no network activity\n";return 0;
     }
     if(argc!=1)return 1;
@@ -110,6 +118,40 @@ int main(int argc,char** argv) {
     check(!fs::exists(path/"missing.sqlite"));
     std::cout << "Capture checkpoint replacement, segment linkage, bounded history and read-only refusal: PASS\n";
     using ks::IncidentState;
+    const auto association_db=(path/"association.sqlite").string();
+    const std::string association_key="02:00:00:00:00:01|10.77.0.0/24|02:00:00:00:00:02";
+    const std::string other_key="02:00:00:00:00:03|10.77.0.0/24|02:00:00:00:00:04";
+    const std::int64_t reference=ks::association_age_ms+5000;
+    auto prior=first;prior.at=reference-1000;prior.id="prior";
+    auto later=prior;later.at=reference+1;later.id="later";
+    auto expired=prior;expired.at=reference-ks::association_age_ms-1;expired.id="expired";
+    auto second_key=prior;second_key.id="other-key";
+    auto wrong_ip=prior;wrong_ip.address="10.77.0.3";wrong_ip.id="different-address";
+    auto invalid_key=prior;invalid_key.id="bad-key";
+    check(ks::save_software(association_db,association_key,{prior},error));
+    check(ks::save_software(association_db,association_key,{later},error));
+    check(ks::save_software(association_db,association_key,{expired},error));
+    check(ks::save_software(association_db,other_key,{second_key},error));
+    check(ks::save_software(association_db,association_key,{wrong_ip},error));
+    check(ks::save_software(association_db,"unscoped",{invalid_key},error));
+    const ks::ObservationAnchor anchor{*ks::parse_address(prior.address),*ks::parse_address("192.0.2.10"),0,reference};
+    auto association=ks::load_observation_candidates(association_db,anchor,0);
+    check(association.error.empty()&&association.partial&&association.rows.size()==2u);
+    check(association.rows[0].scoped_key!=association.rows[1].scoped_key&&association.rows[0].row.at==prior.at&&association.rows[1].row.at==prior.at);
+    check(ks::load_observation_candidates(association_db,anchor,reference).rows.empty());
+    auto tagged=anchor;tagged.vlan=30;check(!ks::load_observation_candidates(association_db,tagged,0).error.empty());
+    auto ipv6_anchor=anchor;ipv6_anchor.source=*ks::parse_address("fd00::1");check(!ks::load_observation_candidates(association_db,ipv6_anchor,0).error.empty());
+    auto unknown=anchor;unknown.at_ms=0;check(!ks::load_observation_candidates(association_db,unknown,0).error.empty());
+    check(!ks::observation_time(0,1)&&!ks::observation_time(1,UINT64_MAX)&&ks::observation_time(100,20)==120);
+    const auto missing_association=(path/"missing-association.sqlite").string();
+    check(!ks::load_observation_candidates(missing_association,anchor,0).error.empty()&&!fs::exists(missing_association));
+    std::vector<ks::SoftwareRow> many_associations;
+    for(unsigned idx=0;idx<25u;++idx){auto item=prior;item.id="candidate-"+std::to_string(idx);many_associations.push_back(std::move(item));}
+    check(ks::save_software(association_db,association_key,many_associations,error));
+    association=ks::load_observation_candidates(association_db,anchor,0);
+    check(association.error.empty()&&association.partial&&association.rows.size()<=ks::association_limit);
+    std::cout<<"Historical address candidate time/scope/retention isolation, ambiguous keys and bounded read-only lookup: PASS\n";
+
     const auto alerts=(path/"alert_history.sqlite").string();
     auto fixture=history_fixture();check(fixture.size()==3u);
     check(ks::append_alert_history(alerts,fixture,error));

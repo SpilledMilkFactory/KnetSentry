@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "applicability.hpp"
 #include "cve_db.hpp"
+#include "software_history.hpp"
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -19,7 +20,15 @@ std::string page(const std::vector<std::string>& rows){std::string s="{\"format\
 void execute(const std::string& path,const char* sql){sqlite3* db=nullptr; const auto opened=sqlite3_open_v2(path.c_str(),&db,SQLITE_OPEN_READWRITE,nullptr); const auto rc=opened==SQLITE_OK?sqlite3_exec(db,sql,nullptr,nullptr,nullptr):opened; const std::string error=db?sqlite3_errmsg(db):"open failed"; sqlite3_close(db); if(rc!=SQLITE_OK)throw std::runtime_error(error);}
 std::string bytes(const std::filesystem::path& p){std::ifstream f(p,std::ios::binary); return {std::istreambuf_iterator<char>(f),{}};}
 }
-int main(){
+int main(int argc,char** argv){
+    if(argc==3&&std::string_view(argv[1])=="--write-correlation-catalog") {
+        const std::filesystem::path target=argv[2];if(!std::filesystem::create_directory(target))return 1;
+        const auto fixture=page({record(99001,m("cpe:2.3:a:openbsd:openssh:9.2:p1:*:*:*:*:*:*")),record(99002,m("cpe:2.3:a:openbsd:openssh:9.3:p1:*:*:*:*:*:*"))});
+        const auto imported=ks::cve::import_page((target/"cve.sqlite").string(),fixture);
+        if(!imported.error.empty()||imported.changed!=2){std::cerr<<imported.error<<'\n';return 1;}
+        std::cout<<"Wrote two synthetic CVE records; no network activity\n";return 0;
+    }
+    if(argc!=1)return 1;
     const auto dir=std::filesystem::temp_directory_path()/ ("ks-applicability-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
         using namespace ks::cve; check(std::filesystem::create_directory(dir),"temp dir"); const auto path=(dir/"cve.sqlite").string();
@@ -128,6 +137,23 @@ int main(){
         const auto product_next=assess(expanded_path,product_id,product_first.next,nullptr,ResearchMode::product_only);
         check(product_next.indexed&&!product_next.more&&product_next.rows.size()==9,"product-only continuation across index refresh");
         std::cout<<"Product-only research, expanded criteria provenance, case-insensitive versions, conditional bounds, and indexed pagination: PASS\n";
+        const auto correlation_path=(dir/"correlation-cve.sqlite").string(),software_path=(dir/"correlation-software.sqlite").string();
+        check(import_page(correlation_path,page({record(99001,m(exact)),record(99002,m("cpe:2.3:a:openbsd:openssh:9.3:p1:*:*:*:*:*:*"))})).changed==2,"correlation CVEs");
+        const ks::SoftwareRow claim{1000,"prior-22","10.77.0.20","TCP inspection",22,"Open","SSH","openbsd","openssh","9.2p1","Synthetic historical banner"};
+        auto subsequent=claim;subsequent.id="later-22";subsequent.at=3000;subsequent.version="9.3p1";
+        const std::string scoped_key="02:00:00:00:00:01|10.77.0.0/24|02:00:00:00:00:20";
+        std::string association_error;
+        check(ks::save_software(software_path,scoped_key,{claim},association_error)&&ks::save_software(software_path,scoped_key,{subsequent},association_error),"historical correlation fixture");
+        const auto software_before=bytes(software_path),catalog_before=bytes(correlation_path);
+        const auto associations=ks::load_observation_candidates(software_path,{*ks::parse_address("10.77.0.20"),*ks::parse_address("10.77.0.50"),0,2000},0);
+        check(!associations.partial&&associations.error.empty()&&associations.rows.size()==1&&associations.rows[0].row.id==claim.id,"no future product attribution");
+        const auto& historical=associations.rows[0].row;
+        const auto product_context=assess(correlation_path,{historical.vendor,historical.product,""},0,nullptr,ResearchMode::product_only);
+        const auto version_context=assess(correlation_path,{historical.vendor,historical.product,historical.version});
+        check(product_context.error.empty()&&product_context.rows.size()==2&&!product_context.rows[0].version_match&&!product_context.rows[1].version_match,"product context only");
+        check(version_context.error.empty()&&version_context.rows.size()==1&&version_context.rows[0].id=="CVE-2025-99001"&&version_context.rows[0].version_match,"historical upstream version lead only");
+        check(bytes(software_path)==software_before&&bytes(correlation_path)==catalog_before,"correlation stores remain byte-for-byte unchanged");
+        std::cout<<"Observation-to-historical-product-to-local-CVE correlation, product/version separation and no mutation: PASS\n";
         std::filesystem::remove_all(dir); std::cout<<"Read-only CPE applicability, exact/range versions, conditional refusal, pagination and cancellation: PASS\n";
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n'; std::filesystem::remove_all(dir); return 1;}
 }

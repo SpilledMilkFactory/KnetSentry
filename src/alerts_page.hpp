@@ -25,7 +25,7 @@ public:
     void use_monitor_prefixes(const std::vector<MonitorPrefix>& extra);
     void refresh();
     std::shared_ptr<ContinuousDetection> detection() const { return detection_; }
-    void set_capture_session_id(const QString& id) { capture_session_id_=id; }
+    void set_capture_session_id(const QString& id) { capture_session_id_=id; capture_started_ms_=pending_started_ms_; capture_epoch_=detection_->counters().epoch; }
     void invalidate();
     bool history_requested() const;
     void prepare_history_session(const QString& id, qint64 started_ms);
@@ -54,13 +54,15 @@ private:
     QLineEdit* extra_{};
     QLabel* status_{};
     QPlainTextEdit* details_{};
-    QPushButton *run_{}, *evidence_{}, *related_{}, *attack_{};
+    QPushButton *run_{}, *evidence_{}, *related_{}, *attack_{}, *vulnerability_{};
     QTableWidget* table_{};
     QTimer poll_, live_tick_;
     std::future<Result> job_;
     std::shared_ptr<std::atomic_bool> stop_;
     bool invalidated_{}, pending_{};
     QString job_path_, report_path_, capture_session_id_;
+    qint64 pending_started_ms_{}, capture_started_ms_{};
+    std::uint64_t capture_epoch_{};
     std::vector<Finding> findings_;
 };
 }

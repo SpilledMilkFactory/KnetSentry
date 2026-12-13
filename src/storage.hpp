@@ -65,6 +65,7 @@ public:
     bool save(const QString& scope, const QByteArray& data);
     std::optional<Snapshot> load(const QString& scope);
     bool save_history(const QString& key,const std::vector<SoftwareRow>& rows);
+    AssociationPage observation_history(const ObservationAnchor& anchor);
     SoftwarePage history(const QString& key,const SoftwareCursor& before = {},const SoftwareFilter& filter = {});
 private:
     QString folder(const Volume& v, bool is_raw, bool create) const;
