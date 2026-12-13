@@ -176,6 +176,38 @@ send(socket.AF_INET, "10.78.0.3", "10.78.0.1", b"x" * 60)  # >96 captured bytes
 send(socket.AF_INET, "10.78.1.3", "10.78.1.1", b"a")  # unapproved VLAN
 PYDNS
 finish_fixture
+# File-independent, isolated detector qualification. Every destination is owned
+# by the simulated gateway or client; no default route, no production NIC.
+for host in 4 5 6 7 8 9 10; do
+    ip -n "$gateway" addr add "10.78.0.$host/24" dev gwv30
+    [[ $(ip -n "$client" -4 route get "10.78.0.$host") == "10.78.0.$host dev clv30 "* ]]
+    vlan_ping clv30 1 "10.78.0.$host"
+done
+start_fixture --inline-detection-fixture
+ip netns exec "$client" python3 - <<'PYRULE'
+import socket
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.bind(("10.78.0.3", 0))
+    for port in range(22000, 22012):
+        sock.sendto(b"fixture", ("10.78.0.1", port))
+    for host in range(4, 11):
+        sock.sendto(b"fixture", (f"10.78.0.{host}", 22000))
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.bind(("10.78.1.3", 0))
+    for port in range(22000, 22012):
+        sock.sendto(b"fixture", ("10.78.1.1", port))
+PYRULE
+ip netns exec "$gateway" python3 - <<'PYRESPONSE'
+import socket
+import struct
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.bind(("10.78.0.1", 53))
+    for index in range(8):
+        response = struct.pack("!6H", 0x1234 + index, 0x8183, 1, 0, 0, 0)
+        response += bytes([1, ord("a") + index]) + b"\x04test\x00\x00\x01\x00\x01"
+        sock.sendto(response, ("10.78.0.3", 53000))
+PYRESPONSE
+finish_fixture
 start_fixture --inline-loss-fixture
 ip -n "$appliance" link set lanport down
 finish_fixture

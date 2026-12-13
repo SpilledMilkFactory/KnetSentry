@@ -182,11 +182,13 @@ bool Capture::poll(QString& error) {
         if (const auto packet=ethernet_ipv4(frame,header->len,extract?&payload:nullptr)) {
             accepted=traffic_.observe(packet->packet,now);
             if (accepted && flows) flows->observe(*packet,now);
+            if (accepted && detection) detection->observe(*packet,now);
             if (accepted && extract) metadata->observe(*packet,frame,payload,now,metadata_generation);
             if (accepted && live_index) live_index->observe(*packet,header->caplen,header->len,header->ts.tv_sec,header->ts.tv_usec);
         } else if (const auto packet6=ethernet_ipv6(frame,header->len,extract?&payload:nullptr)) {
             accepted=traffic_.observe6(packet6->packet);
             if (accepted && flows) flows->observe(*packet6,now);
+            if (accepted && detection) detection->observe(*packet6,now);
             if (accepted && extract) metadata->observe(*packet6,frame,payload,now,metadata_generation);
             if (accepted && live_index) live_index->observe(*packet6,header->caplen,header->len,header->ts.tv_sec,header->ts.tv_usec);
         }

@@ -3,6 +3,9 @@
 #include "alerts_page.hpp"
 #include "table_copy_menu.hpp"
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QApplication>
 #include <QDateTime>
 #include <QTimeZone>
 #include <QDir>
@@ -29,11 +32,77 @@ QString ip_text(const Address& ip) { return QString::fromStdString(address_text(
 QString utc(std::int64_t us) { return QDateTime::fromSecsSinceEpoch(us / 1000000, QTimeZone::utc()).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss 'UTC'")); }
 QString number_text(std::uint64_t n) { return QString::number(static_cast<qulonglong>(n)); }
 }
+void AlertsPage::show_live_alerts() {
+    QDialog dialog(this); dialog.setWindowTitle(QStringLiteral("Continuous defensive alerts")); dialog.resize(1150,650);
+    auto* layout=new QVBoxLayout(&dialog);
+    auto* note=new QLabel(QStringLiteral("Session-local review observations from approved capture, independent of raw recording and live Traffic. Threshold crossings use fixed session-relative windows (1 minute, 15 minutes for recurrence, 5 minutes for same-source TCP or UDP discovery correlation). DNS response rules require separate metadata consent; disabling it clears DNS alerts. IDs are temporary, not saved packet IDs. No match is not a clean-network guarantee; correlated behavior is not proof of attack."),&dialog);
+    note->setWordWrap(true); layout->addWidget(note);
+    auto* status=new QLabel(&dialog); status->setWordWrap(true); status->setObjectName(QStringLiteral("continuousAlertStatus")); layout->addWidget(status);
+    auto* table=new QTableWidget(0,8,&dialog); table->setObjectName(QStringLiteral("continuousAlertTable")); install_table_copy_menu(table);
+    table->setHorizontalHeaderLabels({QStringLiteral("Alert ID"),QStringLiteral("Rule (review)"),QStringLiteral("Source"),QStringLiteral("Example destination"),QStringLiteral("VLAN"),QStringLiteral("Transport"),QStringLiteral("Threshold count"),QStringLiteral("Evidence time (ms)")});
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers); table->setSelectionBehavior(QAbstractItemView::SelectRows); table->setAlternatingRowColors(true);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table->horizontalHeader()->setStretchLastSection(true); table->setColumnWidth(1,290); table->setColumnWidth(2,150); table->setColumnWidth(3,150); layout->addWidget(table,1);
+    auto* details=new QPlainTextEdit(&dialog); details->setObjectName(QStringLiteral("continuousAlertDetails")); details->setReadOnly(true); details->setMinimumHeight(100); layout->addWidget(details);
+    auto* refresh_button=new QPushButton(QStringLiteral("Refresh now"),&dialog); refresh_button->setObjectName(QStringLiteral("refreshContinuousAlerts")); layout->addWidget(refresh_button);
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close,&dialog); layout->addWidget(buttons); connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    DetectionSnapshot displayed;
+    const auto evidence_text=[](const LiveEvidence& evidence) {
+        return QStringLiteral("%1 %2 at %3 ms: %4 → %5, destination port %6")
+            .arg(evidence.application?QStringLiteral("Application observation"):QStringLiteral("Accepted packet ordinal"),number_text(evidence.observation),number_text(evidence.elapsed_ms),ip_text(evidence.source),ip_text(evidence.destination),QString::number(evidence.port));
+    };
+    const auto select=[&] {
+        const int row=table->currentRow();
+        if (row<0 || static_cast<std::size_t>(row)>=displayed.rows.size()) {details->clear(); return;}
+        const auto& alert=displayed.rows[static_cast<std::size_t>(row)];
+        auto text=QStringLiteral("%1 · threshold count %2 (at crossing, not a running total).\n%3\n%4")
+            .arg(QString::fromLatin1(live_rule_title(alert.rule)),QString::number(alert.count),evidence_text(alert.first),evidence_text(alert.last));
+        if (alert.constituent_a) text+=QStringLiteral("\nConstituent alert IDs %1 and %2 (examples above in the same order); overlapping evidence, not independent attacks. Examples retained even if constituent rows are evicted.").arg(number_text(alert.constituent_a),number_text(alert.constituent_b));
+        if (alert.rule==LiveRule::dns_rcode) text+=QStringLiteral("\nReported base RCODE %1; distinct case-insensitive names. Names not displayed; TCP is a segment hint.").arg(alert.rcode);
+        details->setPlainText(text);
+    };
+    connect(table,&QTableWidget::itemSelectionChanged,&dialog,select);
+    bool initialized=false;
+    const auto refresh=[&] {
+        if (QApplication::activePopupWidget()) return;
+        auto snap=detection_->snapshot(); const auto& counters=snap.counters;
+        status_message(status,counters.group_refused||counters.correlation_refused||counters.evicted?StatusTone::warning:counters.active?StatusTone::success:StatusTone::notice,
+            QStringLiteral("%1 · Accepted %2 · Evaluated transport %3 · Eligible DNS %4 · Emitted %5 · Retained %6 / 256 · Evicted %7 · DNS cleared %8 · Group admission refusals %9 · Correlation admission refusals %10")
+            .arg(counters.active?QStringLiteral("Capture active"):QStringLiteral("Capture inactive / last session"),number_text(counters.accepted),number_text(counters.evaluated),number_text(counters.dns_evaluated),number_text(counters.emitted),number_text(counters.retained),number_text(counters.evicted),number_text(counters.cleared),number_text(counters.group_refused)).arg(number_text(counters.correlation_refused)) + (capture_session_id_.isEmpty()?QString{}:QStringLiteral("\nCapture session: ")+capture_session_id_));
+        if (initialized && counters.epoch==displayed.counters.epoch && counters.emitted==displayed.counters.emitted && counters.cleared==displayed.counters.cleared) return;
+        const auto selected=initialized && counters.epoch==displayed.counters.epoch && table->currentRow()>=0 && table->item(table->currentRow(),0)?table->item(table->currentRow(),0)->text():QString{};
+        displayed=std::move(snap); initialized=true;
+        table->setUpdatesEnabled(false);
+        { const QSignalBlocker block(table);
+          table->setRowCount(static_cast<int>(displayed.rows.size())); int selected_row=-1;
+          for (std::size_t idx=0;idx<displayed.rows.size();++idx) {
+              const auto& alert=displayed.rows[idx]; const auto& example=alert.last; const auto id=number_text(alert.id);
+              const QStringList values{id,QString::fromLatin1(live_rule_title(alert.rule)),ip_text(example.source),ip_text(example.destination),example.vlan?QString::number(example.vlan):QStringLiteral("Untagged"),example.transport==6u?QStringLiteral("TCP"):QStringLiteral("UDP"),QString::number(alert.count),number_text(example.elapsed_ms)};
+              for (int col=0;col<values.size();++col) {auto* cell=table->item(static_cast<int>(idx),col); if (!cell) {cell=new QTableWidgetItem; table->setItem(static_cast<int>(idx),col,cell);} cell->setText(values.at(col));}
+              if (id==selected) selected_row=static_cast<int>(idx);
+          }
+          if (selected_row>=0) {table->setCurrentCell(selected_row,0); table->selectRow(selected_row);} else {table->clearSelection(); table->setCurrentItem(nullptr);}
+        }
+        table->setUpdatesEnabled(true); select();
+    };
+    QTimer timer; timer.setInterval(1000); connect(&timer,&QTimer::timeout,&dialog,refresh); connect(refresh_button,&QPushButton::clicked,&dialog,refresh);
+    refresh(); timer.start(); dialog.exec(); timer.stop();
+}
 AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), storage_(storage) {
     auto* layout = new QVBoxLayout(this);
     auto* title = new QLabel(QStringLiteral("Defensive security findings"), this); auto font = title->font(); font.setPointSize(font.pointSize()+5); font.setBold(true); title->setFont(font); layout->addWidget(title);
-    auto* note = new QLabel(QStringLiteral("Review actual indexed IPv4/IPv6 traffic, not live alerts or proof of an attack. Analysis uses one indexed location and the latest 15 minutes of retained capture time (up to 20,000 rows). Enter the monitored address/prefix to interpret the LAN; older PCAPs do not record subnet provenance."), this);
+    auto* note = new QLabel(QStringLiteral("Saved analysis below reviews actual indexed IPv4/IPv6 traffic, not live alerts or proof of an attack. Analysis uses one indexed location and the latest 15 minutes of retained capture time (up to 20,000 rows). Enter the monitored address/prefix to interpret the LAN; older PCAPs do not record subnet provenance."), this);
     note->setWordWrap(true); layout->addWidget(note);
+    auto* live_button=new QPushButton(QStringLiteral("View continuous alerts..."),this);
+    live_button->setObjectName(QStringLiteral("viewContinuousAlerts")); layout->addWidget(live_button);
+    connect(live_button,&QPushButton::clicked,this,[this]{show_live_alerts();});
+    auto* live_summary=new QLabel(this); live_summary->setObjectName(QStringLiteral("continuousAlertSummary")); live_summary->setWordWrap(true); layout->addWidget(live_summary);
+    const auto update_live=[this,live_summary] {
+        const auto counts=detection_->counters();
+        status_message(live_summary,counts.group_refused||counts.correlation_refused||counts.evicted?StatusTone::warning:counts.emitted?StatusTone::notice:counts.active?StatusTone::success:StatusTone::neutral,
+            QStringLiteral("Continuous detection: %1 · %2 review alerts emitted / %3 retained · %4 evicted · %5 group / %6 correlation admission refusals")
+                .arg(counts.active?QStringLiteral("capture active"):QStringLiteral("inactive / last session"),number_text(counts.emitted),number_text(counts.retained),number_text(counts.evicted),number_text(counts.group_refused),number_text(counts.correlation_refused)));
+    };
+    connect(&live_tick_,&QTimer::timeout,this,update_live); live_tick_.setInterval(1000); update_live(); live_tick_.start();
     auto* controls = new QHBoxLayout;
     location_ = new QComboBox(this); location_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); location_->setMinimumContentsLength(16);
     location_->setObjectName(QStringLiteral("findingsLocation"));
@@ -80,7 +149,7 @@ AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), sto
     poll_.setInterval(100); connect(&poll_, &QTimer::timeout, this, [this] { finish(); });
     locations(); set_status(QStringLiteral("No analysis yet. Select an indexed location and analyze saved traffic."));
 }
-AlertsPage::~AlertsPage() { poll_.stop(); if (stop_) stop_->store(true); if (job_.valid()) job_.wait(); }
+AlertsPage::~AlertsPage() { live_tick_.stop(); poll_.stop(); if (stop_) stop_->store(true); if (job_.valid()) job_.wait(); }
 void AlertsPage::set_status(const QString& text, StatusTone tone) { status_message(status_,tone,text); if (summary) summary(text,tone); }
 void AlertsPage::invalidate() {
     pending_ = false; invalidated_ = true; if (stop_) stop_->store(true);

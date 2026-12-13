@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "traffic_core.hpp"
+#include "continuous_detection.hpp"
+#include <memory>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -54,13 +56,16 @@ struct ApplicationSnapshot { ApplicationCounters counters; std::vector<Applicati
 class PassiveMetadata final {
 public:
     static constexpr std::size_t capacity=1024, page_size=200;
+    void set_detection(std::shared_ptr<ContinuousDetection> detection) {
+        std::lock_guard lock(mutex_); detection_=std::move(detection);
+    }
     std::uint64_t consent_generation() const { return consent_.load(); }
     bool enabled() const { return (consent_generation()&1u)!=0u; }
     void set_enabled(bool value) {
         std::lock_guard lock(mutex_);
         if (enabled()==value) return;
         counters_.enabled=value;
-        if (!value) { counters_.cleared+=rows_.size(); rows_.clear(); counters_.retained=0; }
+        if (!value) { counters_.cleared+=rows_.size(); rows_.clear(); counters_.retained=0; if (detection_) detection_->clear_dns(); }
         consent_.fetch_add(1); ++counters_.revision;
     }
     void begin_session() {
@@ -90,6 +95,7 @@ public:
         if (!result) { ++counters_.unavailable; return; }
         rows_.push_front({counters_.observed+1,now,p.source,p.destination,p.vlan,p.protocol,source,destination,std::move(*result)});
         ++counters_.observed;
+        if (detection_) detection_->observe_dns(rows_.front());
         if (rows_.size()>capacity) { rows_.pop_back(); ++counters_.evicted; }
         counters_.retained=rows_.size();
     }
@@ -103,6 +109,7 @@ public:
         return result;
     }
 private:
+    std::shared_ptr<ContinuousDetection> detection_;
     std::atomic_uint64_t consent_{0};
     mutable std::mutex mutex_;
     ApplicationCounters counters_;
