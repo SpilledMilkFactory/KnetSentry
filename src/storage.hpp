@@ -33,6 +33,7 @@ public:
     QString match_path() const;
     QString attack_path() const;
     QString capture_provenance_path() const;
+    QString alert_history_path(bool write=false) const;
     bool save_capture_provenance(const QString& key, const QByteArray& json);
     std::vector<Snapshot> capture_sessions(QString& error) const;
     QString output_path(const Volume& v, bool is_raw) const { return folder(v, is_raw, false); }

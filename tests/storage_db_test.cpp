@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "storage_db.hpp"
 #include "software_history.hpp"
+#include "alert_history.hpp"
 #include <filesystem>
 #include <iostream>
 #include <cstdlib>
@@ -11,8 +12,28 @@
 namespace {
 void check(bool value) { if (!value) std::abort(); }
 }
-int main() {
+namespace {
+std::vector<ks::HistoryEvent> history_fixture() {
+    using namespace ks;
+    ContinuousDetection detector;
+    const auto scope=*Scope::create(*parse_ipv4("10.77.0.1"),24);
+    const auto source=*parse_ipv4("10.77.0.20"), destination=*parse_ipv4("10.77.0.50");
+    detector.configure_history("00000000-0000-4000-8000-000000000001",1767225600000LL);detector.begin_session(scope);
+    for(unsigned idx=0;idx<12u;++idx)detector.observe(PacketMetadata{Packet{source,destination,40,17,0},49152u,22000u+idx,{}},1000);
+    for(unsigned idx=0;idx<7u;++idx)detector.observe(PacketMetadata{Packet{source,*parse_ipv4("10.77.0.60")+idx,40,17,0},49152u,22000u,{}},2000);
+    detector.end_session();return detector.history_batch();
+}
+}
+int main(int argc,char** argv) {
     namespace fs = std::filesystem;
+    if(argc==3 && std::string_view(argv[1])=="--write-history-fixture") {
+        const fs::path target=argv[2];
+        if(!fs::create_directory(target))return 1;
+        std::string error;const auto fixture=history_fixture();
+        if(fixture.size()!=3u||!ks::append_alert_history((target/"alert_history.sqlite").string(),fixture,error)){std::cerr<<error<<"\n";return 1;}
+        std::cout<<"Wrote three synthetic history alerts; no network activity\n";return 0;
+    }
+    if(argc!=1)return 1;
     const auto path = fs::temp_directory_path() / ("ks-db-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     check(fs::create_directory(path));
     const auto db = (path / "inventory.sqlite").string();
@@ -88,6 +109,39 @@ int main() {
     check(ks::recent_capture_sessions((path/"missing.sqlite").string(),0,error).empty()&&!error.empty());
     check(!fs::exists(path/"missing.sqlite"));
     std::cout << "Capture checkpoint replacement, segment linkage, bounded history and read-only refusal: PASS\n";
+    using ks::IncidentState;
+    const auto alerts=(path/"alert_history.sqlite").string();
+    auto fixture=history_fixture();check(fixture.size()==3u);
+    check(ks::append_alert_history(alerts,fixture,error));
+    check(ks::append_alert_history(alerts,fixture,error));
+    auto history_view=ks::read_alert_history(alerts);check(history_view.error.empty()&&history_view.rows.size()==3u);
+    const auto correlated=history_view.rows.front();check(correlated.constituent_a&&correlated.constituent_b&&correlated.evidence.find("Accepted packet ordinal")!=std::string::npos);
+    auto conflict=fixture;conflict.front().started_ms++;check(!ks::append_alert_history(alerts,conflict,error));
+    auto forbidden=fixture;forbidden.back().alert.rule=ks::LiveRule::dns_rcode;check(!ks::append_alert_history(alerts,forbidden,error));
+    check(!ks::append_alert_history(db,fixture,error));
+    check(!ks::transition_incident(alerts,correlated.key,0,IncidentState::resolved,1000,error));
+    check(ks::transition_incident(alerts,correlated.key,0,IncidentState::open,1000,error));
+    check(!ks::transition_incident(alerts,correlated.key,0,IncidentState::investigating,1001,error));
+    check(!ks::delete_history_row(alerts,correlated.key,1,error));
+    check(ks::transition_incident(alerts,correlated.key,1,IncidentState::investigating,1001,error));
+    check(ks::transition_incident(alerts,correlated.key,2,IncidentState::resolved,1002,error));
+    check(ks::transition_incident(alerts,correlated.key,3,IncidentState::open,999,error));
+    history_view=ks::read_alert_history(alerts);check(history_view.rows.front().state==IncidentState::open&&history_view.rows.front().version==4);
+    auto events=ks::read_incident_events(alerts,correlated.key,error);check(error.empty()&&events.size()==4u&&events.front().sequence==4&&events.front().at==999);
+    std::int64_t version=4;for(unsigned idx=0;idx<70u;++idx){check(ks::transition_incident(alerts,correlated.key,version,idx%2u?IncidentState::open:IncidentState::resolved,1003+idx,error));++version;}
+    events=ks::read_incident_events(alerts,correlated.key,error);check(events.size()==ks::incident_event_limit&&events.front().sequence==version);
+    std::size_t removed{};check(ks::prune_oldest_history(alerts,removed,error)&&removed==2u);
+    check(ks::read_alert_history(alerts).rows.size()==1u);check(ks::transition_incident(alerts,correlated.key,version,IncidentState::resolved,2000,error));
+    check(ks::delete_history_row(alerts,correlated.key,version+1,error));check(ks::read_incident_events(alerts,correlated.key,error).empty()&&error.empty());
+    check(ks::append_alert_history(alerts,fixture,error));auto another=fixture.front();another.session="00000000-0000-4000-8000-000000000002";
+    auto mismatched=fixture.front();mismatched.started_ms++;check(!ks::append_alert_history(alerts,{another,mismatched},error));check(ks::read_alert_history(alerts).rows.size()==3u);
+    // A small metadata-only cap fixture, not disk-filling stress.
+    for(std::size_t idx=3;idx<ks::history_row_limit;){std::vector<ks::HistoryEvent> history_batch;for(;idx<ks::history_row_limit&&history_batch.size()<ks::ContinuousDetection::history_batch_limit;++idx){auto item=fixture.front();item.alert.id=idx+1u;history_batch.push_back(item);}check(ks::append_alert_history(alerts,history_batch,error));}
+    auto overflow=fixture.front();overflow.alert.id=ks::history_row_limit+1u;check(!ks::append_alert_history(alerts,{overflow},error));
+    history_view=ks::read_alert_history(alerts);check(history_view.rows.size()==ks::history_page_limit&&history_view.more);
+    auto older_history=ks::read_alert_history(alerts,history_view.rows.back().key);check(older_history.rows.size()==ks::history_page_limit&&older_history.rows.front().key<history_view.rows.back().key);
+    check(ks::prune_oldest_history(alerts,removed,error)&&removed==100u&&ks::append_alert_history(alerts,{overflow},error));
+    std::cout<<"Persistent alert identity, atomic retries, privacy refusal, incident transitions/reopen, active protection, retention and pagination: PASS\n";
     fs::remove_all(path);
     std::cout << "SQLite snapshot persistence, monotonic replacement, retention and write refusal: PASS\n";
 }

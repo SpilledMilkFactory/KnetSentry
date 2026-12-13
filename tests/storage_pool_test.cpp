@@ -30,6 +30,9 @@ int main(int argc, char** argv) try {
     {
         ks::Storage provenance(false,128,provenance_ini,true); provenance.reserve_mib=0;
         QString error; CHECK(provenance.capture_sessions(error).empty()&&error.isEmpty());
+        CHECK(!QFileInfo::exists(provenance.alert_history_path()));
+        CHECK(!provenance.alert_history_path(true).isEmpty());
+        CHECK(QFileInfo::exists(provenance.alert_history_path()));
         CHECK(provenance.save_capture_provenance(QStringLiteral("session:fixture"),QByteArray("{\"state\":\"active\"}")));
         CHECK(provenance.save_capture_provenance(QStringLiteral("segment:fixture.pcap"),QByteArray("{\"session_id\":\"fixture\"}")));
         CHECK(provenance.save_capture_provenance(QStringLiteral("session:fixture"),QByteArray("{\"state\":\"stopped\"}")));
@@ -40,6 +43,7 @@ int main(int argc, char** argv) try {
         CHECK(error.isEmpty()&&rows.size()==1&&rows.front().data=="{\"state\":\"stopped\"}");
         CHECK(root.rename(QStringLiteral("provenance-fixture"),QStringLiteral("provenance-offline")));
         CHECK(!provenance.save_capture_provenance(QStringLiteral("session:fixture"),QByteArray("{}")));
+        CHECK(provenance.alert_history_path().isEmpty()&&provenance.alert_history_path(true).isEmpty());
         CHECK(!QFileInfo::exists(root.filePath(QStringLiteral("provenance-fixture"))));
     }
     std::cout << "Portable capture provenance persistence and unavailable root refusal: PASS\n";

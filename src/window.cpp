@@ -7,6 +7,7 @@
 #include "window.hpp"
 #include "traffic_page.hpp"
 #include "alerts_page.hpp"
+#include <QCloseEvent>
 #include "cve_page.hpp"
 #include "attack_page.hpp"
 #include "service_dialog.hpp"
@@ -684,6 +685,17 @@ void Window::changeEvent(QEvent* event) {
     if (event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
         refresh_map_palette();
 }
+void Window::closeEvent(QCloseEvent* event) {
+    // With history enabled, join and drain before deciding whether to discard
+    // pending summaries. Cancelling close leaves capture stopped for review.
+    if (alerts_page_ && (alerts_page_->detection()->counters().history_enabled || alerts_page_->detection()->history_stats().pending)) {
+        if (capture_.active()) stop_capture(QStringLiteral("Application closed"));
+        else alerts_page_->flush_history(true);
+        const auto pending=alerts_page_->detection()->history_stats().pending;
+        if (pending && QMessageBox::question(this,QStringLiteral("Unsaved alert history"),QStringLiteral("%1 queued alert summaries could not be saved. Closing may discard them. Keep the application open to resolve the storage problem?").arg(static_cast<qulonglong>(pending)),QMessageBox::Yes|QMessageBox::No,QMessageBox::Yes)==QMessageBox::Yes) {event->ignore();return;}
+    }
+    QMainWindow::closeEvent(event);
+}
 Window::~Window() {
     capture_tick_.stop();
     storage_.completed_capture = [this](const QString& path) { save_capture_segment(path); };
@@ -692,6 +704,7 @@ Window::~Window() {
     save_inventory(); storage_.stop_recording();
     // Final provenance reads the collectors owned by the pages. Keep them alive
     // until the joined capture and finalized recording have been checkpointed.
+    alerts_page_->flush_history(true);
     if (capture_.active()) checkpoint_capture(worker_ok?QStringLiteral("stopped"):QStringLiteral("error"),worker_ok?QStringLiteral("Application closed"):worker_error);
     auto* alerts = alerts_page_; alerts_page_ = nullptr; delete alerts; delete traffic_page_; traffic_page_ = nullptr;
     storage_.completed_capture = {}; capture_.recorded = {}; capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop();
@@ -810,7 +823,7 @@ void Window::start_capture() {
                               : QStringLiteral("LAN interface %1 (ordinary host visibility; coverage unverified)").arg(lan.name);
     const auto message = QStringLiteral("Capture visible scoped IP traffic for %1 (%2)?\n\n%3. Only approve traffic you are authorized to monitor. Promiscuous mode cannot establish full visibility. Inline mode observes one operator-identified gateway-facing bridge port in both directions. Forwarding is provided by the existing OS bridge and continues independently of capture. Dedicated mirror inputs require external configuration. Capture does not change network configuration or inject packets. %4\n%5 Short header buffers may contain payload bytes; only metadata is analyzed. Bounded flow summaries and continuous defensive alerts are retained in memory for this capture session, even with recording and live Traffic disabled; aggregate counts are saved in session provenance. DNS response rules run only with separately consented protocol metadata. Stop capture, change interface or close the app to end observation.")
         .arg(lan.label, scope_text(lan.scope)+QStringLiteral("; IPv6: ")+(lan.ipv6_scopes.empty()?QStringLiteral("none supported; IPv4 only"):QString::fromStdString(scopes6_text(lan.ipv6_scopes))), input, promisc ? QStringLiteral("Promiscuous mode requested.") : QStringLiteral("Promiscuous mode disabled."), storage_.record ? (storage_.full_packets ? QStringLiteral("Raw PCAP recording enabled: full captured frames up to 65,535 bytes, including sensitive payloads, will be saved.") : QStringLiteral("Raw PCAP recording enabled: accepted snapshots up to 96 bytes will be saved to configured locations.")) : QStringLiteral("Raw PCAP recording disabled."));
-    QMessageBox approval(QMessageBox::Question, QStringLiteral("Approve passive capture"), message + (traffic_page_->metadata()->enabled()?QStringLiteral("\nPassive protocol metadata is enabled: reported DNS names and bounded HTTP/TLS hints are retained in memory; aggregate counts only are saved."):QStringLiteral("\nPassive protocol metadata is disabled; enable separately in Traffic if authorized.")) + QStringLiteral("\nAdditional passive scopes: ") + (extra->empty()?QStringLiteral("none"):QString::fromStdString(monitor_prefixes_text(*extra))), QMessageBox::Yes | QMessageBox::No, this);
+    QMessageBox approval(QMessageBox::Question, QStringLiteral("Approve passive capture"), message + (traffic_page_->metadata()->enabled()?QStringLiteral("\nPassive protocol metadata is enabled: reported DNS names and bounded HTTP/TLS hints are retained in memory; aggregate counts only are saved."):QStringLiteral("\nPassive protocol metadata is disabled; enable separately in Traffic if authorized.")) + (alerts_page_->history_requested()?QStringLiteral("\nTransport alert history ENABLED: endpoints, rule summaries and session evidence will be retained on local disk; DNS alerts excluded."):QStringLiteral("\nTransport alert history disabled.")) + QStringLiteral("\nAdditional passive scopes: ") + (extra->empty()?QStringLiteral("none"):QString::fromStdString(monitor_prefixes_text(*extra))), QMessageBox::Yes | QMessageBox::No, this);
     approval.setTextFormat(Qt::PlainText); approval.setDefaultButton(QMessageBox::No);
     if (approval.exec() != QMessageBox::Yes) return;
     if (interfaces_->currentIndex() != index || static_cast<std::size_t>(index) >= lans_.size() || lans_[static_cast<std::size_t>(index)] != lan) return;
@@ -818,12 +831,14 @@ void Window::start_capture() {
     QString error;
     capture_.recorded = {};
     if (storage_.record) capture_.recorded = [this](const QByteArray& data, quint32 wire, quint32 sec, quint32 usec) { storage_.packet(data, wire, sec, usec); };
+    const auto new_session_id=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    alerts_page_->prepare_history_session(new_session_id,QDateTime::currentMSecsSinceEpoch());
     if (!capture_.start(lan, promisc, error, storage_.record && storage_.full_packets, source, bridge,*extra, storage_.record, traffic_page_->live_index(), traffic_page_->flows(), traffic_page_->metadata(), alerts_page_->detection())) {
         stop_capture(QStringLiteral("Capture unavailable: ") + error + QStringLiteral(" Discovery remains available."),StatusTone::error); return;
     }
     capture_source_text_ = input + (extra->empty()?QString{}:QStringLiteral(" · Additional passive prefixes: %1").arg(QString::fromStdString(monitor_prefixes_text(*extra))));
     if (alerts_page_) { alerts_page_->use_lan(lan.scope,lan.ipv6_scopes); alerts_page_->use_monitor_prefixes(*extra); }
-    capture_session_id_=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    capture_session_id_=new_session_id;
     alerts_page_->set_capture_session_id(capture_session_id_);
     capture_checkpoint_ms_=0; capture_provenance_gap_=false;
     capture_session_metadata_=QJsonObject{
@@ -909,6 +924,9 @@ void Window::checkpoint_capture(const QString& state,const QString& reason) {
     count("detection_evicted",detection_counts.evicted); count("detection_cleared",detection_counts.cleared);
     count("detection_retained",detection_counts.retained); count("detection_group_refused",detection_counts.group_refused);
     count("detection_correlation_refused",detection_counts.correlation_refused);
+    row.insert(QStringLiteral("alert_history_enabled"),detection_counts.history_enabled);
+    count("alert_history_admitted",detection_counts.history_admitted); count("alert_history_refused",detection_counts.history_refused); count("alert_history_committed",detection_counts.history_committed);
+    count("alert_history_pending_at_checkpoint",detection_counts.history_admitted-detection_counts.history_committed);
     count("rejected",s.rejected); count("poll_budget_hits",s.full_batches); count("omitted_link_packets",t.omitted_link_packets);
     row.insert(QStringLiteral("kernel_drops"),s.kernel_drops?QJsonValue(QString::number(*s.kernel_drops)):QJsonValue(QJsonValue::Null));
     row.insert(QStringLiteral("pcap_received"),s.kernel_received?QJsonValue(QString::number(*s.kernel_received)):QJsonValue(QJsonValue::Null));
@@ -942,6 +960,7 @@ void Window::stop_capture(const QString& requested_reason,StatusTone tone) {
     if (!capture_.quiesce(worker_error)) { tone=StatusTone::error; reason=QStringLiteral("Capture stopped: ")+worker_error; }
     if (had_capture) { dirty_ = true; save_inventory(); }
     storage_.stop_recording();
+    alerts_page_->flush_history(true);
     if (had_capture) checkpoint_capture(tone==StatusTone::error?QStringLiteral("error"):QStringLiteral("stopped"),reason);
     const auto queue_report=had_capture ? capture_queue_status() : QString{};
     if (capture_.queue_stats().dropped || capture_.stats().invalid_recording_metadata) tone=strongest_status(tone,StatusTone::warning);

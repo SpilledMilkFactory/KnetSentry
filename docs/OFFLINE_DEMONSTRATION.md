@@ -172,3 +172,18 @@ The independent consented DNS pattern-review GUI uses session-local parsed obser
 The existing `traffic_core` portable regression exercises synthetic transport threshold crossings, duplicate suppression, fixed-window separation, distinct constituent examples (including simultaneous crossings), IPv6/VLAN isolation, consented DNS response rules, lifecycle and bounded alert accounting. `map_refresh` exercises the new live alert viewer with injected in-memory observations, supporting examples and session reset; it does not start capture. The existing 37-record saved-rule fixture is unchanged and does not feed the live engine.
 
 The existing privileged `scripts/qualify_inline_bridge.sh` now adds one separate synthetic continuous-detection scenario within the same disposable gateway/client/appliance namespaces. It expects four review alerts: UDP port diversity, UDP LAN peer diversity, their correlation and a consented reported DNS base-RCODE 3 pattern. Recording and live indexing are disabled; unapproved VLAN traffic must not produce alerts. It checks two distinct constituent examples, final accepted-packet accounting and DNS consent clearing. No packets are sent to production interfaces or public addresses, and no external resolver is used. Run the ordinary private `--full-inline` acceptance once; no repeated CTests or real LAN scanning are required. Physical deployment remains a separate checkpoint.
+
+## Persistent alert history: isolated file-only demonstration
+
+After qualifying the Release build, close the normal installation. From the repository:
+
+```bash
+lab=$(mktemp -d "$HOME/KnetSentry-history-demo.XXXXXXXX")
+install -m 0700 build/reboot-release/knetsentry "$lab/knetsentry"
+build/reboot-release/ks_storage_db_test --write-history-fixture "$lab/fixtures"
+mkdir -m 0700 "$lab/KnetSentry-data"
+install -m 0600 "$lab/fixtures/alert_history.sqlite" "$lab/KnetSentry-data/alert_history.sqlite"
+"$lab/knetsentry"
+```
+
+The fixture uses three actual synthetic detector emissions (UDP port diversity, UDP peer diversity, correlation), a synthetic session UUID, fictional private endpoints and no sockets. It creates a new fixture directory only; do not copy it into a real installation. No sudo/capture capability needed. Open Alerts → history; expect three Alert only rows, newest correlation with constituent IDs 1 and 2 and distinct accepted ordinals. Open, investigate, resolve, reopen and resolve that incident. Verify active deletion protection and five transitions; close/relaunch the lab and verify state persists and retention is unchecked. Delete one resolved or alert-only row with confirmation; verify the remaining rows survive. Optionally use the prune control in the lab only. A read-only `PRAGMA integrity_check; PRAGMA foreign_key_check;` against the lab database should return `ok` and no foreign-key rows. The existing `storage_db`, `traffic_core`, `map_refresh`, `storage_pool` and privileged worker fixture extend deterministic coverage without new named CTests.

@@ -74,6 +74,7 @@ public:
     bool empty_on_start() const;
 protected:
     void changeEvent(QEvent* event) override;
+    void closeEvent(QCloseEvent* event) override;
 private:
     friend struct WindowTest;
     void reload_lans();

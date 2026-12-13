@@ -108,6 +108,7 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan, 
     auto flows=std::make_shared<ks::FlowTracker>();
     auto metadata=std::make_shared<ks::PassiveMetadata>(); metadata->set_enabled(expect_dns||expect_detection);
     auto detection=std::make_shared<ks::ContinuousDetection>();
+    if (expect_detection) detection->configure_history("00000000-0000-4000-8000-000000000001",1000);
     if (!capture.start(*lan, true, error, false, {}, *topology,*extra,expect_vlan&&!expect_dns&&!expect_detection,live,flows,metadata,detection)) {
         std::cerr << error.toStdString() << '\n'; return 1;
     }
@@ -141,7 +142,12 @@ static int inline_fixture(bool expect_loss, bool expect_ipv6, bool expect_vlan, 
                         if (alert.rule==ks::LiveRule::dns_rcode) check(alert.count==8u && alert.rcode==3u && alert.first.application && alert.last.application);
                     }
                     check(recorded==0u && capture.queue_stats().admitted==0u && !live->enabled());
+                    const auto queued_history=detection->history_batch();
+                    check(queued_history.size()==3u && detection->counters().history_admitted==3u);
+                    for (const auto& entry:queued_history) check(entry.session=="00000000-0000-4000-8000-000000000001" && entry.alert.rule!=ks::LiveRule::dns_rcode && entry.alert.last.vlan==30u);
                     metadata->set_enabled(false); check(detection->counters().cleared==1u && detection->counters().retained==3u);
+                    check(detection->history_batch().size()==3u);
+                    std::cout << "Worker transport history handoff: three summaries, original session, DNS excluded: PASS\n";
                     capture.stop(); std::cout << "Worker continuous rules: four authorized alerts, distinct UDP correlation, consented DNS, wrong VLAN excluded, recording/live indexing disabled: PASS\n"; return 0;
                 }
             }

@@ -137,6 +137,26 @@ QString Storage::capture_provenance_path() const {
     if (temporary_ || portable_root_.isEmpty() || !portable_ready()) return {};
     return QDir(portable_root_).filePath(QStringLiteral("capture_sessions.sqlite"));
 }
+QString Storage::alert_history_path(bool write) const {
+    if (temporary_ || portable_root_.isEmpty() || !portable_ready()) return {};
+    const auto path=QDir(portable_root_).filePath(QStringLiteral("alert_history.sqlite"));
+    const QFileInfo info(path);
+    if (info.isSymLink() || (info.exists() && !info.isFile())) return {};
+    // Reject redirected sidecars as well; do not use an alternate storage root.
+    for (const auto& suffix : {QStringLiteral("-journal"),QStringLiteral("-wal"),QStringLiteral("-shm")}) {
+        const QFileInfo sidecar(path+suffix);
+        if (sidecar.isSymLink() || (sidecar.exists() && !sidecar.isFile())) return {};
+    }
+    if (write) {
+        const QStorageInfo disk(portable_root_);
+        if (!disk.isValid() || !disk.isReady() || disk.bytesAvailable()<static_cast<qint64>(reserve_mib)*1024*1024+1048576) return {};
+        if (!info.exists()) {
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly|QIODevice::NewOnly) || !file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner)) return {};
+        }
+    }
+    return path;
+}
 bool Storage::save_capture_provenance(const QString& key, const QByteArray& json) {
     const auto path=capture_provenance_path();
     if (path.isEmpty()) return false;
