@@ -99,3 +99,6 @@ KnetSentry-*-indexed/
 
 # Interrupted portable ATT&CK downloads (normally removed automatically).
 .attack-download-*
+
+# Explicit local normalized event exports may contain private network evidence.
+knetsentry-event-*.json

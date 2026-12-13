@@ -261,3 +261,8 @@ Read at most eight configured indexed locations and at most 21 qualifying databa
 ## Current architecture and capability contract (RECLAIM-01)
 
 The [portable policy](PORTABLE_POLICY.md) is the authoritative current architecture, platform matrix, versioned configuration, resource/dependency and retirement register. The [threat model](THREAT_MODEL.md) connects current trust boundaries to tests and tracked risks. Single process and separate bounded worker/GUI storage handoffs remain unchanged. No active monitoring starts on launch; explicitly approved persisted NVD schedules may resume while the app is open. Prior milestone descriptions above are historical, not new commitments. Sustained Pi/native physical qualification is deferred; RECLAIM-01–12 precede public M10–M14.
+
+
+## RECLAIM-02 — lazy normalized evidence
+
+The portable `ks_core` now exposes `ks::events` typed adapters for existing packet, flow, application, finding, asset/software, incident and checkpoint evidence. See [the mapping contract](EVENT_NORMALIZATION.md). OCSF 1.4.0 alignment is partial, with native extensions and explicit clock/identity semantics. No acquisition changes, duplicate event database or new worker. Preview and individually approved eligible retained-record export are GUI actions; the source remains authoritative. RECLAIM-03 and RECLAIM-07 will build operational journaling and the common Explorer on this foundation.

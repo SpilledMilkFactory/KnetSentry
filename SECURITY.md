@@ -102,3 +102,8 @@ Local observation research is read-only and operator initiated. Exact address eq
 ## Current threat and configuration contract (RECLAIM-01)
 
 See [current threat model and risk/verification matrix](docs/THREAT_MODEL.md) and [portable policy and scope/egress review](docs/PORTABLE_POLICY.md). Security-sensitive portable settings use schema v1 and validated legacy migration. Reject malformed, inaccessible, redirected, oversized or future-version settings before normal startup rather than silently creating a new identity or coercing retention/recording/schedule values. Preferences are not capture approval; explicit prior public NVD schedule approval remains the documented restart exception. Protect local writable settings, databases and backups; checks do not constitute race-proof path security, authenticated settings or an OS egress sandbox. No new privileges, daemon or firewall changes. Native configuration regression and physical qualification must be recorded separately from accepted baseline evidence.
+
+
+## RECLAIM-02 normalized evidence and export
+
+The [normalization contract](docs/EVENT_NORMALIZATION.md) covers TB-P01/04/07/10 and TH-P04/08/10/15. The typed adapters validate bounded source data, retain provenance and omit raw payload, passive DNS names and free-form application evidence. Live and computed observations cannot use the export writer. Eligible retained records require explicit separate approval and a selected directory, and produce a unique file; no network egress or overwrite. Files may disclose private endpoint identities, paths and observations and are outside source retention. No claim of OCSF schema conformance, verified device identity, cryptographic integrity, crash-atomic export or native platform ACL qualification.

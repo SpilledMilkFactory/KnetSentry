@@ -27,6 +27,7 @@ public:
     void schedule(const QString& path = {});
     void select_address(Ip address);
     void locations_changed();
+    void set_capture_session_id(const QString& id) { normalization_session_=id; }
     void select_evidence(const QString& path, Address address, std::int64_t id, unsigned vlan = 0);
     std::function<void()> index_changed;
     std::shared_ptr<LiveTrafficIndex> live_index() const { return live_index_; }
@@ -64,11 +65,11 @@ private:
     QComboBox *locations_{}, *protocol_{};
     QLineEdit *address_{}, *port_{}, *vlan_{};
     QLabel *status_{}, *query_status_{}, *title_{}, *description_{};
-    QPushButton *start_{}, *cancel_{}, *older_{}, *reload_{}, *vulnerability_{};
+    QPushButton *start_{}, *cancel_{}, *older_{}, *reload_{}, *vulnerability_{}, *normalize_{};
     QTableWidget* table_{};
     std::vector<IndexedPacket> displayed_packets_;
     PacketQuery query_;
-    QString query_path_;
+    QString query_path_, normalization_session_;
     std::int64_t next_before_{};
 };
 }

@@ -4,6 +4,7 @@
 #include "table_copy_menu.hpp"
 #include "keyboard_navigation.hpp"
 #include "service_dialog.hpp"
+#include "normalized_dialog.hpp"
 #include "cve_page.hpp"
 #include "remediation_dialog.hpp"
 #include <QComboBox>
@@ -216,6 +217,8 @@ void ServiceDialog::show_history(){
     });
     connect(latest,&QPushButton::clicked,&history,[&]{load({});});connect(next,&QPushButton::clicked,&history,[&]{if(!page.rows.empty()){const auto& last=page.rows.back();load({last.at,last.id});}});
     connect(use,&QPushButton::clicked,&history,[&]{choice=selected_product();if(choice&&target_current())history.accept();});connect(close,&QPushButton::clicked,&history,&QDialog::reject);
+    auto* normalized=new QPushButton(QStringLiteral("Preview normalized software observation..."),&history);layout->insertWidget(layout->count()-1,normalized);
+    connect(normalized,&QPushButton::clicked,&history,[&]{const auto index=table->currentRow();if(!target_current()||table->selectedItems().isEmpty()||index<0||static_cast<std::size_t>(index)>=page.rows.size())return;show_normalized(&history,events::software(page.rows[static_cast<std::size_t>(index)],history_key_.toUtf8().toStdString()));});
     load({});prepare_accessible_dialog(&history);const auto result=history.exec();
     disconnect(table,nullptr,&history,nullptr);
     if(result!=QDialog::Accepted||!choice||!target_current())return;

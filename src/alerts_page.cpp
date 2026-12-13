@@ -4,7 +4,9 @@
 #include "table_copy_menu.hpp"
 #include "alert_history.hpp"
 #include "observation_research.hpp"
+#include "normalized_dialog.hpp"
 #include <QCheckBox>
+#include <QInputDialog>
 #include <QMessageBox>
 #include <QComboBox>
 #include <QDialog>
@@ -75,6 +77,14 @@ void AlertsPage::show_live_alerts() {
         const auto at=observation_time(capture_started_ms_,alert.last.elapsed_ms);
         show_observation_research(&dialog,storage_,{alert.last.source,alert.last.destination,alert.last.vlan,at.value_or(0)},
             QStringLiteral("Live session %1 · alert %2 · %3 · accepted packet ordinal %4 (session-relative; reference UTC derived from session start)").arg(capture_session_id_,number_text(alert.id),QString::fromLatin1(live_rule_title(alert.rule)),number_text(alert.last.observation)));
+    });
+    auto* normalized=new QPushButton(QStringLiteral("Preview normalized live alert..."),&dialog);layout->insertWidget(layout->count()-1,normalized);
+    connect(normalized,&QPushButton::clicked,&dialog,[&]{
+        const int row=table->currentRow();if(table->selectedItems().isEmpty()||row<0||static_cast<std::size_t>(row)>=displayed.rows.size()||capture_session_id_.isEmpty())return;
+        const auto snap=detection_->snapshot();if(snap.counters.epoch!=capture_epoch_||snap.counters.epoch!=displayed.counters.epoch)return;
+        const auto id=displayed.rows[static_cast<std::size_t>(row)].id;const auto found=std::find_if(snap.rows.begin(),snap.rows.end(),[&](const auto& a){return a.id==id;});
+        // DNS alerts are deliberately excluded from GUI normalization (no separate consent proof here).
+        if(found!=snap.rows.end())show_normalized(&dialog,events::alert(*found,capture_session_id_.toStdString(),capture_started_ms_,false));else show_normalized(&dialog,{});
     });
     bool initialized=false;
     const auto refresh=[&] {
@@ -181,6 +191,16 @@ void AlertsPage::show_history() {
         show_observation_research(&dialog,storage_,{*source,*destination,row->vlan,at.value_or(0)},
             QStringLiteral("History ID %1 · session %2 · alert %3 · %4 (reference UTC derived from session start)").arg(QString::number(static_cast<qlonglong>(row->key)),QString::fromStdString(row->session),number_text(row->alert_id),QString::fromStdString(row->rule)));
     });
+    auto* normalized=new QPushButton(QStringLiteral("Preview normalized history alert..."),&dialog);normalized->setObjectName(QStringLiteral("normalizeHistoryAlert"));layout->insertWidget(layout->count()-1,normalized);
+    auto* transition_preview=new QPushButton(QStringLiteral("Preview normalized incident transition..."),&dialog);layout->insertWidget(layout->count()-1,transition_preview);
+    connect(normalized,&QPushButton::clicked,&dialog,[&]{const auto* row=selected();if(!row||table->selectedItems().isEmpty())return;show_normalized(&dialog,events::history(*row,storage_.alert_history_path().toUtf8().toStdString()));});
+    connect(transition_preview,&QPushButton::clicked,&dialog,[&]{
+        const auto* row=selected();if(!row||table->selectedItems().isEmpty())return;const auto retained=*row;const auto path=storage_.alert_history_path().toUtf8().toStdString();std::string error;const auto transitions=read_incident_events(path,retained.key,error);
+        if(!error.empty()||transitions.empty()){show_normalized(&dialog,{});return;}
+        QStringList choices;for(const auto& t:transitions)choices.append(QString::number(static_cast<qlonglong>(t.sequence))+QStringLiteral(" · ")+QString::fromLatin1(incident_state_title(t.state)));
+        bool accepted=false;const auto choice=QInputDialog::getItem(&dialog,QStringLiteral("Select retained transition"),QStringLiteral("Operator transition:"),choices,0,false,&accepted);
+        if(accepted){const auto index=choices.indexOf(choice);if(index>=0)show_normalized(&dialog,events::incident(retained,transitions[static_cast<std::size_t>(index)],path));}
+    });
     refresh(0,0);dialog.exec();
 }
 AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), storage_(storage) {
@@ -237,6 +257,8 @@ AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), sto
         show_observation_research(this,storage_,{finding.source,finding.destination,finding.vlan,finding.last_us/1000},
             QStringLiteral("Saved finding · %1 · example packet ID %2 (selected index only) · reference time is finding last observation, not necessarily the example packet time.\nIndex: %3").arg(QString::fromLatin1(finding_title(finding.kind)),number_text(static_cast<std::uint64_t>(finding.example_id)),report_path_));
     });
+    auto* normalized=new QPushButton(QStringLiteral("Preview normalized saved finding..."),this);layout->addWidget(normalized);
+    connect(normalized,&QPushButton::clicked,this,[this]{const int row=table_->currentRow();if(table_->selectedItems().isEmpty()||row<0||static_cast<std::size_t>(row)>=findings_.size()||!available_path(report_path_))return;const auto& f=findings_[static_cast<std::size_t>(row)];show_normalized(this,events::finding(f,report_path_.toUtf8().toStdString(),finding_title(f.kind),std::string_view(finding_transport(f.kind))=="TCP"?6u:17u));});
     connect(attack_, &QPushButton::clicked, this, [this] { const int row=table_->currentRow(); if(inspect_attack && row>=0 && static_cast<std::size_t>(row)<findings_.size()) {const auto* id=finding_attack(findings_[static_cast<std::size_t>(row)].kind); if(*id) inspect_attack(QString::fromLatin1(id));} });
     connect(run_, &QPushButton::clicked, this, [this] { refresh(); });
     connect(reload, &QPushButton::clicked, this, [this] { refresh(); });

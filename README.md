@@ -4,7 +4,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 -->
 # KnetSentry
 
-KnetSentry is a local-first desktop network discovery and defensive monitoring project for home and small-business LANs. The portable desktop combines real device and traffic observations, continuous defensive review, separately authorized alert history and local vulnerability research, without a required daemon or installed endpoint agents.
+KnetSentry is a local-first desktop network discovery and defensive monitoring project for home and small-business LANs. The portable desktop combines real device and traffic observations, continuous defensive review, separately authorized alert history and local vulnerability research, without a required daemon or installed endpoint agents. On-demand [OCSF 1.4.0-aligned evidence projections](docs/EVENT_NORMALIZATION.md) preserve source context and provide separately approved local export of eligible retained summaries.
 
 ## Build and run
 
