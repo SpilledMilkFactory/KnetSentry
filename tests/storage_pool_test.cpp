@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "storage.hpp"
 #include "portable_appearance.hpp"
+#include "portable_config.hpp"
 #include <QCoreApplication>
 #include <QTemporaryDir>
 #include <QDir>
@@ -47,6 +48,122 @@ int main(int argc, char** argv) try {
         CHECK(!QFileInfo::exists(root.filePath(QStringLiteral("provenance-fixture"))));
     }
     std::cout << "Portable capture provenance persistence and unavailable root refusal: PASS\n";
+    // Exercise real INI serialization (including empty and singleton pools),
+    // legacy migration, refusal without overwrite and no identity regeneration.
+    const auto config_dir=root.filePath(QStringLiteral("config-fixture"));
+    CHECK(QDir().mkpath(config_dir));
+    const auto config_ini=QDir(config_dir).filePath(QStringLiteral("settings.ini"));
+    QString original_id;
+    {
+        ks::Storage first(false,128,config_ini,true);
+        CHECK(first.configuration_ok() && !first.record && !first.full_packets);
+        CHECK(first.raw.size()==1 && first.indexed.size()==1);
+        QSettings ini(config_ini,QSettings::IniFormat);
+        CHECK(ini.value(QStringLiteral("schemaVersion")).toInt()==ks::portable_config_version);
+        original_id=ini.value(QStringLiteral("id")).toString();
+        ini.remove(QStringLiteral("schemaVersion")); // Actual pre-v1 layout.
+        ini.setValue(QStringLiteral("record"),true);
+        ini.setValue(QStringLiteral("rawDays"),7);
+        ini.setValue(QStringLiteral("cveSyncDays"),4);
+        ini.setValue(QStringLiteral("cveSyncDaysEnabled"),true);
+        ini.setValue(QStringLiteral("fixtureExtension"),QStringLiteral("preserve"));
+        ini.sync();
+    }
+    CHECK(ks::inspect_config(config_ini).legacy);
+    {
+        ks::Storage migrated(false,128,config_ini,true);
+        CHECK(migrated.configuration_ok() && migrated.record && migrated.raw_days==7 && !migrated.recording());
+        CHECK(migrated.raw.size()==1 && migrated.indexed.size()==1);
+        QSettings ini(config_ini,QSettings::IniFormat);
+        CHECK(ini.value(QStringLiteral("schemaVersion")).toInt()==1);
+        CHECK(ini.value(QStringLiteral("id")).toString()==original_id);
+        CHECK(ini.value(QStringLiteral("fixtureExtension")).toString()==QStringLiteral("preserve"));
+        CHECK(ini.value(QStringLiteral("cveSyncDaysEnabled")).toBool());
+    }
+    const auto bytes_of=[](const QString& path) {QFile input(path); CHECK(input.open(QIODevice::ReadOnly)); return input.readAll();};
+    const auto valid_bytes=bytes_of(config_ini);
+    unsigned case_number=0;
+    const auto new_invalid_fixture=[&] {
+        const auto dir=QDir(config_dir).filePath(QStringLiteral("invalid-%1").arg(++case_number));
+        CHECK(QDir().mkpath(dir)); const auto path=QDir(dir).filePath(QStringLiteral("settings.ini"));
+        CHECK(QFile::copy(config_ini,path)); return path;
+    };
+    const auto verify_refusal=[&](const QString& path,const QString& label) {
+        try {
+            const auto invalid=bytes_of(path);
+            const auto first_error=ks::inspect_config(path).error;
+            CHECK(!first_error.isEmpty());
+            CHECK(ks::inspect_config(path).error==first_error);
+            for (int attempt=0;attempt<2;++attempt) {
+                ks::Storage rejected(false,128,path,true);
+                CHECK(!rejected.configuration_ok() && !rejected.record && !rejected.auto_index && rejected.raw.empty() && rejected.indexed.empty());
+                CHECK(rejected.intelligence_path().isEmpty() && rejected.alert_history_path(true).isEmpty());
+                CHECK(!rejected.add(rejected.raw,config_dir));
+                rejected.persist(); rejected.start_recording(); CHECK(!rejected.recording());
+            }
+            CHECK(bytes_of(path)==invalid);
+            const QDir fixture(QFileInfo(path).absolutePath());
+            CHECK(!QFileInfo(fixture.filePath(QStringLiteral("raw"))).exists());
+            CHECK(!QFileInfo(fixture.filePath(QStringLiteral("indexed"))).exists());
+            CHECK(fixture.entryList({QStringLiteral(".settings-check-*")},QDir::Files|QDir::Hidden).isEmpty());
+        } catch (const std::exception& ex) {
+            throw std::runtime_error("Configuration refusal case "+label.toStdString()+": "+ex.what());
+        }
+    };
+    const auto refuse=[&](const QString& key,const QVariant& value) {
+        const auto path=new_invalid_fixture();
+        {QSettings ini(path,QSettings::IniFormat);ini.setValue(key,value);ini.sync();CHECK(ini.status()==QSettings::NoError);}
+        verify_refusal(path,key);
+    };
+    refuse(QStringLiteral("schemaVersion"),2);
+    refuse(QStringLiteral("schemaVersion"),QStringLiteral("one"));
+    refuse(QStringLiteral("id"),QStringLiteral("not-an-id"));
+    refuse(QStringLiteral("record"),QStringLiteral("perhaps"));
+    refuse(QStringLiteral("fullPackets"),QStringLiteral("yes"));
+    refuse(QStringLiteral("rawDays"),QStringLiteral("-1"));
+    refuse(QStringLiteral("indexDays"),3651);
+    refuse(QStringLiteral("reserve"),0);
+    refuse(QStringLiteral("cveSyncDaysEnabled"),QStringLiteral("enabled"));
+    refuse(QStringLiteral("cpeSyncDays"),0);
+    refuse(QStringLiteral("raw"),QStringLiteral("relative/path"));
+    refuse(QStringLiteral("indexed"),QVariantList{QVariantMap{{QStringLiteral("portableDefault"),false}}});
+    refuse(QStringLiteral("raw"),QVariantList{QVariantMap{{QStringLiteral("portableDefault"),true}},QVariantMap{{QStringLiteral("portableDefault"),true}}});
+    {
+        const auto missing_id=new_invalid_fixture();
+        {QSettings ini(missing_id,QSettings::IniFormat);ini.remove(QStringLiteral("id"));ini.sync();}
+        verify_refusal(missing_id,QStringLiteral("missing id"));
+    }
+    {
+        const auto malformed_ini=new_invalid_fixture();
+        QFile invalid(malformed_ini);CHECK(invalid.open(QIODevice::WriteOnly|QIODevice::Append));CHECK(invalid.write("\n[unterminated\n")>0);invalid.close();
+        // The first Qt reader can populate the shared cache despite FormatError.
+        { QSettings first_reader(malformed_ini,QSettings::IniFormat); CHECK(!first_reader.allKeys().isEmpty()); CHECK(first_reader.status()==QSettings::FormatError); }
+        verify_refusal(malformed_ini,QStringLiteral("unterminated INI section after Qt pre-read"));
+        // Correcting the bytes must invalidate the cached negative verdict.
+        QFile restored(malformed_ini); CHECK(restored.open(QIODevice::WriteOnly|QIODevice::Truncate));
+        CHECK(restored.write(valid_bytes)==valid_bytes.size()); restored.close();
+        CHECK(ks::inspect_config(malformed_ini).error.isEmpty());
+    }
+    {
+        const auto malformed_entry=new_invalid_fixture();
+        QFile invalid(malformed_entry); CHECK(invalid.open(QIODevice::WriteOnly|QIODevice::Append));
+        CHECK(invalid.write("\n[extension]\nmissing_equals\n")>0); invalid.close();
+        { QSettings first_reader(malformed_entry,QSettings::IniFormat); CHECK(!first_reader.allKeys().isEmpty()); CHECK(first_reader.status()==QSettings::FormatError); }
+        verify_refusal(malformed_entry,QStringLiteral("malformed INI entry after Qt pre-read"));
+    }
+    {
+        const auto oversized_ini=new_invalid_fixture();
+        QFile oversized(oversized_ini);CHECK(oversized.open(QIODevice::WriteOnly|QIODevice::Truncate));CHECK(oversized.resize(ks::portable_config_max_bytes+1));oversized.close();
+        CHECK(!ks::inspect_config(oversized_ini).error.isEmpty());
+    }
+#ifdef Q_OS_UNIX
+    {
+        const auto redirected=QDir(config_dir).filePath(QStringLiteral("redirected.ini"));
+        CHECK(QFile::link(config_ini,redirected)); CHECK(!ks::inspect_config(redirected).error.isEmpty());
+    }
+#endif
+    CHECK(ks::inspect_config(config_ini).error.isEmpty() && bytes_of(config_ini)==valid_bytes);
+    std::cout<<"Versioned portable configuration, legacy preservation and malformed settings refusal: PASS\n";
     const auto alias_ini=root.filePath(QStringLiteral("alias-fixture.ini"));
     {
         ks::Storage aliases(false,128,alias_ini);

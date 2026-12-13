@@ -72,6 +72,7 @@ public:
     explicit Window(bool temporary = false);
     ~Window() override;
     bool empty_on_start() const;
+    QString configuration_error() const { return storage_.configuration_ok()?QString{}:storage_.settings_status; }
 protected:
     void changeEvent(QEvent* event) override;
     void closeEvent(QCloseEvent* event) override;

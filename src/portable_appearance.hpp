@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "ui_scale_geometry.hpp"
+#include "portable_config.hpp"
 #include <QDir>
 #include <QFileInfo>
 #include <QSettings>
@@ -47,6 +48,7 @@ inline int read_portable_ui_scale(const QString& root_path) {
     const QFileInfo root(root_path), file(QDir(root_path).filePath(QStringLiteral("settings.ini")));
     if(!root.isDir()||root.isSymLink()||root.canonicalFilePath()!=root_path||!root.isWritable()||
        !file.isFile()||!file.isReadable()||file.isSymLink()) return 100;
+    if (!inspect_config(file.absoluteFilePath()).error.isEmpty()) return 100;
     QSettings settings(file.absoluteFilePath(),QSettings::IniFormat);
     settings.setFallbacksEnabled(false);
     const int scale=validated_ui_scale(settings.value(QStringLiteral("uiScalePercent"),100).toInt());

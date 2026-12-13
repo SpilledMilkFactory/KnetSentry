@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "storage.hpp"
+#include "portable_config.hpp"
 #include "portable_appearance.hpp"
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -50,23 +51,28 @@ QString portable_root() { return portable_data_root(QDir(QCoreApplication::appli
 Storage::Storage(bool temporary, qint64 segment_limit, const QString& settings_file, bool portable_defaults)
     : portable_root_(settings_file.isEmpty() ? portable_root() :
                      portable_defaults ? QFileInfo(settings_file).absolutePath() : QString{}),
-      settings_(settings_file.isEmpty() ? QDir(portable_root_).filePath(QStringLiteral("settings.ini")) : settings_file,
-                QSettings::IniFormat),
+      settings_path_(settings_file.isEmpty() ? QDir(portable_root_).filePath(QStringLiteral("settings.ini")) : QFileInfo(settings_file).absoluteFilePath()),
       temporary_(temporary), segment_limit_(segment_limit) {
-    settings_.setFallbacksEnabled(false);
     if (temporary_) { namespace_ = unique_name(); return; }
     if (!portable_root_.isEmpty()) {
         const bool existed = QFileInfo::exists(portable_root_);
         if ((!existed && !QDir().mkpath(portable_root_)) || !portable_ready()) {
             settings_status = QStringLiteral("Portable data folder is unavailable or not writable. Use a writable installation folder; no alternate location is used.");
+            configuration_ok_=false; auto_index=false;
             return;
         }
         if (!existed) QFile::setPermissions(portable_root_, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     }
-    namespace_ = settings_.value(QStringLiteral("id")).toString();
+    const auto preflight=inspect_config(settings_path_);
+    if (!preflight.error.isEmpty()) {configuration_ok_=false;auto_index=false;settings_status=preflight.error;return;}
+    settings_.emplace(settings_path_,QSettings::IniFormat);
+    settings_->setFallbacksEnabled(false);
+    const auto validation=validate_config(*settings_,QFileInfo::exists(settings_path_));
+    if (!validation.error.isEmpty()) {configuration_ok_=false;auto_index=false;settings_status=validation.error;return;}
+    namespace_ = settings_->value(QStringLiteral("id")).toString();
     if (QUuid(namespace_).isNull()) namespace_ = unique_name();
     auto restore = [this](const QString& key, std::vector<Volume>& pool, bool is_raw) {
-        for (const auto& item : settings_.value(key).toList()) {
+        for (const auto& item : settings_->value(key).toList()) {
             const auto m = item.toMap();
             if (m.value(QStringLiteral("portableDefault")).toBool()) {
                 // Only the built-in relative locations rebind when the entire portable folder moves.
@@ -84,20 +90,20 @@ Storage::Storage(bool temporary, qint64 segment_limit, const QString& settings_f
         }
     };
     restore(QStringLiteral("raw"), raw, true); restore(QStringLiteral("indexed"), indexed, false);
-    full_packets = settings_.value(QStringLiteral("fullPackets"), false).toBool();
-    record = settings_.value(QStringLiteral("record"), false).toBool();
-    auto_index = settings_.value(QStringLiteral("autoIndex"), true).toBool();
-    const auto stored_theme = settings_.value(QStringLiteral("theme"), QStringLiteral("system")).toString();
+    full_packets = settings_->value(QStringLiteral("fullPackets"), false).toBool();
+    record = settings_->value(QStringLiteral("record"), false).toBool();
+    auto_index = settings_->value(QStringLiteral("autoIndex"), true).toBool();
+    const auto stored_theme = settings_->value(QStringLiteral("theme"), QStringLiteral("system")).toString();
     theme = stored_theme == QStringLiteral("light") ? Theme::light : stored_theme == QStringLiteral("dark") ? Theme::dark : Theme::system;
-    ui_scale=validated_ui_scale(settings_.value(QStringLiteral("uiScalePercent"),100).toInt());
-    colorblind=settings_.value(QStringLiteral("colorblindMode"),false).toBool();
-    discovery_minutes = std::clamp(settings_.value(QStringLiteral("discoveryMinutes"),2).toInt(),1,1440);
-    repeat_discovery = settings_.value(QStringLiteral("repeatDiscovery"),true).toBool();
-    raw_days = std::clamp(settings_.value(QStringLiteral("rawDays"), 0).toInt(), 0, 3650);
-    index_days = std::clamp(settings_.value(QStringLiteral("indexDays"), 0).toInt(), 0, 3650);
-    pressure_days = std::clamp(settings_.value(QStringLiteral("pressureDays"), 0).toInt(), 0, 3650);
-    reserve_mib = std::clamp(settings_.value(QStringLiteral("reserve"), 128).toInt(), 16, 65536);
-    if (!settings_.contains(QStringLiteral("id"))) {
+    ui_scale=validated_ui_scale(settings_->value(QStringLiteral("uiScalePercent"),100).toInt());
+    colorblind=settings_->value(QStringLiteral("colorblindMode"),false).toBool();
+    discovery_minutes = std::clamp(settings_->value(QStringLiteral("discoveryMinutes"),2).toInt(),1,1440);
+    repeat_discovery = settings_->value(QStringLiteral("repeatDiscovery"),true).toBool();
+    raw_days = std::clamp(settings_->value(QStringLiteral("rawDays"), 0).toInt(), 0, 3650);
+    index_days = std::clamp(settings_->value(QStringLiteral("indexDays"), 0).toInt(), 0, 3650);
+    pressure_days = std::clamp(settings_->value(QStringLiteral("pressureDays"), 0).toInt(), 0, 3650);
+    reserve_mib = std::clamp(settings_->value(QStringLiteral("reserve"), 128).toInt(), 16, 65536);
+    if (!settings_->contains(QStringLiteral("id"))) {
         // Explicit settings fixtures without portable defaults remain empty.
         if (!portable_root_.isEmpty()) {
             for (auto* pool : {&raw, &indexed}) {
@@ -106,17 +112,30 @@ Storage::Storage(bool temporary, qint64 segment_limit, const QString& settings_f
             }
         }
         persist();
-    } else if (!settings_.isWritable() || settings_.status() != QSettings::NoError) {
+        if (!settings_status.isEmpty()) configuration_ok_=false;
+    } else if (!settings_->isWritable() || settings_->status() != QSettings::NoError) {
+        configuration_ok_=false;
         settings_status = QStringLiteral("Portable settings cannot be saved; check installation folder permissions.");
+    } else if (validation.legacy) {
+        // Stamp only the validated schema and normalize the historical reserve floor.
+        // Preserve UUID, pools, aliases, schedules, and unknown extension keys.
+        settings_->setValue(QStringLiteral("schemaVersion"),portable_config_version);
+        settings_->setValue(QStringLiteral("reserve"),reserve_mib);
+        settings_->sync();
+        if (settings_->status()!=QSettings::NoError) {
+            configuration_ok_=false; settings_status=QStringLiteral("Portable settings migration failed.");
+        } else QFile::setPermissions(settings_path_,QFileDevice::ReadOwner|QFileDevice::WriteOwner);
     }
+    if (!configuration_ok_) { raw.clear(); indexed.clear(); record=false; full_packets=false; auto_index=false; }
 }
 QString Storage::default_path(bool is_raw) const {
     return QDir(portable_root_).filePath(is_raw ? QStringLiteral("raw") : QStringLiteral("indexed"));
 }
 bool Storage::portable_ready() const {
+    if (!configuration_ok_) return false;
     if (portable_root_.isEmpty()) return true;
-    const QFileInfo root(portable_root_), file(settings_.fileName());
-    return root.isDir() && root.isWritable() && !root.isSymLink() && root.canonicalFilePath() == portable_root_ && !file.isSymLink();
+    const QFileInfo root(portable_root_), file(settings_path_);
+    return root.isDir() && root.isWritable() && !root.isSymLink() && root.canonicalFilePath() == portable_root_ && !file.isSymLink() && (!file.exists() || file.isFile());
 }
 QString Storage::intelligence_path() const {
     if (temporary_ || portable_root_.isEmpty() || !portable_ready()) return {};
@@ -192,27 +211,27 @@ bool valid_alias(const QString& value) {
 }
 QString Storage::device_alias(const QString& key) const {
     if(temporary_||key.isEmpty()||key.size()>128||!portable_ready()) return {};
-    const auto value=settings_.value(alias_setting(key)).toString();
+    const auto value=settings_->value(alias_setting(key)).toString();
     return valid_alias(value)?value:QString{};
 }
 bool Storage::set_device_alias(const QString& key,const QString& alias) {
     const auto value=alias.trimmed();
-    if(temporary_||key.isEmpty()||key.size()>128||!valid_alias(alias)||!portable_ready()||!settings_.isWritable()) return false;
+    if(temporary_||key.isEmpty()||key.size()>128||!valid_alias(alias)||!portable_ready()||!settings_->isWritable()||!inspect_config(settings_path_).error.isEmpty()) return false;
     const auto setting=alias_setting(key);
-    if(!value.isEmpty()&&!settings_.contains(setting)) {
-        settings_.beginGroup(QStringLiteral("deviceAliases")); const auto count=settings_.childKeys().size(); settings_.endGroup();
+    if(!value.isEmpty()&&!settings_->contains(setting)) {
+        settings_->beginGroup(QStringLiteral("deviceAliases")); const auto count=settings_->childKeys().size(); settings_->endGroup();
         if(count>=1024) return false;
     }
-    const auto previous=settings_.value(setting);
-    if(value.isEmpty()) settings_.remove(setting); else settings_.setValue(setting,value);
-    settings_.sync();
-    if(settings_.status()!=QSettings::NoError) {if(previous.isValid()) settings_.setValue(setting,previous); else settings_.remove(setting); settings_status=QStringLiteral("Device alias could not be saved"); return false;}
-    QFile::setPermissions(settings_.fileName(),QFileDevice::ReadOwner|QFileDevice::WriteOwner);
+    const auto previous=settings_->value(setting);
+    if(value.isEmpty()) settings_->remove(setting); else settings_->setValue(setting,value);
+    settings_->sync();
+    if(settings_->status()!=QSettings::NoError) {if(previous.isValid()) settings_->setValue(setting,previous); else settings_->remove(setting); settings_status=QStringLiteral("Device alias could not be saved"); return false;}
+    QFile::setPermissions(settings_path_,QFileDevice::ReadOwner|QFileDevice::WriteOwner);
     return true;
 }
 void Storage::persist() {
-    if (temporary_) return;
-    if (!portable_ready() || !settings_.isWritable()) {
+    if (temporary_ || !configuration_ok_) return;
+    if (!portable_ready() || !inspect_config(settings_path_).error.isEmpty() || !settings_->isWritable()) {
         settings_status = QStringLiteral("Portable settings cannot be saved; check installation folder permissions.");
         return;
     }
@@ -223,24 +242,27 @@ void Storage::persist() {
             if (v.portable_default) list.append(QVariantMap{{QStringLiteral("portableDefault"), true}});
             else list.append(QVariantMap{{QStringLiteral("path"), v.path}, {QStringLiteral("root"), v.root}, {QStringLiteral("device"), v.device}});
         }
-        settings_.setValue(key, list);
+        settings_->setValue(key, list);
     };
-    settings_.setValue(QStringLiteral("id"), namespace_); store(QStringLiteral("raw"), raw); store(QStringLiteral("indexed"), indexed);
-    settings_.setValue(QStringLiteral("theme"), theme == Theme::light ? QStringLiteral("light") : theme == Theme::dark ? QStringLiteral("dark") : QStringLiteral("system"));
-    settings_.setValue(QStringLiteral("uiScalePercent"),validated_ui_scale(ui_scale));
-    settings_.setValue(QStringLiteral("colorblindMode"),colorblind);
-    settings_.setValue(QStringLiteral("discoveryMinutes"),discovery_minutes); settings_.setValue(QStringLiteral("repeatDiscovery"),repeat_discovery);
-    settings_.setValue(QStringLiteral("autoIndex"), auto_index); settings_.setValue(QStringLiteral("record"), record); settings_.setValue(QStringLiteral("fullPackets"), full_packets); settings_.setValue(QStringLiteral("rawDays"), raw_days);
-    settings_.setValue(QStringLiteral("indexDays"), index_days); settings_.setValue(QStringLiteral("reserve"), reserve_mib); settings_.setValue(QStringLiteral("pressureDays"), pressure_days); settings_.sync();
-    if (settings_.status() != QSettings::NoError) settings_status = QStringLiteral("Portable settings could not be saved");
+    settings_->setValue(QStringLiteral("schemaVersion"),portable_config_version);
+    settings_->setValue(QStringLiteral("id"), namespace_); store(QStringLiteral("raw"), raw); store(QStringLiteral("indexed"), indexed);
+    settings_->setValue(QStringLiteral("theme"), theme == Theme::light ? QStringLiteral("light") : theme == Theme::dark ? QStringLiteral("dark") : QStringLiteral("system"));
+    settings_->setValue(QStringLiteral("uiScalePercent"),validated_ui_scale(ui_scale));
+    settings_->setValue(QStringLiteral("colorblindMode"),colorblind);
+    settings_->setValue(QStringLiteral("discoveryMinutes"),discovery_minutes); settings_->setValue(QStringLiteral("repeatDiscovery"),repeat_discovery);
+    settings_->setValue(QStringLiteral("autoIndex"), auto_index); settings_->setValue(QStringLiteral("record"), record); settings_->setValue(QStringLiteral("fullPackets"), full_packets); settings_->setValue(QStringLiteral("rawDays"), raw_days);
+    settings_->setValue(QStringLiteral("indexDays"), index_days); settings_->setValue(QStringLiteral("reserve"), std::clamp(reserve_mib,16,65536)); settings_->setValue(QStringLiteral("pressureDays"), pressure_days); settings_->sync();
+    if (settings_->status() != QSettings::NoError) settings_status = QStringLiteral("Portable settings could not be saved");
     else {
-        QFile::setPermissions(settings_.fileName(), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        QFile::setPermissions(settings_path_, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
         settings_status.clear();
     }
 }
 bool Storage::add(std::vector<Volume>& pool, const QString& path) {
+    if (!configuration_ok_) return false;
     const QFileInfo info(path); const auto canonical = info.canonicalFilePath(); QStorageInfo volume(canonical);
-    if (canonical.isEmpty() || !info.isDir() || !info.isWritable() || !volume.isValid() || !volume.isReady() || volume.isReadOnly() || volume.device().isEmpty()) return false;
+    if (canonical.isEmpty() || !info.isDir() || !info.isWritable() || !volume.isValid() || !volume.isReady() || volume.isReadOnly() || volume.device().isEmpty() ||
+        !config_path(QVariant(canonical)) || !config_path(QVariant(volume.rootPath())) || volume.device().size()>32768) return false;
     if (std::any_of(pool.begin(), pool.end(), [&](const Volume& v) { return v.path == canonical; })) return false;
     if (QUuid(namespace_).isNull()) namespace_ = unique_name();
     const QStorageInfo base(portable_root_);
@@ -264,7 +286,7 @@ QString Storage::status(const Volume& v, bool is_raw) const {
     return QStringLiteral("%1 GiB free · %2 · %3").arg(static_cast<double>(s.bytesAvailable()) / (1024.0*1024*1024), 0, 'f', 2).arg(QString::fromLocal8Bit(s.fileSystemType()), s.bytesAvailable() >= static_cast<qint64>(reserve_mib)*1024*1024 ? QStringLiteral("Ready") : QStringLiteral("Below reserve"));
 }
 QString Storage::folder(const Volume& v, bool is_raw, bool create) const {
-    if (!available(v, 0)) return {};
+    if (!configuration_ok_ || !available(v, 0)) return {};
     const auto dir = QDir(v.path).filePath(QStringLiteral("KnetSentry-") + namespace_ + (is_raw ? QStringLiteral("-raw") : QStringLiteral("-indexed")));
     QFileInfo info(dir);
     if (!info.exists() && create && !QDir(v.path).mkdir(QFileInfo(dir).fileName())) return {};
@@ -285,7 +307,7 @@ void Storage::prune(const Volume& v, const QString& dir) {
 }
 void Storage::start_recording() {
     stop_recording(); missed = interrupted = written_packets = completed_segments = 0;
-    last_capture_path_.clear(); last_monitor_rotation_ms_ = 0; recording_ = record; snaplen_ = full_packets ? 65535u : 96u;
+    last_capture_path_.clear(); last_monitor_rotation_ms_ = 0; recording_ = record && configuration_ok_; snaplen_ = full_packets ? 65535u : 96u;
     raw_state=StatusTone::notice; raw_status = recording_ ? QStringLiteral("Waiting for packets") : QStringLiteral("Recording disabled for this session");
     // Open a real PCAP header immediately, even before the first accepted frame.
     // An empty completed PCAP is valid and explicitly reported as zero packets.
@@ -473,7 +495,7 @@ QWidget* storage_panel(Storage& s, QWidget* parent, std::function<void()> change
     auto* panel = new QWidget(parent); auto* layout = new QVBoxLayout(panel);
     auto* intro = new QLabel(QStringLiteral("Storage locations · Choose existing writable folders on mounted drives. Preferred primary is tried first; fallback locations are tried in order. Removing a location never deletes its files."), panel); intro->setWordWrap(true); layout->addWidget(intro);
     auto* config = new QLabel(panel); config->setTextFormat(Qt::PlainText); config->setWordWrap(true); config->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(config);
-    auto config_status = [&s, config] { status_message(config,s.settings_status.isEmpty()?StatusTone::neutral:StatusTone::error,QStringLiteral("Running executable: %1\nPortable settings: %2%3").arg(QCoreApplication::applicationFilePath(), s.settings_path(), s.settings_status.isEmpty() ? QString{} : QStringLiteral("\n") + s.settings_status)); };
+    auto config_status = [&s, config] { status_message(config,s.settings_status.isEmpty()?StatusTone::neutral:StatusTone::error,QStringLiteral("Running executable: %1\nPortable settings: %2 (schema v1)%3").arg(QCoreApplication::applicationFilePath(), s.settings_path(), s.settings_status.isEmpty() ? QString{} : QStringLiteral("\n") + s.settings_status)); };
     config_status();
     auto pool_ui = [&](const QString& title, std::vector<Volume>& pool) {
         auto* group = new QGroupBox(title, panel); auto* box = new QVBoxLayout(group);

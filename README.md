@@ -4,7 +4,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 -->
 # KnetSentry
 
-KnetSentry is a local-first desktop network discovery and defensive monitoring project for home and small-business LANs. The portable desktop focuses on a real device map, without a required daemon or installed endpoint agents.
+KnetSentry is a local-first desktop network discovery and defensive monitoring project for home and small-business LANs. The portable desktop combines real device and traffic observations, continuous defensive review, separately authorized alert history and local vulnerability research, without a required daemon or installed endpoint agents.
 
 ## Build and run
 
@@ -136,3 +136,7 @@ See [user guide](docs/USER_GUIDE.md#expanded-defensive-rule-review) and [offline
 ### Local vulnerability context from network observations
 
 Traffic packet selection (saved or live), saved findings, continuous transport alerts and retained incidents now offer local vulnerability context research. Review bounded historical address candidates, explicitly select a scoped software claim, then research any version or compare the reported historical version against the current local CVE catalog. This is not automatic device identity, a verified installed version, confirmed applicability or exploitation. Tagged VLAN and IPv6 associations are unsupported by the existing software-history schema; no scans or public requests are made by this path.
+
+## Current portable policy (RECLAIM-01)
+
+See [portable architecture, platform capabilities and configuration schema](docs/PORTABLE_POLICY.md) and [current threat model and verification matrix](docs/THREAT_MODEL.md). Valid legacy settings migrate in place to schema v1 without replacing the installation ID, pools or databases. Malformed security-sensitive settings or unsupported versions block startup; retain a known-good INI backup. Capture/discovery and separate session metadata/history consent are not restored as active monitoring. Previously explicitly approved NVD schedules remain supported. RECLAIM-01–12 precede public M10–M14; prolonged physical Pi qualification is deferred until the feature set is ready.

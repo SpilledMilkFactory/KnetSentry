@@ -3,6 +3,7 @@
 #include "status_message.hpp"
 #include "table_copy_menu.hpp"
 #include "cve_page.hpp"
+#include "portable_config.hpp"
 #include "remediation_dialog.hpp"
 #include "cve_retry.hpp"
 #include <QAbstractItemView>
@@ -83,15 +84,18 @@ CvePage::CvePage(const QString& path, QWidget* parent, Catalog mode, const QStri
     sync_status_=new QLabel(QStringLiteral("Automatic sync off (authorization required)."),box); sync_status_->setWordWrap(true); mark_status(sync_status_,StatusTone::notice);
     schedule_row->addWidget(auto_sync_); schedule_row->addWidget(sync_days_); schedule_row->addWidget(sync_status_,1); controls->addLayout(schedule_row);
     if(is_match()||local_only()){auto_sync_->hide();sync_days_->hide();sync_status_->hide();}
-    if(!settings_path.isEmpty()&&!path_.isEmpty()&&!is_match()&&!local_only()&&!QFileInfo(settings_path).isSymLink()) {
+    if(!settings_path.isEmpty()&&!path_.isEmpty()&&!is_match()&&!local_only()) {
         settings_path_=settings_path;
         schedule_key_=is_cpe()?QStringLiteral("cpeSyncDays"):QStringLiteral("cveSyncDays");
-        QSettings settings(settings_path,QSettings::IniFormat);settings.setFallbacksEnabled(false);
-        sync_days_->setValue(std::clamp(settings.value(schedule_key_,1).toInt(),1,365));
-        restore_auto_sync=settings.status()==QSettings::NoError&&settings.value(schedule_key_+QStringLiteral("Enabled"),false).toBool();
+        if (QFileInfo::exists(settings_path)&&inspect_config(settings_path).error.isEmpty()) {
+            QSettings settings(settings_path,QSettings::IniFormat);settings.setFallbacksEnabled(false);
+            sync_days_->setValue(settings.value(schedule_key_,1).toInt());
+            restore_auto_sync=settings.value(schedule_key_+QStringLiteral("Enabled"),false).toBool();
+        } else status_message(sync_status_,StatusTone::error,QStringLiteral("Automatic sync off: portable configuration unavailable or invalid."));
         connect(sync_days_,&QSpinBox::valueChanged,this,[this,settings_path](int days){
             const QFileInfo file(settings_path), parent(file.absolutePath());
             if(file.isSymLink()||!parent.isDir()||!parent.isWritable()||parent.isSymLink()||parent.canonicalFilePath()!=parent.absoluteFilePath()){status_message(sync_status_,StatusTone::error,QStringLiteral("Sync interval could not be saved safely."));return;}
+            if (!QFileInfo::exists(settings_path)||!inspect_config(settings_path).error.isEmpty()) {status_message(sync_status_,StatusTone::error,QStringLiteral("Sync interval not saved: portable configuration invalid."));return;}
             QSettings preferences(settings_path,QSettings::IniFormat);preferences.setFallbacksEnabled(false);preferences.setValue(schedule_key_,days);preferences.sync();
             if(preferences.status()!=QSettings::NoError)status_message(sync_status_,StatusTone::error,QStringLiteral("Sync interval could not be saved."));
         });
@@ -293,6 +297,7 @@ bool CvePage::persist_auto_sync(bool enabled) {
     if(settings_path_.isEmpty())return true; // Isolated pages: session-only consent.
     const QFileInfo file(settings_path_), parent(file.absolutePath());
     if(file.isSymLink()||!parent.isDir()||!parent.isWritable()||parent.isSymLink()||parent.canonicalFilePath()!=parent.absoluteFilePath())return false;
+    if (!QFileInfo::exists(settings_path_)||!inspect_config(settings_path_).error.isEmpty()) return false;
     QSettings preferences(settings_path_,QSettings::IniFormat);preferences.setFallbacksEnabled(false);
     preferences.setValue(schedule_key_+QStringLiteral("Enabled"),enabled);preferences.sync();
     return preferences.status()==QSettings::NoError;
@@ -305,6 +310,16 @@ void CvePage::show_sync_schedule(const QDateTime& covered) {
 }
 void CvePage::schedule_check() {
     if(!auto_sync_->isChecked()||busy_||bulk_||active_remote_||QApplication::activeModalWidget())return;
+    if (!settings_path_.isEmpty()) {
+        if (!QFileInfo::exists(settings_path_)||!inspect_config(settings_path_).error.isEmpty()) {
+            auto_sync_->setChecked(false);
+            status_message(sync_status_,StatusTone::error,QStringLiteral("Automatic sync paused: portable configuration unavailable or invalid."));return;
+        }
+        QSettings preferences(settings_path_,QSettings::IniFormat);preferences.setFallbacksEnabled(false);
+        if (!preferences.value(schedule_key_+QStringLiteral("Enabled"),false).toBool()) {
+            auto_sync_->setChecked(false);return;
+        }
+    }
     const auto now=QDateTime::currentDateTimeUtc();
     const auto checkpoint=cve::sync_checkpoint(path_.toStdString(),is_cpe());
     const auto last=QDateTime::fromString(q(checkpoint.utc).left(23)+QStringLiteral("Z"),Qt::ISODateWithMs);

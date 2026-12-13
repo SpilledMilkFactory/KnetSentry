@@ -409,6 +409,8 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* scroll = new QScrollArea(tabs); scroll->setWidgetResizable(true);
     auto* settings_page = new QWidget(scroll);
     auto* settings_layout = new QVBoxLayout(settings_page);
+    auto* policy=new QLabel(QStringLiteral("Portable configuration schema v1. Capture, discovery, live metadata and history require session approval; prior explicitly approved NVD schedules may resume. Linux: ordinary host, authorized external receiver or validated existing two-port inline bridge. Windows/macOS: ordinary-host capture candidates; native desktop qualification pending. No automatic bridge, firewall or route changes. Coverage is never inferred from platform support."),settings_page);
+    policy->setTextFormat(Qt::PlainText);policy->setWordWrap(true);policy->setObjectName(QStringLiteral("portablePolicySummary"));settings_layout->addWidget(policy);
     auto* accessibility = new QGroupBox(QStringLiteral("Accessibility"), settings_page);
     auto* accessibility_layout = new QVBoxLayout(accessibility);
     auto* appearance = new QHBoxLayout; accessibility_layout->addLayout(appearance);
@@ -732,6 +734,7 @@ void Window::reload_lans() {
     if (lans_.empty()) status_message(status_,StatusTone::warning,QStringLiteral("No supported private IPv4 /22–/30 interface found. Check your network connection."));
 }
 void Window::approve() {
+    if (!storage_.configuration_ok()) { status_box(this,StatusTone::error,QStringLiteral("Portable configuration refused"),storage_.settings_status); return; }
     const int index = interfaces_->currentIndex();
     if (index < 0 || static_cast<std::size_t>(index) >= lans_.size()) return;
     const auto lan = lans_[static_cast<std::size_t>(index)];
@@ -787,6 +790,7 @@ std::optional<QString> Window::additional_monitor_scope_dialog(QWidget* parent) 
     return field->text();
 }
 void Window::start_capture() {
+    if (!storage_.configuration_ok()) { status_box(this,StatusTone::error,QStringLiteral("Portable configuration refused"),storage_.settings_status); return; }
     if (capture_.active()) return;
     const int index = interfaces_->currentIndex();
     if (index < 0 || static_cast<std::size_t>(index) >= lans_.size()) return;
