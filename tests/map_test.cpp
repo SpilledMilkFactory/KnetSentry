@@ -102,6 +102,8 @@ struct WindowTest {
         std::cout<<"Scale-compensated startup window geometry and enlarged layout constraints: PASS\n";
         const auto system_base = QApplication::palette().color(QPalette::Base);
         Window w(true);
+        const auto* portable_policy=w.findChild<QLabel*>(QStringLiteral("portablePolicySummary"));
+        check(portable_policy&&portable_policy->text().contains(QStringLiteral("schema v1"))&&portable_policy->text().contains(QStringLiteral("native desktop qualification pending")));
         QTimer::singleShot(0,&w,[&] {
             auto* dialog=w.findChild<QDialog*>(QStringLiteral("additionalMonitorScopeDialog"));
             check(dialog && dialog->width()<=680 && dialog->width()>=320);
@@ -1133,6 +1135,7 @@ struct WindowTest {
         check(!cves.bulk_&&cve::sync_checkpoint(catalog_path,false).utc=="2025-01-02T00:00:00.000000"&&status_tone(cves.status_)==StatusTone::success);
         std::cout<<"Offline sync window splitting, Stop, complete checkpoint and independent intervals: PASS\n";
         const auto schedule_settings=intel.filePath(QStringLiteral("sync-settings.ini"));
+        { Storage schedule_config(false,128,schedule_settings); check(schedule_config.configuration_ok()); }
         check(cve::save_sync_checkpoint(cpe_path.toStdString(),true,QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toStdString()).empty());
         {
             CvePage scheduled(cpe_path,nullptr,CvePage::Catalog::cpe,{},schedule_settings);
@@ -1152,7 +1155,15 @@ struct WindowTest {
             CvePage restored_off(cpe_path,nullptr,CvePage::Catalog::cpe,{},schedule_settings);
             check(!restored_off.auto_sync_->isChecked()&&restored_off.sync_days_->value()==4&&!restored_off.schedule_timer_.isActive());
         }
-        std::cout<<"Offline schedule consent, persistence and revocation: PASS\n";
+        {
+            QSettings invalid_schedule(schedule_settings,QSettings::IniFormat);
+            invalid_schedule.setValue(QStringLiteral("cpeSyncDaysEnabled"),QStringLiteral("malformed"));invalid_schedule.sync();
+        }
+        {
+            CvePage refused_schedule(cpe_path,nullptr,CvePage::Catalog::cpe,{},schedule_settings);
+            check(!refused_schedule.auto_sync_->isChecked()&&!refused_schedule.schedule_timer_.isActive()&&!refused_schedule.reply_);
+        }
+        std::cout<<"Offline schedule consent, persistence, revocation and malformed configuration refusal: PASS\n";
 
         const auto stix_path=intel.filePath(QStringLiteral("attack.json"));
         QFile stix(stix_path); check(stix.open(QIODevice::WriteOnly));

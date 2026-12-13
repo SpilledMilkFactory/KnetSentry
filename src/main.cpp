@@ -5,6 +5,7 @@
 #include "identity_network.hpp"
 #include <QApplication>
 #include <QTimer>
+#include <QMessageBox>
 int main(int argc, char** argv) {
     bool smoke=false;
     for(int i=1;i<argc;++i) if(QByteArray(argv[i])=="--smoke-test")smoke=true;
@@ -14,7 +15,21 @@ int main(int argc, char** argv) {
     ks::install_network_proxy_policy();
     app.setApplicationName(QStringLiteral("KnetSentry"));
     app.setOrganizationName(QStringLiteral("KnetSentry"));
-    ks::Window window(app.arguments().contains(QStringLiteral("--smoke-test")));
+    if (!smoke) {
+        const auto path=QDir(ks::portable_data_root(QDir(QCoreApplication::applicationDirPath()))).filePath(QStringLiteral("settings.ini"));
+        const auto validation=ks::inspect_config(path);
+        if (!validation.error.isEmpty()) {
+            QMessageBox message(QMessageBox::Critical,QStringLiteral("Portable configuration refused"),
+                validation.error+QStringLiteral("\n\nSettings were not changed. Restore a known-good settings.ini with the original installation ID and storage locations. Do not delete your evidence folders.\n\n")+path,
+                QMessageBox::Ok);
+            message.setTextFormat(Qt::PlainText); message.exec(); return 2;
+        }
+    }
+    ks::Window window(smoke);
+    if (!window.configuration_error().isEmpty()) {
+        QMessageBox message(QMessageBox::Critical,QStringLiteral("Portable configuration refused"),window.configuration_error(),QMessageBox::Ok);
+        message.setTextFormat(Qt::PlainText); message.exec(); return 2;
+    }
     window.show();
     if (app.arguments().contains(QStringLiteral("--smoke-test"))) {
         const bool empty = window.empty_on_start();

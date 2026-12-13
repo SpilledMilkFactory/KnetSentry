@@ -27,7 +27,8 @@ public:
     int ui_scale{100};
     bool colorblind{};
     QString settings_status;
-    QString settings_path() const { return settings_.fileName(); }
+    bool configuration_ok() const { return configuration_ok_; }
+    QString settings_path() const { return settings_path_; }
     QString intelligence_path() const;
     QString cpe_path() const;
     QString match_path() const;
@@ -77,9 +78,10 @@ private:
     QString default_path(bool is_raw) const;
     bool portable_ready() const;
     QString portable_root_;
-    QSettings settings_;
+    QString settings_path_;
+    std::optional<QSettings> settings_;
     QString namespace_;
-    bool temporary_{}, recording_{};
+    bool temporary_{}, recording_{}, configuration_ok_{true};
     quint32 snaplen_{96};
     qint64 segment_limit_;
     QFile file_;
