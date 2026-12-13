@@ -58,13 +58,13 @@ Storage::Storage(bool temporary, qint64 segment_limit, const QString& settings_f
         const bool existed = QFileInfo::exists(portable_root_);
         if ((!existed && !QDir().mkpath(portable_root_)) || !portable_ready()) {
             settings_status = QStringLiteral("Portable data folder is unavailable or not writable. Use a writable installation folder; no alternate location is used.");
-            configuration_ok_=false;
+            configuration_ok_=false; auto_index=false;
             return;
         }
         if (!existed) QFile::setPermissions(portable_root_, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     }
-    const auto file_error=config_file_error(settings_path_);
-    if (!file_error.isEmpty()) {configuration_ok_=false;auto_index=false;settings_status=file_error;return;}
+    const auto preflight=inspect_config(settings_path_);
+    if (!preflight.error.isEmpty()) {configuration_ok_=false;auto_index=false;settings_status=preflight.error;return;}
     settings_.emplace(settings_path_,QSettings::IniFormat);
     settings_->setFallbacksEnabled(false);
     const auto validation=validate_config(*settings_,QFileInfo::exists(settings_path_));

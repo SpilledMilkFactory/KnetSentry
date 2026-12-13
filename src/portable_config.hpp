@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QMetaType>
 #include <QSettings>
 #include <QSet>
 #include <QString>
+#include <QTemporaryFile>
 #include <QUuid>
 #include <QVariant>
 
@@ -105,7 +108,39 @@ inline ConfigValidation validate_config(QSettings& settings,bool existing) {
 inline ConfigValidation inspect_config(const QString& path) {
     const auto error=config_file_error(path);
     if (!error.isEmpty()) return {error,false};
-    QSettings settings(path,QSettings::IniFormat); settings.setFallbacksEnabled(false);
-    return validate_config(settings,QFileInfo::exists(path));
+    if (!QFileInfo::exists(path)) return {{},true};
+    // QSettings shares parsed INI data by filename, but FormatError belongs to
+    // an individual instance. A later reader can see recovered keys without
+    // the original parse error. Validate the actual bounded bytes using Qt's
+    // codec at a unique filename, not the shared cache of the authoritative INI.
+    QFile source(path);
+    if (!source.open(QIODevice::ReadOnly)) return {QStringLiteral("Settings INI could not be read."),false};
+    const auto bytes=source.read(portable_config_max_bytes+1);
+    if (source.error()!=QFileDevice::NoError || bytes.size()>portable_config_max_bytes || !source.atEnd())
+        return {QStringLiteral("Settings INI could not be read or exceeds 2 MiB."),false};
+    source.close();
+    // One content-addressed verdict per thread. Read and hash on every check,
+    // but do not write a scratch file on every unchanged scheduler tick.
+    struct CachedValidation { QByteArray digest; ConfigValidation verdict; };
+    static thread_local CachedValidation cached;
+    const auto digest=QCryptographicHash::hash(bytes,QCryptographicHash::Sha256);
+    if (cached.digest==digest) return cached.verdict;
+    QTemporaryFile snapshot(QDir(QFileInfo(path).absolutePath()).filePath(
+        QStringLiteral(".settings-check-")+QUuid::createUuid().toString(QUuid::WithoutBraces)+QStringLiteral("-XXXXXX.ini")));
+    if (!snapshot.open() || !snapshot.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner) ||
+        snapshot.write(bytes)!=bytes.size() || !snapshot.flush())
+        return {QStringLiteral("Could not create private settings validation snapshot."),false};
+    snapshot.close();
+    ConfigValidation verdict;
+    bool cacheable=false;
+    {
+        QSettings settings(snapshot.fileName(),QSettings::IniFormat); settings.setFallbacksEnabled(false);
+        verdict=validate_config(settings,true);
+        // Do not cache transient I/O errors; a later check may recover.
+        cacheable=settings.status()!=QSettings::AccessError;
+    }
+    if (!snapshot.remove()) return {QStringLiteral("Could not remove private settings validation snapshot."),false};
+    if (cacheable) cached={digest,verdict};
+    return verdict;
 }
 }

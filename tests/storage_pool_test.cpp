@@ -88,23 +88,32 @@ int main(int argc, char** argv) try {
         CHECK(QDir().mkpath(dir)); const auto path=QDir(dir).filePath(QStringLiteral("settings.ini"));
         CHECK(QFile::copy(config_ini,path)); return path;
     };
-    const auto verify_refusal=[&](const QString& path) {
-        const auto invalid=bytes_of(path);
-        CHECK(!ks::inspect_config(path).error.isEmpty());
-        {
-            ks::Storage rejected(false,128,path,true);
-            CHECK(!rejected.configuration_ok() && !rejected.record && rejected.raw.empty() && rejected.indexed.empty());
-            CHECK(rejected.intelligence_path().isEmpty() && rejected.alert_history_path(true).isEmpty());
-            CHECK(!rejected.add(rejected.raw,config_dir));
-            rejected.persist(); rejected.start_recording(); CHECK(!rejected.recording());
+    const auto verify_refusal=[&](const QString& path,const QString& label) {
+        try {
+            const auto invalid=bytes_of(path);
+            const auto first_error=ks::inspect_config(path).error;
+            CHECK(!first_error.isEmpty());
+            CHECK(ks::inspect_config(path).error==first_error);
+            for (int attempt=0;attempt<2;++attempt) {
+                ks::Storage rejected(false,128,path,true);
+                CHECK(!rejected.configuration_ok() && !rejected.record && !rejected.auto_index && rejected.raw.empty() && rejected.indexed.empty());
+                CHECK(rejected.intelligence_path().isEmpty() && rejected.alert_history_path(true).isEmpty());
+                CHECK(!rejected.add(rejected.raw,config_dir));
+                rejected.persist(); rejected.start_recording(); CHECK(!rejected.recording());
+            }
+            CHECK(bytes_of(path)==invalid);
+            const QDir fixture(QFileInfo(path).absolutePath());
+            CHECK(!QFileInfo(fixture.filePath(QStringLiteral("raw"))).exists());
+            CHECK(!QFileInfo(fixture.filePath(QStringLiteral("indexed"))).exists());
+            CHECK(fixture.entryList({QStringLiteral(".settings-check-*")},QDir::Files|QDir::Hidden).isEmpty());
+        } catch (const std::exception& ex) {
+            throw std::runtime_error("Configuration refusal case "+label.toStdString()+": "+ex.what());
         }
-        CHECK(bytes_of(path)==invalid);
-        CHECK(!QFileInfo(QDir(QFileInfo(path).absolutePath()).filePath(QStringLiteral("raw"))).exists());
     };
     const auto refuse=[&](const QString& key,const QVariant& value) {
         const auto path=new_invalid_fixture();
         {QSettings ini(path,QSettings::IniFormat);ini.setValue(key,value);ini.sync();CHECK(ini.status()==QSettings::NoError);}
-        verify_refusal(path);
+        verify_refusal(path,key);
     };
     refuse(QStringLiteral("schemaVersion"),2);
     refuse(QStringLiteral("schemaVersion"),QStringLiteral("one"));
@@ -122,12 +131,25 @@ int main(int argc, char** argv) try {
     {
         const auto missing_id=new_invalid_fixture();
         {QSettings ini(missing_id,QSettings::IniFormat);ini.remove(QStringLiteral("id"));ini.sync();}
-        verify_refusal(missing_id);
+        verify_refusal(missing_id,QStringLiteral("missing id"));
     }
     {
         const auto malformed_ini=new_invalid_fixture();
         QFile invalid(malformed_ini);CHECK(invalid.open(QIODevice::WriteOnly|QIODevice::Append));CHECK(invalid.write("\n[unterminated\n")>0);invalid.close();
-        verify_refusal(malformed_ini);
+        // The first Qt reader can populate the shared cache despite FormatError.
+        { QSettings first_reader(malformed_ini,QSettings::IniFormat); CHECK(!first_reader.allKeys().isEmpty()); CHECK(first_reader.status()==QSettings::FormatError); }
+        verify_refusal(malformed_ini,QStringLiteral("unterminated INI section after Qt pre-read"));
+        // Correcting the bytes must invalidate the cached negative verdict.
+        QFile restored(malformed_ini); CHECK(restored.open(QIODevice::WriteOnly|QIODevice::Truncate));
+        CHECK(restored.write(valid_bytes)==valid_bytes.size()); restored.close();
+        CHECK(ks::inspect_config(malformed_ini).error.isEmpty());
+    }
+    {
+        const auto malformed_entry=new_invalid_fixture();
+        QFile invalid(malformed_entry); CHECK(invalid.open(QIODevice::WriteOnly|QIODevice::Append));
+        CHECK(invalid.write("\n[extension]\nmissing_equals\n")>0); invalid.close();
+        { QSettings first_reader(malformed_entry,QSettings::IniFormat); CHECK(!first_reader.allKeys().isEmpty()); CHECK(first_reader.status()==QSettings::FormatError); }
+        verify_refusal(malformed_entry,QStringLiteral("malformed INI entry after Qt pre-read"));
     }
     {
         const auto oversized_ini=new_invalid_fixture();
