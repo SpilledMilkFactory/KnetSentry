@@ -37,7 +37,32 @@ void ContinuousDetection::begin_session(const Scope& primary,const std::vector<S
     last_ms_=minute_=recurring_bucket_=correlation_bucket_=0;
     const auto valid=Scope::create(primary.local,primary.prefix);
     if (!valid || *valid!=primary || !valid_scopes6(ipv6) || !valid_monitor_prefixes(extra)) return;
-    primary_=primary; ipv6_=ipv6; extra_=extra; counters_.active=true;
+    primary_=primary; ipv6_=ipv6; extra_=extra;
+    history_session_=std::move(next_history_session_); next_history_session_.clear();
+    history_started_ms_=next_history_started_ms_; next_history_started_ms_=0;
+    counters_.active=true; counters_.history_enabled=!history_session_.empty();
+}
+void ContinuousDetection::configure_history(std::string session,std::int64_t started_ms) {
+    std::lock_guard lock(mutex_);
+    if (counters_.active) return;
+    next_history_session_=session.size()==36u && started_ms>0 ? std::move(session) : std::string{};
+    next_history_started_ms_=started_ms;
+}
+std::vector<HistoryEvent> ContinuousDetection::history_batch() const {
+    std::lock_guard lock(mutex_);
+    return {history_.begin(),history_.begin()+static_cast<std::ptrdiff_t>(std::min(history_.size(),history_batch_limit))};
+}
+void ContinuousDetection::acknowledge_history(std::size_t count) {
+    std::lock_guard lock(mutex_);
+    if (count>history_.size()) return;
+    while (count--) {
+        if (history_.front().session==history_session_ && counters_.history_enabled) ++counters_.history_committed;
+        history_.pop_front(); ++history_stats_.committed;
+    }
+}
+HistoryQueueStats ContinuousDetection::history_stats() const {
+    std::lock_guard lock(mutex_);
+    auto result=history_stats_; result.pending=history_.size(); return result;
 }
 void ContinuousDetection::end_session() {
     std::lock_guard lock(mutex_);
@@ -71,6 +96,10 @@ void ContinuousDetection::advance(std::uint64_t now) {
 }
 LiveAlert ContinuousDetection::publish_alert(LiveAlert alert) {
     alert.id=++counters_.emitted;
+    if (counters_.history_enabled && alert.rule!=LiveRule::dns_rcode) {
+        if (history_.size()>=history_limit) { ++history_stats_.refused; ++counters_.history_refused; }
+        else { history_.push_back({history_session_,history_started_ms_,alert}); ++history_stats_.admitted; ++counters_.history_admitted; }
+    }
     alerts_.push_front(alert);
     if (alerts_.size()>alert_limit) { alerts_.pop_back(); ++counters_.evicted; }
     return alert;

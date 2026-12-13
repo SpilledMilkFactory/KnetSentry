@@ -447,6 +447,7 @@ int main() {
     // Bounded DNS consent: positive IPv6 tagged response, case deduplication,
     // clear derived alerts and names on disable; stale consent cannot re-admit.
     auto dns_detector=std::make_shared<ContinuousDetection>();
+    dns_detector->configure_history("00000000-0000-4000-8000-000000000001",1000);
     dns_detector->begin_session(detection_scope,{},detection_extra);
     PassiveMetadata dns_collector; dns_collector.set_detection(dns_detector); dns_collector.begin_session(); dns_collector.set_enabled(true);
     PacketMetadata6 dns_packet{Packet6{*parse_ipv6("fd77::1"),*parse_ipv6("fd77::2"),70,17,30},53u,53000u,{}};
@@ -478,6 +479,7 @@ int main() {
     for (unsigned idx=0;idx<4u;++idx) { continuous_response[13]=static_cast<std::uint8_t>('a'+idx); dns_collector.observe(dns_packet,continuous_response,TransportSlice{0,continuous_response.size()},1002); }
     check(dns_detector->counters().emitted==3u && dns_detector->snapshot().rows.front().rcode==5u);
     dns_collector.set_enabled(false); check(dns_detector->counters().cleared==3u && dns_detector->counters().retained==0u);
+    check(dns_detector->history_batch().empty() && dns_detector->history_stats().admitted==0u);
     // Both diversity thresholds may cross on the same packet. The correlation
     // must preserve two distinct supporting accepted observation ordinals.
     ContinuousDetection simultaneous;
@@ -513,6 +515,25 @@ int main() {
     detection_producer.join();
     const auto pressure=detector.counters(); check(pressure.group_refused>0u && pressure.evicted>0u && pressure.retained==ContinuousDetection::alert_limit);
     submit(ip("192.0.2.10"),target,3389,6,0,60000); check(detector.counters().emitted==pressure.emitted+1u);
+    // History consent is independent, single-session and does not sample the
+    // evicting live viewer. Pending records keep their original session identity.
+    ContinuousDetection history_detector;
+    const std::string session_one="00000000-0000-4000-8000-000000000001",session_two="00000000-0000-4000-8000-000000000002";
+    const auto history_submit=[&](std::uint64_t when) {history_detector.observe(PacketMetadata{Packet{ip("192.0.2.10"),target,40,6,0},49152u,3389u,{}},when);};
+    history_detector.begin_session(detection_scope);history_submit(0);check(history_detector.history_batch().empty());history_detector.end_session();
+    history_detector.configure_history(session_one,1000);history_detector.begin_session(detection_scope);
+    for (std::size_t idx=0;idx<ContinuousDetection::history_limit+3u;++idx) history_submit(idx*60000u);
+    const auto history_pressure=history_detector.history_stats();
+    check(history_pressure.pending==ContinuousDetection::history_limit&&history_pressure.refused==3u&&history_detector.counters().history_admitted==ContinuousDetection::history_limit);
+    check(history_detector.history_batch().front().alert.id==1u&&history_detector.snapshot().rows.back().id>1u);
+    history_detector.end_session();history_detector.configure_history(session_two,2000);history_detector.begin_session(detection_scope);
+    const auto pending_batch=history_detector.history_batch();check(pending_batch.size()==ContinuousDetection::history_batch_limit&&pending_batch.front().session==session_one);
+    history_detector.acknowledge_history(pending_batch.size());check(history_detector.counters().history_committed==0u);
+    history_submit(0);history_detector.end_session();
+    while(!history_detector.history_batch().empty()) {const auto batch=history_detector.history_batch();if(batch.back().session==session_two)check(batch.back().alert.id==1u);history_detector.acknowledge_history(batch.size());}
+    check(history_detector.counters().history_committed==1u&&history_detector.history_stats().pending==0u);
+    history_detector.begin_session(detection_scope);history_submit(0);check(history_detector.history_batch().empty()&&!history_detector.counters().history_enabled);history_detector.end_session();
+    std::cout << "Opt-in history FIFO, DNS exclusion, live eviction independence, pressure and cross-session identity: PASS\n";
     std::cout << "Continuous defensive rules, distinct constituents, session windows, scope/transport separation, DNS consent and bounded concurrent alert accounting: PASS\n";
     std::cout << "Retained DNS response rules: exact thresholds, case deduplication, direction, time, VLAN, transport, consent and sample bound: PASS\n";
     std::cout << "Passive DNS/TCP framing, DNS compression and RR bounds, privacy-limited HTTP/TLS hints, dual-stack/VLAN transport boundaries, opt-in lifecycle and bounded concurrent metadata: PASS\n";

@@ -3,6 +3,7 @@
 #include "window.hpp"
 #include "traffic_page.hpp"
 #include "alerts_page.hpp"
+#include "alert_history.hpp"
 #include "identity_network.hpp"
 #include "service_dialog.hpp"
 #include "cve_page.hpp"
@@ -683,6 +684,47 @@ struct WindowTest {
             });
             live_alert_button->click();
             std::cout << "Offline continuous alert viewer, constituent evidence and session reset: PASS\n";
+        }
+
+        // Separate portable history root: actual GUI handoff and restart read,
+        // no live packet capture, no writes to the user's installation.
+        {
+            QTemporaryDir incident_fixture; check(incident_fixture.isValid());
+            const auto incident_settings=QDir(incident_fixture.path()).filePath(QStringLiteral("settings.ini"));
+            {
+                Storage incident_storage(false,128,incident_settings,true);incident_storage.reserve_mib=0;
+                AlertsPage incident_page(incident_storage);
+                auto* retain=incident_page.findChild<QCheckBox*>(QStringLiteral("retainAlertHistory"));
+                auto* history_button=incident_page.findChild<QPushButton*>(QStringLiteral("viewAlertHistory"));
+                check(retain&&history_button&&!retain->isChecked()&&!QFileInfo::exists(incident_storage.alert_history_path()));
+                retain->setChecked(true);incident_page.prepare_history_session(QStringLiteral("00000000-0000-4000-8000-000000000001"),1000);
+                auto incident_detector=incident_page.detection();
+                const auto incident_scope=*Scope::create(*parse_ipv4("10.77.0.1"),24);
+                incident_detector->begin_session(incident_scope);
+                incident_detector->observe(PacketMetadata{Packet{*parse_ipv4("192.0.2.10"),*parse_ipv4("10.77.0.50"),40,6,0},49152u,3389u,{}},1000);
+                incident_detector->end_session();incident_page.flush_history(true);
+                check(incident_detector->counters().history_committed==1u&&incident_detector->history_stats().pending==0u);
+                QTimer::singleShot(0,&incident_page,[&]{
+                    auto* history_table=incident_page.findChild<QTableWidget*>(QStringLiteral("alertHistoryTable"));
+                    auto* open_incident=incident_page.findChild<QPushButton*>(QStringLiteral("openHistoryIncident"));
+                    auto* investigate_incident=incident_page.findChild<QPushButton*>(QStringLiteral("investigateHistoryIncident"));
+                    auto* resolve_incident=incident_page.findChild<QPushButton*>(QStringLiteral("resolveHistoryIncident"));
+                    auto* delete_incident=incident_page.findChild<QPushButton*>(QStringLiteral("deleteHistoryAlert"));
+                    check(history_table&&open_incident&&investigate_incident&&resolve_incident&&delete_incident&&history_table->rowCount()==1);
+                    history_table->setCurrentCell(0,0);check(open_incident->isEnabled());open_incident->click();check(history_table->item(0,1)->text()==QStringLiteral("Open")&&!delete_incident->isEnabled());
+                    investigate_incident->click();check(history_table->item(0,1)->text()==QStringLiteral("Investigating")&&!delete_incident->isEnabled());
+                    resolve_incident->click();check(history_table->item(0,1)->text()==QStringLiteral("Resolved")&&delete_incident->isEnabled());
+                    auto* incident_dialog=qobject_cast<QDialog*>(history_table->window());check(incident_dialog);incident_dialog->reject();
+                });history_button->click();
+            }
+            {
+                Storage restored_incident_storage(false,128,incident_settings,true);restored_incident_storage.reserve_mib=0;
+                AlertsPage restored_incident_page(restored_incident_storage);
+                check(!restored_incident_page.history_requested());
+                const auto saved_history=read_alert_history(restored_incident_storage.alert_history_path().toUtf8().toStdString());
+                check(saved_history.error.empty()&&saved_history.rows.size()==1u&&saved_history.rows.front().state==IncidentState::resolved&&saved_history.rows.front().version==3);
+            }
+            std::cout << "Offline alert history opt-in, GUI incident transitions, deletion protection and restart persistence: PASS\n";
         }
 
         // The original file remains present while its indexed drive is absent.

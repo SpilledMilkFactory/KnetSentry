@@ -10,6 +10,7 @@
 #include <future>
 #include <memory>
 class QComboBox;
+class QCheckBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -26,12 +27,16 @@ public:
     std::shared_ptr<ContinuousDetection> detection() const { return detection_; }
     void set_capture_session_id(const QString& id) { capture_session_id_=id; }
     void invalidate();
+    bool history_requested() const;
+    void prepare_history_session(const QString& id, qint64 started_ms);
+    void flush_history(bool final=false);
     std::function<void(const QString&, Address, std::int64_t, unsigned)> inspect;
     std::function<void(const QString&,StatusTone)> summary;
     std::function<void(const QString&)> inspect_attack;
 private:
     struct Result { std::optional<FindingsReport> report; std::string error; };
     void show_live_alerts();
+    void show_history();
     void locations();
     void begin();
     void finish();
@@ -40,6 +45,9 @@ private:
     void set_status(const QString& text,StatusTone tone=StatusTone::notice);
     Storage& storage_;
     std::shared_ptr<ContinuousDetection> detection_{std::make_shared<ContinuousDetection>()};
+    QCheckBox* history_consent_{};
+    QLabel* history_status_{};
+    QString history_error_;
     QComboBox* location_{};
     QLineEdit* scope_{};
     QLineEdit* scope6_{};

@@ -1,0 +1,25 @@
+// SPDX-FileCopyrightText: 2026 Chris Sutton
+// SPDX-License-Identifier: MIT
+#pragma once
+#include "continuous_detection.hpp"
+namespace ks {
+enum class IncidentState : int { unassigned, open, investigating, resolved };
+struct HistoryRow {
+    std::int64_t key{}, started_ms{}, version{};
+    std::string session, rule, source, destination, evidence;
+    std::uint64_t alert_id{}, elapsed_ms{}, constituent_a{}, constituent_b{};
+    unsigned vlan{}, transport{}, count{};
+    IncidentState state{};
+};
+struct IncidentEvent { std::int64_t sequence{}, at{}; IncidentState state{}; };
+struct HistoryPage { std::vector<HistoryRow> rows; bool more{}; std::string error; };
+inline constexpr std::size_t history_row_limit=4096, history_page_limit=200, incident_event_limit=64;
+// GUI-thread-only SQLite API. All mutations transactional; no payload or DNS names.
+bool append_alert_history(const std::string& path,const std::vector<HistoryEvent>& batch,std::string& error);
+HistoryPage read_alert_history(const std::string& path,std::int64_t before=0);
+std::vector<IncidentEvent> read_incident_events(const std::string& path,std::int64_t key,std::string& error);
+bool transition_incident(const std::string& path,std::int64_t key,std::int64_t expected_version,IncidentState next,std::int64_t now,std::string& error);
+bool delete_history_row(const std::string& path,std::int64_t key,std::int64_t expected_version,std::string& error);
+bool prune_oldest_history(const std::string& path,std::size_t& removed,std::string& error);
+const char* incident_state_title(IncidentState state);
+}

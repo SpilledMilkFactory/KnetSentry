@@ -27,9 +27,13 @@ struct LiveAlert {
     LiveEvidence first, last;
     std::uint64_t constituent_a{}, constituent_b{};
 };
+struct HistoryEvent { std::string session; std::int64_t started_ms{}; LiveAlert alert; };
+struct HistoryQueueStats { std::uint64_t admitted{}, refused{}, committed{}; std::size_t pending{}; };
 struct DetectionCounters {
     std::uint64_t accepted{}, evaluated{}, dns_evaluated{}, emitted{}, evicted{}, cleared{}, group_refused{}, correlation_refused{}, revision{}, epoch{};
     std::size_t retained{}, groups{}, correlations{};
+    std::uint64_t history_admitted{}, history_refused{}, history_committed{};
+    bool history_enabled{};
     bool active{};
 };
 struct DetectionSnapshot { DetectionCounters counters; std::vector<LiveAlert> rows; };
@@ -41,6 +45,12 @@ public:
         correlation_limit=512, alert_limit=256;
     void begin_session(const Scope& primary, const std::vector<Scope6>& ipv6={}, const std::vector<MonitorPrefix>& extra={});
     void end_session();
+    // GUI configures the next session before starting its acquisition worker.
+    void configure_history(std::string session, std::int64_t started_ms);
+    std::vector<HistoryEvent> history_batch() const;
+    void acknowledge_history(std::size_t count); // single GUI consumer, after commit
+    HistoryQueueStats history_stats() const;
+    static constexpr std::size_t history_limit=512, history_batch_limit=32;
     void clear_dns();
     template<class Metadata> void observe(const Metadata& meta,std::uint64_t now) {
         const auto& packet=meta.packet;
@@ -76,6 +86,10 @@ private:
     std::map<CorrelationKey,Pair> correlations_;
     std::deque<LiveAlert> alerts_;
     DetectionCounters counters_;
+    std::string history_session_, next_history_session_;
+    std::int64_t history_started_ms_{}, next_history_started_ms_{};
+    std::deque<HistoryEvent> history_;
+    HistoryQueueStats history_stats_;
     std::uint64_t last_ms_{}, minute_{}, recurring_bucket_{}, correlation_bucket_{};
 };
 }
