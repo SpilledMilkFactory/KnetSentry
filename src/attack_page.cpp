@@ -3,6 +3,9 @@
 #include "status_message.hpp"
 #include "table_copy_menu.hpp"
 #include "attack_page.hpp"
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QByteArrayView>
 #include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
@@ -84,10 +87,14 @@ void AttackPage::detail() {
 }
 void AttackPage::show_technique(const QString& id) { if(busy_) {pending_technique_=id; return;} {const QSignalBlocker a(domain_),b(type_),c(term_),d(historical_); domain_->setCurrentIndex(0); type_->setCurrentIndex(1); historical_->setChecked(false); term_->setText(id);} search(); }
 void AttackPage::import_file(const QString& file) {if(busy_||!writable()) return; const QFileInfo info(file); if(!info.isFile()||info.size()<=0||info.size()>static_cast<qint64>(attack::max_bundle)) {status_message(status_,StatusTone::warning,QStringLiteral("Select a STIX JSON collection up to 128 MiB."));return;} start_import(file,{});}
-void AttackPage::start_import(const QString& file,const std::string& version) {stop_=std::make_shared<std::atomic_bool>(false); stopped_=false; busy(true); status_message(status_,StatusTone::notice,QStringLiteral("Importing domain atomically in background…")); job_=std::async(std::launch::async,[path=path_.toStdString(),file=file.toStdString(),d=domain().toStdString(),stop=stop_,version]{Result r; r.kind=Result::Kind::imported; r.imported=attack::import_bundle(path,file,d,*stop,version); return r;}); poll_.start();}
+void AttackPage::start_import(const QString& file,const std::string& version) {if(version.empty()&&operational_event)operational_event(audit::Kind::catalog_started,4);stop_=std::make_shared<std::atomic_bool>(false); stopped_=false; busy(true); status_message(status_,StatusTone::notice,QStringLiteral("Importing domain atomically in background…")); job_=std::async(std::launch::async,[path=path_.toStdString(),file=file.toStdString(),d=domain().toStdString(),stop=stop_,version]{Result r; r.kind=Result::Kind::imported; QCryptographicHash hash(QCryptographicHash::Sha256);qint64 bytes=0;
+        r.imported=attack::import_bundle(path,file,d,*stop,version,[&](std::string_view chunk){hash.addData(QByteArrayView(chunk.data(),static_cast<qsizetype>(chunk.size())));bytes+=static_cast<qint64>(chunk.size());});
+        if(r.imported.error.empty())r.receipt={0,QDateTime::currentMSecsSinceEpoch(),bytes,4,hash.result().toHex().toStdString()};
+        return r;}); poll_.start();}
 void AttackPage::download() {
     if(busy_||!writable()) return;
     if(QMessageBox::question(this,QStringLiteral("Download public ATT&CK data?"),QStringLiteral("Download the selected v20.1 domain from MITRE's official GitHub repository over HTTPS, replacing its local domain only after successful import? No LAN data is sent."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+    if(operational_event)operational_event(audit::Kind::catalog_started,4);
     file_=std::make_unique<QTemporaryFile>(QDir(QFileInfo(path_).absolutePath()).filePath(QStringLiteral(".attack-download-XXXXXX"))); if(!file_->open()) {file_.reset();status_message(status_,StatusTone::error,QStringLiteral("Cannot create portable download file."));return;}
     stopped_=failed_=false; const auto d=domain(); QNetworkRequest req(QUrl(QStringLiteral("https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/%1/%1-20.1.json").arg(d))); req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy); req.setAttribute(QNetworkRequest::CookieLoadControlAttribute,QNetworkRequest::Manual); req.setAttribute(QNetworkRequest::CookieSaveControlAttribute,QNetworkRequest::Manual); req.setTransferTimeout(30000);
     reply_=network_->get(req); reply_->setReadBufferSize(128*1024); busy(true); status_message(status_,StatusTone::notice,QStringLiteral("Downloading selected domain…"));
@@ -99,14 +106,14 @@ void AttackPage::finish_download() {
     // Do not call read on an aborted reply or recursively abort from its finished callback.
     if(!failed_&&!stopped_&&r->error()==QNetworkReply::NoError&&code==200&&r->isOpen()) {while(r->bytesAvailable()>0) {const auto chunk=r->read(65536); if(chunk.isEmpty()||file_->size()+chunk.size()>static_cast<qint64>(attack::max_bundle)||file_->write(chunk)!=chunk.size()){failed_=true;break;}}}
     reply_=nullptr; r->deleteLater();
-    if(failed_||stopped_||r->error()!=QNetworkReply::NoError||code!=200||!file_->flush()||file_->size()==0) {status_message(status_,stopped_?StatusTone::notice:StatusTone::error,stopped_?QStringLiteral("Download stopped; previous catalog retained."):QStringLiteral("Download failed or exceeded bounds; previous catalog retained (HTTP %1).").arg(code)); file_.reset(); busy(false); return;}
+    if(failed_||stopped_||r->error()!=QNetworkReply::NoError||code!=200||!file_->flush()||file_->size()==0) {if(operational_event)operational_event(audit::Kind::catalog_fault,4);status_message(status_,stopped_?StatusTone::notice:StatusTone::error,stopped_?QStringLiteral("Download stopped; previous catalog retained."):QStringLiteral("Download failed or exceeded bounds; previous catalog retained (HTTP %1).").arg(code)); file_.reset(); busy(false); return;}
     const auto filename=file_->fileName(); file_->close(); if(!writable()) {file_.reset(); busy(false);return;} start_import(filename,"20.1");
 }
 void AttackPage::finish() {
     if(!job_.valid()||job_.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
     poll_.stop(); Result r; try {r=job_.get();} catch(const std::exception& e) {r.error=e.what();} stop_.reset(); file_.reset(); busy(false);
     if(!r.error.empty()) status_message(status_,StatusTone::error,q(r.error));
-    else if(r.kind==Result::Kind::imported) {status_message(status_,r.imported.error.empty()?StatusTone::success:StatusTone::error,r.imported.error.empty()?QStringLiteral("Imported version %1: %2 objects. Other domains unchanged.").arg(q(r.imported.version)).arg(r.imported.count):QStringLiteral("Import failed; previous domain retained: ")+q(r.imported.error)); clear_results(); search(); return;}
+    else if(r.kind==Result::Kind::imported) {if(r.imported.error.empty()&&import_receipt)import_receipt(r.receipt);else if(operational_event)operational_event(r.imported.error.empty()?audit::Kind::catalog_completed:audit::Kind::catalog_fault,4);status_message(status_,r.imported.error.empty()?StatusTone::success:StatusTone::error,r.imported.error.empty()?QStringLiteral("Imported version %1: %2 objects. Other domains unchanged.").arg(q(r.imported.version)).arg(r.imported.count):QStringLiteral("Import failed; previous domain retained: ")+q(r.imported.error)); clear_results(); search(); return;}
     else {
         const QSignalBlocker block(table_); table_->setRowCount(0); detail_loader_.invalidate(); cursor_.clear(); more_=false;
         if(!r.searched.error.empty()) status_message(catalog_,StatusTone::error,QStringLiteral("Catalog unavailable: ")+q(r.searched.error));

@@ -35,7 +35,8 @@ int main(){
     try {Temp tmp;const auto db=(tmp.dir/"attack.sqlite").string(), file=(tmp.dir/"bundle.json").string();std::atomic_bool stop{false};using namespace ks::attack;
         auto write=[&](const std::string& text){std::ofstream out(file,std::ios::binary|std::ios::trunc);out<<text;check(out.good(),"fixture write");};
         auto load=[&](const std::string& domain="enterprise-attack",const std::string& version=""){return import_bundle(db,file,domain,stop,version);};
-        write(bundle("Enterprise ATT&CK","20.1.0"));auto r=load("enterprise-attack","20.1");if(!r.error.empty())throw std::runtime_error(r.error);check(r.count==110&&r.version=="20.1.0","import/count/version");
+        const auto input=bundle("Enterprise ATT&CK","20.1.0")+"\n \t";write(input);std::string consumed;
+        auto r=import_bundle(db,file,"enterprise-attack",stop,"20.1",[&](std::string_view chunk){consumed.append(chunk);});if(!r.error.empty())throw std::runtime_error(r.error);check(consumed==input,"exact consumed import bytes");check(r.count==110&&r.version=="20.1.0","import/count/version");
         auto q=search(db,"enterprise-attack","T1046","attack-pattern");check(q.error.empty()&&q.rows.size()==1&&q.rows[0].description.find("quote")!=std::string::npos,"search/extract");
         std::string err;const auto d=detail(db,"enterprise-attack",q.rows[0].id,err);check(err.empty()&&d.find("Synthetic mitigation")!=std::string::npos&&d.find("incoming / mitigates")!=std::string::npos,"relationship detail");
         check(search(db,"enterprise-attack","Historical fixture").rows.empty(),"hide revoked");check(search(db,"enterprise-attack","Historical fixture",{},true).rows.size()==1,"include revoked");

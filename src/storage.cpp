@@ -197,7 +197,7 @@ std::vector<Snapshot> Storage::capture_sessions(QString& error) const {
     auto rows=recent_capture_sessions(path.toUtf8().toStdString(),index_days ? QDateTime::currentMSecsSinceEpoch()-static_cast<qint64>(index_days)*86400000 : 0,message);
     error=QString::fromStdString(message); return rows;
 }
-Storage::~Storage() { stop_recording(); }
+Storage::~Storage() { stop_recording(); finish_evidence(); }
 namespace {
 QString alias_setting(const QString& key) {
     return QStringLiteral("deviceAliases/")+QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(),QCryptographicHash::Sha256).toHex());
@@ -295,14 +295,31 @@ QString Storage::folder(const Volume& v, bool is_raw, bool create) const {
     if (create) QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     return dir;
 }
+bool Storage::remove_expired_capture(const QFileInfo& file) {
+    if(temporary_||portable_root_.isEmpty())return remove_capture(file);
+    const auto name=file.fileName();
+    std::string error;
+    const auto path=audit_path();
+    const auto pinned=path.isEmpty()?std::vector<std::string>{}:audit::protected_segments(path.toUtf8().toStdString(),error);
+    const bool blocked=path.isEmpty()||!error.empty()||retention_held()||
+        std::find(pinned.begin(),pinned.end(),name.toStdString())!=pinned.end()||
+        (evidence_job_.valid()&&evidence_request_.segment==name)||
+        std::any_of(evidence_queue_.begin(),evidence_queue_.end(),[&](const auto& item){return item.segment==name;});
+    if(blocked) {
+        if(!retention_reported_)audit_event(audit::Kind::retention_refused);
+        retention_reported_=true;retention_status_=QStringLiteral("Raw retention held: protected/pending evidence, active incident or unavailable ledger");return false;
+    }
+    if(!remove_capture(file))return false;
+    audit_event(audit::Kind::capture_removed);return true;
+}
 void Storage::prune(const Volume& v, const QString& dir) {
     if (raw_days <= 0 || !available(v, 0)) return;
     const auto cutoff = QDateTime::currentDateTimeUtc().addDays(-raw_days);
-    const auto files = QDir(dir).entryInfoList({QStringLiteral("capture-*.pcap")}, QDir::Files | QDir::NoSymLinks, QDir::Time);
-    unsigned removed = 0;
+    const auto files = QDir(dir).entryInfoList({QStringLiteral("capture-*.pcap")}, QDir::Files | QDir::NoSymLinks, QDir::Time | QDir::Reversed);
+    unsigned removed = 0, examined = 0;
     for (const auto& f : files) {
-        if (removed >= 32) break;
-        if (!QUuid(f.completeBaseName().mid(8)).isNull() && f.lastModified() < cutoff && available(v, 0) && f.canonicalPath() == dir && remove_capture(f)) ++removed;
+        if (removed >= 32 || examined++ >= 192) break;
+        if (!QUuid(f.completeBaseName().mid(8)).isNull() && f.lastModified() < cutoff && available(v, 0) && f.canonicalPath() == dir && remove_expired_capture(f)) ++removed;
     }
 }
 void Storage::start_recording() {
@@ -329,7 +346,7 @@ void Storage::close_segment() {
     const auto name = file_.fileName(); const bool ok = file_.flush(); file_.close();
     if (ok && current_ && available(*current_, 0) && !folder(*current_, true, false).isEmpty()) {
         if (!QFile::rename(name, name.chopped(8))) { ++interrupted; raw_state=StatusTone::error; raw_status = QStringLiteral("Capture retained as partial: final rename failed"); }
-        else { ++completed_segments; last_capture_path_ = name.chopped(8); if (completed_capture) completed_capture(last_capture_path_); }
+        else { ++completed_segments; last_capture_path_ = name.chopped(8); queue_evidence(QFileInfo(last_capture_path_).fileName(),true,false); if (completed_capture) completed_capture(last_capture_path_); }
     } else { ++interrupted; raw_state=StatusTone::error; raw_status = QStringLiteral("Capture retained as partial: volume unavailable or flush failed"); }
     current_.reset();
 }
@@ -363,10 +380,10 @@ void Storage::flush_batch(bool open_empty) {
         if (pass == 1 && !available(v, needed)) {
             const auto cutoff = QDateTime::currentDateTimeUtc().addDays(-pressure_days);
             const auto files = QDir(dir).entryInfoList({QStringLiteral("capture-*.pcap")}, QDir::Files | QDir::NoSymLinks, QDir::Time | QDir::Reversed);
-            unsigned removed = 0;
+            unsigned removed = 0, examined = 0;
             for (const auto& f : files) {
-                if (available(v, needed) || removed >= 16 || !available(v, 0)) break;
-                if (!QUuid(f.completeBaseName().mid(8)).isNull() && f.lastModified() < cutoff && f.canonicalPath() == dir && remove_capture(f)) ++removed;
+                if (available(v, needed) || removed >= 16 || examined++ >= 192 || !available(v, 0)) break;
+                if (!QUuid(f.completeBaseName().mid(8)).isNull() && f.lastModified() < cutoff && f.canonicalPath() == dir && remove_expired_capture(f)) ++removed;
             }
         }
         if (!available(v, needed)) continue;
@@ -384,6 +401,7 @@ void Storage::flush_batch(bool open_empty) {
 }
 void Storage::stop_recording() { const bool was = recording_; flush(); close_segment(); recording_ = false; if (was && raw_state==StatusTone::success)raw_state=StatusTone::notice; if (was) raw_status = QStringLiteral("Stopped · ") + raw_status + (written_packets == 0 ? QStringLiteral(" · No packets written") : QString{}); }
 void Storage::maintain() {
+    retention_status_.clear();
     const auto provenance=capture_provenance_path();
     if (index_days>0 && !provenance.isEmpty() && QFileInfo(provenance).isFile() && !QFileInfo(provenance).isSymLink()) {
         std::string error;
@@ -405,6 +423,7 @@ void Storage::maintain() {
             index_tone=StatusTone::warning; index_status = QStringLiteral("Indexed retention not completed: ") + v.path;
         }
     }
+    if(retention_status_.isEmpty())retention_reported_=false;
 }
 bool Storage::save(const QString& scope, const QByteArray& data) {
     const auto now = QDateTime::currentMSecsSinceEpoch(); std::string error;

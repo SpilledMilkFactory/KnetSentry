@@ -15,6 +15,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QCryptographicHash>
 #include <QGroupBox>
 #include <QHeaderView>
 #include <QItemSelectionModel>
@@ -210,13 +211,17 @@ bool CvePage::usable_for_import() {
 void CvePage::import_file(const QString& filename) {
     if(busy_||bulk_||!usable_for_import()) return;
     const QFileInfo info(filename); if(!info.isFile()||info.size()<=0||info.size()>limit) { status_message(status_,StatusTone::warning,QStringLiteral("Select an uncompressed NVD JSON page of at most 16 MiB.")); return; }
+    if(operational_event)operational_event(audit::Kind::catalog_started,is_match()?3:is_cpe()?2:1);
     set_busy(true); status_message(status_,StatusTone::notice,QStringLiteral("Importing local NVD JSON page…"));
     const auto path=path_.toStdString();
     job_=std::async(std::launch::async,[path,filename,cpe_mode=is_cpe(),match_mode=is_match()] {
         Result r; r.kind=Result::Kind::imported;
         QFile file(filename);
         if(!file.open(QIODevice::ReadOnly)) r.imported.error="Cannot read JSON file";
-        else { const auto data=file.read(limit+1); if(file.error()!=QFileDevice::NoError||data.size()>limit||!file.atEnd()) r.imported.error="JSON page unreadable or too large"; else r.imported=match_mode?cpe_match::import_page(path,data.toStdString()):cpe_mode?cpe::import_page(path,data.toStdString()):cve::import_page(path,data.toStdString()); }
+        else { const auto data=file.read(limit+1); if(file.error()!=QFileDevice::NoError||data.size()>limit||!file.atEnd()) r.imported.error="JSON page unreadable or too large"; else {
+            r.imported=match_mode?cpe_match::import_page(path,data.toStdString()):cpe_mode?cpe::import_page(path,data.toStdString()):cve::import_page(path,data.toStdString());
+            if(r.imported.error.empty())r.receipt={0,QDateTime::currentMSecsSinceEpoch(),data.size(),match_mode?3:cpe_mode?2:1,QCryptographicHash::hash(data,QCryptographicHash::Sha256).toHex().toStdString()};
+        } }
         return r;
     }); poll_.start();
 }
@@ -289,6 +294,7 @@ void CvePage::begin_bulk(bool modified) {
     if(is_match()||local_only()||busy_||bulk_||!remote_available()||!usable_for_import())return;
     if(QMessageBox::question(this,QStringLiteral("Download public NVD data"),QStringLiteral("Download all NVD pages starting at the displayed offset? This may require gigabytes of free space and many requests. Only public pagination is sent. You can stop after any page."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
     if(!remote_available())return;
+    if(operational_event)operational_event(audit::Kind::catalog_started,is_cpe()?2:1);
     active_remote_=this;bulk_=true;stopping_=false;modified_=false;bulk_count_=is_cpe()?2000:500;bulk_retries_=0;bulk_offset_=offset_->value();
     full_start_=bulk_offset_==0?QDateTime::currentDateTimeUtc():QDateTime{}; automatic_run_=false;
     set_busy(true);bulk_page();
@@ -348,6 +354,7 @@ void CvePage::begin_sync(bool automatic) {
     if(!baseline.isValid()||baseline>now||baseline.date().year()<1990){status_message(status_,StatusTone::warning,QStringLiteral("Invalid or future catalog baseline; no synchronization started."));return;}
     if(!automatic&&QMessageBox::question(this,QStringLiteral("Sync public NVD catalog"),QStringLiteral("Fetch new and modified records since %1 UTC with a two-day overlap? Only public dates and pagination are sent. Existing newer records are preserved.").arg(baseline.toString(Qt::ISODate)),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
     if(!remote_available()||busy_||bulk_)return;
+    if(operational_event)operational_event(audit::Kind::catalog_started,is_cpe()?2:1);
     active_remote_=this;bulk_=true;stopping_=false;modified_=true;full_start_={};bulk_count_=is_cpe()?2000:500;bulk_retries_=0;
     sync_target_=now;automatic_run_=automatic;sync_received_=0;sync_changed_=0;sync_window(baseline.addDays(-2));set_busy(true);bulk_page();
 }
@@ -381,6 +388,7 @@ bool CvePage::retry_bulk_page(bool timeout, bool transient, qint64 retry_after, 
     bulk_page(); return true;
 }
 void CvePage::end_bulk(const QString& message, StatusTone tone) {
+    if(operational_event)operational_event(tone==StatusTone::success?audit::Kind::catalog_completed:audit::Kind::catalog_fault,is_cpe()?2:1);
     bulk_timer_.stop(); bulk_=false; stopping_=false; full_start_={}; sync_target_={}; automatic_run_=false;
     if(tone==StatusTone::error&&auto_sync_->isChecked())auto_sync_->setChecked(false);
     if(active_remote_==this) active_remote_=nullptr;
@@ -390,6 +398,7 @@ void CvePage::end_bulk(const QString& message, StatusTone tone) {
     set_busy(false); start_search(false);
 }
 void CvePage::request_page(const QUrl& url, int offset, int count) {
+    if(!bulk_&&operational_event)operational_event(audit::Kind::catalog_started,is_match()?3:is_cpe()?2:1);
     QNetworkRequest request(url); request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
     request.setAttribute(QNetworkRequest::CookieLoadControlAttribute,QNetworkRequest::Manual); request.setAttribute(QNetworkRequest::CookieSaveControlAttribute,QNetworkRequest::Manual);
     request.setRawHeader("Accept","application/json");
@@ -435,7 +444,7 @@ void CvePage::request_page(const QUrl& url, int offset, int count) {
                 if(retry_bulk_page(timeout,transient&&!too_large_,retry_after,error)) return;
                 const auto reason=retry_after<0||retry_after>cve::max_retry_after_seconds?QStringLiteral(" Server Retry-After is invalid or exceeds five minutes; respect the server delay before resuming."):bulk_retries_>=cve::max_retries?QStringLiteral(" Retry budget exhausted."):QStringLiteral(" No eligible automatic recovery.");
                 end_bulk(stopping_?QStringLiteral("Download stopped"):error+reason,stopping_?StatusTone::notice:StatusTone::error);
-            } else { const bool cancelled=stopping_;stopping_=false;set_busy(false); status_message(status_,cancelled?StatusTone::notice:StatusTone::error,cancelled?QStringLiteral("Request stopped; no page committed."):error+QStringLiteral(" No automatic retry for individual lookups.")); }
+            } else { if(operational_event)operational_event(audit::Kind::catalog_fault,is_match()?3:is_cpe()?2:1); const bool cancelled=stopping_;stopping_=false;set_busy(false); status_message(status_,cancelled?StatusTone::notice:StatusTone::error,cancelled?QStringLiteral("Request stopped; no page committed."):error+QStringLiteral(" No automatic retry for individual lookups.")); }
             return;
         }
         auto bytes=std::move(received_); start_import(std::move(bytes),offset,count);
@@ -460,7 +469,7 @@ void CvePage::complete() {
     try {
         auto r=job_.get(); set_busy(false);
         if(r.kind==Result::Kind::imported) {
-            if(!r.imported.error.empty()) { const auto error=QStringLiteral("Import failed; no page committed: ")+q(r.imported.error); if(bulk_) end_bulk(error,StatusTone::error); else status_message(status_,StatusTone::error,error); return; }
+            if(!r.imported.error.empty()) { const auto error=QStringLiteral("Import failed; no page committed: ")+q(r.imported.error); if(bulk_) end_bulk(error,StatusTone::error); else {if(operational_event)operational_event(audit::Kind::catalog_fault,is_match()?3:is_cpe()?2:1);status_message(status_,StatusTone::error,error);} return; }
             if(bulk_) {
                 if(r.imported.next>std::numeric_limits<int>::max()) { end_bulk(QStringLiteral("NVD offset exceeded supported range"),StatusTone::error); return; }
                 if(modified_){sync_received_+=r.imported.received;sync_changed_+=r.imported.changed;}
@@ -492,6 +501,8 @@ void CvePage::complete() {
                 status_message(status_,StatusTone::success,QStringLiteral("Committed through offset %1 of %2. Waiting for next NVD request…").arg(bulk_offset_).arg(static_cast<qlonglong>(r.imported.total)));
                 set_busy(true); bulk_page(); return;
             }
+            if(r.receipt.bytes>0&&import_receipt)import_receipt(r.receipt);
+            else if(operational_event)operational_event(audit::Kind::catalog_completed,is_match()?3:is_cpe()?2:1);
             status_message(status_,StatusTone::success,QStringLiteral("Imported at %1 UTC · %2 received · %3 new/updated · source next offset %4 of %5. Unchanged/older records preserved.").arg(QDateTime::currentDateTimeUtc().toString(Qt::ISODate)).arg(r.imported.received).arg(r.imported.changed).arg(static_cast<qlonglong>(r.imported.next)).arg(static_cast<qlonglong>(r.imported.total)));
             // The offset is informational: the imported page may belong to another query.
             start_search(false);

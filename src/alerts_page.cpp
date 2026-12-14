@@ -119,6 +119,7 @@ void AlertsPage::prepare_history_session(const QString& id,qint64 started_ms) {
 }
 void AlertsPage::flush_history(bool final) {
     // A single GUI consumer; the capture worker only enqueues small summaries.
+    const bool previously_failed=!history_error_.isEmpty();
     const auto iterations=final?ContinuousDetection::history_limit/ContinuousDetection::history_batch_limit:1u;
     for (std::size_t idx=0;idx<iterations;++idx) {
         const auto batch=detection_->history_batch();
@@ -130,6 +131,7 @@ void AlertsPage::flush_history(bool final) {
         }
         detection_->acknowledge_history(batch.size()); history_error_.clear();
     }
+    if(previously_failed!=!history_error_.isEmpty())storage_.audit_event(history_error_.isEmpty()?audit::Kind::history_recovered:audit::Kind::history_fault);
     const auto counts=detection_->history_stats();
     status_message(history_status_,!history_error_.isEmpty()||counts.refused?StatusTone::warning:StatusTone::notice,
         QStringLiteral("History since launch: %1 committed · %2 pending / 512 · %3 refused. %4")
@@ -138,7 +140,7 @@ void AlertsPage::flush_history(bool final) {
 void AlertsPage::show_history() {
     QDialog dialog(this); dialog.setWindowTitle(QStringLiteral("Persistent alert history and incidents")); dialog.resize(1250,700);
     auto* layout=new QVBoxLayout(&dialog);
-    auto* note=new QLabel(QStringLiteral("Locally stored transport review alerts only. Incident state is an operator decision, not proof of compromise. IDs and evidence ordinals belong to the original session, not saved Traffic. Limit 4096 alerts; active incidents protected. Explicit deletion of alert-only or resolved rows also removes their transition history. Up to 64 most recent transitions per incident; no automatic deletion of alert rows."),&dialog);
+    auto* note=new QLabel(QStringLiteral("Locally stored transport review alerts only. Incident state is an operator decision, not proof of compromise. IDs and evidence ordinals belong to the original session, not saved Traffic. Open incidents hold automatic raw deletion; indexed metadata is not pinned. Limit 4096 alerts; active incidents protected. Explicit deletion of alert-only or resolved rows also removes their transition history. Up to 64 most recent transitions per incident; no automatic deletion of alert rows."),&dialog);
     note->setWordWrap(true);layout->addWidget(note);
     auto* status=new QLabel(&dialog); status->setWordWrap(true); status->setObjectName(QStringLiteral("alertHistoryStatus"));layout->addWidget(status);
     auto* table=new QTableWidget(0,8,&dialog);table->setObjectName(QStringLiteral("alertHistoryTable"));install_table_copy_menu(table);
@@ -179,11 +181,11 @@ void AlertsPage::show_history() {
         table->clearSelection();table->setCurrentItem(nullptr);if(selected_row>=0){table->setCurrentCell(selected_row,0);table->selectRow(selected_row);}older->setEnabled(page.more&&!page.rows.empty());
         status_message(status,page.error.empty()?StatusTone::notice:StatusTone::error,page.error.empty()?QStringLiteral("%1 rows (up to 200 per page). %2").arg(number_text(page.rows.size()),history_error_):QString::fromStdString(page.error));select();
     };
-    const auto transition=[&](IncidentState state) {const auto* row=selected();if(!row)return;const auto key=row->key;std::string error;const auto path=storage_.alert_history_path(true);if(!transition_incident(path.toUtf8().toStdString(),key,row->version,state,QDateTime::currentMSecsSinceEpoch(),error)){status_message(status,StatusTone::error,QString::fromStdString(error));return;}refresh(cursor,key);};
+    const auto transition=[&](IncidentState state) {const auto* row=selected();if(!row)return;const auto key=row->key;std::string error;const auto path=storage_.alert_history_path(true);if(!transition_incident(path.toUtf8().toStdString(),key,row->version,state,QDateTime::currentMSecsSinceEpoch(),error)){status_message(status,StatusTone::error,QString::fromStdString(error));return;}storage_.audit_event(state==IncidentState::open?audit::Kind::incident_open:state==IncidentState::investigating?audit::Kind::incident_investigating:audit::Kind::incident_resolved,key);refresh(cursor,key);};
     connect(table,&QTableWidget::itemSelectionChanged,&dialog,select);connect(newest,&QPushButton::clicked,&dialog,[&]{const auto* row=selected();refresh(0,row?row->key:0);});connect(older,&QPushButton::clicked,&dialog,[&]{if(!page.rows.empty())refresh(page.rows.back().key,0);});
     connect(open_button,&QPushButton::clicked,&dialog,[&]{transition(IncidentState::open);});connect(investigate,&QPushButton::clicked,&dialog,[&]{transition(IncidentState::investigating);});connect(resolve,&QPushButton::clicked,&dialog,[&]{transition(IncidentState::resolved);});
-    connect(remove,&QPushButton::clicked,&dialog,[&]{const auto* row=selected();if(!row)return;const auto key=row->key,version=row->version;if(QMessageBox::question(&dialog,QStringLiteral("Delete history"),QStringLiteral("Permanently delete this history row and its incident transitions? Other retained evidence is unchanged."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;std::string error;if(!delete_history_row(storage_.alert_history_path(true).toUtf8().toStdString(),key,version,error)){status_message(status,StatusTone::error,QString::fromStdString(error));return;}refresh(cursor,0);});
-    connect(prune,&QPushButton::clicked,&dialog,[&]{if(QMessageBox::question(&dialog,QStringLiteral("Prune history"),QStringLiteral("Permanently delete up to 100 oldest alert-only or resolved rows and their transition histories? Open and investigating incidents are protected."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;std::size_t removed{};std::string error;if(!prune_oldest_history(storage_.alert_history_path(true).toUtf8().toStdString(),removed,error)){status_message(status,StatusTone::error,QString::fromStdString(error));return;}refresh(0,0);status_message(status,StatusTone::notice,QStringLiteral("Removed %1 eligible rows. %2").arg(number_text(removed),history_error_));});
+    connect(remove,&QPushButton::clicked,&dialog,[&]{const auto* row=selected();if(!row)return;const auto key=row->key,version=row->version;if(QMessageBox::question(&dialog,QStringLiteral("Delete history"),QStringLiteral("Permanently delete this history row and its incident transitions? Other retained evidence is unchanged."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;std::string error;if(!delete_history_row(storage_.alert_history_path(true).toUtf8().toStdString(),key,version,error)){status_message(status,StatusTone::error,QString::fromStdString(error));return;}storage_.audit_event(audit::Kind::history_deleted,key);refresh(cursor,0);});
+    connect(prune,&QPushButton::clicked,&dialog,[&]{if(QMessageBox::question(&dialog,QStringLiteral("Prune history"),QStringLiteral("Permanently delete up to 100 oldest alert-only or resolved rows and their transition histories? Open and investigating incidents are protected."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;std::size_t removed{};std::string error;if(!prune_oldest_history(storage_.alert_history_path(true).toUtf8().toStdString(),removed,error)){status_message(status,StatusTone::error,QString::fromStdString(error));return;}storage_.audit_event(audit::Kind::history_pruned,static_cast<std::int64_t>(removed));refresh(0,0);status_message(status,StatusTone::notice,QStringLiteral("Removed %1 eligible rows. %2").arg(number_text(removed),history_error_));});
     connect(vulnerability,&QPushButton::clicked,&dialog,[&]{
         const auto* row=selected();if(!row)return;
         const auto source=parse_address(row->source),destination=parse_address(row->destination);if(!source||!destination)return;

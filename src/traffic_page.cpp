@@ -432,8 +432,8 @@ void TrafficPage::finished() {
         return;
     }
     poll_.stop();
-    try { const auto result=job_.get(); status_message(status_,result.tone,result.message); }
-    catch (const std::exception& e) { status_message(status_,StatusTone::error,QStringLiteral("Indexing failed: ") + QString::fromUtf8(e.what())); }
+    try { const auto result=job_.get(); storage_.audit_event(result.tone>=StatusTone::warning||stop_->load()?audit::Kind::index_fault:audit::Kind::index_completed); status_message(status_,result.tone,result.message); }
+    catch (const std::exception& e) { storage_.audit_event(audit::Kind::index_fault); status_message(status_,StatusTone::error,QStringLiteral("Indexing failed: ") + QString::fromUtf8(e.what())); }
     stop_.reset(); start_->setEnabled(true); cancel_->setEnabled(false);
     const auto old_path = locations_->currentData().toString(); refresh_locations();
     if (!live_->isChecked() && (!older_page_ || old_path != locations_->currentData().toString() || storage_.index_days > 0)) show_page(false);

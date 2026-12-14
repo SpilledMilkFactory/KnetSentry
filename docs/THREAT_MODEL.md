@@ -55,3 +55,8 @@ Every implementation PR preserves existing strict warnings, named CTest inventor
 ## RECLAIM-02 verification update
 
 TB-P07/10, TH-P04/08/15: lazy typed projection is now implemented for supported existing sources. `traffic_core` checks source identity/time semantics, bounds, unknowns, IPv6/VLAN, consent and redaction. `map_refresh` covers retained and live previews and explicit local file writer eligibility. The [normalization contract](EVENT_NORMALIZATION.md) documents remaining local export, stale evidence and incomplete-schema risks; normalized output is not an attack verdict. Workstation and hosted qualification pending; log import, cryptographic integrity and full adversarial validation remain subsequent work.
+
+
+## RECLAIM-03 operational audit and evidence protection
+
+See [Operational audit, evidence integrity and retention](OPERATIONAL_AUDIT.md) for the current bounded local journal, SHA-256 baselines and import receipts, explicit raw protection, conservative active-incident hold and limitations. Existing privacy/authorization and raw/indexed storage contracts remain. Journal failures are visible; raw automatic deletion is refused if protection state is unavailable. Indexed rows are not individually pinned. Native workstation qualification and SUSTAIN-01–08 remain pending as applicable.

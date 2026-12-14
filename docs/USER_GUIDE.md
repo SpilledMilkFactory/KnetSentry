@@ -427,3 +427,8 @@ Close KnetSentry before backing up, editing or restoring its INI. Keep a private
 ## RECLAIM-02 — normalized evidence preview
 
 Use the new Preview normalized controls on existing Traffic, flow, protocol, Alerts, history, saved asset, historical software and capture-session views. The [mapping and export guide](EVENT_NORMALIZATION.md) explains source identities and limitations. Live and computed views are preview-only; DNS names, raw payload and free-form protocol summaries are omitted. Retained records offer a separate default-No local export approval and directory selection; exported copies may contain private network evidence and are not subject to automatic retention. The JSON is a partial OCSF 1.4.0-aligned KnetSentry envelope, not conformant upstream OCSF. No capture or discovery starts from preview.
+
+
+## RECLAIM-03 operational audit and evidence protection
+
+See [Operational audit, evidence integrity and retention](OPERATIONAL_AUDIT.md) for the current bounded local journal, SHA-256 baselines and import receipts, explicit raw protection, conservative active-incident hold and limitations. Existing privacy/authorization and raw/indexed storage contracts remain. Journal failures are visible; raw automatic deletion is refused if protection state is unavailable. Indexed rows are not individually pinned. Native workstation qualification and SUSTAIN-01–08 remain pending as applicable.

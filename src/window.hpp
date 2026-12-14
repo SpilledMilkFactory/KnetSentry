@@ -136,7 +136,9 @@ private:
     TrafficPage* traffic_page_{};
     AlertsPage* alerts_page_{};
     void update_alert_scope();
-    QTimer save_tick_;
+    QTimer save_tick_, audit_tick_;
+    QLabel* dashboard_audit_{};
+    bool recording_fault_reported_{};
     bool dirty_{}, restoring_{};
     QJsonArray last_traffic_;
     QLabel *dashboard_summary_{}, *dashboard_capture_{}, *dashboard_storage_{}, *dashboard_discovery_{};
