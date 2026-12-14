@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "identity_core.hpp"
 #include "dhcp.hpp"
+#include "asset_regressions.hpp"
 #include <iostream>
 #include <stdexcept>
 namespace {
@@ -15,6 +16,8 @@ std::string answer(ks::identity::NameProtocol p,ks::Ip a,std::uint16_t id,const 
 int main(){
     using namespace ks::identity;
     try {
+        asset_core_regressions();
+        std::cout<<"Scoped asset event-time claims, conflict, expiry, VLAN/IPv6 and sampled flow boundaries: PASS\n";
         auto s=identify(22,"SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u7\r\n");
         check(s.protocol=="SSH"&&s.product==Product{"openbsd","openssh","9.2p1"},"SSH product and full version");
         check(identify(2222,"SSH-2.0-OtherSoftware\r\n").protocol=="SSH"&&!identify(2222,"SSH-2.0-OtherSoftware\r\n").product,"unknown SSH product");

@@ -271,3 +271,8 @@ The portable `ks_core` now exposes `ks::events` typed adapters for existing pack
 ## RECLAIM-03 operational audit and evidence protection
 
 See [Operational audit, evidence integrity and retention](OPERATIONAL_AUDIT.md) for the current bounded local journal, SHA-256 baselines and import receipts, explicit raw protection, conservative active-incident hold and limitations. Existing privacy/authorization and raw/indexed storage contracts remain. Journal failures are visible; raw automatic deletion is refused if protection state is unavailable. Indexed rows are not individually pinned. Native workstation qualification and SUSTAIN-01–08 remain pending as applicable.
+
+
+## RECLAIM-04 — scoped asset history
+
+See [Scoped asset observations and relationships](ASSET_HISTORY.md). Separate opt-in local bounded history records new acquisition-scoped discovery/DHCP claims and sampled IPv4/IPv6 communication relationships; no IP-only identity, no routed MAC inference, no retroactive backfill, no automatic product attribution. Exact event-time queries preserve ambiguity and expiry. Existing evidence schemas and approval boundaries remain. Native qualification pending; physical campaign unchanged.

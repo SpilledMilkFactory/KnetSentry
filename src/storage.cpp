@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "storage.hpp"
+#include <QJsonArray>
+#include <QJsonDocument>
 #include "portable_config.hpp"
 #include "portable_appearance.hpp"
 #include <QCryptographicHash>
@@ -402,6 +404,10 @@ void Storage::flush_batch(bool open_empty) {
 void Storage::stop_recording() { const bool was = recording_; flush(); close_segment(); recording_ = false; if (was && raw_state==StatusTone::success)raw_state=StatusTone::notice; if (was) raw_status = QStringLiteral("Stopped · ") + raw_status + (written_packets == 0 ? QStringLiteral(" · No packets written") : QString{}); }
 void Storage::maintain() {
     retention_status_.clear();
+    const auto asset=asset_path();
+    if(!asset.isEmpty()&&QFileInfo::exists(asset)) {
+        std::string error;if(!assets::prune(asset.toUtf8().toStdString(),QDateTime::currentMSecsSinceEpoch(),error))asset_gap();
+    }
     const auto provenance=capture_provenance_path();
     if (index_days>0 && !provenance.isEmpty() && QFileInfo(provenance).isFile() && !QFileInfo(provenance).isSymLink()) {
         std::string error;
@@ -449,7 +455,7 @@ std::optional<Snapshot> Storage::load(const QString& scope) {
     }
     return latest;
 }
-bool Storage::save_history(const QString& key,const std::vector<SoftwareRow>& rows) {
+bool Storage::save_history(const QString& key,const std::vector<SoftwareRow>& rows,const QString& asset_scope) {
     if(key.isEmpty()||rows.empty())return false;
     for(const auto& v:indexed){
         if(!available(v,static_cast<qint64>(reserve_mib)*1024*1024+2*1024*1024))continue;
@@ -458,6 +464,14 @@ bool Storage::save_history(const QString& key,const std::vector<SoftwareRow>& ro
         std::string error;
         if(save_software(path.toUtf8().toStdString(),key.toStdString(),rows,error)){
             QFile::setPermissions(path,QFileDevice::ReadOwner|QFileDevice::WriteOwner);
+            if(asset_history_requested&&!asset_scope.isEmpty()) {
+                std::vector<assets::Observation> references;
+                for(const auto& row:rows) {
+                    const auto ref=QJsonDocument(QJsonArray{path,QString::fromStdString(row.id),key}).toJson(QJsonDocument::Compact).toStdString();
+                    references.push_back({asset_scope.toUtf8().toStdString(),row.address,{}, {},ref,assets::Kind::software,0,0,0,row.at,row.at,0,0});
+                }
+                save_assets(references);
+            }
             return true;
         }
     }

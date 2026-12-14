@@ -60,3 +60,10 @@ TB-P07/10, TH-P04/08/15: lazy typed projection is now implemented for supported 
 ## RECLAIM-03 operational audit and evidence protection
 
 See [Operational audit, evidence integrity and retention](OPERATIONAL_AUDIT.md) for the current bounded local journal, SHA-256 baselines and import receipts, explicit raw protection, conservative active-incident hold and limitations. Existing privacy/authorization and raw/indexed storage contracts remain. Journal failures are visible; raw automatic deletion is refused if protection state is unavailable. Indexed rows are not individually pinned. Native workstation qualification and SUSTAIN-01–08 remain pending as applicable.
+
+
+## RECLAIM-04 — scoped asset history
+
+See [Scoped asset observations and relationships](ASSET_HISTORY.md). Separate opt-in local bounded history records new acquisition-scoped discovery/DHCP claims and sampled IPv4/IPv6 communication relationships; no IP-only identity, no routed MAC inference, no retroactive backfill, no automatic product attribution. Exact event-time queries preserve ambiguity and expiry. Existing evidence schemas and approval boundaries remain. Native qualification pending; physical campaign unchanged.
+
+Identity ambiguity and stale claims: exact acquisition scope, source type, time bounds and independent MAC claims; incomplete query, absent evidence and conflict do not establish identity. Resource exhaustion: bounded rows, transactions, sampling and page budgets, with gaps surfaced. Sensitive data: separate session-local opt-in, no names or payload, private local history and explicit clear. Hostile local administrator, identical reused acquisition context, dropped/expired evidence and clock changes remain outside proof guarantees.

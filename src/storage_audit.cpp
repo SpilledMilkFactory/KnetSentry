@@ -8,6 +8,50 @@
 #include <algorithm>
 #include <chrono>
 namespace ks {
+QString Storage::asset_path(bool write) const {
+    if(temporary_||portable_root_.isEmpty()||!portable_ready()||!configuration_ok_)return {};
+    const auto path=QDir(portable_root_).filePath(QStringLiteral("asset_history.sqlite"));
+    for(const auto& suffix:{QString{},QStringLiteral("-journal"),QStringLiteral("-wal"),QStringLiteral("-shm")}) {
+        const QFileInfo info(path+suffix);
+        if(info.isSymLink()||(info.exists()&&!info.isFile()))return {};
+    }
+    if(write) {
+        const QStorageInfo disk(portable_root_);
+        if(!disk.isValid()||!disk.isReady()||disk.bytesAvailable()<static_cast<qint64>(reserve_mib)*1024*1024+4*1024*1024)return {};
+        if(!QFileInfo::exists(path)) {
+            QFile file(path);
+            if(!file.open(QIODevice::WriteOnly|QIODevice::NewOnly)||!file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner))return {};
+        }
+    }
+    return path;
+}
+QString Storage::asset_status() const {
+    return QStringLiteral("Asset history: %1 · 30 days / 4096 observations · incomplete/refused batches since launch %2")
+        .arg(asset_history_requested?QStringLiteral("requested for next approval"):QStringLiteral("collection off"))
+        .arg(static_cast<qulonglong>(asset_failures_));
+}
+bool Storage::save_assets(const std::vector<assets::Observation>& rows) {
+    if(rows.empty())return true;
+    if(!asset_history_requested||temporary_)return false;
+    std::string error;
+    if(!assets::append(asset_path(true).toUtf8().toStdString(),rows,QDateTime::currentMSecsSinceEpoch(),error)){asset_gap();return false;}
+    return true;
+}
+bool Storage::clear_assets() {
+    if(asset_history_requested)return false;
+    const auto path=asset_path();if(path.isEmpty())return false;
+    if(!QFileInfo::exists(path))return true;
+    std::string error;
+    if(asset_path(true).isEmpty()||!assets::clear(path.toUtf8().toStdString(),error)){asset_gap();return false;}
+    return true;
+}
+assets::Page Storage::asset_page(const assets::Query& query) const {
+    if(!assets::valid_query(query))return {{},false,"Invalid asset history filter or time"};
+    const auto path=asset_path();
+    if(path.isEmpty())return {{},false,"Asset history unavailable"};
+    if(!QFileInfo::exists(path))return {};
+    return assets::query(path.toUtf8().toStdString(),query);
+}
 QString Storage::audit_path(bool write) const {
     if(temporary_||portable_root_.isEmpty()||!portable_ready())return {};
     const auto path=QDir(portable_root_).filePath(QStringLiteral("operational_audit.sqlite"));
