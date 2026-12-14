@@ -8,6 +8,23 @@
 #include <algorithm>
 #include <chrono>
 namespace ks {
+QString Storage::local_log_path(bool write) const {
+    if(temporary_||portable_root_.isEmpty()||!portable_ready()||!configuration_ok_)return {};
+    const auto path=QDir(portable_root_).filePath(QStringLiteral("local_logs.sqlite"));
+    for(const auto& suffix:{QString{},QStringLiteral("-journal"),QStringLiteral("-wal"),QStringLiteral("-shm")}) {
+        const QFileInfo info(path+suffix);
+        if(info.isSymLink()||(info.exists()&&!info.isFile()))return {};
+    }
+    if(write) {
+        const QStorageInfo disk(portable_root_);
+        if(!disk.isValid()||!disk.isReady()||disk.bytesAvailable()<static_cast<qint64>(reserve_mib)*1024*1024+8*1024*1024)return {};
+        if(!QFileInfo::exists(path)) {
+            QFile file(path);
+            if(!file.open(QIODevice::WriteOnly|QIODevice::NewOnly)||!file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner))return {};
+        }
+    }
+    return path;
+}
 QString Storage::asset_path(bool write) const {
     if(temporary_||portable_root_.isEmpty()||!portable_ready()||!configuration_ok_)return {};
     const auto path=QDir(portable_root_).filePath(QStringLiteral("asset_history.sqlite"));

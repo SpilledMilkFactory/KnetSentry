@@ -107,3 +107,8 @@ See [current threat model and risk/verification matrix](docs/THREAT_MODEL.md) an
 ## RECLAIM-02 normalized evidence and export
 
 The [normalization contract](docs/EVENT_NORMALIZATION.md) covers TB-P01/04/07/10 and TH-P04/08/10/15. The typed adapters validate bounded source data, retain provenance and omit raw payload, passive DNS names and free-form application evidence. Live and computed observations cannot use the export writer. Eligible retained records require explicit separate approval and a selected directory, and produce a unique file; no network egress or overwrite. Files may disclose private endpoint identities, paths and observations and are outside source retention. No claim of OCSF schema conformance, verified device identity, cryptographic integrity, crash-atomic export or native platform ACL qualification.
+
+
+## RECLAIM-05 — authorized local log ingestion
+
+Dashboard **Import and review authorized local logs...** offers bounded, explicitly selected RFC 3164/5424 subset and endpoint security TSV v1 files. Preview separately from durable retention. Source, time and outcome are claims, not verified asset identity or compromise. The separate private `local_logs.sqlite` stores only minimized fields and SHA-256 provenance (4096 rows, 30 days by import time, 200 per page); no raw messages, collection service or new privilege. See [authorized local log imports](docs/LOCAL_LOG_IMPORT.md) for exact format, privacy, resource, time and trust contracts. Detection and unified search follow RECLAIM-06/07. Native desktop and sustained physical qualification remain separate.
