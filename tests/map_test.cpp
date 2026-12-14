@@ -11,6 +11,7 @@
 #include "table_copy_menu.hpp"
 #include "portable_appearance.hpp"
 #include "normalized_dialog.hpp"
+#include "asset_scope.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QShortcut>
@@ -459,6 +460,16 @@ struct WindowTest {
         w.set_capture_status(StatusTone::notice,QStringLiteral("Capture stopped · no traffic measured"),false);
         check(w.capture_status_->isHidden()&&!w.capture_idle_status_->isHidden()); w.update_dashboard();
         std::cout<<"Full-width capture diagnostics, compact idle state and status provenance: PASS\n";
+        // Keep mouse, keyboard and direct menu paths on one exact action contract.
+        const auto check_device_menu = [](const QMenu& menu, bool alias_enabled, bool scoped) {
+            const auto actions = menu.actions();
+            check(actions.size() == 5);
+            check(actions.at(0)->objectName() == QStringLiteral("editDeviceAlias") && actions.at(0)->isEnabled() == alias_enabled);
+            check(actions.at(1)->objectName() == QStringLiteral("inspectDeviceServices") && actions.at(1)->isEnabled() == scoped);
+            check(actions.at(2)->objectName() == QStringLiteral("showDeviceSavedTraffic") && actions.at(2)->isEnabled());
+            check(actions.at(3)->objectName() == QStringLiteral("showScopedAssetHistory") && actions.at(3)->isEnabled() == scoped);
+            check(actions.at(4)->objectName() == QStringLiteral("normalizeSavedAsset") && actions.at(4)->isEnabled() == scoped);
+        };
         {
             QGraphicsScene fixture_scene;
             fixture_scene.setSceneRect(0,0,1600,1600);
@@ -485,11 +496,8 @@ struct WindowTest {
                 QCoreApplication::sendEvent(fixture_view.viewport(),&event);
             };
             QTimer::singleShot(0,&fixture_view,[&]{
-                auto* menu=fixture_view.findChild<QMenu*>(); check(menu&&menu->actions().size()==4);
-                check(menu->actions().front()->objectName()==QStringLiteral("editDeviceAlias")&&menu->actions().front()->isEnabled());
-                check(menu->actions().at(1)->objectName()==QStringLiteral("inspectDeviceServices")&&menu->actions().at(1)->isEnabled());
-                check(menu->actions().at(2)->objectName()==QStringLiteral("showDeviceSavedTraffic")&&menu->actions().at(2)->isEnabled());
-                check(menu->actions().at(3)->objectName()==QStringLiteral("normalizeSavedAsset")&&menu->actions().at(3)->isEnabled());
+                auto* menu=fixture_view.findChild<QMenu*>(); check(menu);
+                check_device_menu(*menu, true, true);
                 menu->close();
             });
             context(fixture_view.mapFromScene(card->sceneBoundingRect().center()));
@@ -503,14 +511,15 @@ struct WindowTest {
         }
         // Keyboard action opens the same scoped device menu, not a new approval path.
         w.select(a);
-        QTimer::singleShot(0,&w,[&]{auto* menu=w.findChild<QMenu*>();check(menu&&menu->actions().size()==4&&menu->actions().at(1)->objectName()==QStringLiteral("inspectDeviceServices"));menu->close();});
+        QTimer::singleShot(0,&w,[&]{auto* menu=w.findChild<QMenu*>();check(menu);check_device_menu(*menu, true, true);menu->close();});
         shortcut(w.view_,QStringLiteral("Shift+F10"));check(w.selected_==a);
         // A menu captures the clicked identity, not a later selection. Unknown MACs cannot edit.
         w.ensure(b);
         {
             QMenu unknown; w.device_menu(unknown,b);
-            check(unknown.actions().size()==4&&!unknown.actions().front()->isEnabled()&&unknown.actions().at(1)->isEnabled()&&unknown.actions().at(2)->isEnabled());
-            QMenu known; w.device_menu(known,a); check(w.selected_==a&&known.actions().front()->isEnabled());
+            check_device_menu(unknown, false, true);
+            QMenu known; w.device_menu(known,a); check(w.selected_==a);
+            check_device_menu(known, true, true);
             w.select(b);
             QTimer::singleShot(0,&w,[&]{
                 auto* dialog=w.findChild<QInputDialog*>(); check(dialog&&dialog->labelText().contains(QStringLiteral("192.168.1.2"))); dialog->reject();
@@ -524,6 +533,25 @@ struct WindowTest {
             check(address_filter->maxLength()==39);
             std::cout<<"Scoped device Traffic navigation using stable dual-stack address control: PASS\n";
             tabs->setCurrentIndex(1);
+            // History is offline and uses the clicked address and exact discovery scope,
+            // even after another device has been selected.
+            check(w.displayed_lan_.has_value());
+            const auto expected_asset_scope = asset_lan_scope(*w.displayed_lan_);
+            QTimer::singleShot(0,&w,[&]{
+                auto* history=w.findChild<QDialog*>(QStringLiteral("assetHistoryDialog"));check(history);
+                auto* scope_filter=history->findChild<QLineEdit*>(QStringLiteral("assetScopeFilter"));
+                auto* asset_address=history->findChild<QLineEdit*>(QStringLiteral("assetAddressFilter"));
+                auto* mac_filter=history->findChild<QLineEdit*>(QStringLiteral("assetMacFilter"));
+                check(scope_filter&&scope_filter->text()==expected_asset_scope);
+                check(asset_address&&asset_address->text()==QStringLiteral("192.168.1.2"));
+                check(mac_filter&&mac_filter->text().isEmpty());
+                check(!w.storage_.asset_history_requested&&!w.approved_&&!w.capture_.active());
+                history->reject();
+            });
+            known.actions().at(3)->trigger();
+            check(w.selected_==b&&tabs->currentIndex()==1);
+            check(!w.storage_.asset_history_requested&&!w.approved_&&!w.capture_.active());
+            std::cout<<"Scoped device asset history navigation, exact filters and no implicit consent: PASS\n";
             // The fixture LAN is unavailable: opening the inspector still requires a valid interface.
             QTimer::singleShot(0,&w,[&]{
                 auto* warning=w.findChild<QMessageBox*>(); check(warning&&warning->windowTitle()==QStringLiteral("Inspect services")); warning->accept();
@@ -534,7 +562,7 @@ struct WindowTest {
                 auto* warning=w.findChild<QMessageBox*>(); check(warning&&warning->windowTitle()==QStringLiteral("Device changed")); warning->accept();
             });
             known.actions().front()->trigger();
-            for (int action_index : {1,2}) {
+            for (int action_index : {1,2,3,4}) {
                 QTimer::singleShot(0,&w,[&]{
                     auto* warning=w.findChild<QMessageBox*>(); check(warning&&warning->windowTitle()==QStringLiteral("Device changed")); warning->accept();
                 });

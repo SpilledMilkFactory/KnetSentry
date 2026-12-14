@@ -1215,8 +1215,12 @@ void Window::device_menu(QMenu& menu, Ip address) {
     connect(traffic, &QAction::triggered, this, [this, address, current] {
         if (current() && open_saved_traffic_) open_saved_traffic_(address);
     });
-    auto* asset_history=menu.addAction(QStringLiteral("View scoped asset history..."));asset_history->setEnabled(lan.has_value());
-    connect(asset_history,&QAction::triggered,this,[this,lan,address,current]{if(lan&&current())show_asset_history(this,storage_,asset_lan_scope(*lan),ip_text(address));});
+    auto* asset_history = menu.addAction(QStringLiteral("View scoped asset history..."));
+    asset_history->setObjectName(QStringLiteral("showScopedAssetHistory"));
+    asset_history->setEnabled(lan.has_value());
+    connect(asset_history, &QAction::triggered, this, [this, lan, address, current] {
+        if (lan && current()) show_asset_history(this, storage_, asset_lan_scope(*lan), ip_text(address));
+    });
     auto* normalized = menu.addAction(QStringLiteral("Preview normalized saved asset..."));
     normalized->setObjectName(QStringLiteral("normalizeSavedAsset"));
     normalized->setEnabled(lan.has_value());
