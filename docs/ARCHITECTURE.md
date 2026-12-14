@@ -276,3 +276,8 @@ See [Operational audit, evidence integrity and retention](OPERATIONAL_AUDIT.md) 
 ## RECLAIM-04 — scoped asset history
 
 See [Scoped asset observations and relationships](ASSET_HISTORY.md). Separate opt-in local bounded history records new acquisition-scoped discovery/DHCP claims and sampled IPv4/IPv6 communication relationships; no IP-only identity, no routed MAC inference, no retroactive backfill, no automatic product attribution. Exact event-time queries preserve ambiguity and expiry. Existing evidence schemas and approval boundaries remain. Native qualification pending; physical campaign unchanged.
+
+
+## RECLAIM-05 — authorized local log ingestion
+
+Dashboard **Import and review authorized local logs...** offers bounded, explicitly selected RFC 3164/5424 subset and endpoint security TSV v1 files. Preview separately from durable retention. Source, time and outcome are claims, not verified asset identity or compromise. The separate private `local_logs.sqlite` stores only minimized fields and SHA-256 provenance (4096 rows, 30 days by import time, 200 per page); no raw messages, collection service or new privilege. See [authorized local log imports](LOCAL_LOG_IMPORT.md) for exact format, privacy, resource, time and trust contracts. Detection and unified search follow RECLAIM-06/07. Native desktop and sustained physical qualification remain separate.

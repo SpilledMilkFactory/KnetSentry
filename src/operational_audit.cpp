@@ -87,6 +87,7 @@ const char* title(Kind kind) {
     case Kind::fingerprint_added:return "Evidence baseline recorded";case Kind::fingerprint_match:return "Evidence fingerprint matched";case Kind::fingerprint_modified:return "Evidence fingerprint mismatch";
     case Kind::fingerprint_unavailable:return "Evidence unavailable";case Kind::fingerprint_refused:return "Evidence fingerprint refused";case Kind::protection_added:return "Evidence protected";case Kind::protection_released:return "Evidence protection released";
     case Kind::fingerprint_forgotten:return "Evidence baseline explicitly forgotten";case Kind::retention_refused:return "Retention blocked by protection or unavailable policy";case Kind::capture_removed:return "Expired capture removed";case Kind::hash_abandoned:return "Fingerprint work abandoned";
+    case Kind::local_log_retained:return "Local log retention completed";case Kind::local_log_refused:return "Local log retention refused";case Kind::local_log_cleared:return "Local log summaries cleared";
     }
     return "Unknown operational event";
 }

@@ -117,6 +117,14 @@ struct WindowTest {
         });
         asset_button->click();check(!w.storage_.asset_history_requested&&!w.approved_&&!w.capture_.active());
         std::cout<<"Asset history offline dialog, temporary-store refusal and default consent: PASS\n";
+        auto* log_button=w.findChild<QPushButton*>(QStringLiteral("localLogButton"));check(log_button);
+        QTimer::singleShot(0,&w,[&]{
+            auto* dialog=w.findChild<QDialog*>(QStringLiteral("localLogDialog"));check(dialog);
+            auto* table=dialog->findChild<QTableWidget*>(QStringLiteral("localLogTable"));check(table&&table->rowCount()==0);
+            dialog->reject();
+        });
+        log_button->click();check(w.storage_.local_log_path().isEmpty()&&!w.approved_&&!w.capture_.active());
+        std::cout<<"Local log offline dialog and temporary-store refusal: PASS\n";
         const auto* portable_policy=w.findChild<QLabel*>(QStringLiteral("portablePolicySummary"));
         check(portable_policy&&portable_policy->text().contains(QStringLiteral("schema v1"))&&portable_policy->text().contains(QStringLiteral("native desktop qualification pending")));
         QTimer::singleShot(0,&w,[&] {

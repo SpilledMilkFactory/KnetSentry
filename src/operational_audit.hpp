@@ -13,7 +13,7 @@ enum class Kind : int { launch=1, shutdown, discovery_approved, discovery_stoppe
     incident_open, incident_investigating, incident_resolved, history_deleted, history_pruned,
     settings_changed, fingerprint_added, fingerprint_match, fingerprint_modified, fingerprint_unavailable,
     fingerprint_refused, protection_added, protection_released, fingerprint_forgotten, retention_refused,
-    capture_removed, hash_abandoned, last=hash_abandoned };
+    capture_removed, hash_abandoned, local_log_retained, local_log_refused, local_log_cleared, last=local_log_cleared };
 const char* title(Kind kind);
 inline constexpr std::int64_t journal_limit=4096, fingerprint_limit=4096, pin_limit=128;
 inline constexpr std::int64_t pin_bytes_limit=512LL*1024*1024, artifact_bytes_limit=16LL*1024*1024;

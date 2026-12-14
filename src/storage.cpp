@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "storage.hpp"
+#include "local_log_store.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include "portable_config.hpp"
@@ -404,6 +405,10 @@ void Storage::flush_batch(bool open_empty) {
 void Storage::stop_recording() { const bool was = recording_; flush(); close_segment(); recording_ = false; if (was && raw_state==StatusTone::success)raw_state=StatusTone::notice; if (was) raw_status = QStringLiteral("Stopped · ") + raw_status + (written_packets == 0 ? QStringLiteral(" · No packets written") : QString{}); }
 void Storage::maintain() {
     retention_status_.clear();
+    const auto log_path=local_log_path();
+    if(!log_path.isEmpty()&&QFileInfo::exists(log_path)&&!logs::prune(log_path.toUtf8().toStdString(),QDateTime::currentMSecsSinceEpoch())) {
+        index_tone=StatusTone::warning; index_status=QStringLiteral("Local log retention not completed");
+    }
     const auto asset=asset_path();
     if(!asset.isEmpty()&&QFileInfo::exists(asset)) {
         std::string error;if(!assets::prune(asset.toUtf8().toStdString(),QDateTime::currentMSecsSinceEpoch(),error))asset_gap();

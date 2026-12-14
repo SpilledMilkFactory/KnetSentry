@@ -86,6 +86,7 @@ public:
     std::optional<Snapshot> load(const QString& scope);
     bool save_history(const QString& key,const std::vector<SoftwareRow>& rows,const QString& asset_scope = {});
     bool asset_history_requested{}; // session-local, never stored in settings
+    QString local_log_path(bool write=false) const;
     QString asset_path(bool write=false) const;
     QString asset_status() const;
     bool save_assets(const std::vector<assets::Observation>& rows);

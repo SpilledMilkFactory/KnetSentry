@@ -348,3 +348,11 @@ See [Scoped asset observations and relationships](ASSET_HISTORY.md). Separate op
 RECLAIM-03 accepted by maintainer (PR #338, commit `5c3f44e`): full-inline acceptance 32/32, rendered AUDIT-01–03 passed. Six hosted jobs successful, macos-15 still queued at supplied screenshot; maintainer explicitly accepted that runner availability exception. RECLAIM-04 candidate: portable core and standalone SQLite verified; workstation desktop and hosted CI pending.
 
 RECLAIM-04 corrective candidate: initial workstation full-inline completed Release build, shadow diagnostics and isolated bridge qualification; Release CTests 15/16, with `map_refresh` stopping at the obsolete four-action device-menu assertion. The correction adds a stable asset-history action name and covers the five-action mouse/keyboard/direct menu contract, captured address/scope, no implicit consent and reassignment refusal. Corrective desktop acceptance, ASSET-01–03 and hosted CI remain pending; sanitizers were not reached in the initial run.
+
+
+## RECLAIM-05 — authorized local log ingestion
+
+Dashboard **Import and review authorized local logs...** offers bounded, explicitly selected RFC 3164/5424 subset and endpoint security TSV v1 files. Preview separately from durable retention. Source, time and outcome are claims, not verified asset identity or compromise. The separate private `local_logs.sqlite` stores only minimized fields and SHA-256 provenance (4096 rows, 30 days by import time, 200 per page); no raw messages, collection service or new privilege. See [authorized local log imports](LOCAL_LOG_IMPORT.md) for exact format, privacy, resource, time and trust contracts. Detection and unified search follow RECLAIM-06/07. Native desktop and sustained physical qualification remain separate.
+RECLAIM-04 accepted: PR #339, corrective commit `7e8baf0`; maintainer reports all applicable workstation tests passed; supplied full-inline 32/32, hosted 7/7. ASSET-03A real DHCP source deferred; ASSET-03B passed per maintainer. RECLAIM-05 candidate pending native desktop qualification and hosted CI.
+
+Candidate verification: portable core 4/4 Release and 4/4 sanitizer; standalone SQLite strict warnings and ASan/UBSan passed. Desktop, actual rendered GUI and hosted cross-platform checks remain pending.
