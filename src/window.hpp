@@ -25,6 +25,7 @@
 #include <map>
 #include <optional>
 #include <deque>
+#include <tuple>
 
 namespace ks {
 class TrafficPage;
@@ -117,6 +118,15 @@ private:
     void refresh_dhcp();
     void show_dhcp();
     bool apply_dhcp(std::string_view bytes);
+    void observe_asset(Ip address,assets::Kind kind,const QString& mac={});
+    void flush_assets();
+    void checkpoint_assets();
+    std::vector<assets::Observation> asset_pending_;
+    std::set<std::tuple<Ip,assets::Kind,std::string>> asset_seen_;
+    QString asset_sweep_,asset_capture_scope_;
+    std::int64_t asset_capture_start_{};
+    bool asset_discovery_{},asset_capture_{};
+    QLabel* asset_status_{};
     dhcp::Snapshot dhcp_;
     std::optional<Lan> dhcp_lan_;
     QDateTime dhcp_at_;

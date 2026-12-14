@@ -8,6 +8,7 @@
 #include <future>
 #include <memory>
 #include "software_history.hpp"
+#include "asset_history.hpp"
 #include <QFile>
 #include <QSettings>
 #include <QString>
@@ -83,7 +84,15 @@ public:
     bool recording() const { return recording_; }
     bool save(const QString& scope, const QByteArray& data);
     std::optional<Snapshot> load(const QString& scope);
-    bool save_history(const QString& key,const std::vector<SoftwareRow>& rows);
+    bool save_history(const QString& key,const std::vector<SoftwareRow>& rows,const QString& asset_scope = {});
+    bool asset_history_requested{}; // session-local, never stored in settings
+    QString asset_path(bool write=false) const;
+    QString asset_status() const;
+    bool save_assets(const std::vector<assets::Observation>& rows);
+    bool clear_assets();
+    void asset_gap() { ++asset_failures_; }
+    std::uint64_t asset_gaps() const { return asset_failures_; }
+    assets::Page asset_page(const assets::Query& query) const;
     AssociationPage observation_history(const ObservationAnchor& anchor);
     SoftwarePage history(const QString& key,const SoftwareCursor& before = {},const SoftwareFilter& filter = {});
 private:
@@ -97,6 +106,7 @@ private:
     std::shared_ptr<std::atomic_bool> evidence_stop_;
     EvidenceRequest evidence_request_;
     QString audit_error_, evidence_status_, retention_status_;
+    std::uint64_t asset_failures_{};
     std::uint64_t audit_failures_{}, evidence_refused_{};
     bool retention_reported_{};
     void close_segment();

@@ -36,8 +36,8 @@ QString q(const std::string& s) {return QString::fromStdString(s);}
 void cell(QTableWidget* table,int row,int column,const QString& value) {auto* item=new QTableWidgetItem(value); item->setToolTip(value.toHtmlEscaped()); table->setItem(row,column,item);}
 void setup(QTableWidget* table,const QStringList& columns) {install_table_copy_menu(table);table->setColumnCount(static_cast<int>(columns.size())); table->setHorizontalHeaderLabels(columns); table->setEditTriggers(QAbstractItemView::NoEditTriggers); table->setSelectionBehavior(QAbstractItemView::SelectRows); table->setSelectionMode(QAbstractItemView::SingleSelection); table->horizontalHeader()->setStretchLastSection(true); table->setWordWrap(false);}
 }
-ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const std::map<quint16,ServiceObservation>& saved,const QDateTime& saved_at,QWidget* parent,std::function<bool()> current,const QString& cpe_path,Storage* storage,const QString& history_key)
-    :QDialog(parent),current_(std::move(current)),lan_(lan),target_(target),path_(path),cpe_path_(cpe_path),storage_(storage),history_key_(history_key),observations_(saved),observed_at_(saved_at) {
+ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const std::map<quint16,ServiceObservation>& saved,const QDateTime& saved_at,QWidget* parent,std::function<bool()> current,const QString& cpe_path,Storage* storage,const QString& history_key,const QString& asset_scope)
+    :QDialog(parent),current_(std::move(current)),lan_(lan),target_(target),path_(path),cpe_path_(cpe_path),storage_(storage),history_key_(history_key),asset_scope_(asset_scope),observations_(saved),observed_at_(saved_at) {
     setWindowTitle(QStringLiteral("Services and CVE applicability: ")+q(ipv4(target_)));
     if(screen()) resize(qMax(360,qMin(1160,screen()->availableGeometry().width()-40)),qMax(300,qMin(820,screen()->availableGeometry().height()-60)));
     auto* layout=new QVBoxLayout(this);
@@ -63,7 +63,7 @@ ServiceDialog::ServiceDialog(const Lan& lan,Ip target,const QString& path,const 
     status_message(advertisements_,StatusTone::notice,QStringLiteral("No lookup performed. Advertisements are responder claims, not verified installed services.")); layout->addWidget(advertisements_);
     connect(browse_button_,&QPushButton::clicked,this,[this]{
         if(browsing_||scanning_||busy()||!target_current()||!lan_.scope.contains(target_)||!still_available(lan_)) return;
-        if(QMessageBox::question(this,QStringLiteral("Approve DNS-SD lookup"),QStringLiteral("Send ten link-local multicast service-type queries, then up to 32 SRV/TXT queries for discovered instances on the selected LAN? Only replies from %1 will be displayed. Advertised endpoints are never contacted. Returned claims may be saved locally under the last observed MAC. Approve only an authorized LAN.").arg(q(ipv4(target_))),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+        if(QMessageBox::question(this,QStringLiteral("Approve DNS-SD lookup"),QStringLiteral("Send ten link-local multicast service-type queries, then up to 32 SRV/TXT queries for discovered instances on the selected LAN? Only replies from %1 will be displayed. Advertised endpoints are never contacted. Returned claims may be saved locally under the last observed MAC. If asset history was requested, a scoped reference to each saved observation is also retained. Approve only an authorized LAN.").arg(q(ipv4(target_))),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
         browsing_=true; if(storage_&&!history_key_.isEmpty())status_message(history_status_,StatusTone::notice,QStringLiteral("Lookup running; no history saved yet.")); status_message(advertisements_,StatusTone::notice,QStringLiteral("Looking for advertised instances and SRV/TXT details (up to 28 seconds of query windows)…")); update_controls();
         browse_.start(QHostAddress(lan_.scope.local),target_,lan_.index,[this](QStringList rows,bool complete){
             browsing_=false;
@@ -144,7 +144,7 @@ void ServiceDialog::choose_cpe(){
 }
 void ServiceDialog::start_scan(){
     if(browsing_||scanning_||busy()||!target_current()||!lan_.scope.contains(target_)||!still_available(lan_)) return;
-    if(QMessageBox::question(this,QStringLiteral("Approve selected device inspection"),QStringLiteral("Inspect %1 on %2? Only approve a device you own or are authorized to assess. TCP connections, TLS handshakes on 443/8443 and limited HTTP/HTTPS HEAD requests will be sent to this address. HTTPS requires successful certificate validation. Completed observations may be saved locally under the last observed MAC; indexed retention applies.").arg(q(ipv4(target_)),lan_.label),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+    if(QMessageBox::question(this,QStringLiteral("Approve selected device inspection"),QStringLiteral("Inspect %1 on %2? Only approve a device you own or are authorized to assess. TCP connections, TLS handshakes on 443/8443 and limited HTTP/HTTPS HEAD requests will be sent to this address. HTTPS requires successful certificate validation. Completed observations may be saved locally under the last observed MAC; indexed retention applies. If asset history was requested, scoped references to saved observations are also retained.").arg(q(ipv4(target_)),lan_.label),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
     if(!target_current()||!still_available(lan_)) return;
     observations_.clear(); observed_at_=QDateTime::currentDateTimeUtc(); next_=0; ++scan_epoch_; scanning_=true;
     if(storage_&&!history_key_.isEmpty())status_message(history_status_,StatusTone::notice,QStringLiteral("Inspection running; no history saved yet."));
@@ -182,14 +182,14 @@ void ServiceDialog::save_tcp_history(){
         if(obs.service.product){const auto& product=*obs.service.product;row.vendor=product.vendor;row.product=product.name;row.version=product.version;}
         rows.push_back(std::move(row));
     }
-    const bool saved=storage_->save_history(history_key_,rows); status_message(history_status_,saved?StatusTone::success:StatusTone::error,saved?QStringLiteral("Completed TCP inspection saved to historical inventory."):QStringLiteral("TCP inspection not saved: indexed storage unavailable or write refused. Session observations remain visible."));
+    const bool saved=storage_->save_history(history_key_,rows,asset_scope_); status_message(history_status_,saved?StatusTone::success:StatusTone::error,saved?QStringLiteral("Completed TCP inspection saved to historical inventory."):QStringLiteral("TCP inspection not saved: indexed storage unavailable or write refused. Session observations remain visible."));
 }
 void ServiceDialog::save_dns_history(const QStringList& rows,bool complete){
     if(!storage_||history_key_.isEmpty()||!target_current()||!still_available(lan_))return;
     const SoftwareRow row{QDateTime::currentMSecsSinceEpoch(),QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString(),ipv4(target_),"DNS-SD",0,
         complete?"Bounded lookup finished":"Partial / unavailable","DNS-SD",{},{},{},rows.join(QLatin1Char('\n')).toStdString()};
     if(rows.isEmpty()){status_message(history_status_,StatusTone::notice,QStringLiteral("No returned DNS-SD claims to save."));return;}
-    const bool saved=storage_->save_history(history_key_,{row}); status_message(history_status_,saved?StatusTone::success:StatusTone::error,saved?QStringLiteral("DNS-SD responder claims saved to historical inventory."):QStringLiteral("DNS-SD claims not saved: indexed storage unavailable or evidence budget exceeded."));
+    const bool saved=storage_->save_history(history_key_,{row},asset_scope_); status_message(history_status_,saved?StatusTone::success:StatusTone::error,saved?QStringLiteral("DNS-SD responder claims saved to historical inventory."):QStringLiteral("DNS-SD claims not saved: indexed storage unavailable or evidence budget exceeded."));
 }
 void ServiceDialog::show_history(){
     if(!storage_||history_key_.isEmpty()||scanning_||browsing_||busy()||!target_current())return;

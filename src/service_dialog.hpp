@@ -21,7 +21,7 @@ namespace ks {
 class ServiceDialog final : public QDialog {
 public:
     ServiceDialog(const Lan& lan, Ip target, const QString& path,
-                  const std::map<quint16,ServiceObservation>& saved, const QDateTime& saved_at, QWidget* parent=nullptr, std::function<bool()> current = {}, const QString& cpe_path = {}, Storage* storage = nullptr, const QString& history_key = {});
+                  const std::map<quint16,ServiceObservation>& saved, const QDateTime& saved_at, QWidget* parent=nullptr, std::function<bool()> current = {}, const QString& cpe_path = {}, Storage* storage = nullptr, const QString& history_key = {}, const QString& asset_scope = {});
     ~ServiceDialog() override;
     const std::map<quint16,ServiceObservation>& observations() const {return observations_;}
     QDateTime observed_at() const {return observed_at_;}
@@ -46,7 +46,7 @@ private:
     Ip target_{};
     QString path_, research_id_, cpe_path_;
     Storage* storage_{};
-    QString history_key_;
+    QString history_key_, asset_scope_;
     QLabel* history_status_{};
     QPushButton* history_button_{};
     bool historical_candidate_{};

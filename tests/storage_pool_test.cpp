@@ -50,6 +50,30 @@ int main(int argc, char** argv) try {
         CHECK(!QFileInfo::exists(root.filePath(QStringLiteral("provenance-fixture"))));
     }
     std::cout << "Portable capture provenance persistence and unavailable root refusal: PASS\n";
+    CHECK(root.mkdir(QStringLiteral("asset-fixture")));
+    const auto asset_ini=root.filePath(QStringLiteral("asset-fixture/settings.ini"));
+    {
+        ks::Storage asset_store(false,128,asset_ini,true);asset_store.reserve_mib=0;
+        const auto at=QDateTime::currentMSecsSinceEpoch();
+        const ks::assets::Observation observation{"D:fixture","10.77.0.20","02:00:00:00:00:20",{},"cache-fixture",ks::assets::Kind::neighbor,0,0,0,at,at,0,0};
+        CHECK(!asset_store.asset_history_requested&&!QFileInfo::exists(asset_store.asset_path()));
+        CHECK(!asset_store.save_assets({observation})&&!QFileInfo::exists(asset_store.asset_path()));
+        asset_store.asset_history_requested=true;CHECK(asset_store.save_assets({observation}));
+        const ks::assets::Query filter{"D:fixture","10.77.0.20",0u,at,at,0,{}};
+        const auto page=asset_store.asset_page(filter);CHECK(page.error.empty()&&page.rows.size()==1&&ks::assets::assess(page,filter)==ks::assets::Association::single_claim);
+        CHECK(!asset_store.clear_assets());
+        asset_store.persist();
+    }
+    {
+        ks::Storage asset_store(false,128,asset_ini,true);asset_store.reserve_mib=0;
+        CHECK(!asset_store.asset_history_requested);
+        const auto at=QDateTime::currentMSecsSinceEpoch();const ks::assets::Query filter{{},{},{},at,at,0,{}};
+        CHECK(asset_store.asset_page(filter).rows.size()==1);CHECK(asset_store.clear_assets());CHECK(asset_store.asset_page(filter).rows.empty());
+        CHECK(root.rename(QStringLiteral("asset-fixture"),QStringLiteral("asset-offline")));
+        CHECK(!asset_store.asset_page(filter).error.empty());
+        CHECK(!QFileInfo::exists(root.filePath(QStringLiteral("asset-fixture"))));
+    }
+    std::cout<<"Asset history consent, persistent private store, restart default, explicit clear and offline refusal: PASS\n";
     // Physical file verification uses a synthetic completed file only.
     CHECK(root.mkdir(QStringLiteral("audit-fixture")));
     {

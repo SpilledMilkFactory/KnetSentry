@@ -105,6 +105,17 @@ struct WindowTest {
         std::cout<<"Scale-compensated startup window geometry and enlarged layout constraints: PASS\n";
         const auto system_base = QApplication::palette().color(QPalette::Base);
         Window w(true);
+        auto* asset_consent=w.findChild<QCheckBox*>(QStringLiteral("assetHistoryConsent"));
+        auto* asset_button=w.findChild<QPushButton*>(QStringLiteral("assetHistoryButton"));
+        check(asset_consent&&asset_button&&!asset_consent->isChecked()&&!asset_consent->isEnabled());
+        QTimer::singleShot(0,&w,[&]{
+            auto* history=w.findChild<QDialog*>(QStringLiteral("assetHistoryDialog"));check(history);
+            auto* table=history->findChild<QTableWidget*>(QStringLiteral("assetHistoryTable"));check(table&&table->rowCount()==0);
+            check(history->findChild<QLineEdit*>(QStringLiteral("assetScopeFilter"))&&history->findChild<QLineEdit*>(QStringLiteral("assetMacFilter")));
+            history->reject();
+        });
+        asset_button->click();check(!w.storage_.asset_history_requested&&!w.approved_&&!w.capture_.active());
+        std::cout<<"Asset history offline dialog, temporary-store refusal and default consent: PASS\n";
         const auto* portable_policy=w.findChild<QLabel*>(QStringLiteral("portablePolicySummary"));
         check(portable_policy&&portable_policy->text().contains(QStringLiteral("schema v1"))&&portable_policy->text().contains(QStringLiteral("native desktop qualification pending")));
         QTimer::singleShot(0,&w,[&] {

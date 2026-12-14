@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "storage_db.hpp"
 #include "audit_regressions.hpp"
+#include "asset_db_regressions.hpp"
 #include "software_history.hpp"
 #include "alert_history.hpp"
 #include <filesystem>
@@ -27,6 +28,13 @@ std::vector<ks::HistoryEvent> history_fixture() {
 }
 int main(int argc,char** argv) {
     namespace fs = std::filesystem;
+    if(argc==3&&std::string_view(argv[1])=="--write-asset-fixture") {
+        const fs::path target=argv[2];if(!fs::create_directory(target))return 1;
+        const auto now=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        std::string error;const auto rows=asset_fixture(now-600000);
+        if(!ks::assets::append((target/"asset_history.sqlite").string(),rows,now,error)){std::cerr<<error<<'\n';return 1;}
+        std::cout<<"Wrote ten synthetic scoped observations; no network activity\n";return 0;
+    }
     if(argc==3 && (std::string_view(argv[1])=="--write-history-fixture"||std::string_view(argv[1])=="--write-correlation-fixture")) {
         const fs::path target=argv[2];
         if(!fs::create_directory(target))return 1;
@@ -45,6 +53,8 @@ int main(int argc,char** argv) {
     if(argc!=1)return 1;
     const auto path = fs::temp_directory_path() / ("ks-db-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     check(fs::create_directory(path));
+    asset_db_regressions(path);
+    std::cout << "Scoped asset history SQLite, duplicate/expiry/conflict, rollback, pagination, quotas and clear: PASS\n";
     audit_regressions(path);
     std::cout << "Operational journal, immutable baselines, quotas, protected retention and interrupted writes: PASS\n";
     const auto db = (path / "inventory.sqlite").string();
