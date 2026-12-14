@@ -10,6 +10,9 @@
 #include "attack_page.hpp"
 #include "table_copy_menu.hpp"
 #include "portable_appearance.hpp"
+#include "normalized_dialog.hpp"
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QShortcut>
 #include <QGroupBox>
 #include <QScrollArea>
@@ -471,10 +474,11 @@ struct WindowTest {
                 QCoreApplication::sendEvent(fixture_view.viewport(),&event);
             };
             QTimer::singleShot(0,&fixture_view,[&]{
-                auto* menu=fixture_view.findChild<QMenu*>(); check(menu&&menu->actions().size()==3);
+                auto* menu=fixture_view.findChild<QMenu*>(); check(menu&&menu->actions().size()==4);
                 check(menu->actions().front()->objectName()==QStringLiteral("editDeviceAlias")&&menu->actions().front()->isEnabled());
                 check(menu->actions().at(1)->objectName()==QStringLiteral("inspectDeviceServices")&&menu->actions().at(1)->isEnabled());
                 check(menu->actions().at(2)->objectName()==QStringLiteral("showDeviceSavedTraffic")&&menu->actions().at(2)->isEnabled());
+                check(menu->actions().at(3)->objectName()==QStringLiteral("normalizeSavedAsset")&&menu->actions().at(3)->isEnabled());
                 menu->close();
             });
             context(fixture_view.mapFromScene(card->sceneBoundingRect().center()));
@@ -488,13 +492,13 @@ struct WindowTest {
         }
         // Keyboard action opens the same scoped device menu, not a new approval path.
         w.select(a);
-        QTimer::singleShot(0,&w,[&]{auto* menu=w.findChild<QMenu*>();check(menu&&menu->actions().size()==3&&menu->actions().at(1)->objectName()==QStringLiteral("inspectDeviceServices"));menu->close();});
+        QTimer::singleShot(0,&w,[&]{auto* menu=w.findChild<QMenu*>();check(menu&&menu->actions().size()==4&&menu->actions().at(1)->objectName()==QStringLiteral("inspectDeviceServices"));menu->close();});
         shortcut(w.view_,QStringLiteral("Shift+F10"));check(w.selected_==a);
         // A menu captures the clicked identity, not a later selection. Unknown MACs cannot edit.
         w.ensure(b);
         {
             QMenu unknown; w.device_menu(unknown,b);
-            check(unknown.actions().size()==3&&!unknown.actions().front()->isEnabled()&&unknown.actions().at(1)->isEnabled()&&unknown.actions().at(2)->isEnabled());
+            check(unknown.actions().size()==4&&!unknown.actions().front()->isEnabled()&&unknown.actions().at(1)->isEnabled()&&unknown.actions().at(2)->isEnabled());
             QMenu known; w.device_menu(known,a); check(w.selected_==a&&known.actions().front()->isEnabled());
             w.select(b);
             QTimer::singleShot(0,&w,[&]{
@@ -604,6 +608,13 @@ struct WindowTest {
                 auto* context_label=live_page.findChild<QLabel*>(QStringLiteral("observationResearchContext"));check(context_label&&context_label->text().contains(QStringLiteral("Saved packet ID")));
                 auto* research_dialog=qobject_cast<QDialog*>(context_label->window());check(research_dialog);research_dialog->reject();
             });packet_context->click();
+            auto* normalization=live_page.findChild<QPushButton*>(QStringLiteral("normalizePacket"));check(normalization&&normalization->isEnabled());
+            QTimer::singleShot(0,&live_page,[&]{
+                auto* preview=live_page.findChild<QPlainTextEdit*>(QStringLiteral("normalizedEventPreview"));auto* export_button=live_page.findChild<QPushButton*>(QStringLiteral("exportNormalizedEvent"));check(preview&&export_button&&export_button->isEnabled());
+                const auto doc=QJsonDocument::fromJson(preview->toPlainText().toUtf8());check(doc.object().value(QStringLiteral("projection")).toObject().value(QStringLiteral("class_uid")).toInt()==4001);
+                auto* dialog=qobject_cast<QDialog*>(preview->window());check(dialog);dialog->reject();
+            });normalization->click();
+            live_page.set_capture_session_id(QStringLiteral("00000000-0000-4000-8000-000000000001"));
             auto live=live_page.live_index(); live->begin_session();
             const auto meta=ethernet_ipv4(std::span(reinterpret_cast<const std::uint8_t*>(packet.constData()),static_cast<std::size_t>(packet.size())),42u); check(meta.has_value());
             live->observe(*meta,42u,42u,101,1); check(live->snapshot()->rows.empty());
@@ -618,6 +629,11 @@ struct WindowTest {
                 auto* context_label=live_page.findChild<QLabel*>(QStringLiteral("observationResearchContext"));check(context_label&&context_label->text().contains(QStringLiteral("Temporary live observation")));
                 auto* research_dialog=qobject_cast<QDialog*>(context_label->window());check(research_dialog);research_dialog->reject();
             });packet_context->click();
+            QTimer::singleShot(0,&live_page,[&]{
+                auto* preview=live_page.findChild<QPlainTextEdit*>(QStringLiteral("normalizedEventPreview"));auto* export_button=live_page.findChild<QPushButton*>(QStringLiteral("exportNormalizedEvent"));check(preview&&export_button&&!export_button->isEnabled());
+                check(preview->toPlainText().contains(QStringLiteral("live_packet")));auto* dialog=qobject_cast<QDialog*>(preview->window());check(dialog);dialog->reject();
+            });normalization->click();
+            std::cout<<"Normalized saved/live packet preview, separate export eligibility: PASS\n";
             live_filter->setText(QStringLiteral("30")); live_search->click(); check(live_table->rowCount()==0&&!packet_context->isEnabled());
             live_filter->setText(QStringLiteral("4095")); live_search->click(); check(live_status->text().contains(QStringLiteral("0–4094")));
             live_filter->setText(QStringLiteral("0")); live_search->click(); check(live_table->rowCount()==2);
@@ -738,6 +754,23 @@ struct WindowTest {
                     history_table->setCurrentCell(0,0);check(open_incident->isEnabled());open_incident->click();check(history_table->item(0,1)->text()==QStringLiteral("Open")&&!delete_incident->isEnabled());
                     investigate_incident->click();check(history_table->item(0,1)->text()==QStringLiteral("Investigating")&&!delete_incident->isEnabled());
                     resolve_incident->click();check(history_table->item(0,1)->text()==QStringLiteral("Resolved")&&delete_incident->isEnabled());
+                    // Exercise the same local file writer used by the explicit export dialog, with synthetic retained evidence only.
+                    QTemporaryDir export_dir;check(export_dir.isValid());
+                    const auto retained_page=read_alert_history(incident_storage.alert_history_path().toUtf8().toStdString());check(retained_page.error.empty()&&retained_page.rows.size()==1);
+                    const auto projected=events::history(retained_page.rows.front(),"synthetic-history.sqlite");check(projected.has_value());
+                    const auto first_export=write_normalized_export(*projected,export_dir.path());const auto second_export=write_normalized_export(*projected,export_dir.path());
+                    check(!first_export.isEmpty()&&!second_export.isEmpty()&&first_export!=second_export);
+                    QFile exported(first_export);check(exported.open(QIODevice::ReadOnly)&&exported.readAll()==QByteArray::fromStdString(events::json(*projected)));exported.close();
+                    IndexedPacket temporary_packet;temporary_packet.id=1;temporary_packet.time_us=1000;temporary_packet.protocol=6;
+                    const auto temporary_event=events::packet(temporary_packet,"temporary-session",true);check(temporary_event&&!temporary_event->exportable()&&write_normalized_export(*temporary_event,export_dir.path()).isEmpty());
+                    auto* normalization_button=incident_page.findChild<QPushButton*>(QStringLiteral("normalizeHistoryAlert"));check(normalization_button);
+                    QTimer::singleShot(0,&incident_page,[&]{
+                        auto* preview=incident_page.findChild<QPlainTextEdit*>(QStringLiteral("normalizedEventPreview"));auto* export_button=incident_page.findChild<QPushButton*>(QStringLiteral("exportNormalizedEvent"));check(preview&&export_button&&export_button->isEnabled());
+                        QJsonParseError parse_error;const auto normalized_doc=QJsonDocument::fromJson(preview->toPlainText().toUtf8(),&parse_error);check(parse_error.error==QJsonParseError::NoError&&normalized_doc.isObject()&&normalized_doc.object().value(QStringLiteral("ocsf_version")).toString()==QStringLiteral("1.4.0"));
+                        check(normalized_doc.object().value(QStringLiteral("projection")).toObject().value(QStringLiteral("class_uid")).toInt()==2004);
+                        auto* preview_dialog=qobject_cast<QDialog*>(preview->window());check(preview_dialog);preview_dialog->reject();
+                    });normalization_button->click();
+                    std::cout<<"Normalized retained alert preview and export eligibility: PASS\n";
                     auto* context_button=incident_page.findChild<QPushButton*>(QStringLiteral("researchHistoryVulnerability"));check(context_button&&context_button->isEnabled());
                     QTimer::singleShot(0,&incident_page,[&]{
                         auto* association_table=incident_page.findChild<QTableWidget*>(QStringLiteral("observationSoftwareCandidates"));

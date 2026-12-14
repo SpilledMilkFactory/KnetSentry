@@ -6,6 +6,7 @@
 #include "flow_tracker.hpp"
 #include "passive_metadata.hpp"
 #include "dns_findings.hpp"
+#include "normalized_event.hpp"
 #include <atomic>
 #include <thread>
 #include <array>
@@ -28,6 +29,40 @@ std::array<std::uint8_t, 34> frame(ks::Ip source, ks::Ip destination) {
 }
 int main() {
     using namespace ks;
+    // Lazy OCSF projection; no I/O, no implicit outcome or durable live identity.
+    {
+        using namespace ks::events;
+        const std::string session_id="00000000-0000-4000-8000-000000000001";
+        IndexedPacket sample;sample.id=7;sample.ordinal=9;sample.segment="capture-fixture.pcap";sample.time_us=1234567;sample.source=Address{ip("10.77.0.20")};sample.destination=Address{ip("10.77.0.66")};sample.protocol=17;sample.vlan=42;sample.source_port=49152;sample.destination_port=53;sample.ip_bytes=28;sample.captured_bytes=42;sample.wire_bytes=60;
+        const auto saved=ks::events::packet(sample,"fixture/traffic.sqlite",false);check(saved&&saved->class_uid==4001u&&saved->category==4u&&saved->activity==0u&&saved->severity==0u&&saved->status==0u&&saved->exportable());
+        check(saved->time.epoch_ms==1234&&saved->time.exact_us==1234567&&saved->time.basis==TimeBasis::capture);
+        const auto encoded=json(*saved);check(encoded==json(*ks::events::packet(sample,"fixture/traffic.sqlite",false))&&encoded.find("\"ocsf_version\":\"1.4.0\"")!=std::string::npos&&encoded.find("\"observed_vlan\":42")!=std::string::npos);
+        const auto live=ks::events::packet(sample,session_id,true);check(live&&!live->exportable()&&live->origin.source==Source::live_packet&&json(*live).find("capture-fixture.pcap")==std::string::npos);
+        check(!ks::events::packet(sample,"",false));auto invalid=sample;invalid.vlan=4095;check(!ks::events::packet(invalid,"index",false));invalid=sample;invalid.source_port=65536;check(!ks::events::packet(invalid,"index",false));invalid=sample;invalid.time_us=-1;check(!ks::events::packet(invalid,"index",false));invalid=sample;invalid.segment=std::string(513,'x');check(!ks::events::packet(invalid,"index",false));invalid=sample;invalid.segment="\xc0\x80";check(!ks::events::packet(invalid,"index",false));
+        sample.source=*parse_address("2001:db8::1");sample.destination=*parse_address("2001:db8::2");sample.source_port.reset();sample.destination_port.reset();sample.protocol=58;
+        const auto ipv6_event=ks::events::packet(sample,"index",false);check(ipv6_event&&std::get<Network>(ipv6_event->payload).a_port==std::nullopt&&json(*ipv6_event).find("\"port\"")==std::string::npos);
+        FlowRecord flow_row;flow_row.id=1;flow_row.key={42,6,{sample.source,443},{sample.destination,49152}};flow_row.first_ms=10;flow_row.last_ms=20;flow_row.ab.count={2,40};flow_row.ba.count={3,60};flow_row.ab.tcp_flags=2;
+        const auto flow_event=ks::events::flow(flow_row,session_id);check(flow_event&&!flow_event->exportable()&&!flow_event->time.epoch_ms&&flow_event->time.elapsed_ms==20&&json(*flow_event).find("src_endpoint")==std::string::npos&&json(*flow_event).find("endpoint_a")!=std::string::npos);
+        flow_row.first_ms=21;check(!ks::events::flow(flow_row,session_id));
+        ApplicationObservation app;app.id=1;app.elapsed_ms=12;app.source=Address{ip("10.77.0.20")};app.destination=Address{ip("10.77.0.66")};app.vlan=42;app.transport=17;app.source_port=53;app.destination_port=49152;app.metadata.protocol="DNS/UDP";app.metadata.summary="private-name.example";app.metadata.dns=DnsMetadata{"private-name.example",123,1,3,true,{}};
+        check(!application(app,session_id,false));const auto dns_event=application(app,session_id,true);check(dns_event&&dns_event->class_uid==4003u&&!dns_event->exportable()&&json(*dns_event).find("private-name")==std::string::npos&&std::get<Network>(dns_event->payload).dns_rcode==3u);
+        app.metadata.dns.reset();app.metadata.protocol="TLS record hint";app.transport=6;app.source_port=443;const auto tls=application(app,session_id,true);check(tls&&tls->class_uid==4001u&&json(*tls).find("private-name")==std::string::npos);app.metadata.protocol="unsupported";check(!application(app,session_id,true));
+        Finding finding_row;finding_row.kind=FindingKind::udp_peer_fanout;finding_row.source=app.source;finding_row.count=8;finding_row.port=53;finding_row.example_id=7;finding_row.first_us=1000;finding_row.last_us=2000;finding_row.vlan=42;
+        const auto saved_finding=ks::events::finding(finding_row,"index","Many LAN destinations on one UDP port",17);check(saved_finding&&!saved_finding->exportable()&&saved_finding->class_uid==2004u&&!std::get<FindingData>(saved_finding->payload).destination);
+        LiveAlert alert_row;alert_row.id=3;alert_row.rule=LiveRule::udp_ports;alert_row.count=12;alert_row.first={12,1000,app.source,app.destination,42,17,53,false};alert_row.last={19,2000,app.source,app.destination,42,17,53,false};
+        const auto live_alert=ks::events::alert(alert_row,session_id,100000,false);check(live_alert&&!live_alert->exportable()&&live_alert->activity==1u&&live_alert->time.epoch_ms==102000&&live_alert->time.basis==TimeBasis::derived_session);
+        check(ks::events::alert(alert_row,"00000000-0000-4000-8000-000000000002",100000,false)->origin.scope!=live_alert->origin.scope);alert_row.rule=LiveRule::dns_rcode;alert_row.first.application=alert_row.last.application=true;check(!ks::events::alert(alert_row,session_id,100000,false));check(ks::events::alert(alert_row,session_id,100000,true).has_value());
+        HistoryRow history_row;history_row.key=3;history_row.session=session_id;history_row.alert_id=3;history_row.started_ms=100000;history_row.elapsed_ms=2000;history_row.version=2;history_row.rule=live_rule_title(LiveRule::udp_correlation);history_row.source="10.77.0.20";history_row.destination="10.77.0.66";history_row.vlan=42;history_row.transport=17;history_row.count=2;history_row.constituent_a=1;history_row.constituent_b=2;history_row.evidence="not copied";
+        const auto history_event=history(history_row,"history.sqlite");check(history_event&&history_event->exportable()&&json(*history_event).find("not copied")==std::string::npos&&std::get<FindingData>(history_event->payload).constituent_b==2u);
+        const auto lifecycle=incident(history_row,{2,104000,IncidentState::resolved},"history.sqlite");check(lifecycle&&lifecycle->class_uid==0u&&lifecycle->exportable()&&lifecycle->time.basis==TimeBasis::operator_clock&&json(*lifecycle).find("Resolved")!=std::string::npos);check(!incident(history_row,{3,104000,IncidentState::resolved},"history.sqlite"));history_row.rule=live_rule_title(LiveRule::dns_rcode);check(!history(history_row,"history.sqlite"));
+        const auto asset_event=asset({app.source,"02:00:00:00:00:20","fixture","reported","vendor",900,true},"inventory-scope",1000);check(asset_event&&asset_event->exportable()&&asset_event->class_uid==0u&&asset_event->time.basis==TimeBasis::checkpoint&&std::get<AssetData>(asset_event->payload).last_response_ms==900);
+        check(!asset({app.source,"invalid-mac","fixture","reported","vendor",{},false},"inventory-scope",1000));
+        SoftwareRow software_row{1000,"observation-id","10.77.0.20","TCP inspection",22,"Open","SSH","openbsd","openssh","9.2p1","private banner"};
+        const auto sw=software(software_row,"scoped-key");check(sw&&sw->class_uid==0u&&sw->exportable()&&json(*sw).find("private banner")==std::string::npos&&json(*sw).find("9.2p1")!=std::string::npos);
+        software_row.product="quote\"\nline";const auto escaped=software(software_row,"scoped-key");check(escaped&&json(*escaped).find("quote\\\"\\u000aline")!=std::string::npos);software_row.product=std::string(257,'x');check(!software(software_row,"scoped-key"));
+        const auto health=checkpoint(session_id,105000,{"stopped",20,{},false});check(health&&health->class_uid==0u&&health->exportable()&&json(*health).find("kernel_drops")==std::string::npos);check(!checkpoint(session_id,105000,{"invalid",{}, {},false}));
+        std::cout << "OCSF 1.4.0 typed projection: source identity, timestamp bases, IPv6/VLAN, unknowns, consent, redaction and bounded JSON: PASS\n";
+    }
     // Count and byte pressure independently; no external traffic or disk writes.
     CaptureQueue<unsigned> bounded(3, 10);
     check(bounded.push(1,4) && bounded.push(2,6));

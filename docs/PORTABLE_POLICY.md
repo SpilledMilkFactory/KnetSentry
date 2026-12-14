@@ -103,3 +103,8 @@ Caps bound individual data structures, not total RSS or hard latency. Qt and SQL
 | Required separate TAP/mirror appliance | Retire mandatory purchase; external mirror is optional alongside self-contained Linux inline mode |
 
 Historical Git and closed issues remain evidence. Reclaim only compatible capabilities in the fixed 01–12 sequence; public M10–M14 and packaging remain later. Deliberately retired implementation is not an open restoration requirement. Physical qualification remains deferred, not completed.
+
+
+## RECLAIM-02 normalization policy
+
+On-demand normalized projections allocate one bounded typed record at a time and do not add a second packet store or a per-packet processing hook. Existing source retention and consent control eligibility; exports are individually approved local copies with separate retention responsibility. See [the mapping contract](EVENT_NORMALIZATION.md). No new dependencies or privilege; Pi responsiveness remains part of SUSTAIN-05.

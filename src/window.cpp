@@ -5,6 +5,7 @@
 #include "ui_scale_geometry.hpp"
 #include <utility>
 #include "window.hpp"
+#include "normalized_dialog.hpp"
 #include "traffic_page.hpp"
 #include "alerts_page.hpp"
 #include <QCloseEvent>
@@ -111,6 +112,7 @@ QVariant DeviceNode::itemChange(GraphicsItemChange change, const QVariant& value
     return QGraphicsItem::itemChange(change, value);
 }
 namespace {
+QString inventory_key(const Lan& lan);
 constexpr qreal card_width = 212, card_height = 152, step_x = 228, step_y = 168, margin = 14;
 constexpr std::size_t columns = 6;
 QString kind_text(DeviceKind kind) {
@@ -400,6 +402,19 @@ Window::Window(bool temporary) : storage_(temporary) {
         QStringList reports;
         for (const auto& row:rows) reports.append(QString::fromUtf8(row.data.data(),static_cast<qsizetype>(row.data.size())));
         view->setPlainText(!error.isEmpty()?error:reports.isEmpty()?QStringLiteral("No saved sessions."):reports.join(QStringLiteral("\n\n")));
+        auto* normalize=new QPushButton(QStringLiteral("Preview normalized capture checkpoint..."),&dialog);layout->addWidget(normalize);
+        connect(normalize,&QPushButton::clicked,&dialog,[&]{
+            QStringList choices;std::vector<events::Event> candidates;
+            for(const auto& row:rows){
+                QJsonParseError parse_error;const auto doc=QJsonDocument::fromJson(QByteArray::fromStdString(row.data),&parse_error);if(parse_error.error!=QJsonParseError::NoError||!doc.isObject())continue;
+                const auto obj=doc.object();const auto session=obj.value(QStringLiteral("session_id")).toString();const auto at=QDateTime::fromString(obj.value(QStringLiteral("checkpoint_utc")).toString(),Qt::ISODateWithMs);if(!at.isValid())continue;
+                const auto count=[&](const char* key)->std::optional<std::uint64_t>{bool ok=false;const auto n=obj.value(QString::fromLatin1(key)).toString().toULongLong(&ok);if(ok)return n;return {};};
+                const auto gap=obj.value(QStringLiteral("provenance_gap"));if(!gap.isBool())continue;
+                auto event=events::checkpoint(session.toStdString(),at.toMSecsSinceEpoch(),{obj.value(QStringLiteral("state")).toString().toStdString(),count("detection_accepted"),count("kernel_drops"),gap.toBool()});
+                if(event){choices.append(session+QStringLiteral(" · ")+at.toString(Qt::ISODateWithMs));candidates.push_back(std::move(*event));}
+            }
+            if(candidates.empty()){show_normalized(&dialog,{});return;}bool accepted=false;const auto choice=QInputDialog::getItem(&dialog,QStringLiteral("Select saved checkpoint"),QStringLiteral("Session checkpoint:"),choices,0,false,&accepted);const auto index=choices.indexOf(choice);if(accepted&&index>=0)show_normalized(&dialog,candidates[static_cast<std::size_t>(index)]);
+        });
         auto* close=new QDialogButtonBox(QDialogButtonBox::Close,&dialog); layout->addWidget(close);
         connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject); dialog.resize(760,520); dialog.exec();
     });
@@ -844,6 +859,7 @@ void Window::start_capture() {
     if (alerts_page_) { alerts_page_->use_lan(lan.scope,lan.ipv6_scopes); alerts_page_->use_monitor_prefixes(*extra); }
     capture_session_id_=new_session_id;
     alerts_page_->set_capture_session_id(capture_session_id_);
+    traffic_page_->set_capture_session_id(capture_session_id_);
     capture_checkpoint_ms_=0; capture_provenance_gap_=false;
     capture_session_metadata_=QJsonObject{
         {QStringLiteral("session_id"),capture_session_id_},
@@ -1146,6 +1162,52 @@ void Window::device_menu(QMenu& menu, Ip address) {
     traffic->setObjectName(QStringLiteral("showDeviceSavedTraffic"));
     connect(traffic, &QAction::triggered, this, [this, address, current] {
         if (current() && open_saved_traffic_) open_saved_traffic_(address);
+    });
+    auto* normalized = menu.addAction(QStringLiteral("Preview normalized saved asset..."));
+    normalized->setObjectName(QStringLiteral("normalizeSavedAsset"));
+    normalized->setEnabled(lan.has_value());
+    connect(normalized, &QAction::triggered, this, [this, address, lan, current] {
+        if (!lan || !current()) {
+            return;
+        }
+        const auto scope = inventory_key(*lan);
+        const auto snapshot = storage_.load(scope);
+        if (!snapshot) {
+            show_normalized(this, {});
+            return;
+        }
+        QJsonParseError parse_error;
+        const auto doc = QJsonDocument::fromJson(QByteArray::fromStdString(snapshot->data), &parse_error);
+        if (parse_error.error != QJsonParseError::NoError || !doc.isObject()) {
+            show_normalized(this, {});
+            return;
+        }
+        const auto rows = doc.object().value(QStringLiteral("devices")).toArray();
+        if (rows.size() > 1024) {
+            show_normalized(this, {});
+            return;
+        }
+        for (const auto& row : rows) {
+            const auto obj = row.toObject();
+            const auto ip = parse_ipv4(obj.value(QStringLiteral("ip")).toString().toStdString());
+            if (!ip || *ip != address) {
+                continue;
+            }
+            const auto last = QDateTime::fromString(obj.value(QStringLiteral("last")).toString(), Qt::ISODateWithMs);
+            std::optional<std::int64_t> last_ms;
+            if (last.isValid()) {
+                last_ms = last.toMSecsSinceEpoch();
+            }
+            show_normalized(this, events::asset({Address{address},
+                obj.value(QStringLiteral("mac")).toString().toStdString(),
+                obj.value(QStringLiteral("name")).toString().toStdString(),
+                obj.value(QStringLiteral("nameSource")).toString().toStdString(),
+                obj.value(QStringLiteral("vendor")).toString().toStdString(),
+                last_ms, obj.value(QStringLiteral("ever")).toBool()},
+                scope.toUtf8().toStdString(), snapshot->time));
+            return;
+        }
+        show_normalized(this, {});
     });
 }
 void Window::edit_alias(Ip address, const QString& key) {

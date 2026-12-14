@@ -5,6 +5,7 @@
 #include "traffic_page.hpp"
 #include "dns_findings.hpp"
 #include "observation_research.hpp"
+#include "normalized_dialog.hpp"
 #include <QPlainTextEdit>
 #include <QCheckBox>
 #include <QComboBox>
@@ -192,6 +193,24 @@ TrafficPage::TrafficPage(Storage& storage, bool temporary, QWidget* parent) : QW
     table_ = new QTableWidget(0, 11, this); install_table_copy_menu(table_); table_->setObjectName(QStringLiteral("packetHistory")); table_->setHorizontalHeaderLabels({QStringLiteral("UTC capture time"), QStringLiteral("Source"), QStringLiteral("Destination"), QStringLiteral("Protocol"), QStringLiteral("Src port"), QStringLiteral("Dst port"), QStringLiteral("IP bytes"), QStringLiteral("Captured bytes"), QStringLiteral("Wire bytes"), QStringLiteral("PCAP / record"),QStringLiteral("Observed VLAN")});
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers); table_->setSelectionBehavior(QAbstractItemView::SelectRows); table_->setAlternatingRowColors(true); table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table_->horizontalHeader()->setStretchLastSection(true); table_->setColumnWidth(0, 210); table_->setColumnWidth(1, 125); table_->setColumnWidth(2, 125); layout->addWidget(table_, 1);
     vulnerability_=new QPushButton(QStringLiteral("Research selected packet vulnerability context..."),this);vulnerability_->setObjectName(QStringLiteral("researchPacketVulnerability"));layout->addWidget(vulnerability_);vulnerability_->setEnabled(false);
+    normalize_=new QPushButton(QStringLiteral("Preview normalized packet..."),this);normalize_->setObjectName(QStringLiteral("normalizePacket"));normalize_->setEnabled(false);layout->addWidget(normalize_);
+    connect(normalize_,&QPushButton::clicked,this,[this]{
+        update_vulnerability_control();if(!normalize_->isEnabled())return;
+        const auto packet=displayed_packets_[static_cast<std::size_t>(table_->currentRow())];
+        if(live_->isChecked()){
+            const auto snapshot=live_index_->snapshot(live_query_);
+            if(!snapshot||!live_epoch_||snapshot->epoch!=*live_epoch_||!live_index_->enabled()||normalization_session_.isEmpty()||std::none_of(snapshot->rows.begin(),snapshot->rows.end(),[&](const auto& p){return p.id==packet.id;})){show_live(true);return;}
+            show_normalized(this,events::packet(packet,normalization_session_.toStdString()+":"+std::to_string(*live_epoch_),true));
+        }else{
+            bool valid=false;for(const auto& loc:locations(storage_,false))if(available(loc)&&query_path_==database(loc)&&QFileInfo(query_path_).isFile()&&!QFileInfo(query_path_).isSymLink())valid=true;
+            if(!valid||query_path_!=locations_->currentData().toString()||packet.time_us<cutoff(storage_.index_days))return;
+            // Re-read exact row before exporting a retained snapshot.
+            PacketQuery selected_query;selected_query.before=packet.id==std::numeric_limits<std::int64_t>::max()?packet.id:packet.id+1;selected_query.cutoff_us=cutoff(storage_.index_days);
+            std::string error;const auto retained=query_packets(query_path_.toUtf8().toStdString(),selected_query,error);
+            if(!retained||retained->empty()||retained->front().id!=packet.id||retained->front().segment!=packet.segment||retained->front().ordinal!=packet.ordinal){show_normalized(this,{});return;}
+            show_normalized(this,events::packet(retained->front(),query_path_.toUtf8().toStdString(),false));
+        }
+    });
     connect(table_,&QTableWidget::itemSelectionChanged,this,[this]{update_vulnerability_control();});
     connect(vulnerability_,&QPushButton::clicked,this,[this]{
         update_vulnerability_control();if(!vulnerability_->isEnabled())return;
@@ -237,6 +256,13 @@ void TrafficPage::show_flows() {
     table->setEditTriggers(QAbstractItemView::NoEditTriggers); table->setSelectionBehavior(QAbstractItemView::SelectRows); table->setAlternatingRowColors(true);
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table->setColumnWidth(3,190); table->setColumnWidth(4,190); layout->addWidget(table,1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close,&dialog); layout->addWidget(buttons); connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    auto* normalized=new QPushButton(QStringLiteral("Preview normalized flow..."),&dialog);layout->insertWidget(layout->count()-1,normalized);
+    connect(normalized,&QPushButton::clicked,&dialog,[&]{
+        if(table->selectedItems().isEmpty()||!table->item(table->currentRow(),0)||normalization_session_.isEmpty())return;
+        const auto id=table->item(table->currentRow(),0)->text().toULongLong();const auto snap=flows_->snapshot();if(!snap)return;
+        const auto found=std::find_if(snap->rows.begin(),snap->rows.end(),[&](const auto& row){return row.id==id;});
+        if(found!=snap->rows.end())show_normalized(&dialog,events::flow(*found,normalization_session_.toStdString()));else show_normalized(&dialog,{});
+    });
     std::optional<std::uint64_t> revision;
     const auto endpoint=[](const FlowEndpoint& ep) {
         auto addr=QString::fromStdString(address_text(ep.address));
@@ -291,6 +317,13 @@ void TrafficPage::show_metadata() {
     table->setEditTriggers(QAbstractItemView::NoEditTriggers); table->setSelectionBehavior(QAbstractItemView::SelectRows); table->setAlternatingRowColors(true);
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive); table->horizontalHeader()->setStretchLastSection(true);
     table->setColumnWidth(3,140); table->setColumnWidth(5,140); table->setColumnWidth(7,150); layout->addWidget(table,1);
+    auto* normalized=new QPushButton(QStringLiteral("Preview normalized protocol observation..."),&dialog);layout->addWidget(normalized);
+    connect(normalized,&QPushButton::clicked,&dialog,[&]{
+        if(table->selectedItems().isEmpty()||!table->item(table->currentRow(),0)||normalization_session_.isEmpty())return;
+        const auto id=table->item(table->currentRow(),0)->text().toULongLong();auto snap=metadata_->snapshot();if(!snap||!snap->counters.enabled)return;
+        const auto found=std::find_if(snap->rows.begin(),snap->rows.end(),[&](const auto& row){return row.id==id;});
+        if(found!=snap->rows.end()){const auto event=events::application(*found,normalization_session_.toStdString(),metadata_->enabled());snap.reset();show_normalized(&dialog,event);}else show_normalized(&dialog,{});
+    });
     std::optional<std::uint64_t> revision;
     const auto refresh=[&] {
         const auto snap=metadata_->snapshot(revision); if (!snap) return; revision=snap->counters.revision;
@@ -476,6 +509,7 @@ void TrafficPage::show_live(bool force) {
 void TrafficPage::update_vulnerability_control(){
     const int row=table_->currentRow();
     vulnerability_->setEnabled(row>=0&&row<table_->rowCount()&&!table_->selectedItems().isEmpty()&&static_cast<std::size_t>(row)<displayed_packets_.size()&&table_->item(row,0)&&table_->item(row,0)->data(Qt::UserRole).toLongLong()==displayed_packets_[static_cast<std::size_t>(row)].id);
+    normalize_->setEnabled(vulnerability_->isEnabled());
 }
 void TrafficPage::render_rows(const std::vector<IndexedPacket>& rows, bool live) {
     displayed_packets_=rows;
