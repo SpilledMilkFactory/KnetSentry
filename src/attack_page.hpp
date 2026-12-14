@@ -3,6 +3,8 @@
 #pragma once
 #include "attack_db.hpp"
 #include "source_detail_loader.hpp"
+#include "operational_audit.hpp"
+#include <functional>
 #include <QWidget>
 #include <QTimer>
 #include <future>
@@ -24,8 +26,10 @@ public:
     ~AttackPage() override;
     void import_file(const QString& file);
     void show_technique(const QString& id);
+    std::function<void(audit::Kind,std::int64_t)> operational_event;
+    std::function<void(const audit::Receipt&)> import_receipt;
 private:
-    struct Result { enum class Kind { imported, searched } kind{Kind::searched}; attack::Import imported; attack::Search searched; std::string error; };
+    struct Result { enum class Kind { imported, searched } kind{Kind::searched}; attack::Import imported; audit::Receipt receipt; attack::Search searched; std::string error; };
     QString domain() const;
     bool writable();
     void busy(bool value);

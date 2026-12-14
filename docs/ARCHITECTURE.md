@@ -266,3 +266,8 @@ The [portable policy](PORTABLE_POLICY.md) is the authoritative current architect
 ## RECLAIM-02 — lazy normalized evidence
 
 The portable `ks_core` now exposes `ks::events` typed adapters for existing packet, flow, application, finding, asset/software, incident and checkpoint evidence. See [the mapping contract](EVENT_NORMALIZATION.md). OCSF 1.4.0 alignment is partial, with native extensions and explicit clock/identity semantics. No acquisition changes, duplicate event database or new worker. Preview and individually approved eligible retained-record export are GUI actions; the source remains authoritative. RECLAIM-03 and RECLAIM-07 will build operational journaling and the common Explorer on this foundation.
+
+
+## RECLAIM-03 operational audit and evidence protection
+
+See [Operational audit, evidence integrity and retention](OPERATIONAL_AUDIT.md) for the current bounded local journal, SHA-256 baselines and import receipts, explicit raw protection, conservative active-incident hold and limitations. Existing privacy/authorization and raw/indexed storage contracts remain. Journal failures are visible; raw automatic deletion is refused if protection state is unavailable. Indexed rows are not individually pinned. Native workstation qualification and SUSTAIN-01–08 remain pending as applicable.

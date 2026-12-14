@@ -5,6 +5,7 @@
 #include "ui_scale_geometry.hpp"
 #include <utility>
 #include "window.hpp"
+#include "audit_dialog.hpp"
 #include "normalized_dialog.hpp"
 #include "traffic_page.hpp"
 #include "alerts_page.hpp"
@@ -419,7 +420,10 @@ Window::Window(bool temporary) : storage_(temporary) {
         connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject); dialog.resize(760,520); dialog.exec();
     });
     auto* findings_status = new QLabel(QStringLiteral("Saved traffic findings: not analyzed yet"), dashboard); findings_status->setTextFormat(Qt::PlainText); findings_status->setWordWrap(true); dash->addWidget(findings_status);
-    auto* go_alerts = new QPushButton(QStringLiteral("Open Alerts"), dashboard); dash->addWidget(go_alerts); dash->addStretch();
+    auto* go_alerts = new QPushButton(QStringLiteral("Open Alerts"), dashboard); dash->addWidget(go_alerts);
+    dashboard_audit_=new QLabel(dashboard);dashboard_audit_->setTextFormat(Qt::PlainText);dashboard_audit_->setWordWrap(true);dash->addWidget(dashboard_audit_);
+    auto* audit_button=new QPushButton(QStringLiteral("View operational journal and evidence integrity..."),dashboard);audit_button->setObjectName(QStringLiteral("operationalAuditButton"));dash->addWidget(audit_button);
+    connect(audit_button,&QPushButton::clicked,this,[this]{show_operational_audit(this,storage_);});dash->addStretch();
     tabs->addTab(scrollable_page(dashboard,tabs), QStringLiteral("Dashboard")); tabs->addTab(scrollable_page(root,tabs), QStringLiteral("Network"));
     auto* scroll = new QScrollArea(tabs); scroll->setWidgetResizable(true);
     auto* settings_page = new QWidget(scroll);
@@ -487,7 +491,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     }
     keys->setColumnStretch(1,1);accessibility_layout->addWidget(guide);
     settings_layout->addWidget(accessibility);
-    settings_layout->addWidget(storage_panel(storage_, settings_page, [this] { storage_.flush(); if (traffic_page_) traffic_page_->locations_changed(); if (alerts_page_) alerts_page_->invalidate(); update_dashboard(); }));
+    settings_layout->addWidget(storage_panel(storage_, settings_page, [this] { if(storage_.settings_status.isEmpty())storage_.audit_event(audit::Kind::settings_changed); storage_.flush(); if (traffic_page_) traffic_page_->locations_changed(); if (alerts_page_) alerts_page_->invalidate(); update_dashboard(); }));
     scroll->setWidget(settings_page);
     connect(theme_selector_, &QComboBox::currentIndexChanged, this, [this](int index) {
         if (index < 0 || index > 2) return;
@@ -504,8 +508,13 @@ Window::Window(bool temporary) : storage_(temporary) {
     open_cve_ = [this,tabs,intel,cve](const QString& id) { tabs->setCurrentIndex(4); intel->setCurrentWidget(cve); if(!cve->show_cve(id)) status_box(this,StatusTone::warning,QStringLiteral("Local CVE research"),QStringLiteral("Catalog busy or unavailable. Search locally for %1 when available.").arg(id)); };
     auto* attack = new AttackPage(storage_.attack_path(), intel);
     intel->addTab(attack, QStringLiteral("MITRE ATT&&CK")); // Escape Qt tab mnemonics.
-    intel->insertTab(1,new CvePage(storage_.cpe_path(),intel,CvePage::Catalog::cpe,{},temporary?QString{}:storage_.settings_path()),QStringLiteral("CPE"));
-    intel->insertTab(2,new CvePage(storage_.match_path(),intel,CvePage::Catalog::match,storage_.cpe_path()),QStringLiteral("Match Criteria"));
+    auto* cpe=new CvePage(storage_.cpe_path(),intel,CvePage::Catalog::cpe,{},temporary?QString{}:storage_.settings_path());
+    auto* match=new CvePage(storage_.match_path(),intel,CvePage::Catalog::match,storage_.cpe_path());
+    intel->insertTab(1,cpe,QStringLiteral("CPE"));intel->insertTab(2,match,QStringLiteral("Match Criteria"));
+    const auto catalog_audit=[this](audit::Kind kind,std::int64_t detail){storage_.audit_event(kind,detail);};
+    const auto catalog_receipt=[this](const audit::Receipt& receipt){storage_.audit_import(receipt);};
+    for(auto* page:{cve,cpe,match}){page->operational_event=catalog_audit;page->import_receipt=catalog_receipt;}
+    attack->operational_event=catalog_audit;attack->import_receipt=catalog_receipt;
     tabs->insertTab(4, scrollable_page(intel,tabs), QStringLiteral("Intelligence"));
     alerts_page_->inspect_attack = [tabs, intel, attack](const QString& id) { tabs->setCurrentIndex(4); intel->setCurrentWidget(attack); attack->show_technique(id); };
     alerts_page_->summary = [findings_status](const QString& text,StatusTone tone) { status_message(findings_status,tone,QStringLiteral("Saved traffic findings (last analysis): ") + text); };
@@ -561,7 +570,13 @@ Window::Window(bool temporary) : storage_(temporary) {
     }
     connect(go, &QPushButton::clicked, tabs, [tabs] { tabs->setCurrentIndex(1); });
     save_tick_.setInterval(60000); connect(&save_tick_, &QTimer::timeout, this, [this] { save_inventory(); storage_.maintain(); update_dashboard(); });
-    if (!temporary) save_tick_.start();
+    if (!temporary) {
+        storage_.audit_event(audit::Kind::launch);
+        save_tick_.start();
+        audit_tick_.setInterval(500);
+        connect(&audit_tick_,&QTimer::timeout,this,[this]{storage_.poll_evidence();dashboard_audit_->setText(storage_.audit_status());});
+        audit_tick_.start();
+    }
     connect(reload, &QPushButton::clicked, this, [this] {
         reload_lans();
         if (displayed_lan_) {
@@ -576,7 +591,7 @@ Window::Window(bool temporary) : storage_(temporary) {
         cancel(); reset_map(); restore_inventory(); update_alert_scope();
         if (lans_.empty()) status_message(status_,StatusTone::warning,QStringLiteral("No supported private IPv4 interface found."));
     });
-    connect(interfaces_, &QComboBox::currentIndexChanged, this, [this](int) { cancel(); reset_map(); restore_inventory(); update_alert_scope(); });
+    connect(interfaces_, &QComboBox::currentIndexChanged, this, [this](int) { storage_.audit_event(audit::Kind::scope_changed); cancel(); reset_map(); restore_inventory(); update_alert_scope(); });
     connect(scan_, &QPushButton::clicked, this, [this] { approve(); });
     connect(stop_, &QPushButton::clicked, this, [this] { cancel(); });
     connect(auto_scan_, &QCheckBox::toggled, this, [this](bool checked) {
@@ -638,6 +653,7 @@ Window::Window(bool temporary) : storage_(temporary) {
         else if (!complete) {
             if (approved_ && !still_available(*approved_)) stop_capture(QStringLiteral("Capture stopped · interface changed"),StatusTone::warning);
             if (approved_) scope_label_->setText(QStringLiteral("Snapshot: ") + scope_text(approved_->scope));
+            if(approved_)storage_.audit_event(audit::Kind::discovery_stopped);
             approved_.reset(); stop_hostnames(); resolve_names_->setEnabled(true);
         }
         stop_->setEnabled(approved_.has_value() || capture_.active()); update_dashboard();
@@ -714,7 +730,7 @@ void Window::closeEvent(QCloseEvent* event) {
     QMainWindow::closeEvent(event);
 }
 Window::~Window() {
-    capture_tick_.stop();
+    capture_tick_.stop(); audit_tick_.stop();
     storage_.completed_capture = [this](const QString& path) { save_capture_segment(path); };
     QString worker_error; const bool worker_ok=capture_.quiesce(worker_error);
     traffic_page_->index_changed = {};
@@ -722,7 +738,11 @@ Window::~Window() {
     // Final provenance reads the collectors owned by the pages. Keep them alive
     // until the joined capture and finalized recording have been checkpointed.
     alerts_page_->flush_history(true);
-    if (capture_.active()) checkpoint_capture(worker_ok?QStringLiteral("stopped"):QStringLiteral("error"),worker_ok?QStringLiteral("Application closed"):worker_error);
+    if (capture_.active()) {
+        checkpoint_capture(worker_ok?QStringLiteral("stopped"):QStringLiteral("error"),worker_ok?QStringLiteral("Application closed"):worker_error);
+        storage_.audit_event(worker_ok?audit::Kind::capture_stopped:audit::Kind::capture_failed);
+    }
+    storage_.finish_evidence();storage_.audit_event(audit::Kind::shutdown);
     auto* alerts = alerts_page_; alerts_page_ = nullptr; delete alerts; delete traffic_page_; traffic_page_ = nullptr;
     storage_.completed_capture = {}; capture_.recorded = {}; capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop();
 }
@@ -758,7 +778,7 @@ void Window::approve() {
     if (QMessageBox::question(this, QStringLiteral("Approve LAN discovery"), text, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
     cancel(!displayed_lan_ || *displayed_lan_ != lan);
     if (!displayed_lan_ || *displayed_lan_ != lan) reset_map();
-    displayed_lan_ = lan; approved_ = lan;
+    displayed_lan_ = lan; approved_ = lan; storage_.audit_event(audit::Kind::discovery_approved);
     approved_names_ = resolve_names_->isChecked(); resolve_names_->setEnabled(false);
     start_scan();
 }
@@ -778,6 +798,7 @@ void Window::cancel(bool stop_traffic) {
     if (stop_traffic) stop_capture(QStringLiteral("Capture stopped · links cleared"));
     repeat_.stop();
     if (approved_ && !capture_.active()) scope_label_->setText(QStringLiteral("Snapshot: ") + scope_text(approved_->scope));
+    if(approved_)storage_.audit_event(audit::Kind::discovery_stopped);
     approved_.reset(); stop_hostnames(); scanner_.stop(); resolve_names_->setEnabled(true);
     stop_->setEnabled(capture_.active());
     scan_->setEnabled(interfaces_->count() > 0);
@@ -845,6 +866,7 @@ void Window::start_capture() {
     QMessageBox approval(QMessageBox::Question, QStringLiteral("Approve passive capture"), message + (traffic_page_->metadata()->enabled()?QStringLiteral("\nPassive protocol metadata is enabled: reported DNS names and bounded HTTP/TLS hints are retained in memory; aggregate counts only are saved."):QStringLiteral("\nPassive protocol metadata is disabled; enable separately in Traffic if authorized.")) + (alerts_page_->history_requested()?QStringLiteral("\nTransport alert history ENABLED: endpoints, rule summaries and session evidence will be retained on local disk; DNS alerts excluded."):QStringLiteral("\nTransport alert history disabled.")) + QStringLiteral("\nAdditional passive scopes: ") + (extra->empty()?QStringLiteral("none"):QString::fromStdString(monitor_prefixes_text(*extra))), QMessageBox::Yes | QMessageBox::No, this);
     approval.setTextFormat(Qt::PlainText); approval.setDefaultButton(QMessageBox::No);
     if (approval.exec() != QMessageBox::Yes) return;
+    storage_.audit_event(audit::Kind::capture_approved);
     if (interfaces_->currentIndex() != index || static_cast<std::size_t>(index) >= lans_.size() || lans_[static_cast<std::size_t>(index)] != lan) return;
     if (!displayed_lan_ || *displayed_lan_ != lan) { cancel(); reset_map(); displayed_lan_ = lan; }
     QString error;
@@ -886,7 +908,7 @@ void Window::start_capture() {
         capture_session_metadata_.insert(QStringLiteral("lan_facing_mac"),bridge->downstream.mac);
         capture_session_metadata_.insert(QStringLiteral("port_role_source"),QStringLiteral("operator-selected; physical placement unverified"));
     }
-    storage_.start_recording(); checkpoint_capture(QStringLiteral("active"));
+    storage_.start_recording(); recording_fault_reported_=false; storage_.audit_event(audit::Kind::capture_started); checkpoint_capture(QStringLiteral("active"));
     scope_label_->setText(scope_text(lan.scope));
     auto& self = ensure(lan.scope.local); self.local = true; set_mac(lan.scope.local, lan.mac); self.hostname = QHostInfo::localHostName().left(253); self.hostname_source=QStringLiteral("Local OS"); update_device(lan.scope.local);
     capture_start_->setEnabled(false); capture_stop_->setEnabled(true); promiscuous_->setEnabled(false); stop_->setEnabled(true);
@@ -982,6 +1004,8 @@ void Window::stop_capture(const QString& requested_reason,StatusTone tone) {
     storage_.stop_recording();
     alerts_page_->flush_history(true);
     if (had_capture) checkpoint_capture(tone==StatusTone::error?QStringLiteral("error"):QStringLiteral("stopped"),reason);
+    if(had_capture||tone==StatusTone::error)storage_.audit_event(tone==StatusTone::error?audit::Kind::capture_failed:audit::Kind::capture_stopped);
+    if(storage_.raw_tone()>=StatusTone::warning&&!recording_fault_reported_){storage_.audit_event(audit::Kind::recording_fault);recording_fault_reported_=true;}
     const auto queue_report=had_capture ? capture_queue_status() : QString{};
     if (capture_.queue_stats().dropped || capture_.stats().invalid_recording_metadata) tone=strongest_status(tone,StatusTone::warning);
     capture_.recorded = {}; capture_.stop(); clear_links();
@@ -1002,6 +1026,9 @@ void Window::poll_capture() {
     const auto now = capture_.elapsed_ms();
     if (now - last_render_ms_ < 1000) return;
     last_render_ms_ = now; storage_.flush_monitoring(now); if (now>=capture_checkpoint_ms_ && now-capture_checkpoint_ms_>=60000) checkpoint_capture(QStringLiteral("active")); dirty_ = true;
+    const bool fault=storage_.raw_tone()>=StatusTone::warning;
+    if(fault&&!recording_fault_reported_)storage_.audit_event(audit::Kind::recording_fault);
+    recording_fault_reported_=fault;
     const auto& traffic = capture_.traffic(); const auto& stats = capture_.stats();
     render_traffic(traffic, now);
     const auto rate = stats.rate_available ? QString::number(stats.bits_per_second / 1000.0, 'f', 1) + QStringLiteral(" kbit/s") : QStringLiteral("measuring");
@@ -1373,17 +1400,20 @@ void Window::import_dhcp() {
     if (QMessageBox::question(this, QStringLiteral("Authorize DHCP lease import"),
         QStringLiteral("Import a local dnsmasq IPv4 lease export (absolute Unix expiry timestamps, not lease durations) from a DHCP server you are authorized to administer, for %1? No server contact, credentials, or file writes. Claims are session-only and may be stale. Only IP and last observed MAC matches can label an existing card.").arg(scope_text(lan.scope)),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+    storage_.audit_event(audit::Kind::dhcp_approved);
     const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("Choose authorized IPv4 lease export"));
     if (path.isEmpty()) return;
     if (!displayed_lan_ || *displayed_lan_ != lan || !still_available(lan)) return;
     const QFileInfo info(path);
     QFile file(path);
     if (!info.isFile() || info.size() > static_cast<qint64>(dhcp::max_bytes) || !file.open(QIODevice::ReadOnly)) {
-        status_box(this,StatusTone::warning, QStringLiteral("Lease import refused"), QStringLiteral("Choose a readable regular file of at most 256 KiB. Previous snapshot retained.")); return;
+        storage_.audit_event(audit::Kind::dhcp_fault);status_box(this,StatusTone::warning, QStringLiteral("Lease import refused"), QStringLiteral("Choose a readable regular file of at most 256 KiB. Previous snapshot retained.")); return;
     }
     const auto data = file.read(static_cast<qint64>(dhcp::max_bytes) + 1);
-    if (file.error() != QFileDevice::NoError || !file.atEnd() || !apply_dhcp(std::string_view(data.constData(), static_cast<std::size_t>(data.size()))))
+    if (file.error() != QFileDevice::NoError || !file.atEnd() || !apply_dhcp(std::string_view(data.constData(), static_cast<std::size_t>(data.size())))) {
+        storage_.audit_event(audit::Kind::dhcp_fault);
         status_box(this,StatusTone::warning, QStringLiteral("Lease import refused"), QStringLiteral("Invalid, conflicting or unsupported IPv4 dnsmasq lease export. Previous snapshot retained."));
+    } else storage_.audit_event(audit::Kind::dhcp_completed);
 }
 void Window::clear_dhcp() {
     dhcp_tick_.stop(); dhcp_ = {}; dhcp_lan_.reset(); dhcp_at_ = {};
@@ -1479,6 +1509,7 @@ QString inventory_key(const Lan& lan) {
 }
 void Window::update_dashboard() {
     if (!dashboard_summary_) return;
+    if(dashboard_audit_)dashboard_audit_->setText(storage_.audit_status());
     dashboard_summary_->setText(summary_->text()); status_message(dashboard_capture_,status_tone(capture_status_),capture_status_text_);
     status_message(dashboard_discovery_,status_tone(status_),status_plain_text(status_));
     status_message(dashboard_storage_,storage_.combined_tone(),QStringLiteral("Raw: %1\nSQLite: %2").arg(storage_.recording_summary(), storage_.index_status.isEmpty() ? QStringLiteral("No saved inventory yet") : storage_.index_status));

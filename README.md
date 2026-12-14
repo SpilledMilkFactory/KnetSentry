@@ -140,3 +140,6 @@ Traffic packet selection (saved or live), saved findings, continuous transport a
 ## Current portable policy (RECLAIM-01)
 
 See [portable architecture, platform capabilities and configuration schema](docs/PORTABLE_POLICY.md) and [current threat model and verification matrix](docs/THREAT_MODEL.md). Valid legacy settings migrate in place to schema v1 without replacing the installation ID, pools or databases. Malformed security-sensitive settings or unsupported versions block startup; retain a known-good INI backup. Capture/discovery and separate session metadata/history consent are not restored as active monitoring. Previously explicitly approved NVD schedules remain supported. RECLAIM-01–12 precede public M10–M14; prolonged physical Pi qualification is deferred until the feature set is ready.
+
+
+Operational journal and evidence verification: [current contract](docs/OPERATIONAL_AUDIT.md).

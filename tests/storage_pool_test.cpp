@@ -8,6 +8,8 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QDateTime>
+#include <QCryptographicHash>
+#include <QThread>
 #include <QUuid>
 #include <QVariant>
 #include <cstdlib>
@@ -48,6 +50,37 @@ int main(int argc, char** argv) try {
         CHECK(!QFileInfo::exists(root.filePath(QStringLiteral("provenance-fixture"))));
     }
     std::cout << "Portable capture provenance persistence and unavailable root refusal: PASS\n";
+    // Physical file verification uses a synthetic completed file only.
+    CHECK(root.mkdir(QStringLiteral("audit-fixture")));
+    {
+        ks::Storage audit_store(false,128,root.filePath(QStringLiteral("audit-fixture/settings.ini")),true);
+        CHECK(audit_store.configuration_ok()&&audit_store.raw.size()==1);
+        audit_store.reserve_mib=0;
+        audit_store.audit_event(ks::audit::Kind::launch);
+        const auto segment=QStringLiteral("capture-00000000-0000-4000-8000-000000000004.pcap");
+        const auto raw_folder=audit_store.output_path(audit_store.raw.front(),true);CHECK(!raw_folder.isEmpty());
+        const auto file_path=QDir(raw_folder).filePath(segment);
+        QFile fixture(file_path);CHECK(fixture.open(QIODevice::WriteOnly|QIODevice::NewOnly));CHECK(fixture.write(QByteArray(128,'a'))==128);fixture.close();
+        const std::atomic_bool stop{false};
+        const auto hash=ks::hash_capture(file_path,true,stop);
+        CHECK(hash.error.isEmpty()&&hash.value.digest==QCryptographicHash::hash(QByteArray(128,'a'),QCryptographicHash::Sha256).toHex().toStdString());
+        CHECK(!ks::hash_capture(file_path+QStringLiteral(".partial"),false,stop).error.isEmpty());
+        audit_store.queue_evidence(segment,true,true);
+        for(int i=0;i<1000&&audit_store.evidence_busy();++i){audit_store.poll_evidence();QThread::msleep(5);}
+        CHECK(!audit_store.evidence_busy());
+        std::string audit_error;
+        auto baselines=ks::audit::fingerprints(audit_store.audit_path().toStdString(),{},audit_error);
+        CHECK(audit_error.empty()&&baselines.size()==1&&baselines[0].digest==hash.value.digest);
+        CHECK(audit_store.change_protection(segment,true));
+        CHECK(fixture.open(QIODevice::ReadWrite));CHECK(fixture.setFileTime(QDateTime::currentDateTimeUtc().addDays(-3),QFileDevice::FileModificationTime));fixture.close();
+        audit_store.raw_days=1;audit_store.maintain();CHECK(QFileInfo::exists(file_path));
+        CHECK(audit_store.change_protection(segment,false));audit_store.maintain();CHECK(!QFileInfo::exists(file_path));
+        audit_store.queue_evidence(segment,false,false);audit_store.poll_evidence();
+        baselines=ks::audit::fingerprints(audit_store.audit_path().toStdString(),{},audit_error);
+        CHECK(audit_error.empty()&&baselines.size()==1&&baselines[0].check==ks::audit::Check::missing);
+    }
+    std::cout << "Asynchronous evidence fingerprint, raw retention protection and missing evidence: PASS\n";
+
     // Exercise real INI serialization (including empty and singleton pools),
     // legacy migration, refusal without overwrite and no identity regeneration.
     const auto config_dir=root.filePath(QStringLiteral("config-fixture"));

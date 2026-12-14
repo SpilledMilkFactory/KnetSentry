@@ -6,6 +6,8 @@
 #include "cpe_db.hpp"
 #include "cpe_match.hpp"
 #include "source_detail_loader.hpp"
+#include "operational_audit.hpp"
+#include <functional>
 #include <QWidget>
 #include <QByteArray>
 #include <QTimer>
@@ -31,11 +33,14 @@ public:
     ~CvePage() override;
     void import_file(const QString& filename);
     bool show_cve(const QString& id);
+    std::function<void(audit::Kind,std::int64_t)> operational_event;
+    std::function<void(const audit::Receipt&)> import_receipt;
 private:
     friend struct WindowTest;
     struct Result {
         enum class Kind { imported, searched } kind{Kind::searched};
         cve::Import imported;
+        audit::Receipt receipt;
         cve::Search searched;
     };
     void set_busy(bool busy);

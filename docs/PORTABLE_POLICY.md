@@ -108,3 +108,8 @@ Historical Git and closed issues remain evidence. Reclaim only compatible capabi
 ## RECLAIM-02 normalization policy
 
 On-demand normalized projections allocate one bounded typed record at a time and do not add a second packet store or a per-packet processing hook. Existing source retention and consent control eligibility; exports are individually approved local copies with separate retention responsibility. See [the mapping contract](EVENT_NORMALIZATION.md). No new dependencies or privilege; Pi responsiveness remains part of SUSTAIN-05.
+
+
+## RECLAIM-03 operational audit and evidence protection
+
+See [Operational audit, evidence integrity and retention](OPERATIONAL_AUDIT.md) for the current bounded local journal, SHA-256 baselines and import receipts, explicit raw protection, conservative active-incident hold and limitations. Existing privacy/authorization and raw/indexed storage contracts remain. Journal failures are visible; raw automatic deletion is refused if protection state is unavailable. Indexed rows are not individually pinned. Native workstation qualification and SUSTAIN-01–08 remain pending as applicable.

@@ -13,3 +13,8 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 - [Offline synthetic-PCAP demonstration](OFFLINE_DEMONSTRATION.md)
 
 This documentation describes the active portable application. Historical implementation documents remain accessible through repository history.
+
+
+## RECLAIM-03 operational audit and evidence protection
+
+See [Operational audit, evidence integrity and retention](OPERATIONAL_AUDIT.md) for the current bounded local journal, SHA-256 baselines and import receipts, explicit raw protection, conservative active-incident hold and limitations. Existing privacy/authorization and raw/indexed storage contracts remain. Journal failures are visible; raw automatic deletion is refused if protection state is unavailable. Indexed rows are not individually pinned. Native workstation qualification and SUSTAIN-01–08 remain pending as applicable.

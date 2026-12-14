@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "storage_db.hpp"
+#include "audit_regressions.hpp"
 #include "software_history.hpp"
 #include "alert_history.hpp"
 #include <filesystem>
@@ -44,6 +45,8 @@ int main(int argc,char** argv) {
     if(argc!=1)return 1;
     const auto path = fs::temp_directory_path() / ("ks-db-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     check(fs::create_directory(path));
+    audit_regressions(path);
+    std::cout << "Operational journal, immutable baselines, quotas, protected retention and interrupted writes: PASS\n";
     const auto db = (path / "inventory.sqlite").string();
     std::string error;
     check(ks::save_snapshot(db, "a", {100, "old"}, 0, error));
@@ -162,11 +165,14 @@ int main(int argc,char** argv) {
     auto forbidden=fixture;forbidden.back().alert.rule=ks::LiveRule::dns_rcode;check(!ks::append_alert_history(alerts,forbidden,error));
     check(!ks::append_alert_history(db,fixture,error));
     check(!ks::transition_incident(alerts,correlated.key,0,IncidentState::resolved,1000,error));
+    check(ks::audit::no_active_incidents(alerts,error));
     check(ks::transition_incident(alerts,correlated.key,0,IncidentState::open,1000,error));
+    check(!ks::audit::no_active_incidents(alerts,error));
     check(!ks::transition_incident(alerts,correlated.key,0,IncidentState::investigating,1001,error));
     check(!ks::delete_history_row(alerts,correlated.key,1,error));
     check(ks::transition_incident(alerts,correlated.key,1,IncidentState::investigating,1001,error));
     check(ks::transition_incident(alerts,correlated.key,2,IncidentState::resolved,1002,error));
+    check(ks::audit::no_active_incidents(alerts,error));
     check(ks::transition_incident(alerts,correlated.key,3,IncidentState::open,999,error));
     history_view=ks::read_alert_history(alerts);check(history_view.rows.front().state==IncidentState::open&&history_view.rows.front().version==4);
     auto events=ks::read_incident_events(alerts,correlated.key,error);check(error.empty()&&events.size()==4u&&events.front().sequence==4&&events.front().at==999);

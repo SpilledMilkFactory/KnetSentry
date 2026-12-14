@@ -3,6 +3,10 @@
 #pragma once
 #include "status_message.hpp"
 #include "storage_db.hpp"
+#include "evidence_integrity.hpp"
+#include <deque>
+#include <future>
+#include <memory>
 #include "software_history.hpp"
 #include <QFile>
 #include <QSettings>
@@ -12,6 +16,7 @@
 #include <optional>
 #include <functional>
 class QWidget;
+class QFileInfo;
 namespace ks {
 enum class Theme { system, light, dark };
 struct Volume { QString path, root; QByteArray device; bool portable_default{}; };
@@ -35,6 +40,19 @@ public:
     QString attack_path() const;
     QString capture_provenance_path() const;
     QString alert_history_path(bool write=false) const;
+    QString audit_path(bool write=false) const;
+    void audit_event(audit::Kind kind,std::int64_t detail=0);
+    void audit_import(const audit::Receipt& receipt);
+    QString audit_status() const;
+    QString evidence_status() const { return evidence_status_; }
+    void queue_evidence(const QString& segment,bool allow_new,bool legacy);
+    void poll_evidence();
+    void finish_evidence();
+    bool evidence_busy() const { return evidence_job_.valid()||!evidence_queue_.empty(); }
+    bool change_protection(const QString& segment,bool pin);
+    bool forget_fingerprint(const QString& segment);
+    QString find_evidence(const QString& segment,bool& unavailable) const;
+    bool retention_held() const;
     bool save_capture_provenance(const QString& key, const QByteArray& json);
     std::vector<Snapshot> capture_sessions(QString& error) const;
     QString output_path(const Volume& v, bool is_raw) const { return folder(v, is_raw, false); }
@@ -72,6 +90,15 @@ private:
     QString folder(const Volume& v, bool is_raw, bool create) const;
     bool available(const Volume& v, qint64 needed) const;
     void prune(const Volume& v, const QString& dir);
+    bool remove_expired_capture(const QFileInfo& file);
+    struct EvidenceRequest { QString segment; bool allow_new{}, legacy{}; };
+    std::deque<EvidenceRequest> evidence_queue_;
+    std::future<EvidenceHash> evidence_job_;
+    std::shared_ptr<std::atomic_bool> evidence_stop_;
+    EvidenceRequest evidence_request_;
+    QString audit_error_, evidence_status_, retention_status_;
+    std::uint64_t audit_failures_{}, evidence_refused_{};
+    bool retention_reported_{};
     void close_segment();
     void flush_batch(bool open_empty);
     QString last_capture_path_;
