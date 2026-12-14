@@ -1163,16 +1163,51 @@ void Window::device_menu(QMenu& menu, Ip address) {
     connect(traffic, &QAction::triggered, this, [this, address, current] {
         if (current() && open_saved_traffic_) open_saved_traffic_(address);
     });
-    auto* normalized=menu.addAction(QStringLiteral("Preview normalized saved asset..."));normalized->setObjectName(QStringLiteral("normalizeSavedAsset"));normalized->setEnabled(lan.has_value());
-    connect(normalized,&QAction::triggered,this,[this,address,lan,current]{
-        if(!lan||!current())return;const auto scope=inventory_key(*lan);const auto snapshot=storage_.load(scope);if(!snapshot){show_normalized(this,{});return;}
-        QJsonParseError parse_error;const auto doc=QJsonDocument::fromJson(QByteArray::fromStdString(snapshot->data),&parse_error);if(parse_error.error!=QJsonParseError::NoError||!doc.isObject()){show_normalized(this,{});return;}
-        const auto rows=doc.object().value(QStringLiteral("devices")).toArray();if(rows.size()>1024){show_normalized(this,{});return;}
-        for(const auto& row:rows){const auto obj=row.toObject();const auto ip=parse_ipv4(obj.value(QStringLiteral("ip")).toString().toStdString());if(!ip||*ip!=address)continue;
-            const auto last=QDateTime::fromString(obj.value(QStringLiteral("last")).toString(),Qt::ISODateWithMs);std::optional<std::int64_t> last_ms;if(last.isValid())last_ms=last.toMSecsSinceEpoch();
-            show_normalized(this,events::asset({Address{address},obj.value(QStringLiteral("mac")).toString().toStdString(),obj.value(QStringLiteral("name")).toString().toStdString(),obj.value(QStringLiteral("nameSource")).toString().toStdString(),obj.value(QStringLiteral("vendor")).toString().toStdString(),last_ms,obj.value(QStringLiteral("ever")).toBool()},scope.toUtf8().toStdString(),snapshot->time));return;
+    auto* normalized = menu.addAction(QStringLiteral("Preview normalized saved asset..."));
+    normalized->setObjectName(QStringLiteral("normalizeSavedAsset"));
+    normalized->setEnabled(lan.has_value());
+    connect(normalized, &QAction::triggered, this, [this, address, lan, current] {
+        if (!lan || !current()) {
+            return;
         }
-        show_normalized(this,{});
+        const auto scope = inventory_key(*lan);
+        const auto snapshot = storage_.load(scope);
+        if (!snapshot) {
+            show_normalized(this, {});
+            return;
+        }
+        QJsonParseError parse_error;
+        const auto doc = QJsonDocument::fromJson(QByteArray::fromStdString(snapshot->data), &parse_error);
+        if (parse_error.error != QJsonParseError::NoError || !doc.isObject()) {
+            show_normalized(this, {});
+            return;
+        }
+        const auto rows = doc.object().value(QStringLiteral("devices")).toArray();
+        if (rows.size() > 1024) {
+            show_normalized(this, {});
+            return;
+        }
+        for (const auto& row : rows) {
+            const auto obj = row.toObject();
+            const auto ip = parse_ipv4(obj.value(QStringLiteral("ip")).toString().toStdString());
+            if (!ip || *ip != address) {
+                continue;
+            }
+            const auto last = QDateTime::fromString(obj.value(QStringLiteral("last")).toString(), Qt::ISODateWithMs);
+            std::optional<std::int64_t> last_ms;
+            if (last.isValid()) {
+                last_ms = last.toMSecsSinceEpoch();
+            }
+            show_normalized(this, events::asset({Address{address},
+                obj.value(QStringLiteral("mac")).toString().toStdString(),
+                obj.value(QStringLiteral("name")).toString().toStdString(),
+                obj.value(QStringLiteral("nameSource")).toString().toStdString(),
+                obj.value(QStringLiteral("vendor")).toString().toStdString(),
+                last_ms, obj.value(QStringLiteral("ever")).toBool()},
+                scope.toUtf8().toStdString(), snapshot->time));
+            return;
+        }
+        show_normalized(this, {});
     });
 }
 void Window::edit_alias(Ip address, const QString& key) {
