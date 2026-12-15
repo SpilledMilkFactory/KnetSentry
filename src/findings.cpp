@@ -19,7 +19,7 @@ using Key = std::tuple<FindingKind, Address, Address, unsigned, std::int64_t, un
 constexpr std::int64_t minute = 60000000;
 }
 const char* finding_attack(FindingKind kind) {
-    return kind == FindingKind::port_fanout || kind == FindingKind::peer_fanout || kind == FindingKind::discovery_correlation ? "T1046" : "";
+    return known_rule(rule_id(kind))?definition(rule_id(kind)).attack:"";
 }
 const char* finding_transport(FindingKind kind) {
     switch (kind) {
@@ -80,7 +80,7 @@ const char* finding_count_unit(FindingKind kind) {
     }
 }
 std::optional<FindingsReport> analyze_findings(const std::string& path, const Scope& scope,
-    std::int64_t cutoff_us, const std::atomic_bool& stop, std::string& error, const std::vector<Scope6>& scopes6, const std::vector<MonitorPrefix>& extra) {
+    std::int64_t cutoff_us, const std::atomic_bool& stop, std::string& error, const std::vector<Scope6>& scopes6, const std::vector<MonitorPrefix>& extra, const RulePolicy& policy) {
     error.clear();
     const auto valid = Scope::create(scope.local, scope.prefix);
     if (!valid || *valid != scope || !valid_scopes6(scopes6) || !valid_monitor_prefixes(extra) || cutoff_us < 0 || stop.load()) { error = "Invalid or cancelled analysis"; return {}; }
@@ -141,6 +141,7 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
         const auto port = static_cast<unsigned>(n(5));
         const std::int64_t time = n(1), id = n(0);
         const auto add = [&](FindingKind kind, Address group_destination, unsigned key_port, std::int64_t bucket, std::optional<Address> distinct) {
+            if(!policy.enabled(rule_id(kind)))return;
             auto [it, inserted] = groups.try_emplace(Key{kind, src, group_destination, key_port, bucket,*vlan});
             auto& g = it->second;
             if (inserted) { g.finding = {kind, src, group_destination, key_port, 0, time, time, id}; g.finding.vlan=*vlan; }
@@ -175,14 +176,9 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
     }
     for (const auto& [key, group] : groups) {
         const auto& f = group.finding;
-        if ((f.kind == FindingKind::port_fanout && f.count < 12) || (f.kind == FindingKind::peer_fanout && f.count < 8) ||
-            (f.kind == FindingKind::external_fanout && f.count < 12) ||
-            (f.kind == FindingKind::recurring_external && f.count < 5) ||
-            (f.kind == FindingKind::udp_port_fanout && f.count < 12) ||
-            (f.kind == FindingKind::udp_peer_fanout && f.count < 8) ||
-            (f.kind == FindingKind::udp_external_fanout && f.count < 12) ||
-            (f.kind == FindingKind::external_dns_ports && f.count < 4)) continue;
-        report.findings.push_back(f);
+        if(f.count<policy.threshold(rule_id(f.kind)))continue;
+        auto qualified=f;qualified.applied_threshold=policy.threshold(rule_id(f.kind));
+        report.findings.push_back(qualified);
     }
     // Correlate qualified groups before applying the display limit. Sort by latest
     // observation, then use only the most recent opposite rule for each source.
@@ -190,7 +186,7 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
     struct Candidate { Finding finding; std::int64_t alternate_id; };
     std::vector<Candidate> discovery;
     for (const auto& f : report.findings)
-        if (contains(f.source,f.vlan) && (f.kind == FindingKind::port_fanout || f.kind == FindingKind::peer_fanout)) {
+        if (policy.enabled(RuleId::tcp_correlation) && contains(f.source,f.vlan) && (f.kind == FindingKind::port_fanout || f.kind == FindingKind::peer_fanout)) {
             const auto& group = groups.at(Key{f.kind,f.source,f.destination,f.port,f.last_us/minute,f.vlan});
             discovery.push_back({f,group.alternate_id});
         }
@@ -211,7 +207,7 @@ std::optional<FindingsReport> analyze_findings(const std::string& path, const Sc
             correlations[{f.vlan,f.source}] = {FindingKind::discovery_correlation, f.source, 0, 0, 2,
                 std::min(f.first_us,other->finding.first_us), f.last_us, f.example_id,
                 f.example_id == other->finding.example_id ? other->alternate_id : other->finding.example_id,
-                slot == 0 ? f.count : other->finding.count, slot == 1 ? f.count : other->finding.count,f.vlan};
+                slot == 0 ? f.count : other->finding.count, slot == 1 ? f.count : other->finding.count,f.vlan,2};
         }
         pair[slot] = candidate;
     }

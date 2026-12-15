@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "traffic_core.hpp"
+#include "rule_registry.hpp"
 #include <deque>
 #include <map>
 #include <mutex>
@@ -13,6 +14,8 @@ namespace ks {
 struct ApplicationObservation;
 enum class LiveRule { tcp_ports, tcp_peers, udp_ports, udp_peers, tcp_outside, udp_outside,
     dns_ports, admin, legacy, smb, recurring, tcp_correlation, udp_correlation, dns_rcode };
+inline constexpr RuleId rule_id(LiveRule rule){return static_cast<RuleId>(rule);}
+static_assert(static_cast<unsigned>(LiveRule::dns_rcode)==static_cast<unsigned>(RuleId::dns_rcode));
 const char* live_rule_title(LiveRule rule);
 struct LiveEvidence {
     std::uint64_t observation{}, elapsed_ms{};
@@ -45,6 +48,8 @@ public:
         correlation_limit=512, alert_limit=256;
     void begin_session(const Scope& primary, const std::vector<Scope6>& ipv6={}, const std::vector<MonitorPrefix>& extra={});
     void end_session();
+    bool configure_policy(const RulePolicy& policy); // next session only; refused while active
+    RulePolicy session_policy() const;
     // GUI configures the next session before starting its acquisition worker.
     void configure_history(std::string session, std::int64_t started_ms);
     std::vector<HistoryEvent> history_batch() const;
@@ -72,12 +77,13 @@ private:
     bool self(const Address& address,unsigned vlan) const;
     bool usable(const LiveEvidence& evidence) const;
     void advance(std::uint64_t now);
-    void add(Groups& groups,std::size_t cap,LiveRule rule,const LiveEvidence& evidence,Address destination,unsigned port,Address distinct,unsigned threshold);
+    void add(Groups& groups,std::size_t cap,LiveRule rule,const LiveEvidence& evidence,Address destination,unsigned port,Address distinct);
     LiveAlert publish_alert(LiveAlert alert);
     void correlate(const LiveAlert& alert);
     void clear_groups();
     void update_sizes();
     mutable std::mutex mutex_;
+    RulePolicy policy_, next_policy_;
     std::optional<Scope> primary_;
     std::vector<Scope6> ipv6_;
     std::vector<MonitorPrefix> extra_;

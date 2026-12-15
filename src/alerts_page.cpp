@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "alerts_page.hpp"
+#include "rule_dialog.hpp"
 #include "table_copy_menu.hpp"
 #include "alert_history.hpp"
 #include "observation_research.hpp"
@@ -65,6 +66,7 @@ void AlertsPage::show_live_alerts() {
         vulnerability->setEnabled(alert.rule!=LiveRule::dns_rcode&&!capture_session_id_.isEmpty()&&capture_started_ms_>0&&displayed.counters.epoch==capture_epoch_);
         auto text=QStringLiteral("%1 · threshold count %2 (at crossing, not a running total).\n%3\n%4")
             .arg(QString::fromLatin1(live_rule_title(alert.rule)),QString::number(alert.count),evidence_text(alert.first),evidence_text(alert.last));
+        text+=QStringLiteral("\nRule %1 v1").arg(QString::fromLatin1(definition(rule_id(alert.rule)).key));
         if (alert.constituent_a) text+=QStringLiteral("\nConstituent alert IDs %1 and %2 (examples above in the same order); overlapping evidence, not independent attacks. Examples retained even if constituent rows are evicted.").arg(number_text(alert.constituent_a),number_text(alert.constituent_b));
         if (alert.rule==LiveRule::dns_rcode) text+=QStringLiteral("\nReported base RCODE %1; distinct case-insensitive names. Names not displayed; TCP is a segment hint.").arg(alert.rcode);
         details->setPlainText(text);
@@ -115,6 +117,7 @@ void AlertsPage::show_live_alerts() {
 bool AlertsPage::history_requested() const { return history_consent_->isChecked(); }
 void AlertsPage::prepare_history_session(const QString& id,qint64 started_ms) {
     pending_started_ms_=started_ms;
+    detection_->configure_policy(storage_.rule_policy);
     detection_->configure_history(history_requested()?id.toStdString():std::string{},started_ms);
 }
 void AlertsPage::flush_history(bool final) {
@@ -213,6 +216,10 @@ AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), sto
     auto* live_button=new QPushButton(QStringLiteral("View continuous alerts..."),this);
     live_button->setObjectName(QStringLiteral("viewContinuousAlerts")); layout->addWidget(live_button);
     connect(live_button,&QPushButton::clicked,this,[this]{show_live_alerts();});
+    auto* registry=new QPushButton(QStringLiteral("View / configure defensive rules..."),this);registry->setObjectName(QStringLiteral("viewRuleRegistry"));layout->addWidget(registry);
+    connect(registry,&QPushButton::clicked,this,[this]{if(edit_rule_policy(this,storage_.rule_policy,detection_->counters().active))invalidate();});
+    auto* imported=new QPushButton(QStringLiteral("Review retained endpoint log rules..."),this);imported->setObjectName(QStringLiteral("reviewImportedRules"));layout->addWidget(imported);
+    connect(imported,&QPushButton::clicked,this,[this]{show_imported_rule_review(this,storage_);});
     history_consent_=new QCheckBox(QStringLiteral("Retain transport alert history on approved captures (local disk; DNS alerts excluded)"),this);
     history_consent_->setObjectName(QStringLiteral("retainAlertHistory")); layout->addWidget(history_consent_);
     history_consent_->setToolTip(QStringLiteral("Off at launch. Applies to each separately approved capture while checked; changes apply only before capture. Unchecking does not delete previously authorized history or pending summaries."));
@@ -289,7 +296,7 @@ void AlertsPage::set_status(const QString& text, StatusTone tone) { status_messa
 void AlertsPage::invalidate() {
     pending_ = false; invalidated_ = true; if (stop_) stop_->store(true);
     findings_.clear(); report_path_.clear(); table_->setRowCount(0); details_->clear(); evidence_->setEnabled(false); related_->setEnabled(false); attack_->setEnabled(false); vulnerability_->setEnabled(false);
-    set_status(QStringLiteral("Analysis needs refresh for the current scope or storage selection."),StatusTone::warning);
+    set_status(QStringLiteral("Analysis needs refresh for the current scope, rule policy or storage selection."),StatusTone::warning);
 }
 void AlertsPage::use_monitor_prefixes(const std::vector<MonitorPrefix>& extra) { extra_->setText(QString::fromStdString(monitor_prefixes_text(extra))); }
 void AlertsPage::use_lan(const std::optional<Scope>& scope, const std::vector<Scope6>& scopes6) {
@@ -336,8 +343,8 @@ void AlertsPage::begin() {
     stop_ = std::make_shared<std::atomic_bool>(false); invalidated_ = false; pending_ = false;
     set_status(QStringLiteral("Analyzing saved traffic in background…")); run_->setEnabled(false);
     try {
-        job_ = std::async(std::launch::async, [path = job_path_.toUtf8().toStdString(), scope = *scope, scopes6 = *scopes6, extra = *extra, cutoff, stop = stop_] {
-            Result result; result.report = analyze_findings(path, scope, cutoff, *stop, result.error,scopes6,extra); return result;
+        job_ = std::async(std::launch::async, [path = job_path_.toUtf8().toStdString(), scope = *scope, scopes6 = *scopes6, extra = *extra, cutoff, stop = stop_, policy=storage_.rule_policy] {
+            Result result; result.report = analyze_findings(path, scope, cutoff, *stop, result.error,scopes6,extra,policy); return result;
         }); poll_.start();
     } catch (const std::exception& e) { run_->setEnabled(true); set_status(QStringLiteral("Cannot start analysis: ") + QString::fromUtf8(e.what()),StatusTone::error); }
 }
@@ -355,6 +362,7 @@ void AlertsPage::finish() {
             if (report.has_data && report.scoped == 0) message += QStringLiteral(" · No matching LAN endpoints.");
             else if (report.has_data && report.total_findings == 0) message += QStringLiteral(" · No rule matches in this sample; not a clean-network guarantee.");
             if (report.correlations) message += QStringLiteral(" · Includes %1 correlation(s), not independent incidents.").arg(number_text(report.correlations));
+            message+=QStringLiteral(" · policy: %1 disabled / %2 threshold overrides").arg(storage_.rule_policy.disabled_count()).arg(storage_.rule_policy.override_count());
             set_status(message,report.row_limit||report.total_findings?StatusTone::warning:!report.has_data||report.scoped==0?StatusTone::notice:StatusTone::success);
             table_->setRowCount(static_cast<int>(findings_.size())); int row = 0;
             for (const auto& f : findings_) {
@@ -375,7 +383,8 @@ void AlertsPage::selection() {
     const auto& f=findings_[static_cast<std::size_t>(row)];
     const bool related=f.related_example_id>0, technique=*finding_attack(f.kind)!=0;
     related_->setEnabled(related); attack_->setEnabled(technique);
-    auto text=QStringLiteral("%1\nFirst observed: %2 · Example packet ID: %3 (this index only). Counts are %4, not connection counts.").arg(QString::fromLatin1(finding_detail(f.kind)),utc(f.first_us),number_text(static_cast<std::uint64_t>(f.example_id)),QString::fromLatin1(finding_count_unit(f.kind)));
+    auto text=QStringLiteral("Baseline rule interpretation: %1\nFirst observed: %2 · Example packet ID: %3 (this index only). Counts are %4, not connection counts.").arg(QString::fromLatin1(finding_detail(f.kind)),utc(f.first_us),number_text(static_cast<std::uint64_t>(f.example_id)),QString::fromLatin1(finding_count_unit(f.kind)));
+    text+=QStringLiteral("\nRule %1 v1 · applied threshold %2").arg(QString::fromLatin1(definition(rule_id(f.kind)).key)).arg(f.applied_threshold);
     text+=QStringLiteral("\nTransport: ")+QString::fromLatin1(finding_transport(f.kind))+QStringLiteral(" · Observed VLAN: ")+(f.vlan?QString::number(f.vlan):QStringLiteral("Untagged"));
     if(related) text+=QStringLiteral("\nConstituents: %1 distinct ports / %2 distinct LAN peers. Second example packet ID: %3 (this index only). Correlation overlaps the individual findings.").arg(QString::number(f.correlated_ports),QString::number(f.correlated_peers),number_text(static_cast<std::uint64_t>(f.related_example_id)));
     text+=technique?QStringLiteral("\nPossible ATT&CK Enterprise association: T1046 (Network Service Discovery). Metadata-only pattern; no confirmed adversary behavior or technique detection claim."):QStringLiteral("\nNo supported ATT&CK association for this observation.");

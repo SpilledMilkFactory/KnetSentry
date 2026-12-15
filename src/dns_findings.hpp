@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "passive_metadata.hpp"
+#include "rule_registry.hpp"
 namespace ks {
 // Review the newest displayed sample, never the durable packet index.
 // One session only, with capture authorization already applied by the collector.
@@ -16,5 +17,5 @@ struct DnsFindingsReport {
     std::vector<DnsFinding> findings;
 };
 inline constexpr std::size_t dns_findings_display_limit=32;
-DnsFindingsReport review_dns(const ApplicationSnapshot& snapshot);
+DnsFindingsReport review_dns(const ApplicationSnapshot& snapshot,const RulePolicy& policy = {});
 }

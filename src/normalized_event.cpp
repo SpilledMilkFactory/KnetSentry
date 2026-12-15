@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "normalized_event.hpp"
+#include "rule_review.hpp"
 #include <limits>
 
 namespace ks::events {
@@ -40,8 +41,8 @@ Time relative(std::uint64_t elapsed,std::int64_t start=0){
 }
 Event make(Source src,std::string scope,std::string record,Time time,unsigned category,unsigned cls,Payload payload){return {{src,std::move(scope),std::move(record)},time,category,cls,0,0,0,std::move(payload)};}
 bool valid_state(IncidentState s){return s==IncidentState::open||s==IncidentState::investigating||s==IncidentState::resolved;}
-const char* source_name(Source s){switch(s){case Source::saved_packet:return "saved_packet";case Source::live_packet:return "live_packet";case Source::flow:return "flow";case Source::application:return "application";case Source::saved_finding:return "saved_finding";case Source::live_alert:return "live_alert";case Source::history:return "alert_history";case Source::asset:return "asset_snapshot";case Source::software:return "software_observation";case Source::incident:return "incident_transition";case Source::checkpoint:return "capture_checkpoint";}return "unknown";}
-const char* basis_name(TimeBasis b){switch(b){case TimeBasis::capture:return "capture_clock";case TimeBasis::reported:return "inventory_observation_clock";case TimeBasis::session_relative:return "session_relative";case TimeBasis::derived_session:return "derived_session_utc";case TimeBasis::operator_clock:return "operator_clock";case TimeBasis::checkpoint:return "checkpoint_clock";}return "unknown";}
+const char* source_name(Source s){switch(s){case Source::saved_packet:return "saved_packet";case Source::live_packet:return "live_packet";case Source::flow:return "flow";case Source::application:return "application";case Source::saved_finding:return "saved_finding";case Source::live_alert:return "live_alert";case Source::history:return "alert_history";case Source::asset:return "asset_snapshot";case Source::software:return "software_observation";case Source::incident:return "incident_transition";case Source::checkpoint:return "capture_checkpoint";case Source::imported_finding:return "imported_log_finding";}return "unknown";}
+const char* basis_name(TimeBasis b){switch(b){case TimeBasis::capture:return "capture_clock";case TimeBasis::reported:return "inventory_observation_clock";case TimeBasis::session_relative:return "session_relative";case TimeBasis::derived_session:return "derived_session_utc";case TimeBasis::operator_clock:return "operator_clock";case TimeBasis::checkpoint:return "checkpoint_clock";case TimeBasis::source_claim:return "unverified_source_clock";}return "unknown";}
 std::string quote(std::string_view s){std::string out="\"";constexpr char hex[]="0123456789abcdef";for(unsigned char c:s){if(c=='"'||c=='\\'){out+='\\';out+=static_cast<char>(c);}else if(c<32u){out+="\\u00";out+=hex[c>>4];out+=hex[c&15u];}else out+=static_cast<char>(c);}out+='"';return out;}
 struct Object {
     std::string value="{";
@@ -77,14 +78,14 @@ std::optional<Event> application(const ApplicationObservation& a,std::string ses
 }
 std::optional<Event> finding(const Finding& f,std::string index,std::string rule,unsigned protocol){
     if(!key_ok(index)||!key_ok(rule)||static_cast<unsigned>(f.kind)>static_cast<unsigned>(FindingKind::inbound_admin_port)||(protocol!=6u&&protocol!=17u)||f.example_id<=0||f.related_example_id<0||f.first_us<0||f.last_us<f.first_us||!f.count||!network_ok(protocol,f.vlan,{},f.port)|| (f.destination&&!same_family(f.source,f.destination)))return {};
-    FindingData d{};d.source=f.source;if(f.destination)d.destination=f.destination;d.vlan=f.vlan;d.protocol=protocol;d.count=f.count;if(f.port)d.port=f.port;d.rule=std::move(rule);d.first_ref=static_cast<std::uint64_t>(f.example_id);d.last_ref=static_cast<std::uint64_t>(f.related_example_id);d.first_us=f.first_us;
+    FindingData d{};d.source=f.source;if(f.destination)d.destination=f.destination;d.vlan=f.vlan;d.protocol=protocol;d.count=f.count;if(f.port)d.port=f.port;d.rule=std::move(rule);d.rule_key=definition(rule_id(f.kind)).key;d.rule_revision=rule_version;d.applied_threshold=f.applied_threshold;d.first_ref=static_cast<std::uint64_t>(f.example_id);d.last_ref=static_cast<std::uint64_t>(f.related_example_id);d.first_us=f.first_us;
     auto id=std::to_string(static_cast<unsigned>(f.kind))+":"+std::to_string(f.example_id)+":"+std::to_string(f.related_example_id)+":"+std::to_string(f.last_us)+":"+std::to_string(f.count)+":"+address_text(f.source)+":"+address_text(f.destination)+":"+std::to_string(f.vlan)+":"+std::to_string(f.port);
     return make(Source::saved_finding,std::move(index),std::move(id),capture_time(f.last_us),2,2004,std::move(d));
 }
 std::optional<Event> alert(const LiveAlert& a,std::string session,std::int64_t started_ms,bool metadata_consent){
     const bool dns=a.rule==LiveRule::dns_rcode;
     if(!session_ok(session)||!a.id||!a.count||!a.first.observation||!a.last.observation||a.first.elapsed_ms>a.last.elapsed_ms||a.first.application!=dns||a.last.application!=dns||(dns&&!metadata_consent)||!same_family(a.first.source,a.first.destination)||!network_ok(a.first.transport,a.first.vlan,{},a.first.port)||!same_family(a.last.source,a.last.destination)||!network_ok(a.last.transport,a.last.vlan,{},a.last.port)||static_cast<unsigned>(a.rule)>static_cast<unsigned>(LiveRule::dns_rcode))return {};
-    FindingData d{};d.source=a.last.source;d.destination=a.last.destination;d.vlan=a.last.vlan;d.protocol=a.last.transport;d.count=a.count;d.port=a.last.port;d.rule=live_rule_title(a.rule);d.first_ref=a.first.observation;d.last_ref=a.last.observation;d.constituent_a=a.constituent_a;d.constituent_b=a.constituent_b;d.first_evidence=a.first;d.last_evidence=a.last;d.evidence=dns?"Application observation IDs; names omitted":"Accepted packet ordinals; not saved packet IDs";
+    FindingData d{};d.source=a.last.source;d.destination=a.last.destination;d.vlan=a.last.vlan;d.protocol=a.last.transport;d.count=a.count;d.port=a.last.port;d.rule=live_rule_title(a.rule);d.rule_key=definition(rule_id(a.rule)).key;d.rule_revision=rule_version;d.applied_threshold=a.count;d.first_ref=a.first.observation;d.last_ref=a.last.observation;d.constituent_a=a.constituent_a;d.constituent_b=a.constituent_b;d.first_evidence=a.first;d.last_evidence=a.last;d.evidence=dns?"Application observation IDs; names omitted":"Accepted packet ordinals; not saved packet IDs";
     auto event=make(Source::live_alert,std::move(session),std::to_string(a.id),relative(a.last.elapsed_ms,started_ms),2,2004,std::move(d));event.activity=1;return event;
 }
 std::optional<Event> history(const HistoryRow& r,std::string store){
@@ -92,7 +93,7 @@ std::optional<Event> history(const HistoryRow& r,std::string store){
     // Reject DNS-derived or unknown persisted rule titles, even if a database was edited.
     bool known=false;for(unsigned i=0;i<static_cast<unsigned>(LiveRule::dns_rcode);++i)if(r.rule==live_rule_title(static_cast<LiveRule>(i)))known=true;
     if(!key_ok(store)||!session_ok(r.session)||r.key<=0||!r.alert_id||r.started_ms<=0||!a||!b||!same_family(*a,*b)||!known||!r.count||(r.transport!=6u&&r.transport!=17u)||!network_ok(r.transport,r.vlan))return {};
-    FindingData d{};d.source=*a;d.destination=*b;d.vlan=r.vlan;d.protocol=r.transport;d.count=r.count;d.rule=r.rule;d.constituent_a=r.constituent_a;d.constituent_b=r.constituent_b;
+    FindingData d{};d.source=*a;d.destination=*b;d.vlan=r.vlan;d.protocol=r.transport;d.count=r.count;d.rule=r.rule;for(const auto& entry:rule_registry)if(r.rule==entry.title){d.rule_key=entry.key;d.rule_revision=rule_version;break;}d.applied_threshold=r.count;d.constituent_a=r.constituent_a;d.constituent_b=r.constituent_b;
     // Stored free-form evidence is intentionally not serialized; original row is the locator.
     d.evidence="Original history row retains supporting examples; no payload or free-form evidence copied";
     auto event=make(Source::history,std::move(store),r.session+":"+std::to_string(r.alert_id)+":"+std::to_string(r.key),relative(r.elapsed_ms,r.started_ms),2,2004,std::move(d));event.activity=1;return event;
@@ -116,6 +117,15 @@ std::optional<Event> incident(const HistoryRow& r,const IncidentEvent& t,std::st
     if(!history(r,store)||t.sequence<=0||t.sequence>r.version||t.at<0||!valid_state(t.state))return {};
     return make(Source::incident,std::move(store),r.session+":"+std::to_string(r.alert_id)+":"+std::to_string(r.key)+":"+std::to_string(t.sequence),{TimeBasis::operator_clock,t.at,{},{}},0,0,IncidentData{r.session,r.alert_id,r.key,t.sequence,t.state});
 }
+std::optional<Event> imported_finding(const logs::Stored& row,std::string store,const RulePolicy& policy){
+    const auto id=imported_rule(row,policy);
+    const auto digest_ok=[](std::string_view v){if(v.size()!=64)return false;for(const char ch:v)if(!((ch>='0'&&ch<='9')||(ch>='a'&&ch<='f')))return false;return true;};
+    if(!id||!key_ok(store)||!logs::label_ok(row.scope)||row.scope=="-"||!digest_ok(row.record_digest)||!digest_ok(row.file_digest)||row.imported<=0||row.imported>logs::max_time||row.file_bytes<=0||row.file_bytes>static_cast<std::int64_t>(logs::file_limit)||!row.occurrence||row.occurrence>logs::batch_limit)return {};
+    const auto& r=row.record;
+    ImportedFindingData d{definition(*id).key,row.scope,r.sender,r.application,r.reported,row.record_digest,row.file_digest,row.id,row.imported,row.file_bytes,row.occurrence,static_cast<unsigned>(r.line),r.kind,r.outcome};
+    // Source row identity is retained independently of its rule evaluation; no IP or outcome inferred.
+    return make(Source::imported_finding,std::move(store),std::to_string(row.id)+":"+row.scope+":"+row.record_digest+":"+std::to_string(row.occurrence),{TimeBasis::source_claim,r.event_ms,{},{}},2,2004,std::move(d));
+}
 std::optional<Event> checkpoint(std::string session,std::int64_t at_ms,const CheckpointData& data){
     if(!session_ok(session)||at_ms<0||(data.state!="active"&&data.state!="stopped"&&data.state!="error"))return {};
     return make(Source::checkpoint,std::move(session),std::to_string(at_ms),{TimeBasis::checkpoint,at_ms,{},{}},0,0,data);
@@ -133,7 +143,7 @@ std::string json(const Event& e){
         if(n->ab){native.number("a_to_b_packets",n->ab->packets);native.number("a_to_b_ip_bytes",n->ab->bytes);}if(n->ba){native.number("b_to_a_packets",n->ba->packets);native.number("b_to_a_ip_bytes",n->ba->bytes);}
         native.maybe("captured_bytes",n->captured);native.maybe("wire_bytes",n->wire);native.maybe("a_to_b_tcp_flags",n->ab_flags);native.maybe("b_to_a_tcp_flags",n->ba_flags);native.maybe("first_elapsed_ms",n->first_elapsed);native.maybe("record_ordinal",n->ordinal);if(!n->segment.empty())native.text("pcap_segment",n->segment);if(!n->hint.empty())native.text("protocol_hint",n->hint);native.maybe("dns_type",n->dns_type);native.maybe("dns_rcode",n->dns_rcode);if(n->dns_response)native.flag("dns_response",*n->dns_response);
     }else if(const auto* f=std::get_if<FindingData>(&e.payload)){
-        native.text("source_ip",address_text(f->source));if(f->destination)native.text("example_destination_ip",address_text(*f->destination));native.number("observed_vlan",f->vlan);native.number("ip_protocol",f->protocol);native.number("threshold_or_observed_count",f->count);native.maybe("destination_port",f->port);native.text("rule_title",f->rule);if(!f->evidence.empty())native.text("evidence_kind",f->evidence);if(f->first_ref)native.number("first_example_reference",f->first_ref);if(f->last_ref)native.number("second_example_reference",f->last_ref);if(f->constituent_a)native.number("constituent_a",f->constituent_a);if(f->constituent_b)native.number("constituent_b",f->constituent_b);native.maybe("first_observed_us",f->first_us);
+        native.text("source_ip",address_text(f->source));if(f->destination)native.text("example_destination_ip",address_text(*f->destination));native.number("observed_vlan",f->vlan);native.number("ip_protocol",f->protocol);native.number("threshold_or_observed_count",f->count);native.maybe("destination_port",f->port);native.text("rule_title",f->rule);if(!f->rule_key.empty()){native.text("rule_id",f->rule_key);native.number("rule_version",f->rule_revision);}if(f->applied_threshold)native.number("applied_threshold",f->applied_threshold);if(!f->evidence.empty())native.text("evidence_kind",f->evidence);if(f->first_ref)native.number("first_example_reference",f->first_ref);if(f->last_ref)native.number("second_example_reference",f->last_ref);if(f->constituent_a)native.number("constituent_a",f->constituent_a);if(f->constituent_b)native.number("constituent_b",f->constituent_b);native.maybe("first_observed_us",f->first_us);
         const auto evidence_json=[](const LiveEvidence& ev){Object o;o.number("reference",ev.observation);o.number("elapsed_ms",ev.elapsed_ms);o.text("source_ip",address_text(ev.source));o.text("destination_ip",address_text(ev.destination));o.number("vlan",ev.vlan);o.number("ip_protocol",ev.transport);o.number("destination_port",ev.port);o.flag("application_observation",ev.application);return o.finish();};
         if(f->first_evidence)native.field("first_evidence",evidence_json(*f->first_evidence));
         if(f->last_evidence)native.field("last_evidence",evidence_json(*f->last_evidence));
@@ -143,6 +153,8 @@ std::string json(const Event& e){
         native.text("observed_ip",address_text(s->address));native.text("scoped_inventory_key",s->scoped_key);native.text("reported_source",s->source);native.text("reported_outcome",s->outcome);native.text("reported_protocol",s->protocol);native.text("reported_vendor",s->vendor);native.text("reported_product",s->product);native.text("reported_version",s->version);native.maybe("service_port",s->port);
     }else if(const auto* i=std::get_if<IncidentData>(&e.payload)){
         native.text("capture_session",i->session);native.number("alert_id",i->alert_id);native.number("history_key",i->history_key);native.number("transition_sequence",i->sequence);native.text("operator_state",i->state==IncidentState::open?"Open":i->state==IncidentState::investigating?"Investigating":"Resolved");
+    }else if(const auto* log=std::get_if<ImportedFindingData>(&e.payload)){
+        native.text("rule_id",log->rule_key);native.number("rule_version",rule_version);native.number("applied_threshold",1);native.number("retained_log_id",log->row_id);native.text("source_label",log->source_label);native.text("sender_claim",log->sender);native.text("application_claim",log->application);native.text("reported_time",log->reported);native.number("import_time_ms",log->import_ms);native.text("record_sha256",log->record_digest);native.text("file_sha256",log->file_digest);native.number("file_bytes",log->file_bytes);native.number("line",log->line);native.number("occurrence",log->occurrence);native.text("kind_claim",logs::title(log->kind));native.text("outcome_claim",logs::title(log->outcome));native.flag("authenticated_source",false);
     }else if(const auto* c=std::get_if<CheckpointData>(&e.payload)){
         native.text("saved_capture_state",c->state);native.maybe("accepted_packets",c->accepted);native.maybe("kernel_drops",c->dropped);native.flag("provenance_gap",c->provenance_gap);
     }

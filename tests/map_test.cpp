@@ -125,6 +125,20 @@ struct WindowTest {
         });
         log_button->click();check(w.storage_.local_log_path().isEmpty()&&!w.approved_&&!w.capture_.active());
         std::cout<<"Local log offline dialog and temporary-store refusal: PASS\n";
+        auto* rule_button=w.findChild<QPushButton*>(QStringLiteral("viewRuleRegistry"));check(rule_button);
+        QTimer::singleShot(0,&w,[&]{
+            auto* rule_dialog=w.findChild<QDialog*>(QStringLiteral("ruleRegistryDialog"));check(rule_dialog);
+            auto* registry_table=rule_dialog->findChild<QTableWidget*>(QStringLiteral("ruleRegistryTable"));check(registry_table&&registry_table->rowCount()==static_cast<int>(rule_registry.size()));
+            rule_dialog->reject();
+        });
+        rule_button->click();check(w.storage_.rule_policy.enabled(RuleId::tcp_ports)&&!w.approved_&&!w.capture_.active());
+        auto* imported_button=w.findChild<QPushButton*>(QStringLiteral("reviewImportedRules"));check(imported_button);
+        QTimer::singleShot(0,&w,[&]{
+            auto* imported_dialog=w.findChild<QDialog*>(QStringLiteral("importedRuleDialog"));check(imported_dialog);
+            auto* imported_table=imported_dialog->findChild<QTableWidget*>(QStringLiteral("importedRuleTable"));check(imported_table&&imported_table->rowCount()==0);
+            imported_dialog->reject();
+        });
+        imported_button->click();check(w.storage_.local_log_path().isEmpty());
         const auto* portable_policy=w.findChild<QLabel*>(QStringLiteral("portablePolicySummary"));
         check(portable_policy&&portable_policy->text().contains(QStringLiteral("schema v1"))&&portable_policy->text().contains(QStringLiteral("native desktop qualification pending")));
         QTimer::singleShot(0,&w,[&] {

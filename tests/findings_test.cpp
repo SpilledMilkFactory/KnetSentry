@@ -61,6 +61,14 @@ void run() {
         if (f.kind == FindingKind::legacy_port) CHECK(f.port == 23 && f.count == 1);
         if (f.kind == FindingKind::external_smb) CHECK(f.destination == external && f.count == 1);
     }
+    RulePolicy custom;
+    CHECK(custom.set(RuleId::tcp_ports,true,6));
+    CHECK(custom.set(RuleId::legacy,false));
+    CHECK(!custom.set(RuleId::tcp_ports,true,1));
+    report=analyze_findings(path,scope,0,stop,error,{}, {},custom);
+    CHECK(report && report->total_findings==5);
+    CHECK(std::none_of(report->findings.begin(),report->findings.end(),[](const Finding& f){return f.kind==FindingKind::legacy_port;}));
+    CHECK(std::count_if(report->findings.begin(),report->findings.end(),[](const Finding& f){return f.kind==FindingKind::port_fanout&&f.applied_threshold==6;})==3);
     report = analyze_findings(path, scope, now+1, stop, error); CHECK(report && !report->has_data);
     const auto other = *Scope::create(ip("10.1.1.2"), 24);
     report = analyze_findings(path, other, 0, stop, error); CHECK(report && report->scoped == 0 && report->findings.empty());
