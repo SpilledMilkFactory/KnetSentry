@@ -148,3 +148,5 @@ Operational journal and evidence verification: [current contract](docs/OPERATION
 ## RECLAIM-05 — authorized local log ingestion
 
 Dashboard **Import and review authorized local logs...** offers bounded, explicitly selected RFC 3164/5424 subset and endpoint security TSV v1 files. Preview separately from durable retention. Source, time and outcome are claims, not verified asset identity or compromise. The separate private `local_logs.sqlite` stores only minimized fields and SHA-256 provenance (4096 rows, 30 days by import time, 200 per page); no raw messages, collection service or new privilege. See [authorized local log imports](docs/LOCAL_LOG_IMPORT.md) for exact format, privacy, resource, time and trust contracts. Detection and unified search follow RECLAIM-06/07. Native desktop and sustained physical qualification remain separate.
+
+The [defensive rule registry and policy](docs/RULE_POLICY.md) documents the shared rule identities, bounded controls and retained endpoint-claim review.

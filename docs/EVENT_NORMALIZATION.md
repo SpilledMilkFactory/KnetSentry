@@ -145,3 +145,8 @@ named CTest or repeated execution is required. Full workstation acceptance and
 rendered NORM-01/02 are required before merge. Physical resource measurements
 remain in the existing SUSTAIN campaign. This is a foundation, not the unified
 Event Explorer, audit journal, rule registry, notifications or timeline.
+
+
+## RECLAIM-06 — rule registry and detection policy
+
+See [Defensive rule registry and policy](RULE_POLICY.md). Stable version-1 rule identities, validated temporary enable/disable and bounded threshold overrides apply to saved, live and consented DNS review at defined boundaries. Imported endpoint TSV review derives one finding per explicit qualifying retained claim, with separate source/import times and preview-only normalized provenance. No new collector, storage, privilege or automatic incident; historical alert thresholds remain original. Default behavior and documented time-base differences preserved.

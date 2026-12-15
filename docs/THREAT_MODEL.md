@@ -72,3 +72,8 @@ Identity ambiguity and stale claims: exact acquisition scope, source type, time 
 ## RECLAIM-05 — authorized local log ingestion
 
 Dashboard **Import and review authorized local logs...** offers bounded, explicitly selected RFC 3164/5424 subset and endpoint security TSV v1 files. Preview separately from durable retention. Source, time and outcome are claims, not verified asset identity or compromise. The separate private `local_logs.sqlite` stores only minimized fields and SHA-256 provenance (4096 rows, 30 days by import time, 200 per page); no raw messages, collection service or new privilege. See [authorized local log imports](LOCAL_LOG_IMPORT.md) for exact format, privacy, resource, time and trust contracts. Detection and unified search follow RECLAIM-06/07. Native desktop and sustained physical qualification remain separate.
+
+
+## RECLAIM-06 — rule registry and detection policy
+
+See [Defensive rule registry and policy](RULE_POLICY.md). Stable version-1 rule identities, validated temporary enable/disable and bounded threshold overrides apply to saved, live and consented DNS review at defined boundaries. Imported endpoint TSV review derives one finding per explicit qualifying retained claim, with separate source/import times and preview-only normalized provenance. No new collector, storage, privilege or automatic incident; historical alert thresholds remain original. Default behavior and documented time-base differences preserved.

@@ -351,11 +351,11 @@ void TrafficPage::show_metadata() {
             const auto sample=metadata_->snapshot();
             if (!sample || !sample->counters.enabled) return;
             retained=sample->counters.retained;
-            report=review_dns(*sample);
+            report=review_dns(*sample,storage_.rule_policy);
         } // discard the copied DNS names before showing the review
         QDialog review(&dialog); review.setWindowTitle(QStringLiteral("Retained DNS pattern review")); review.resize(850,450);
         auto* review_layout=new QVBoxLayout(&review);
-        auto* explanation=new QLabel(QStringLiteral("One-time memory-only review of up to 200 newest retained observations in this session. Fixed session-relative minutes; distinct case-insensitive question names. Reported base RCODE 3: at least 8 names; base RCODE 2 or 5: at least 5 names per code. Groups separate responder, recipient, VLAN and UDP/TCP. TCP is a segment hint. No proof of resolver failure, malicious activity or verified identity. IDs refer to this snapshot only and may expire; no saved Traffic link."),&review);
+        auto* explanation=new QLabel(QStringLiteral("One-time memory-only review of up to 200 newest retained observations in this session. Fixed session-relative minutes; distinct case-insensitive question names. Registry policy at review time; defaults: RCODE 3 requires 8 names, RCODE 2 or 5 requires 5. An override applies to all three codes. Groups separate responder, recipient, VLAN and UDP/TCP. TCP is a segment hint. No proof of resolver failure, malicious activity or verified identity. IDs refer to this snapshot only and may expire; no saved Traffic link."),&review);
         explanation->setWordWrap(true); review_layout->addWidget(explanation);
         auto* output=new QPlainTextEdit(&review); output->setReadOnly(true); output->setObjectName(QStringLiteral("dnsPatternReview"));
         QString text=QStringLiteral("%1 examined / %2 retained; %3 eligible response observations; %4 matches (%5 shown). Unavailable, cleared and evicted observations are not analyzed.\n")

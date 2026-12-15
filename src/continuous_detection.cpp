@@ -5,24 +5,12 @@
 #include <algorithm>
 namespace ks {
 const char* live_rule_title(LiveRule rule) {
-    switch (rule) {
-    case LiveRule::tcp_ports: return "Many TCP destination ports";
-    case LiveRule::tcp_peers: return "Many LAN destinations on one TCP port";
-    case LiveRule::udp_ports: return "Many UDP destination ports";
-    case LiveRule::udp_peers: return "Many LAN destinations on one UDP port";
-    case LiveRule::tcp_outside: return "Many outside-subnet TCP destinations";
-    case LiveRule::udp_outside: return "Many outside-subnet UDP destinations";
-    case LiveRule::dns_ports: return "Multiple outside-subnet UDP DNS-port destinations";
-    case LiveRule::admin: return "Inbound remote-administration-port traffic";
-    case LiveRule::legacy: return "Legacy service-port traffic";
-    case LiveRule::smb: return "SMB-port subnet-boundary traffic";
-    case LiveRule::recurring: return "Recurring outside-subnet TCP observations";
-    case LiveRule::tcp_correlation: return "Correlated TCP discovery patterns";
-    case LiveRule::udp_correlation: return "Correlated UDP discovery patterns";
-    case LiveRule::dns_rcode: return "Reported DNS response-code pattern";
-    }
-    return "Unknown rule";
+    return static_cast<unsigned>(rule)<=static_cast<unsigned>(LiveRule::dns_rcode)?definition(rule_id(rule)).title:"Unknown rule";
 }
+bool ContinuousDetection::configure_policy(const RulePolicy& policy){
+    std::lock_guard lock(mutex_); if(counters_.active)return false; next_policy_=policy;return true;
+}
+RulePolicy ContinuousDetection::session_policy() const {std::lock_guard lock(mutex_);return policy_;}
 void ContinuousDetection::clear_groups() {
     minute_groups_.clear(); recurring_groups_.clear(); dns_groups_.clear(); correlations_.clear(); update_sizes();
 }
@@ -37,6 +25,7 @@ void ContinuousDetection::begin_session(const Scope& primary,const std::vector<S
     last_ms_=minute_=recurring_bucket_=correlation_bucket_=0;
     const auto valid=Scope::create(primary.local,primary.prefix);
     if (!valid || *valid!=primary || !valid_scopes6(ipv6) || !valid_monitor_prefixes(extra)) return;
+    policy_=next_policy_;
     primary_=primary; ipv6_=ipv6; extra_=extra;
     history_session_=std::move(next_history_session_); next_history_session_.clear();
     history_started_ms_=next_history_started_ms_; next_history_started_ms_=0;
@@ -108,6 +97,7 @@ void ContinuousDetection::correlate(const LiveAlert& alert) {
     const bool is_port_diversity=alert.rule==LiveRule::tcp_ports || alert.rule==LiveRule::udp_ports;
     if (!is_port_diversity && alert.rule!=LiveRule::tcp_peers && alert.rule!=LiveRule::udp_peers) return;
     const auto& evidence=alert.last;
+    if(!policy_.enabled(evidence.transport==6u?RuleId::tcp_correlation:RuleId::udp_correlation))return;
     if (!local(evidence.source,evidence.vlan)) return;
     const CorrelationKey key{evidence.vlan,evidence.transport,evidence.source};
     auto it=correlations_.find(key);
@@ -131,7 +121,9 @@ void ContinuousDetection::correlate(const LiveAlert& alert) {
     publish_alert({0,evidence.transport==6u?LiveRule::tcp_correlation:LiveRule::udp_correlation,2,0,first,last,first_id,last_id});
     pair.emitted=true;
 }
-void ContinuousDetection::add(Groups& groups,std::size_t cap,LiveRule rule,const LiveEvidence& evidence,Address destination,unsigned port,Address distinct,unsigned threshold) {
+void ContinuousDetection::add(Groups& groups,std::size_t cap,LiveRule rule,const LiveEvidence& evidence,Address destination,unsigned port,Address distinct) {
+    if(!policy_.enabled(rule_id(rule)))return;
+    const auto threshold=policy_.threshold(rule_id(rule));
     const Key key{rule,evidence.vlan,evidence.source,destination,port};
     auto it=groups.find(key);
     if (it==groups.end()) {
@@ -157,29 +149,29 @@ void ContinuousDetection::observe_packet(Address source,Address destination,unsi
         ++counters_.evaluated;
         const bool src_local=local(source,vlan), dst_local=local(destination,vlan);
         const bool src_self=self(source,vlan), dst_self=self(destination,vlan), tcp=transport==6u;
-        const auto record=[&](LiveRule rule,Address dest,unsigned key_port,Address distinct,unsigned threshold) {
-            add(minute_groups_,group_limit,rule,evidence,dest,key_port,distinct,threshold);
+        const auto record=[&](LiveRule rule,Address dest,unsigned key_port,Address distinct) {
+            add(minute_groups_,group_limit,rule,evidence,dest,key_port,distinct);
         };
         if (dst_local && !src_self && !dst_self) {
-            record(tcp?LiveRule::tcp_ports:LiveRule::udp_ports,destination,0,Address{static_cast<Ip>(*port)},12);
-            record(tcp?LiveRule::tcp_peers:LiveRule::udp_peers,{},*port,destination,8);
+            record(tcp?LiveRule::tcp_ports:LiveRule::udp_ports,destination,0,Address{static_cast<Ip>(*port)});
+            record(tcp?LiveRule::tcp_peers:LiveRule::udp_peers,{},*port,destination);
         }
         if (src_local && !dst_local && !src_self) {
-            record(tcp?LiveRule::tcp_outside:LiveRule::udp_outside,{},0,destination,12);
-            if (tcp) add(recurring_groups_,recurring_limit,LiveRule::recurring,evidence,destination,*port,Address{static_cast<Ip>(minute_%15u)},5);
-            else if (*port==53u) record(LiveRule::dns_ports,{},53,destination,4);
+            record(tcp?LiveRule::tcp_outside:LiveRule::udp_outside,{},0,destination);
+            if (tcp) add(recurring_groups_,recurring_limit,LiveRule::recurring,evidence,destination,*port,Address{static_cast<Ip>(minute_%15u)});
+            else if (*port==53u) record(LiveRule::dns_ports,{},53,destination);
         }
         if (tcp) {
-            if (!src_local && dst_local && (*port==3389u || *port==5900u || *port==5985u || *port==5986u)) record(LiveRule::admin,destination,*port,{},1);
-            if (*port==21u || *port==23u || *port==110u || *port==143u) record(LiveRule::legacy,destination,*port,{},1);
-            if (*port==445u && src_local!=dst_local) record(LiveRule::smb,destination,*port,{},1);
+            if (!src_local && dst_local && (*port==3389u || *port==5900u || *port==5985u || *port==5986u)) record(LiveRule::admin,destination,*port,{});
+            if (*port==21u || *port==23u || *port==110u || *port==143u) record(LiveRule::legacy,destination,*port,{});
+            if (*port==445u && src_local!=dst_local) record(LiveRule::smb,destination,*port,{});
         }
     }
     update_sizes();
 }
 void ContinuousDetection::observe_dns(const ApplicationObservation& row) {
     std::lock_guard lock(mutex_);
-    if (!counters_.active || !row.id || row.elapsed_ms<last_ms_ || !row.metadata.dns || row.source_port!=53u ||
+    if (!counters_.active || !policy_.enabled(RuleId::dns_rcode) || !row.id || row.elapsed_ms<last_ms_ || !row.metadata.dns || row.source_port!=53u ||
         row.destination_port==0u || row.destination_port==53u || row.destination_port>65535u || (row.transport!=6u && row.transport!=17u)) return;
     const auto& dns=*row.metadata.dns;
     if (!dns.response || (dns.rcode!=2u && dns.rcode!=3u && dns.rcode!=5u) || dns.question.empty() || dns.question=="." || dns.question.size()>253u) return;
@@ -198,7 +190,7 @@ void ContinuousDetection::observe_dns(const ApplicationObservation& row) {
         it=dns_groups_.try_emplace(key).first; it->second.first=evidence;
     }
     auto& group=it->second;
-    const unsigned threshold=dns.rcode==3u?8u:5u;
+    const unsigned threshold=policy_.threshold(RuleId::dns_rcode,dns.rcode);
     if (!group.emitted) {
         group.names.insert(std::move(name));
         if (group.names.size()>=threshold) {

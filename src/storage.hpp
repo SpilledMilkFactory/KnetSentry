@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "status_message.hpp"
+#include "rule_registry.hpp"
 #include "storage_db.hpp"
 #include "evidence_integrity.hpp"
 #include <deque>
@@ -23,6 +24,7 @@ enum class Theme { system, light, dark };
 struct Volume { QString path, root; QByteArray device; bool portable_default{}; };
 class Storage {
 public:
+    RulePolicy rule_policy; // GUI-owned, deliberately reset on restart
     // Explicit settings files isolate fixtures; opt in to portable defaults for relocation tests.
     explicit Storage(bool temporary = false, qint64 segment_limit = 8 * 1024 * 1024,
                      const QString& settings_file = {}, bool portable_defaults = false);

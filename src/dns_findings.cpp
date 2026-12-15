@@ -6,9 +6,9 @@
 #include <set>
 #include <tuple>
 namespace ks {
-DnsFindingsReport review_dns(const ApplicationSnapshot& snapshot) {
+DnsFindingsReport review_dns(const ApplicationSnapshot& snapshot,const RulePolicy& policy) {
     DnsFindingsReport report;
-    if (!snapshot.counters.enabled) return report;
+    if (!snapshot.counters.enabled || !policy.enabled(RuleId::dns_rcode)) return report;
     using Key=std::tuple<unsigned,unsigned,Address,Address,unsigned,std::uint64_t>;
     struct Group { DnsFinding finding; std::set<std::string> names; };
     std::map<Key,Group> groups;
@@ -42,7 +42,7 @@ DnsFindingsReport review_dns(const ApplicationSnapshot& snapshot) {
         auto& group=entry.second;
         auto& f=group.finding;
         f.distinct_names=group.names.size();
-        if (f.distinct_names >= (f.base_rcode==3u?8u:5u)) report.findings.push_back(f);
+        if (f.distinct_names >= policy.threshold(RuleId::dns_rcode,f.base_rcode)) report.findings.push_back(f);
     }
     std::sort(report.findings.begin(),report.findings.end(),[](const DnsFinding& a,const DnsFinding& b){
         return std::tie(a.last_ms,a.example_id,a.vlan,a.transport,a.responder,a.recipient,a.base_rcode)>
