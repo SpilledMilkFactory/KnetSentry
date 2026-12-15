@@ -211,7 +211,7 @@ ImportStatus import_capture(const std::filesystem::path& file, const std::string
 }
 std::optional<std::vector<IndexedPacket>> query_packets(const std::string& path, const PacketQuery& q, std::string& error) {
     error.clear();
-    if (q.before <= 0 || q.cutoff_us < 0 || (q.protocol && *q.protocol > 255) || (q.port && *q.port > 65535) || (q.vlan && *q.vlan>4094)) { error = "Invalid packet query"; return {}; }
+    if (q.before <= 0 || q.cutoff_us < 0 || (q.through_us && *q.through_us < q.cutoff_us) || (q.protocol && *q.protocol > 255) || (q.port && *q.port > 65535) || (q.vlan && *q.vlan>4094)) { error = "Invalid packet query"; return {}; }
     auto query_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
     auto db = open_db(path, SQLITE_OPEN_READONLY, error); if (!db) return {};
     sqlite3_progress_handler(db.get(), 1000, [](void* arg) -> int {
@@ -221,6 +221,7 @@ std::optional<std::vector<IndexedPacket>> query_packets(const std::string& path,
     std::string sql = "SELECT p.id,s.segment,p.ordinal,p.time_us,p.source,p.destination,p.protocol,p.source_port,p.destination_port,p.ip_bytes,p.captured_bytes,p.wire_bytes,";
     sql+=*has?"p.vlan":"0";
     sql+=" FROM packets p JOIN capture_segments s ON p.segment_id=s.segment_id WHERE p.id < ? AND p.time_us >= ?";
+    if (q.through_us) sql += " AND p.time_us<=?";
     if (q.vlan) { if (*has) sql+=" AND p.vlan=?"; else if (*q.vlan!=0) return std::vector<IndexedPacket>{}; }
     if (q.address) sql += " AND (source=? OR destination=?)";
     if (q.protocol) sql += " AND protocol=?";
@@ -229,6 +230,7 @@ std::optional<std::vector<IndexedPacket>> query_packets(const std::string& path,
     auto s = prepare(db.get(), sql.c_str(), error); if (!s) return {};
     int bind = 3;
     if (!number(s.get(), 1, q.before) || !number(s.get(), 2, q.cutoff_us)) return {};
+    if (q.through_us && !number(s.get(),bind++,*q.through_us)) return {};
     if (q.vlan && *has && !number(s.get(),bind++,*q.vlan)) return {};
     if (q.address) { if (!bind_address(s.get(), bind++, *q.address) || !bind_address(s.get(), bind++, *q.address)) return {}; }
     if (q.protocol && !number(s.get(), bind++, *q.protocol)) return {};

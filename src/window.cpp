@@ -8,6 +8,7 @@
 #include "audit_dialog.hpp"
 #include "asset_dialog.hpp"
 #include "local_log_dialog.hpp"
+#include "event_dialog.hpp"
 #include "asset_scope.hpp"
 #include "normalized_dialog.hpp"
 #include "traffic_page.hpp"
@@ -435,6 +436,8 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* log_button=new QPushButton(QStringLiteral("Import and review authorized local logs..."),dashboard);
     log_button->setObjectName(QStringLiteral("localLogButton"));dash->addWidget(log_button);
     connect(log_button,&QPushButton::clicked,this,[this]{show_local_logs(this,storage_);});
+    auto* events_button=new QPushButton(QStringLiteral("Open unified event explorer..."),dashboard);events_button->setObjectName(QStringLiteral("eventExplorerButton"));dash->addWidget(events_button);
+    connect(events_button,&QPushButton::clicked,this,[this,tabs]{show_event_explorer(this,storage_,*traffic_page_,*alerts_page_,[this,tabs](const QString& path,Address address,std::int64_t id,unsigned vlan){tabs->setCurrentIndex(2);traffic_page_->select_evidence(path,address,id,vlan);});});
     connect(asset_consent,&QCheckBox::toggled,this,[this](bool enabled){storage_.asset_history_requested=enabled;if(!enabled){asset_discovery_=asset_capture_=false;if(!asset_pending_.empty())storage_.asset_gap();asset_pending_.clear();asset_seen_.clear();}update_dashboard();});dash->addStretch();
     tabs->addTab(scrollable_page(dashboard,tabs), QStringLiteral("Dashboard")); tabs->addTab(scrollable_page(root,tabs), QStringLiteral("Network"));
     auto* scroll = new QScrollArea(tabs); scroll->setWidgetResizable(true);

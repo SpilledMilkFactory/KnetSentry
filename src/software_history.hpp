@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <cstdint>
+#include <atomic>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -30,5 +31,8 @@ inline constexpr std::int64_t association_age_ms=30LL*86400000;
 std::optional<std::int64_t> observation_time(std::int64_t started_ms,std::uint64_t elapsed_ms);
 bool supported_association(const ObservationAnchor& anchor);
 AssociationPage load_observation_candidates(const std::string& path,const ObservationAnchor& anchor,std::int64_t retention_cutoff);
+struct ScopedSoftwareRow { SoftwareRow row; std::string scope; };
+struct ExplorerSoftwarePage { std::vector<ScopedSoftwareRow> rows; bool more{}; std::string error; };
+ExplorerSoftwarePage explore_software(const std::string& path,std::int64_t cutoff,std::int64_t through,const std::atomic_bool& stop);
 bool prune_software(const std::string& path,std::int64_t cutoff,std::string& error);
 }

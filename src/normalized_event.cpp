@@ -41,8 +41,10 @@ Time relative(std::uint64_t elapsed,std::int64_t start=0){
 }
 Event make(Source src,std::string scope,std::string record,Time time,unsigned category,unsigned cls,Payload payload){return {{src,std::move(scope),std::move(record)},time,category,cls,0,0,0,std::move(payload)};}
 bool valid_state(IncidentState s){return s==IncidentState::open||s==IncidentState::investigating||s==IncidentState::resolved;}
-const char* source_name(Source s){switch(s){case Source::saved_packet:return "saved_packet";case Source::live_packet:return "live_packet";case Source::flow:return "flow";case Source::application:return "application";case Source::saved_finding:return "saved_finding";case Source::live_alert:return "live_alert";case Source::history:return "alert_history";case Source::asset:return "asset_snapshot";case Source::software:return "software_observation";case Source::incident:return "incident_transition";case Source::checkpoint:return "capture_checkpoint";case Source::imported_finding:return "imported_log_finding";}return "unknown";}
+}
+const char* source_name(Source s){switch(s){case Source::saved_packet:return "saved_packet";case Source::live_packet:return "live_packet";case Source::flow:return "flow";case Source::application:return "application";case Source::saved_finding:return "saved_finding";case Source::live_alert:return "live_alert";case Source::history:return "alert_history";case Source::asset:return "asset_snapshot";case Source::software:return "software_observation";case Source::incident:return "incident_transition";case Source::checkpoint:return "capture_checkpoint";case Source::imported_finding:return "imported_log_finding";case Source::scoped_asset:return "scoped_asset_observation";case Source::imported_log:return "imported_log_claim";case Source::operational:return "operational_journal";}return "unknown";}
 const char* basis_name(TimeBasis b){switch(b){case TimeBasis::capture:return "capture_clock";case TimeBasis::reported:return "inventory_observation_clock";case TimeBasis::session_relative:return "session_relative";case TimeBasis::derived_session:return "derived_session_utc";case TimeBasis::operator_clock:return "operator_clock";case TimeBasis::checkpoint:return "checkpoint_clock";case TimeBasis::source_claim:return "unverified_source_clock";}return "unknown";}
+namespace {
 std::string quote(std::string_view s){std::string out="\"";constexpr char hex[]="0123456789abcdef";for(unsigned char c:s){if(c=='"'||c=='\\'){out+='\\';out+=static_cast<char>(c);}else if(c<32u){out+="\\u00";out+=hex[c>>4];out+=hex[c&15u];}else out+=static_cast<char>(c);}out+='"';return out;}
 struct Object {
     std::string value="{";
@@ -99,7 +101,7 @@ std::optional<Event> history(const HistoryRow& r,std::string store){
     auto event=make(Source::history,std::move(store),r.session+":"+std::to_string(r.alert_id)+":"+std::to_string(r.key),relative(r.elapsed_ms,r.started_ms),2,2004,std::move(d));event.activity=1;return event;
 }
 std::optional<Event> asset(const AssetData& a,std::string scope,std::int64_t snapshot_ms){
-    if(!key_ok(scope)||snapshot_ms<0||!text_ok(a.hostname,1024)||!text_ok(a.hostname_source,320)||!text_ok(a.manufacturer,1024)||(a.last_response_ms&&*a.last_response_ms<0))return {};
+    if(!key_ok(scope)||!text_ok(a.acquisition_scope,1024)||snapshot_ms<0||!text_ok(a.hostname,1024)||!text_ok(a.hostname_source,320)||!text_ok(a.manufacturer,1024)||(a.last_response_ms&&*a.last_response_ms<0))return {};
     if(!a.mac.empty()&&!normalize_mac(a.mac))return {};
     // Inventory checkpoint, not a claim that a device responded at snapshot time.
     return make(Source::asset,std::move(scope),address_text(a.address)+":"+std::to_string(snapshot_ms),{TimeBasis::checkpoint,snapshot_ms,{},{}},0,0,a);
@@ -130,6 +132,18 @@ std::optional<Event> checkpoint(std::string session,std::int64_t at_ms,const Che
     if(!session_ok(session)||at_ms<0||(data.state!="active"&&data.state!="stopped"&&data.state!="error"))return {};
     return make(Source::checkpoint,std::move(session),std::to_string(at_ms),{TimeBasis::checkpoint,at_ms,{},{}},0,0,data);
 }
+std::optional<Event> scoped_asset(const assets::Observation& row,std::string store){
+    if(!key_ok(store)||row.id<=0||!assets::valid(row))return {};
+    return make(Source::scoped_asset,std::move(store),std::to_string(row.id)+":"+row.scope+":"+row.reference,{row.kind==assets::Kind::flow?TimeBasis::derived_session:TimeBasis::reported,row.last,{},{}},0,0,ScopedAssetData{row});
+}
+std::optional<Event> imported_log(const logs::Stored& row,std::string store){
+    if(!key_ok(store)||row.id<=0||!logs::valid(row.record)||!logs::label_ok(row.scope)||row.record_digest.size()!=64||row.file_digest.size()!=64||row.imported<=0||!row.occurrence)return {};
+    return make(Source::imported_log,std::move(store),std::to_string(row.id)+":"+row.scope+":"+row.record_digest+":"+std::to_string(row.occurrence),{TimeBasis::source_claim,row.record.event_ms,{},{}},0,0,ImportedLogData{row});
+}
+std::optional<Event> operational(const audit::Entry& row,std::string store){
+    if(!key_ok(store)||row.id<=0||row.at<=0||row.detail<0||row.kind<audit::Kind::launch||row.kind>audit::Kind::last)return {};
+    return make(Source::operational,std::move(store),std::to_string(row.id),{TimeBasis::operator_clock,row.at,{},{}},0,0,OperationalData{row});
+}
 std::string json(const Event& e){
     Object top,projection,native,origin;
     top.text("format","knetsentry-ocsf-aligned");top.text("ocsf_version",schema_version);top.number("mapping_revision",mapping_revision);
@@ -148,13 +162,19 @@ std::string json(const Event& e){
         if(f->first_evidence)native.field("first_evidence",evidence_json(*f->first_evidence));
         if(f->last_evidence)native.field("last_evidence",evidence_json(*f->last_evidence));
     }else if(const auto* a=std::get_if<AssetData>(&e.payload)){
-        native.text("observed_ip",address_text(a->address));native.text("reported_mac",a->mac);native.text("reported_hostname",a->hostname);native.text("hostname_source",a->hostname_source);native.text("reported_manufacturer",a->manufacturer);native.maybe("last_response_ms",a->last_response_ms);native.flag("ever_tcp_response",a->ever_tcp);
+        native.text("observed_ip",address_text(a->address));native.text("reported_mac",a->mac);native.text("reported_hostname",a->hostname);native.text("hostname_source",a->hostname_source);native.text("reported_manufacturer",a->manufacturer);native.maybe("last_response_ms",a->last_response_ms);native.flag("ever_tcp_response",a->ever_tcp);if(!a->acquisition_scope.empty())native.text("acquisition_scope",a->acquisition_scope);
     }else if(const auto* s=std::get_if<SoftwareData>(&e.payload)){
         native.text("observed_ip",address_text(s->address));native.text("scoped_inventory_key",s->scoped_key);native.text("reported_source",s->source);native.text("reported_outcome",s->outcome);native.text("reported_protocol",s->protocol);native.text("reported_vendor",s->vendor);native.text("reported_product",s->product);native.text("reported_version",s->version);native.maybe("service_port",s->port);
     }else if(const auto* i=std::get_if<IncidentData>(&e.payload)){
         native.text("capture_session",i->session);native.number("alert_id",i->alert_id);native.number("history_key",i->history_key);native.number("transition_sequence",i->sequence);native.text("operator_state",i->state==IncidentState::open?"Open":i->state==IncidentState::investigating?"Investigating":"Resolved");
     }else if(const auto* log=std::get_if<ImportedFindingData>(&e.payload)){
         native.text("rule_id",log->rule_key);native.number("rule_version",rule_version);native.number("applied_threshold",1);native.number("retained_log_id",log->row_id);native.text("source_label",log->source_label);native.text("sender_claim",log->sender);native.text("application_claim",log->application);native.text("reported_time",log->reported);native.number("import_time_ms",log->import_ms);native.text("record_sha256",log->record_digest);native.text("file_sha256",log->file_digest);native.number("file_bytes",log->file_bytes);native.number("line",log->line);native.number("occurrence",log->occurrence);native.text("kind_claim",logs::title(log->kind));native.text("outcome_claim",logs::title(log->outcome));native.flag("authenticated_source",false);
+    }else if(const auto* scoped=std::get_if<ScopedAssetData>(&e.payload)){
+        const auto& r=scoped->observation;native.text("acquisition_scope",r.scope);native.text("observed_ip",r.address);native.text("peer",r.peer);native.text("mac_claim",r.mac);native.text("source_reference",r.reference);native.number("observation_kind",static_cast<unsigned>(r.kind));native.number("observed_vlan",r.vlan);native.number("first_ms",r.first);native.number("last_ms",r.last);native.number("reported_expiry_ms",r.expiry);native.number("direction_bits",r.directions);if(r.kind==assets::Kind::flow)native.number("ip_protocol",r.protocol);native.flag("verified_identity",false);
+    }else if(const auto* imported=std::get_if<ImportedLogData>(&e.payload)){
+        const auto& r=imported->row;native.text("source_label",r.scope);native.text("sender_claim",r.record.sender);native.text("application_claim",r.record.application);native.text("reported_time",r.record.reported);native.number("import_time_ms",r.imported);native.text("kind_claim",logs::title(r.record.kind));native.text("outcome_claim",logs::title(r.record.outcome));native.text("file_sha256",r.file_digest);native.text("record_sha256",r.record_digest);native.number("line",r.record.line);native.number("occurrence",r.occurrence);native.flag("authenticated_source",false);
+    }else if(const auto* op=std::get_if<OperationalData>(&e.payload)){
+        native.number("journal_action",static_cast<int>(op->row.kind));native.number("numeric_detail",op->row.detail);
     }else if(const auto* c=std::get_if<CheckpointData>(&e.payload)){
         native.text("saved_capture_state",c->state);native.maybe("accepted_packets",c->accepted);native.maybe("kernel_drops",c->dropped);native.flag("provenance_gap",c->provenance_gap);
     }

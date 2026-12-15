@@ -117,6 +117,20 @@ AssociationPage load_observation_candidates(const std::string& path,const Observ
     if(rc!=SQLITE_DONE){result.error=sqlite3_errmsg(db.get());result.partial=true;result.rows.clear();}
     return result;
 }
+ExplorerSoftwarePage explore_software(const std::string& path,std::int64_t cutoff,std::int64_t through,const std::atomic_bool& stop){
+    ExplorerSoftwarePage result;auto db=open_db(path,SQLITE_OPEN_READONLY,result.error);if(!db)return result;
+    struct Budget { const std::atomic_bool& cancel; std::chrono::steady_clock::time_point deadline; } budget{stop,std::chrono::steady_clock::now()+std::chrono::milliseconds(250)};
+    sqlite3_progress_handler(db.get(),1000,[](void* ptr){const auto& b=*static_cast<Budget*>(ptr);return (b.cancel.load()||std::chrono::steady_clock::now()>=b.deadline)?1:0;},&budget);
+    auto stmt=prepare(db.get(),"SELECT observed_ms,id,address,source,port,outcome,protocol,vendor,product,version,device_key FROM software_history WHERE observed_ms>=? AND observed_ms<=? ORDER BY observed_ms DESC,id DESC LIMIT 201",result.error);
+    if(!stmt||sqlite3_bind_int64(stmt.get(),1,cutoff)!=SQLITE_OK||sqlite3_bind_int64(stmt.get(),2,through)!=SQLITE_OK){if(result.error.empty())result.error="Software search unavailable";return result;}
+    int rc;while((rc=sqlite3_step(stmt.get()))==SQLITE_ROW){
+        if(stop.load()){result.error="Cancelled";result.rows.clear();return result;}
+        SoftwareRow row{sqlite3_column_int64(stmt.get(),0),read(stmt.get(),1),read(stmt.get(),2),read(stmt.get(),3),sqlite3_column_int(stmt.get(),4),read(stmt.get(),5),read(stmt.get(),6),read(stmt.get(),7),read(stmt.get(),8),read(stmt.get(),9),{}};
+        auto scope=read(stmt.get(),10);if(!valid(row)||scope.empty()||!bounded(scope,256)){result.error="Invalid software observation";result.rows.clear();return result;}
+        if(result.rows.size()==200){result.more=true;return result;}result.rows.push_back({std::move(row),std::move(scope)});
+    }
+    if(rc!=SQLITE_DONE){result.error=sqlite3_errmsg(db.get());result.rows.clear();}return result;
+}
 bool prune_software(const std::string& path,std::int64_t cutoff,std::string& error){
     error.clear();if(cutoff<=0)return true;auto db=open_db(path,SQLITE_OPEN_READWRITE,error);if(!db)return false;
     // Bounded per maintenance pass; read queries exclude all expired rows immediately.

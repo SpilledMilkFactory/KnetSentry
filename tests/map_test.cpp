@@ -153,6 +153,7 @@ struct WindowTest {
         check(!Window::additional_monitor_scope_dialog(&w));
         std::cout<<"Compact additional monitoring scope dialog, exact input and cancel: PASS\n";
         check(w.findChild<QPushButton*>(QStringLiteral("captureSessionsButton")) != nullptr);
+        check(w.findChild<QPushButton*>(QStringLiteral("eventExplorerButton")) != nullptr);
         check(w.capture_session_id_.isEmpty() && w.capture_provenance_status().isEmpty());
         check(w.width() <= 1920 && w.height() <= 1080);
         if (w.screen() && w.screen()->availableGeometry().width() >= 1944 && w.screen()->availableGeometry().height() >= 1144) check(w.size() == QSize(1920, 1080));

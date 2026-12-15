@@ -1,0 +1,154 @@
+// SPDX-FileCopyrightText: 2026 Chris Sutton
+// SPDX-License-Identifier: MIT
+#include "event_dialog.hpp"
+#include "event_search.hpp"
+#include "traffic_page.hpp"
+#include "alerts_page.hpp"
+#include "normalized_dialog.hpp"
+#include "table_copy_menu.hpp"
+#include <QDateTime>
+#include <QTimeZone>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QTimer>
+#include <QSignalBlocker>
+#include <charconv>
+#include <future>
+namespace ks {
+namespace {
+using namespace explorer;
+QString str(const std::string& s){return QString::fromUtf8(s.data(),static_cast<qsizetype>(s.size()));}
+QString timestamp(const Event& e){if(e.time.epoch_ms)return QDateTime::fromMSecsSinceEpoch(*e.time.epoch_ms,QTimeZone::utc()).toString(Qt::ISODateWithMs);if(e.time.elapsed_ms)return QStringLiteral("Session +%1 ms").arg(static_cast<qulonglong>(*e.time.elapsed_ms));return QStringLiteral("Unknown UTC");}
+QString type_name(Source source){return QString::fromLatin1(events::source_name(source));}
+QString description(const Event& e){
+    if(const auto* f=std::get_if<events::FindingData>(&e.payload))return str(f->rule);
+    if(const auto* imported=std::get_if<events::ImportedFindingData>(&e.payload))return str(imported->rule_key);
+    if(const auto* log=std::get_if<events::ImportedLogData>(&e.payload))return QString::fromLatin1(logs::title(log->row.record.kind))+QStringLiteral(" / ")+QString::fromLatin1(logs::title(log->row.record.outcome));
+    if(const auto* op=std::get_if<events::OperationalData>(&e.payload))return QString::fromLatin1(audit::title(op->row.kind));
+    if(const auto* asset=std::get_if<events::ScopedAssetData>(&e.payload))return QString::fromLatin1(assets::title(asset->observation.kind));
+    if(const auto* incident=std::get_if<events::IncidentData>(&e.payload))return QString::fromLatin1(incident_state_title(incident->state));
+    if(const auto* software=std::get_if<events::SoftwareData>(&e.payload))return str(software->source+" / "+software->product);
+    if(const auto* checkpoint=std::get_if<events::CheckpointData>(&e.payload))return str(checkpoint->state);
+    return type_name(e.origin.source);
+}
+QString disposition(Source s){switch(s){case Source::live_packet:case Source::flow:case Source::application:case Source::live_alert:return QStringLiteral("Temporary");case Source::saved_finding:return QStringLiteral("Derived saved review");case Source::imported_finding:return QStringLiteral("Derived unverified claim");case Source::imported_log:return QStringLiteral("Retained unverified claim");case Source::scoped_asset:return QStringLiteral("Retained scoped observation");default:return QStringLiteral("Retained snapshot / record");}}
+bool requested(const Filter& q,Source src){return !q.source||*q.source==src;}
+void json_sources(Request& r,const std::atomic_bool& stop){
+    // JSON stores use existing read-only APIs; parse on the worker, never on capture thread.
+    std::vector<Input> others;
+    for(const auto& in:r.inputs){
+        if(stop.load())break;
+        if(in.source!=Source::checkpoint&&in.source!=Source::asset){others.push_back(in);continue;}
+        if(!requested(r.filter,in.source))continue;
+        Coverage c{in.label,"Read bounded sample",0,false};bool missing=false;
+        if(!in.available||!safe_file(in.path,missing)){c.status=in.available&&missing?"Not present":"Unavailable / unsafe store";c.partial=!(in.available&&missing);r.temporary_coverage.push_back(std::move(c));continue;}
+        std::string error;
+        if(in.source==Source::checkpoint){
+            const auto rows=recent_capture_sessions(in.path,r.cutoff,error);c.examined=rows.size();c.partial=rows.size()==20;
+            for(const auto& row:rows){if(stop.load()){break;}QJsonParseError pe;const auto doc=QJsonDocument::fromJson(QByteArray::fromStdString(row.data),&pe);if(pe.error!=QJsonParseError::NoError||!doc.isObject()){c.partial=true;continue;}
+                const auto obj=doc.object();const auto at=QDateTime::fromString(obj.value(QStringLiteral("checkpoint_utc")).toString(),Qt::ISODateWithMs);
+                const auto count=[&](const char* k)->std::optional<std::uint64_t>{bool ok=false;const auto n=obj.value(QString::fromLatin1(k)).toString().toULongLong(&ok);if(ok)return n;return {};};
+                const auto gap=obj.value(QStringLiteral("provenance_gap"));if(!at.isValid()||!gap.isBool()){c.partial=true;continue;}
+                auto e=events::checkpoint(obj.value(QStringLiteral("session_id")).toString().toStdString(),at.toMSecsSinceEpoch(),{obj.value(QStringLiteral("state")).toString().toStdString(),count("detection_accepted"),count("kernel_drops"),gap.toBool()});
+                if(e){e->origin.record=e->origin.scope+":"+e->origin.record;e->origin.scope=in.path;r.temporary.push_back(std::move(*e));}else c.partial=true;
+            }
+        }else{
+            bool partial=false;const auto snapshots=explore_inventory(in.path,std::max(r.cutoff,r.filter.from.value_or(0)),r.filter.to.value_or(INT64_MAX),partial,error);c.partial=partial;
+            for(const auto& entry:snapshots){if(stop.load()){break;}QJsonParseError pe;const auto doc=QJsonDocument::fromJson(QByteArray::fromStdString(entry.snapshot.data),&pe);if(pe.error!=QJsonParseError::NoError||!doc.isObject()){c.partial=true;continue;}
+                const auto devices=doc.object().value(QStringLiteral("devices"));if(!devices.isArray()||devices.toArray().size()>1024){c.partial=true;continue;}
+                for(const auto& value:devices.toArray()){
+                    if(stop.load())break;
+                    if(c.examined>=source_budget){c.partial=true;break;}
+                    ++c.examined;
+                    const auto d=value.toObject();const auto ip=parse_address(d.value(QStringLiteral("ip")).toString().toStdString());if(!ip||!d.value(QStringLiteral("ever")).isBool()){c.partial=true;continue;}
+                    const auto last=QDateTime::fromString(d.value(QStringLiteral("last")).toString(),Qt::ISODateWithMs);
+                    const auto mac=normalize_mac(d.value(QStringLiteral("mac")).toString().toStdString());
+                    auto e=events::asset({*ip,mac.value_or(""),d.value(QStringLiteral("name")).toString().left(253).toStdString(),d.value(QStringLiteral("nameSource")).toString().left(80).toStdString(),d.value(QStringLiteral("vendor")).toString().left(256).toStdString(),last.isValid()?std::optional<std::int64_t>(last.toMSecsSinceEpoch()):std::nullopt,d.value(QStringLiteral("ever")).toBool(),entry.scope},entry.scope,entry.snapshot.time);
+                    if(e){e->origin.record=entry.scope+":"+e->origin.record;e->origin.scope=in.path;r.temporary.push_back(std::move(*e));}else c.partial=true;
+                }
+            }
+        }
+        if(!error.empty()){c.status="Unavailable / invalid / query budget: "+error;c.partial=true;}
+        else if(c.partial)c.status="Bounded sample / unsupported rows omitted";
+        r.temporary_coverage.push_back(std::move(c));
+    }
+    r.inputs=std::move(others);
+}
+Request snapshot(Storage& storage,TrafficPage& traffic,AlertsPage& alerts,const Filter& q){
+    Request r;r.filter=q;r.policy=storage.rule_policy;r.now=QDateTime::currentMSecsSinceEpoch();r.cutoff=storage.index_days?std::max<std::int64_t>(0,r.now-static_cast<std::int64_t>(storage.index_days)*86400000):0;
+    const auto input=[&](Source source,const QString& path,const QString& label){r.inputs.push_back({source,path.toUtf8().toStdString(),label.toUtf8().toStdString(),!path.isEmpty()});};
+    for(std::size_t i=0;i<std::min(storage.indexed.size(),shard_budget);++i){const auto dir=storage.output_path(storage.indexed[i],false);const auto add=[&](Source source,const char* name){input(source,dir.isEmpty()?QString{}:QDir(dir).filePath(QString::fromLatin1(name)),QString::fromLatin1(name)+QStringLiteral(" · ")+storage.indexed[i].path);};add(Source::saved_packet,"traffic.sqlite");add(Source::software,"software.sqlite");add(Source::asset,"inventory.sqlite");}
+    if(storage.indexed.size()>shard_budget)r.temporary_coverage.push_back({"Indexed pool","Additional configured locations omitted (8-location budget)",0,true});
+    input(Source::history,storage.alert_history_path(),QStringLiteral("Alert history / incident transitions"));input(Source::scoped_asset,storage.asset_path(),QStringLiteral("Scoped asset history"));input(Source::imported_log,storage.local_log_path(),QStringLiteral("Imported logs / derived findings"));input(Source::operational,storage.audit_path(),QStringLiteral("Operational journal"));input(Source::checkpoint,storage.capture_provenance_path(),QStringLiteral("Capture checkpoints"));
+    const auto session=traffic.explorer_session().toStdString();
+    const auto add=[&](Source source,const auto& rows,std::size_t retained,const auto& convert,bool partial){if(!requested(q,source))return;Coverage c{events::source_name(source),"Temporary snapshot",rows.size(),partial||retained>rows.size()};for(const auto& row:rows){if(auto e=convert(row))r.temporary.push_back(std::move(*e));else c.partial=true;}if(c.partial)c.status="Bounded / incomplete snapshot";r.temporary_coverage.push_back(std::move(c));};
+    if(requested(q,Source::saved_finding)){auto rows=alerts.explorer_findings();r.temporary_coverage.push_back({"Saved findings","Current computed report only (use Alerts to analyze)",rows.size(),true});for(auto& e:rows)r.temporary.push_back(std::move(e));}
+    if(!session.empty()){
+        const auto live=traffic.live_index()->snapshot();if(live&&traffic.live_index()->enabled())add(Source::live_packet,live->rows,live->retained,[&](const auto& row){return events::packet(row,session+":"+std::to_string(live->epoch),true);},live->evicted>0);else if(requested(q,Source::live_packet))r.temporary_coverage.push_back({"Live packets","Live indexing disabled / unavailable",0,false});
+        const auto flows=traffic.flows()->snapshot();if(flows)add(Source::flow,flows->rows,flows->counters.retained,[&](const auto& row){return events::flow(row,session);},flows->counters.evicted>0||flows->counters.expired>0);
+        const auto metadata=traffic.metadata()->snapshot();if(metadata&&metadata->counters.enabled)add(Source::application,metadata->rows,metadata->counters.retained,[&](const auto& row){return events::application(row,session,true);},metadata->counters.evicted>0||metadata->counters.cleared>0);else if(requested(q,Source::application))r.temporary_coverage.push_back({"Application metadata","Consent disabled / unavailable",0,false});
+        if(requested(q,Source::live_alert)){auto rows=alerts.explorer_alerts(traffic.metadata()->enabled());const auto counts=alerts.detection()->counters();r.temporary_coverage.push_back({"Live alerts","Session-local review observations",rows.size(),counts.evicted>0||counts.group_refused>0||counts.correlation_refused>0});for(auto& e:rows)r.temporary.push_back(std::move(e));}
+    }else r.temporary_coverage.push_back({"Live sources","No available capture session identity",0,false});
+    return r;
+}
+std::optional<std::int64_t> utc(const QString& text,bool& ok){if(text.isEmpty())return {};if(!text.endsWith(QLatin1Char('Z'))){ok=false;return {};}const auto at=QDateTime::fromString(text,Qt::ISODateWithMs);if(!at.isValid()||at.toMSecsSinceEpoch()<0){ok=false;return {};}return at.toMSecsSinceEpoch();}
+std::optional<unsigned> number(const QString& text,bool& ok){if(text.isEmpty())return {};const auto bytes=text.toLatin1();unsigned result{};const auto parsed=std::from_chars(bytes.constData(),bytes.constData()+bytes.size(),result);if(parsed.ec!=std::errc{}||parsed.ptr!=bytes.constData()+bytes.size()){ok=false;return {};}return result;}
+QString write_page(const std::vector<Event>& rows,const QString& directory){
+    if(!QFileInfo(directory).isDir()||QFileInfo(directory).isSymLink()||rows.empty()||rows.size()>page_size)return {};
+    QTemporaryFile file(QDir(directory).filePath(QStringLiteral("knetsentry-events-XXXXXX.ndjson")));
+    if(!file.open())return {};
+    const auto path=file.fileName();if(path.isEmpty()||!file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner))return {};
+    for(const auto& e:rows){if(!e.exportable())return {};const auto line=QByteArray::fromStdString(events::json(e));if(file.write(line)!=line.size())return {};}
+    if(!file.flush())return {};
+    file.close();if(file.error()!=QFileDevice::NoError)return {};file.setAutoRemove(false);return path;
+}
+}
+void show_event_explorer(QWidget* parent,Storage& storage,TrafficPage& traffic,AlertsPage& alerts,const std::function<void(const QString&,Address,std::int64_t,unsigned)>& inspect){
+    using namespace explorer;
+    QDialog dialog(parent);dialog.setObjectName(QStringLiteral("eventExplorerDialog"));dialog.setWindowTitle(QStringLiteral("Unified event explorer"));dialog.resize(1320,760);
+    auto* layout=new QVBoxLayout(&dialog);
+    auto* intro=new QLabel(QStringLiteral("Read-only local investigation. Each search samples bounded existing stores and already-authorized memory; no new capture or retention. UTC clocks have different confidence; session-relative/unknown UTC sorts last. Filters apply to available fields only; no identity joins. Results are snapshots, not proof of compromise or exhaustive history."),&dialog);intro->setWordWrap(true);intro->setTextFormat(Qt::PlainText);layout->addWidget(intro);
+    auto* filters=new QGridLayout;layout->addLayout(filters);
+    auto* source=new QComboBox(&dialog);source->addItem(QStringLiteral("All sources"),-1);for(int i=0;i<=static_cast<int>(Source::operational);++i)source->addItem(type_name(static_cast<Source>(i)),i);filters->addWidget(new QLabel(QStringLiteral("Source"),&dialog),0,0);filters->addWidget(source,0,1);source->setAccessibleName(QStringLiteral("Source"));
+    const auto field=[&](const QString& title,int row,int col,int max,const QString& hint=QString{}){auto* input=new QLineEdit(&dialog);input->setMaxLength(max);input->setPlaceholderText(hint);input->setAccessibleName(title);filters->addWidget(new QLabel(title,&dialog),row,col);filters->addWidget(input,row,col+1);return input;};
+    auto* from=field(QStringLiteral("From UTC"),0,2,32,QStringLiteral("2026-01-01T00:00:00Z"));auto* to=field(QStringLiteral("Through UTC"),0,4,32,QStringLiteral("2026-01-01T00:00:59.999Z"));
+    auto* address=field(QStringLiteral("Exact IP"),1,0,39);auto* family=field(QStringLiteral("Family (4/6)"),1,2,1);auto* vlan=field(QStringLiteral("VLAN (0–4094)"),1,4,4);
+    auto* protocol=field(QStringLiteral("IP protocol"),2,0,3,QStringLiteral("6 / 17"));auto* port=field(QStringLiteral("Port"),2,2,5);auto* severity=field(QStringLiteral("OCSF severity"),2,4,1,QStringLiteral("0 = unknown"));
+    auto* mac=field(QStringLiteral("Exact MAC claim"),3,0,17);auto* rule=field(QStringLiteral("Exact rule ID"),3,2,80);auto* scope=field(QStringLiteral("Exact scope"),3,4,4096);auto* reference=field(QStringLiteral("Exact reference"),4,0,8192);auto* level=new QComboBox(&dialog);level->addItems({QStringLiteral("Any rule level"),QStringLiteral("Review"),QStringLiteral("Information")});level->setAccessibleName(QStringLiteral("Rule review level"));filters->addWidget(level,4,2,1,2);filters->addWidget(new QLabel(QStringLiteral("Blank = unrestricted; UTC ends Z. Apply with Search / refresh."),&dialog),4,4,1,2);
+    auto* controls=new QHBoxLayout;layout->addLayout(controls);auto* run=new QPushButton(QStringLiteral("Search / refresh"),&dialog);run->setObjectName(QStringLiteral("eventSearchButton"));controls->addWidget(run);auto* cancel=new QPushButton(QStringLiteral("Cancel query"),&dialog);controls->addWidget(cancel);auto* older=new QPushButton(QStringLiteral("Next result page"),&dialog);controls->addWidget(older);auto* first=new QPushButton(QStringLiteral("First result page"),&dialog);controls->addWidget(first);
+    auto* status=new QLabel(QStringLiteral("Choose filters and Search / refresh."),&dialog);status->setWordWrap(true);status->setTextFormat(Qt::PlainText);layout->addWidget(status);
+    auto* coverage=new QPlainTextEdit(&dialog);coverage->setReadOnly(true);coverage->setMaximumHeight(115);coverage->setAccessibleName(QStringLiteral("Source coverage and omissions"));layout->addWidget(coverage);
+    auto* table=new QTableWidget(&dialog);table->setObjectName(QStringLiteral("eventExplorerResults"));table->setColumnCount(10);table->setHorizontalHeaderLabels({QStringLiteral("UTC / elapsed"),QStringLiteral("Time basis"),QStringLiteral("Source"),QStringLiteral("Disposition"),QStringLiteral("Description"),QStringLiteral("Address / A"),QStringLiteral("Peer / B"),QStringLiteral("Rule"),QStringLiteral("Scope"),QStringLiteral("Exact origin reference")});table->setSelectionBehavior(QAbstractItemView::SelectRows);table->setSelectionMode(QAbstractItemView::SingleSelection);table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->horizontalHeader()->setStretchLastSection(true);install_table_copy_menu(table);layout->addWidget(table,1);
+    auto* details=new QPlainTextEdit(&dialog);details->setReadOnly(true);details->setAccessibleName(QStringLiteral("Selected normalized snapshot"));layout->addWidget(details,1);
+    auto* actions=new QHBoxLayout;layout->addLayout(actions);auto* recheck=new QPushButton(QStringLiteral("Recheck selected source"),&dialog);actions->addWidget(recheck);auto* open=new QPushButton(QStringLiteral("Open exact saved packet in Traffic"),&dialog);actions->addWidget(open);auto* save=new QPushButton(QStringLiteral("Export eligible rows on this page..."),&dialog);actions->addWidget(save);auto* close=new QPushButton(QStringLiteral("Close"),&dialog);actions->addWidget(close);
+    std::future<Search> job;std::shared_ptr<std::atomic_bool> stop;QTimer poll(&dialog);poll.setInterval(50);
+    Search current;Filter applied;Page visible;std::optional<Key> cursor;std::optional<Event> selected_target;std::vector<Event> export_targets;QString export_dir;enum class Operation{query,check,open_packet,export_page};Operation operation=Operation::query;
+    const auto selected=[&]()->const Event*{const int row=table->currentRow();if(row<0||table->selectedItems().isEmpty()||static_cast<std::size_t>(row)>=visible.indices.size())return nullptr;return &current.rows[visible.indices[static_cast<std::size_t>(row)]];};
+    const auto buttons=[&]{const bool busy=job.valid();table->setEnabled(!busy);const auto* e=selected();run->setEnabled(!busy);cancel->setEnabled(busy);older->setEnabled(!busy&&visible.more);first->setEnabled(!busy&&cursor.has_value());recheck->setEnabled(!busy&&e);open->setEnabled(!busy&&e&&e->origin.source==Source::saved_packet&&static_cast<bool>(inspect));save->setEnabled(!busy&&std::any_of(visible.indices.begin(),visible.indices.end(),[&](auto i){return current.rows[i].exportable();}));};
+    const auto render=[&]{visible=page(current.rows,applied,cursor);const QSignalBlocker blocked(table);table->clearContents();table->setRowCount(static_cast<int>(visible.indices.size()));details->clear();for(std::size_t i=0;i<visible.indices.size();++i){const auto& e=current.rows[visible.indices[i]];const auto f=fields(e);const QStringList cols{timestamp(e),QString::fromLatin1(events::basis_name(e.time.basis)),type_name(e.origin.source),disposition(e.origin.source),description(e),f.a?str(address_text(*f.a)):QStringLiteral("—"),f.b?str(address_text(*f.b)):QStringLiteral("—"),str(f.rule)+(f.level.empty()?QString{}:QStringLiteral(" / ")+str(f.level)),str(f.scope),str(e.origin.record)};for(int col=0;col<cols.size();++col)table->setItem(static_cast<int>(i),col,new QTableWidgetItem(cols[col]));}table->clearSelection();table->setCurrentItem(nullptr);table->scrollToTop();status->setText(QStringLiteral("%1 rows on page · %2 matching rows in bounded search snapshot · %3 · see source coverage above; no match is not a safety verdict.").arg(static_cast<qulonglong>(visible.indices.size())).arg(static_cast<qulonglong>(current.rows.size())).arg(visible.more?QStringLiteral("More sampled results"):QStringLiteral("End of sampled results")));buttons();};
+    const auto start=[&](Operation op,const Filter& filter){if(job.valid())return;operation=op;stop=std::make_shared<std::atomic_bool>(false);try{auto request=snapshot(storage,traffic,alerts,filter);job=std::async(std::launch::async,[request=std::move(request),flag=stop]() mutable{json_sources(request,*flag);return search(request,*flag);});status->setText(QStringLiteral("Reading bounded source samples in background..."));poll.start();buttons();}catch(const std::exception&){status->setText(QStringLiteral("Could not start query"));buttons();}};
+    QObject::connect(run,&QPushButton::clicked,&dialog,[&]{Filter q;bool ok=true;const int s=source->currentData().toInt();if(s>=0)q.source=static_cast<Source>(s);q.from=utc(from->text().trimmed(),ok);q.to=utc(to->text().trimmed(),ok);if(!address->text().trimmed().isEmpty()){q.address=parse_address(address->text().trimmed().toStdString());if(!q.address)ok=false;}q.family=number(family->text(),ok);q.vlan=number(vlan->text(),ok);q.protocol=number(protocol->text(),ok);q.port=number(port->text(),ok);q.severity=number(severity->text(),ok);if(!mac->text().isEmpty()){auto m=normalize_mac(mac->text().toStdString());if(!m)ok=false;else q.mac=*m;}if(level->currentIndex()>0)q.level=level->currentText().toStdString();q.rule=rule->text().toStdString();q.scope=scope->text().toStdString();q.reference=reference->text().toStdString();if(!ok||!valid(q)){status->setText(QStringLiteral("Invalid filter. Correct UTC, exact address/MAC or numeric bounds; existing snapshot unchanged."));return;}applied=q;current={};visible={};cursor.reset();table->setRowCount(0);details->clear();coverage->clear();start(Operation::query,applied);});
+    QObject::connect(cancel,&QPushButton::clicked,&dialog,[&]{if(stop)stop->store(true);status->setText(QStringLiteral("Cancelling at the next bounded source operation..."));});
+    QObject::connect(older,&QPushButton::clicked,&dialog,[&]{if(visible.more&&!visible.indices.empty()){cursor=key(current.rows[visible.indices.back()]);render();}});QObject::connect(first,&QPushButton::clicked,&dialog,[&]{cursor.reset();render();});
+    QObject::connect(table,&QTableWidget::itemSelectionChanged,&dialog,[&]{const auto* e=selected();details->setPlainText(e?normalized_preview_text(QByteArray::fromStdString(events::json(*e))):QString{});buttons();});
+    QObject::connect(recheck,&QPushButton::clicked,&dialog,[&]{if(const auto* e=selected()){selected_target=*e;start(Operation::check,applied);}});
+    QObject::connect(open,&QPushButton::clicked,&dialog,[&]{if(const auto* e=selected()){selected_target=*e;start(Operation::open_packet,applied);}});
+    QObject::connect(save,&QPushButton::clicked,&dialog,[&]{export_targets.clear();for(auto i:visible.indices)if(current.rows[i].exportable())export_targets.push_back(current.rows[i]);if(export_targets.empty())return;
+        if(QMessageBox::question(&dialog,QStringLiteral("Approve filtered page export"),QStringLiteral("Export %1 eligible retained records from this displayed page; %2 temporary/derived/unsupported rows omitted. Private IPs, local paths, scoped identity and provenance may be included. Each record will be rechecked; any changed/unavailable record refuses the whole export. No upload or encryption.").arg(static_cast<qulonglong>(export_targets.size())).arg(static_cast<qulonglong>(visible.indices.size()-export_targets.size())),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+        export_dir=QFileDialog::getExistingDirectory(&dialog,QStringLiteral("Select private export directory"));if(!export_dir.isEmpty())start(Operation::export_page,applied);
+    });
+    QObject::connect(&poll,&QTimer::timeout,&dialog,[&]{if(!job.valid()||job.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;poll.stop();try{auto result=job.get();if(result.cancelled){status->setText(QStringLiteral("Cancelled; no new results published."));buttons();return;}
+        if(operation==Operation::query){current=std::move(result);QStringList lines;for(const auto& c:current.coverage)lines.append(str(c.label)+QStringLiteral(": ")+str(c.status)+QStringLiteral(" · examined %1%2").arg(static_cast<qulonglong>(c.examined)).arg(c.partial?QStringLiteral(" · PARTIAL"):QString{}));coverage->setPlainText(lines.join(QLatin1Char('\n')));render();}
+        else if(operation==Operation::export_page){const bool unchanged=std::all_of(export_targets.begin(),export_targets.end(),[&](const auto& e){return exact(result.rows,e)!=nullptr;});if(!unchanged)status->setText(QStringLiteral("Export refused: record changed, expired, removed, unavailable or outside refreshed sample. Refresh search."));else{const auto path=write_page(export_targets,export_dir);status->setText(path.isEmpty()?QStringLiteral("Export refused: unable to create complete private file."):QStringLiteral("Private filtered page exported: ")+path);}export_targets.clear();}
+        else if(selected_target){const auto* e=exact(result.rows,*selected_target);if(!e)status->setText(QStringLiteral("Selected evidence changed, expired, deleted, unavailable or outside refreshed sample; no substitution. Refresh search."));else if(operation==Operation::open_packet){const auto* n=std::get_if<events::Network>(&e->payload);const auto pos=e->origin.record.find(':');std::int64_t id{};if(n&&pos!=std::string::npos&&std::from_chars(e->origin.record.data(),e->origin.record.data()+pos,id).ec==std::errc{}&&id>0){dialog.accept();inspect(str(e->origin.scope),n->a,id,n->vlan);}}else{status->setText(QStringLiteral("Exact normalized source record matched at recheck; not original authenticity."));if(const auto* n=std::get_if<events::Network>(&e->payload);n&&e->origin.source==Source::saved_packet){bool unavailable=false;const auto path=storage.find_evidence(str(n->segment),unavailable);status->setText(status->text()+(path.isEmpty()?(unavailable?QStringLiteral(" Raw PCAP location unavailable."):QStringLiteral(" Raw PCAP missing from configured locations.")):QStringLiteral(" Raw PCAP located; bytes not verified.")));}}selected_target.reset();}
+    }catch(const std::exception&){status->setText(QStringLiteral("Source query failed; no new evidence published."));}buttons();});
+    QObject::connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);buttons();dialog.exec();if(stop)stop->store(true);if(job.valid())job.wait();
+}
+}

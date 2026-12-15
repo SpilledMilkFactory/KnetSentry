@@ -13,6 +13,8 @@ bool save_snapshot(const std::string& path, const std::string& scope, const Snap
                    std::int64_t cutoff, std::string& error, bool replace_older = false);
 // Most recent capture session checkpoints, not a live-session assertion.
 std::vector<Snapshot> recent_capture_sessions(const std::string& path, std::int64_t cutoff, std::string& error);
+struct ScopedSnapshot { std::string scope; Snapshot snapshot; };
+std::vector<ScopedSnapshot> explore_inventory(const std::string& path,std::int64_t cutoff,std::int64_t through,bool& partial,std::string& error);
 bool prune_snapshots(const std::string& path, std::int64_t cutoff, std::string& error);
 std::optional<Snapshot> load_snapshot(const std::string& path, const std::string& scope, std::string& error);
 }

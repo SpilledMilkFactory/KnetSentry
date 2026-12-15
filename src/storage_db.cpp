@@ -3,6 +3,7 @@
 #include "storage_db.hpp"
 #include <sqlite3.h>
 #include <memory>
+#include <chrono>
 namespace ks {
 namespace {
 using Db = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
@@ -46,6 +47,22 @@ bool save_snapshot(const std::string& path, const std::string& scope, const Snap
     }
     if (!ok) { if (error.empty()) error = sqlite3_errmsg(db.get()); return false; }
     return exec(db.get(), "COMMIT", error);
+}
+std::vector<ScopedSnapshot> explore_inventory(const std::string& path,std::int64_t cutoff,std::int64_t through,bool& partial,std::string& error){
+    partial=false;error.clear();std::vector<ScopedSnapshot> rows;auto db=open(path,SQLITE_OPEN_READONLY,error);if(!db)return rows;
+    sqlite3_db_config(db.get(),SQLITE_DBCONFIG_DEFENSIVE,1,nullptr);sqlite3_db_config(db.get(),SQLITE_DBCONFIG_TRUSTED_SCHEMA,0,nullptr);
+    auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(250);
+    sqlite3_progress_handler(db.get(),1000,[](void* ptr){return std::chrono::steady_clock::now()>=*static_cast<std::chrono::steady_clock::time_point*>(ptr)?1:0;},&deadline);
+    auto stmt=prepare(db.get(),"SELECT scope,updated,snapshot FROM inventory WHERE updated>=? AND updated<=? ORDER BY updated DESC,scope DESC LIMIT 5",error);
+    if(!stmt||sqlite3_bind_int64(stmt.get(),1,cutoff)!=SQLITE_OK||sqlite3_bind_int64(stmt.get(),2,through)!=SQLITE_OK){if(error.empty())error="Inventory query failed";return {};}
+    int rc;while((rc=sqlite3_step(stmt.get()))==SQLITE_ROW){
+        const auto* scope=sqlite3_column_text(stmt.get(),0);const auto* data=sqlite3_column_text(stmt.get(),2);const auto at=sqlite3_column_int64(stmt.get(),1);
+        const auto scope_bytes=sqlite3_column_bytes(stmt.get(),0),data_bytes=sqlite3_column_bytes(stmt.get(),2);
+        if(!scope||!data||at<=0||scope_bytes<1||scope_bytes>1024||data_bytes<1||data_bytes>2*1024*1024){error="Invalid inventory snapshot";return {};}
+        if(rows.size()==4){partial=true;return rows;}
+        rows.push_back({std::string(reinterpret_cast<const char*>(scope),static_cast<std::size_t>(scope_bytes)),{at,std::string(reinterpret_cast<const char*>(data),static_cast<std::size_t>(data_bytes))}});
+    }
+    if(rc!=SQLITE_DONE){error=sqlite3_errmsg(db.get());return {};}return rows;
 }
 bool prune_snapshots(const std::string& path, std::int64_t cutoff, std::string& error) {
     error.clear(); if (cutoff <= 0) return true;
