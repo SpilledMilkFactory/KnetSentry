@@ -293,6 +293,16 @@ AlertsPage::AlertsPage(Storage& storage, QWidget* parent) : QWidget(parent), sto
 }
 AlertsPage::~AlertsPage() { live_tick_.stop(); poll_.stop(); if (stop_) stop_->store(true); if (job_.valid()) job_.wait(); }
 void AlertsPage::set_status(const QString& text, StatusTone tone) { status_message(status_,tone,text); if (summary) summary(text,tone); }
+std::vector<events::Event> AlertsPage::explorer_findings() const {
+    std::vector<events::Event> rows;if(!available_path(report_path_))return rows;
+    for(const auto& f:findings_)if(auto e=events::finding(f,report_path_.toUtf8().toStdString(),finding_title(f.kind),std::string_view(finding_transport(f.kind))=="TCP"?6u:17u))rows.push_back(std::move(*e));
+    return rows;
+}
+std::vector<events::Event> AlertsPage::explorer_alerts(bool metadata_consent) const {
+    std::vector<events::Event> rows;const auto snap=detection_->snapshot();if(snap.counters.epoch!=capture_epoch_||capture_session_id_.isEmpty())return rows;
+    for(const auto& a:snap.rows)if(auto e=events::alert(a,capture_session_id_.toStdString(),capture_started_ms_,metadata_consent))rows.push_back(std::move(*e));
+    return rows;
+}
 void AlertsPage::invalidate() {
     pending_ = false; invalidated_ = true; if (stop_) stop_->store(true);
     findings_.clear(); report_path_.clear(); table_->setRowCount(0); details_->clear(); evidence_->setEnabled(false); related_->setEnabled(false); attack_->setEnabled(false); vulnerability_->setEnabled(false);

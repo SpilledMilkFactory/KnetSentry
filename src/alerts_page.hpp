@@ -5,6 +5,7 @@
 #include "findings.hpp"
 #include "continuous_detection.hpp"
 #include "storage.hpp"
+#include "normalized_event.hpp"
 #include <QWidget>
 #include <QTimer>
 #include <future>
@@ -26,6 +27,8 @@ public:
     void refresh();
     std::shared_ptr<ContinuousDetection> detection() const { return detection_; }
     void set_capture_session_id(const QString& id) { capture_session_id_=id; capture_started_ms_=pending_started_ms_; capture_epoch_=detection_->counters().epoch; }
+    std::vector<events::Event> explorer_findings() const;
+    std::vector<events::Event> explorer_alerts(bool metadata_consent) const;
     void invalidate();
     bool history_requested() const;
     void prepare_history_session(const QString& id, qint64 started_ms);

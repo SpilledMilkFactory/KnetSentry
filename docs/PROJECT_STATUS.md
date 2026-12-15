@@ -363,3 +363,8 @@ Candidate verification: portable core 4/4 Release and 4/4 sanitizer; standalone 
 See [Defensive rule registry and policy](RULE_POLICY.md). Stable version-1 rule identities, validated temporary enable/disable and bounded threshold overrides apply to saved, live and consented DNS review at defined boundaries. Imported endpoint TSV review derives one finding per explicit qualifying retained claim, with separate source/import times and preview-only normalized provenance. No new collector, storage, privilege or automatic incident; historical alert thresholds remain original. Default behavior and documented time-base differences preserved.
 
 RECLAIM-05 accepted per maintainer: PR #340 merged, local full-inline 36/36 PASS, LOG-01–03 passed; eight/zero retained rows, original hashes and private permissions verified. Six hosted checks passed in the screenshot; macos-15 queued. RECLAIM-06 candidate pending native desktop and hosted qualification.
+
+
+### Unified event explorer
+
+Dashboard provides bounded local cross-source search, typed time/provenance labels, exact source recheck and explicitly approved eligible-page export. See [Unified event explorer](EVENT_EXPLORER.md) for limitations, source budgets and privacy boundaries.

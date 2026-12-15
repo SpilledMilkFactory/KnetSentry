@@ -26,6 +26,7 @@ struct PacketQuery {
     std::optional<Address> address;
     std::optional<unsigned> protocol, port, vlan;
     std::int64_t before{std::numeric_limits<std::int64_t>::max()}, cutoff_us{};
+    std::optional<std::int64_t> through_us{};
 };
 // One bounded page, newest insertion IDs first; IDs are shard-local.
 std::optional<std::vector<IndexedPacket>> query_packets(const std::string& db, const PacketQuery& query, std::string& error);
