@@ -92,7 +92,7 @@ Request snapshot(Storage& storage,TrafficPage& traffic,AlertsPage& alerts,const 
     if(requested(q,Source::saved_finding)){auto rows=alerts.explorer_findings();r.temporary_coverage.push_back({"Saved findings","Current computed report only (use Alerts to analyze)",rows.size(),true});for(auto& e:rows)r.temporary.push_back(std::move(e));}
     if(!session.empty()){
         const auto live=traffic.live_index()->snapshot();if(live&&traffic.live_index()->enabled())add(Source::live_packet,live->rows,live->retained,[&](const auto& row){return events::packet(row,session+":"+std::to_string(live->epoch),true);},live->evicted>0);else if(requested(q,Source::live_packet))r.temporary_coverage.push_back({"Live packets","Live indexing disabled / unavailable",0,false});
-        const auto flows=traffic.flows()->snapshot();if(flows)add(Source::flow,flows->rows,flows->counters.retained,[&](const auto& row){return events::flow(row,session);},flows->counters.evicted>0||flows->counters.expired>0);
+        const auto flows=traffic.flows()->snapshot();if(flows)add(Source::flow,flows->rows,flows->counters.retained,[&](const auto& row){return events::flow(row,session);},flows->counters.evicted>0||flows->counters.expired>0||flows->counters.unclassified>0);
         const auto metadata=traffic.metadata()->snapshot();if(metadata&&metadata->counters.enabled)add(Source::application,metadata->rows,metadata->counters.retained,[&](const auto& row){return events::application(row,session,true);},metadata->counters.evicted>0||metadata->counters.cleared>0);else if(requested(q,Source::application))r.temporary_coverage.push_back({"Application metadata","Consent disabled / unavailable",0,false});
         if(requested(q,Source::live_alert)){auto rows=alerts.explorer_alerts(traffic.metadata()->enabled());const auto counts=alerts.detection()->counters();r.temporary_coverage.push_back({"Live alerts","Session-local review observations",rows.size(),counts.evicted>0||counts.group_refused>0||counts.correlation_refused>0});for(auto& e:rows)r.temporary.push_back(std::move(e));}
     }else r.temporary_coverage.push_back({"Live sources","No available capture session identity",0,false});
@@ -110,7 +110,8 @@ QString write_page(const std::vector<Event>& rows,const QString& directory){
     file.close();if(file.error()!=QFileDevice::NoError)return {};file.setAutoRemove(false);return path;
 }
 }
-void show_event_explorer(QWidget* parent,Storage& storage,TrafficPage& traffic,AlertsPage& alerts,const std::function<void(const QString&,Address,std::int64_t,unsigned)>& inspect){
+explorer::Request event_snapshot(Storage& storage,TrafficPage& traffic,AlertsPage& alerts,const explorer::Filter& filter){return snapshot(storage,traffic,alerts,filter);}
+void show_event_explorer(QWidget* parent,Storage& storage,TrafficPage& traffic,AlertsPage& alerts,const std::function<void(const QString&,Address,std::int64_t,unsigned)>& inspect,const explorer::Filter& initial){
     using namespace explorer;
     QDialog dialog(parent);dialog.setObjectName(QStringLiteral("eventExplorerDialog"));dialog.setWindowTitle(QStringLiteral("Unified event explorer"));dialog.resize(1320,760);
     auto* layout=new QVBoxLayout(&dialog);
@@ -122,6 +123,11 @@ void show_event_explorer(QWidget* parent,Storage& storage,TrafficPage& traffic,A
     auto* address=field(QStringLiteral("Exact IP"),1,0,39);auto* family=field(QStringLiteral("Family (4/6)"),1,2,1);auto* vlan=field(QStringLiteral("VLAN (0–4094)"),1,4,4);
     auto* protocol=field(QStringLiteral("IP protocol"),2,0,3,QStringLiteral("6 / 17"));auto* port=field(QStringLiteral("Port"),2,2,5);auto* severity=field(QStringLiteral("OCSF severity"),2,4,1,QStringLiteral("0 = unknown"));
     auto* mac=field(QStringLiteral("Exact MAC claim"),3,0,17);auto* rule=field(QStringLiteral("Exact rule ID"),3,2,80);auto* scope=field(QStringLiteral("Exact scope"),3,4,4096);auto* reference=field(QStringLiteral("Exact reference"),4,0,8192);auto* level=new QComboBox(&dialog);level->addItems({QStringLiteral("Any rule level"),QStringLiteral("Review"),QStringLiteral("Information")});level->setAccessibleName(QStringLiteral("Rule review level"));filters->addWidget(level,4,2,1,2);filters->addWidget(new QLabel(QStringLiteral("Blank = unrestricted; UTC ends Z. Apply with Search / refresh."),&dialog),4,4,1,2);
+    if(initial.source)source->setCurrentIndex(source->findData(static_cast<int>(*initial.source)));
+    if(initial.address)address->setText(str(address_text(*initial.address)));
+    if(initial.vlan)vlan->setText(QString::number(*initial.vlan));
+    if(initial.protocol)protocol->setText(QString::number(*initial.protocol));
+    scope->setText(str(initial.scope));reference->setText(str(initial.reference));
     auto* controls=new QHBoxLayout;layout->addLayout(controls);auto* run=new QPushButton(QStringLiteral("Search / refresh"),&dialog);run->setObjectName(QStringLiteral("eventSearchButton"));controls->addWidget(run);auto* cancel=new QPushButton(QStringLiteral("Cancel query"),&dialog);controls->addWidget(cancel);auto* older=new QPushButton(QStringLiteral("Next result page"),&dialog);controls->addWidget(older);auto* first=new QPushButton(QStringLiteral("First result page"),&dialog);controls->addWidget(first);
     auto* status=new QLabel(QStringLiteral("Choose filters and Search / refresh."),&dialog);status->setWordWrap(true);status->setTextFormat(Qt::PlainText);layout->addWidget(status);
     auto* coverage=new QPlainTextEdit(&dialog);coverage->setReadOnly(true);coverage->setMaximumHeight(115);coverage->setAccessibleName(QStringLiteral("Source coverage and omissions"));layout->addWidget(coverage);

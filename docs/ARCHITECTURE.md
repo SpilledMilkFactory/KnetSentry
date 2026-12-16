@@ -297,3 +297,5 @@ Dashboard provides bounded local cross-source search, typed time/provenance labe
 The global status bar provides bounded local notices, independent read/acknowledge/clear state, rate-limited generic attention and private operational history. See [Notification center](NOTIFICATIONS.md) for source, retention and privacy semantics.
 
 SOC overview, bounded live/retained charts and aggregate-only full-screen wallboard: [SOC dashboard and wallboard](SOC_DASHBOARD.md). Existing acquisition and retention authorization is unchanged.
+
+RECLAIM-10 adds a pure bounded directional aggregation model and a separate Qt Graphics View dialog over the shared event explorer snapshot/read-only source query. No new data store or acquisition. See [communication graph](COMMUNICATION_GRAPH.md) for bounds and scope semantics.
