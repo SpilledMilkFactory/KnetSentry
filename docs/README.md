@@ -48,3 +48,8 @@ SOC overview, bounded live/retained charts and aggregate-only full-screen wallbo
 ## RECLAIM-10 — communication graph
 
 See [Observed communication and asset relationships](COMMUNICATION_GRAPH.md) for directional samples, filters, graph bounds, evidence recheck and contextual address searches.
+
+
+### Investigative timeline
+
+[Investigative timeline](INVESTIGATIVE_TIMELINE.md) provides chronological sampled lanes, synchronized evidence selection, separate occurrence/receipt/untimed clocks and exact related record navigation without new acquisition, identity joins or causal inference.

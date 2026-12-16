@@ -161,3 +161,6 @@ Local operational and transport-review notices: [Notification center](docs/NOTIF
 SOC overview, bounded live/retained charts and aggregate-only full-screen wallboard: [SOC dashboard and wallboard](docs/SOC_DASHBOARD.md). Existing acquisition and retention authorization is unchanged.
 
 Network → Observed communication graph provides bounded directional flow, saved packet and scoped asset-claim visualization, with explicit grouping, coverage and source recheck. See [Communication graph](docs/COMMUNICATION_GRAPH.md).
+
+
+See [Investigative timeline](docs/INVESTIGATIVE_TIMELINE.md) for bounded chronological investigation and explicit evidence navigation.

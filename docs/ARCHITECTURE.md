@@ -299,3 +299,8 @@ The global status bar provides bounded local notices, independent read/acknowled
 SOC overview, bounded live/retained charts and aggregate-only full-screen wallboard: [SOC dashboard and wallboard](SOC_DASHBOARD.md). Existing acquisition and retention authorization is unchanged.
 
 RECLAIM-10 adds a pure bounded directional aggregation model and a separate Qt Graphics View dialog over the shared event explorer snapshot/read-only source query. No new data store or acquisition. See [communication graph](COMMUNICATION_GRAPH.md) for bounds and scope semantics.
+
+
+### Investigative timeline
+
+[Investigative timeline](INVESTIGATIVE_TIMELINE.md) provides chronological sampled lanes, synchronized evidence selection, separate occurrence/receipt/untimed clocks and exact related record navigation without new acquisition, identity joins or causal inference.

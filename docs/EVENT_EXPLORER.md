@@ -15,3 +15,8 @@ Searches snapshot authorized memory and configured paths, then read bounded pers
 Select a row to inspect its OCSF-aligned normalized JSON. Recheck selected source reruns the applied query and compares the exact source identity and normalized contents. A changed, unavailable, removed or now out-of-sample record is refused, never replaced by a nearby record. Saved packets can open the exact indexed row in Traffic; the recheck also reports raw PCAP location availability, not content authenticity. Other sources use exact normalized recheck/preview; use their specialized views for editing or investigation actions. Source snapshots can become stale after a check, and no authenticity claim follows from matching bytes or metadata.
 
 Export eligible rows on this page requires separate explicit approval and selection of a directory. Only previously eligible retained normalized types are exported, in a newly created private NDJSON file; temporary/derived/imported claim/scoped observation/journal rows are excluded. All eligible rows must match a fresh bounded sample or export is refused. Files contain private endpoint/source information, are not encrypted or uploaded, and are separate from original evidence. No raw packet content or unconsented DNS names are copied. Filesystem checks are not a guarantee against hostile concurrent filesystem replacement. Existing database schemas and retention policies are unchanged.
+
+
+### Investigative timeline
+
+[Investigative timeline](INVESTIGATIVE_TIMELINE.md) provides chronological sampled lanes, synchronized evidence selection, separate occurrence/receipt/untimed clocks and exact related record navigation without new acquisition, identity joins or causal inference.

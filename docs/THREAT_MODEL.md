@@ -94,3 +94,10 @@ The dashboard reads authorized existing aggregates and bounded retained rows, wi
 ### RECLAIM-10 communication graph (TH-P11, TH-P15 / TB-P03,04,07,09)
 
 Independent source samples, scope/VLAN/family keys, observed direction bits, explicit omissions and unknown asset counts prevent fabricated topology/identity or combined counts. Graph detail is private; context searches are address-only unbound leads. Source recheck is point-in-time; no export, new acquisition, persistence or network requests. See [Communication graph](COMMUNICATION_GRAPH.md). Physical responsiveness and desktop qualification remain pending.
+
+
+### Investigative timeline
+
+[Investigative timeline](INVESTIGATIVE_TIMELINE.md) provides chronological sampled lanes, synchronized evidence selection, separate occurrence/receipt/untimed clocks and exact related record navigation without new acquisition, identity joins or causal inference.
+
+RECLAIM-11 specifically requalifies TB-P04/P05/P07 and TH-P04/P05/P07/P08/P11: only exact normalized source rechecks, bounded snapshot layout, scope-bound references, separate clock bases and no automatic acquisition or export. Clock reversal is an observed source-order discrepancy, not a corrected clock or causal assertion. Existing process-level privileges, local-writer/TOCTOU and non-authenticity limitations remain.
