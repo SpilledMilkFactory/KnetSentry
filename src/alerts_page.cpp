@@ -122,6 +122,10 @@ void AlertsPage::prepare_history_session(const QString& id,qint64 started_ms) {
 }
 void AlertsPage::flush_history(bool final) {
     // A single GUI consumer; the capture worker only enqueues small summaries.
+    if(storage_.notice&&!capture_session_id_.isEmpty()){
+        const auto snap=detection_->snapshot();
+        if(snap.counters.epoch==capture_epoch_){const auto count=notice_cursor_.consume(snap);if(count)storage_.notice(notices::Kind::live_review,count);}
+    }
     const bool previously_failed=!history_error_.isEmpty();
     const auto iterations=final?ContinuousDetection::history_limit/ContinuousDetection::history_batch_limit:1u;
     for (std::size_t idx=0;idx<iterations;++idx) {
@@ -133,6 +137,7 @@ void AlertsPage::flush_history(bool final) {
             history_error_=path.isEmpty()?QStringLiteral("History storage unavailable or below reserve"):QString::fromStdString(error); break;
         }
         detection_->acknowledge_history(batch.size()); history_error_.clear();
+        if(storage_.notice)storage_.notice(notices::Kind::committed_review,static_cast<std::int64_t>(batch.size()));
     }
     if(previously_failed!=!history_error_.isEmpty())storage_.audit_event(history_error_.isEmpty()?audit::Kind::history_recovered:audit::Kind::history_fault);
     const auto counts=detection_->history_stats();

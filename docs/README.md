@@ -38,3 +38,7 @@ See [Defensive rule registry and policy](RULE_POLICY.md). Stable version-1 rule 
 ### Unified event explorer
 
 Dashboard provides bounded local cross-source search, typed time/provenance labels, exact source recheck and explicitly approved eligible-page export. See [Unified event explorer](EVENT_EXPLORER.md) for limitations, source budgets and privacy boundaries.
+
+### Local notification center
+
+The global status bar provides bounded local notices, independent read/acknowledge/clear state, rate-limited generic attention and private operational history. See [Notification center](NOTIFICATIONS.md) for source, retention and privacy semantics.

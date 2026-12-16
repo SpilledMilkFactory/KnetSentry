@@ -87,18 +87,20 @@ QString Storage::audit_path(bool write) const {
     return path;
 }
 void Storage::audit_event(audit::Kind kind,std::int64_t detail) {
+    if(notice)if(const auto category=notices::from_audit(kind))notice(*category,1);
     if(temporary_||portable_root_.isEmpty()||!configuration_ok_)return;
     std::string error;
     const auto path=audit_path(true);
     if(path.isEmpty()||!audit::append(path.toUtf8().toStdString(),kind,QDateTime::currentMSecsSinceEpoch(),detail,error)) {
-        ++audit_failures_;audit_error_=QStringLiteral("Journal write unavailable; operation may not be recorded");
+        ++audit_failures_;if(audit_error_.isEmpty()&&notice)notice(notices::Kind::audit_fault,1);audit_error_=QStringLiteral("Journal write unavailable; operation may not be recorded");
     } else audit_error_.clear();
 }
 void Storage::audit_import(const audit::Receipt& receipt) {
+    if(notice)notice(notices::Kind::catalog_completed,1);
     if(temporary_||portable_root_.isEmpty()||!configuration_ok_)return;
     std::string error;
     if(!audit::record_import(audit_path(true).toUtf8().toStdString(),receipt,error)) {
-        ++audit_failures_;audit_error_=QStringLiteral("Import committed but audit receipt unavailable");
+        ++audit_failures_;if(audit_error_.isEmpty()&&notice)notice(notices::Kind::audit_fault,1);audit_error_=QStringLiteral("Import committed but audit receipt unavailable");
     }
 }
 QString Storage::audit_status() const {

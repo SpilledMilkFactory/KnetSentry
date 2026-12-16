@@ -368,3 +368,9 @@ RECLAIM-05 accepted per maintainer: PR #340 merged, local full-inline 36/36 PASS
 ### Unified event explorer
 
 Dashboard provides bounded local cross-source search, typed time/provenance labels, exact source recheck and explicitly approved eligible-page export. See [Unified event explorer](EVENT_EXPLORER.md) for limitations, source budgets and privacy boundaries.
+
+### Local notification center
+
+The global status bar provides bounded local notices, independent read/acknowledge/clear state, rate-limited generic attention and private operational history. See [Notification center](NOTIFICATIONS.md) for source, retention and privacy semantics.
+
+RECLAIM-07 accepted on maintainer workstation: 21/21 per preset, all seven hosted checks, PR #342. RECLAIM-08 candidate introduces notice_model and notice_store regressions; desktop qualification pending.
