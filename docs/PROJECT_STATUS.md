@@ -374,3 +374,7 @@ Dashboard provides bounded local cross-source search, typed time/provenance labe
 The global status bar provides bounded local notices, independent read/acknowledge/clear state, rate-limited generic attention and private operational history. See [Notification center](NOTIFICATIONS.md) for source, retention and privacy semantics.
 
 RECLAIM-07 accepted on maintainer workstation: 21/21 per preset, all seven hosted checks, PR #342. RECLAIM-08 candidate introduces notice_model and notice_store regressions; desktop qualification pending.
+
+### RECLAIM-09 candidate
+
+RECLAIM-08 accepted by maintainer (PR #343, NOTICE-01–03, 23/23 per preset and seven hosted CI checks). RECLAIM-09 adds SOC cards, bounded live and retained charts, source-specific drill-downs and local aggregate wallboard. Full workstation, rendered GUI and hosted CI qualification pending. See [SOC dashboard](SOC_DASHBOARD.md).

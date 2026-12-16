@@ -157,3 +157,5 @@ The [defensive rule registry and policy](docs/RULE_POLICY.md) documents the shar
 Dashboard provides bounded local cross-source search, typed time/provenance labels, exact source recheck and explicitly approved eligible-page export. See [Unified event explorer](docs/EVENT_EXPLORER.md) for limitations, source budgets and privacy boundaries.
 
 Local operational and transport-review notices: [Notification center](docs/NOTIFICATIONS.md).
+
+SOC overview, bounded live/retained charts and aggregate-only full-screen wallboard: [SOC dashboard and wallboard](docs/SOC_DASHBOARD.md). Existing acquisition and retention authorization is unchanged.

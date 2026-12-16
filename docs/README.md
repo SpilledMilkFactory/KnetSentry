@@ -42,3 +42,5 @@ Dashboard provides bounded local cross-source search, typed time/provenance labe
 ### Local notification center
 
 The global status bar provides bounded local notices, independent read/acknowledge/clear state, rate-limited generic attention and private operational history. See [Notification center](NOTIFICATIONS.md) for source, retention and privacy semantics.
+
+SOC overview, bounded live/retained charts and aggregate-only full-screen wallboard: [SOC dashboard and wallboard](SOC_DASHBOARD.md). Existing acquisition and retention authorization is unchanged.

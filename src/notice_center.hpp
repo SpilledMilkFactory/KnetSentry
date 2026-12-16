@@ -27,6 +27,10 @@
 namespace ks {
 class NoticeCenter final : public QObject {
 public:
+    QString dashboard_summary() const {
+        const auto rows=model_.rows();const auto unread=std::count_if(rows.begin(),rows.end(),[](const auto& row){return !row.read;});
+        return QStringLiteral("%1 unread notices · %2 attention updates suppressed%3").arg(static_cast<qlonglong>(unread)).arg(static_cast<qulonglong>(model_.suppressed())).arg(failed_?QStringLiteral(" · durable store unavailable"):QString{});
+    }
     NoticeCenter(QMainWindow* window,Storage& storage,bool temporary):QObject(window),window_(window),storage_(storage),temporary_(temporary){
         clock_.start();
         if(!temporary_){

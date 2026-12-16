@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "status_message.hpp"
+#include "soc_dashboard.hpp"
 #include "discovery.hpp"
 #include "identity_network.hpp"
 #include "capture.hpp"
@@ -31,6 +32,7 @@ namespace ks {
 class TrafficPage;
 class AlertsPage;
 class CvePage;
+class NoticeCenter;
 class MapView final : public QGraphicsView {
 public:
     explicit MapView(QGraphicsScene* scene, QWidget* parent = nullptr);
@@ -138,6 +140,22 @@ private:
     void save_inventory();
     void restore_inventory();
     void update_dashboard();
+    void refresh_soc(bool force=false);
+    void show_soc_wallboard();
+    dashboard::Panel* soc_panel_{};
+    QPointer<QDialog> soc_wallboard_;
+    QPointer<dashboard::Panel> soc_wall_panel_;
+    NoticeCenter* notice_center_{};
+    QTimer soc_tick_;
+    QElapsedTimer soc_sample_clock_,soc_store_clock_;
+    dashboard::Series soc_series_;
+    dashboard::Stored soc_stored_;
+    QString soc_volume_health_;
+    bool soc_volume_warning_{};
+    std::future<dashboard::Stored> soc_job_;
+    using SocKey=std::tuple<QString,QString,QString,int>;
+    SocKey soc_key_,soc_job_key_;
+
     void apply_theme();
     void refresh_map_palette();
     QString system_style_;

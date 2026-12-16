@@ -25,6 +25,7 @@ public:
     TrafficPage(Storage& storage, bool temporary, QWidget* parent = nullptr);
     ~TrafficPage() override;
     void schedule(const QString& path = {});
+    QString dashboard_index_path() const;
     QString explorer_session() const { return normalization_session_; }
     void select_address(Ip address);
     void locations_changed();

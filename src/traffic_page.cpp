@@ -440,6 +440,11 @@ void TrafficPage::finished() {
     if (index_changed) index_changed();
     arm();
 }
+QString TrafficPage::dashboard_index_path() const {
+    const auto selected=locations_->currentData().toString();
+    for(const auto& loc:locations(storage_,false))if(database(loc)==selected&&available(loc)&&QFileInfo(selected).isFile()&&!QFileInfo(selected).isSymLink())return selected;
+    return {};
+}
 void TrafficPage::refresh_locations() {
     const auto previous = locations_->currentData().toString(); const QSignalBlocker block(locations_); locations_->clear();
     for (const auto& loc : locations(storage_, false)) {
