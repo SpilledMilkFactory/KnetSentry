@@ -66,6 +66,7 @@ private:
     QString job_path_, report_path_, capture_session_id_;
     qint64 pending_started_ms_{}, capture_started_ms_{};
     std::uint64_t capture_epoch_{};
+    notices::LiveCursor notice_cursor_;
     std::vector<Finding> findings_;
 };
 }

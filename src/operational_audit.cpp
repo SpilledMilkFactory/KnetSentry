@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "operational_audit.hpp"
+#include "notice_model.hpp"
 #include <sqlite3.h>
 #include <memory>
 #include <algorithm>
@@ -189,5 +190,51 @@ std::vector<std::string> protected_segments(const std::string& path,std::string&
     std::vector<std::string> rows;std::int64_t total=0;int rc;
     while((rc=sqlite3_step(stmt.get()))==SQLITE_ROW){const auto name=col(stmt.get(),0);const auto bytes=sqlite3_column_int64(stmt.get(),1);if(!valid_segment(name)||bytes<24||bytes>artifact_bytes_limit||rows.size()>=static_cast<std::size_t>(pin_limit)||total>pin_bytes_limit-bytes){error="Invalid protection ledger";return {};}total+=bytes;rows.push_back(name);}
     if(rc!=SQLITE_DONE){error=sqlite3_errmsg(db.get());return {};}return rows;
+}
+}
+
+namespace ks::notices {
+namespace {
+// The additive table is independent of audit journal and evidence retention.
+constexpr auto schema="CREATE TABLE IF NOT EXISTS notices(id INTEGER PRIMARY KEY AUTOINCREMENT,first_ms INTEGER NOT NULL,last_ms INTEGER NOT NULL,kind INTEGER NOT NULL,count INTEGER NOT NULL,read_flag INTEGER NOT NULL,ack_flag INTEGER NOT NULL)";
+}
+std::vector<Row> load(const std::string& path,std::int64_t now,std::string& error,std::int64_t* high_water){
+    if(high_water)*high_water=0;
+    auto db=audit::open(path,false,error);if(!db)return {};
+    const auto exists=audit::scalar(db.get(),"SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='notices'",error);
+    if(exists!=1)return {};
+    if(high_water){*high_water=audit::scalar(db.get(),"SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='notices'),0)",error);if(*high_water<0)return {};}
+    auto stmt=audit::prepare(db.get(),"SELECT id,first_ms,last_ms,count,kind,read_flag,ack_flag FROM notices WHERE last_ms>=? ORDER BY id DESC LIMIT 257",error);
+    if(!stmt||!audit::num(stmt.get(),1,now>age_ms?now-age_ms:0))return {};
+    std::vector<Row> rows;int rc;
+    while((rc=sqlite3_step(stmt.get()))==SQLITE_ROW){
+        const auto read=sqlite3_column_int64(stmt.get(),5),ack=sqlite3_column_int64(stmt.get(),6),kind=sqlite3_column_int64(stmt.get(),4);
+        Row r{sqlite3_column_int64(stmt.get(),0),sqlite3_column_int64(stmt.get(),1),sqlite3_column_int64(stmt.get(),2),sqlite3_column_int64(stmt.get(),3),static_cast<Kind>(kind),read==1,ack==1};
+        bool integers=true;for(int col=0;col<7;++col)integers=integers&&sqlite3_column_type(stmt.get(),col)==SQLITE_INTEGER;
+        if(!integers||kind<1||kind>static_cast<int>(Kind::last)||!valid(r)||!durable(r.kind)||read<0||read>1||ack<0||ack>1||rows.size()==capacity){error="Invalid notice history";return {};}
+        rows.push_back(r);
+    }
+    if(rc!=SQLITE_DONE){error=sqlite3_errmsg(db.get());return {};}
+    std::reverse(rows.begin(),rows.end());return rows;
+}
+bool save(const std::string& path,const Row& row,bool inserted,std::int64_t now,std::string& error){
+    if(!valid(row)||!durable(row.kind)||now<=0){error="Invalid durable notice";return false;}
+    auto db=audit::open(path,true,error);if(!db||!audit::exec(db.get(),"BEGIN IMMEDIATE",error)||!audit::exec(db.get(),schema,error))return false;
+    // Remove expired IDs before insertion (a restored session may reuse an expired ID).
+    auto stmt=audit::prepare(db.get(),"DELETE FROM notices WHERE last_ms<?",error);
+    if(!stmt||!audit::num(stmt.get(),1,now>age_ms?now-age_ms:0)||!audit::done(db.get(),stmt.get(),error))return false;
+    stmt=audit::prepare(db.get(),inserted?"INSERT INTO notices(id,first_ms,last_ms,kind,count,read_flag,ack_flag) VALUES(?,?,?,?,?,?,?)":"UPDATE notices SET last_ms=?3,count=?5,read_flag=?6,ack_flag=?7 WHERE id=?1 AND first_ms=?2 AND kind=?4",error);
+    if(!stmt)return false;
+    const std::int64_t values[]{row.id,row.first,row.last,static_cast<int>(row.kind),row.count,row.read?1:0,row.acknowledged?1:0};
+    for(int i=0;i<7;++i)if(!audit::num(stmt.get(),i+1,values[i]))return false;
+    if(!audit::done(db.get(),stmt.get(),error)||sqlite3_changes(db.get())!=1){if(error.empty())error="Notice record unavailable";return false;}
+    return audit::exec(db.get(),"DELETE FROM notices WHERE id IN (SELECT id FROM notices ORDER BY id DESC LIMIT -1 OFFSET 256); COMMIT",error);
+}
+bool remove(const std::string& path,const Row& row,std::string& error){
+    if(!valid(row)||!durable(row.kind)){error="Invalid durable notice";return false;}
+    auto db=audit::open(path,true,error);if(!db)return false;
+    auto stmt=audit::prepare(db.get(),"DELETE FROM notices WHERE id=? AND first_ms=? AND kind=?",error);
+    if(!stmt||!audit::num(stmt.get(),1,row.id)||!audit::num(stmt.get(),2,row.first)||!audit::num(stmt.get(),3,static_cast<int>(row.kind))||!audit::done(db.get(),stmt.get(),error))return false;
+    if(sqlite3_changes(db.get())!=1){error="Notice record unavailable";return false;}return true;
 }
 }

@@ -154,6 +154,22 @@ struct WindowTest {
         std::cout<<"Compact additional monitoring scope dialog, exact input and cancel: PASS\n";
         check(w.findChild<QPushButton*>(QStringLiteral("captureSessionsButton")) != nullptr);
         check(w.findChild<QPushButton*>(QStringLiteral("eventExplorerButton")) != nullptr);
+        auto* notice_button=w.findChild<QPushButton*>(QStringLiteral("notificationCenterButton"));
+        check(notice_button&&notice_button->text().contains(QStringLiteral("0 unread")));
+        w.storage_.audit_event(audit::Kind::catalog_completed);
+        check(notice_button->text().contains(QStringLiteral("1 unread")));
+        w.storage_.audit_event(audit::Kind::catalog_completed);
+        check(notice_button->text().contains(QStringLiteral("1 unread")));
+        check(w.findChild<QLabel*>(QStringLiteral("noticeBanner"))->text().contains(QStringLiteral("Catalog operation completed")));
+        QTimer::singleShot(0,&w,[&]{
+            auto* dialog=w.findChild<QDialog*>(QStringLiteral("notificationCenterDialog"));check(dialog);
+            auto* table=dialog->findChild<QTableWidget*>(QStringLiteral("notificationHistory"));check(table&&table->rowCount()==1&&table->item(0,3)->text()==QStringLiteral("2"));
+            auto* attention=dialog->findChild<QCheckBox*>(QStringLiteral("desktopNoticeAttention"));check(attention&&!attention->isChecked());
+            table->selectRow(0);dialog->findChild<QPushButton*>(QStringLiteral("markNoticeRead"))->click();
+            check(table->item(0,5)->text()==QStringLiteral("Yes")&&table->item(0,6)->text()==QStringLiteral("No"));
+            dialog->findChild<QPushButton*>(QStringLiteral("acknowledgeNotice"))->click();check(table->item(0,6)->text()==QStringLiteral("Yes"));dialog->reject();
+        });
+        notice_button->click();check(notice_button->text().contains(QStringLiteral("0 unread")));
         check(w.capture_session_id_.isEmpty() && w.capture_provenance_status().isEmpty());
         check(w.width() <= 1920 && w.height() <= 1080);
         if (w.screen() && w.screen()->availableGeometry().width() >= 1944 && w.screen()->availableGeometry().height() >= 1144) check(w.size() == QSize(1920, 1080));

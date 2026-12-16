@@ -9,6 +9,7 @@
 #include "asset_dialog.hpp"
 #include "local_log_dialog.hpp"
 #include "event_dialog.hpp"
+#include "notice_center.hpp"
 #include "asset_scope.hpp"
 #include "normalized_dialog.hpp"
 #include "traffic_page.hpp"
@@ -540,6 +541,8 @@ Window::Window(bool temporary) : storage_(temporary) {
     open_saved_traffic_ = [this, tabs](Ip address) { tabs->setCurrentIndex(2); traffic_page_->select_address(address); };
     storage_.completed_capture = [this](const QString& path) { save_capture_segment(path); traffic_page_->schedule(path); };
     setCentralWidget(tabs);
+    auto* notices_center=new NoticeCenter(this,storage_,temporary);
+    storage_.notice=[notices_center](notices::Kind kind,std::int64_t count){notices_center->publish(kind,count);};
     tabs->setAccessibleName(QStringLiteral("Main navigation"));intel->setAccessibleName(QStringLiteral("Intelligence catalogs"));
     interfaces_->setAccessibleName(QStringLiteral("Network interface"));repeat_minutes->setAccessibleName(QStringLiteral("Discovery repeat interval in minutes"));
     map_layout_->setAccessibleName(QStringLiteral("Network map arrangement"));
@@ -762,7 +765,7 @@ Window::~Window() {
     }
     storage_.finish_evidence();storage_.audit_event(audit::Kind::shutdown);
     auto* alerts = alerts_page_; alerts_page_ = nullptr; delete alerts; delete traffic_page_; traffic_page_ = nullptr;
-    storage_.completed_capture = {}; capture_.recorded = {}; capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop();
+    storage_.notice = {}; storage_.completed_capture = {}; capture_.recorded = {}; capture_.stop(); clear_links(); stop_hostnames(); scanner_.finished = {}; scanner_.stop();
 }
 bool Window::empty_on_start() const { return devices_.empty() && nodes_.empty() && !approved_ && !scanner_.running() && !capture_.active() && links_.empty(); }
 void Window::update_alert_scope() {

@@ -82,3 +82,7 @@ See [Defensive rule registry and policy](RULE_POLICY.md). Stable version-1 rule 
 ### Unified event explorer
 
 Dashboard provides bounded local cross-source search, typed time/provenance labels, exact source recheck and explicitly approved eligible-page export. See [Unified event explorer](EVENT_EXPLORER.md) for limitations, source budgets and privacy boundaries.
+
+### RECLAIM-08 notification boundary (TH-P14 / TB-P05,10)
+
+Fixed enum-only categories and numeric counts are distinct from underlying evidence. DNS-derived alerts are excluded and live transport notice rows cannot be persisted. Explicit opt-in Qt window attention has no message body and resets off at launch. Generic durable rows reside in the existing private audit database with bounded age/count, fail-closed writes and independent lifecycle; clearing a notice never changes incident state. No external delivery or verified safety verdict. Physical performance and native desktop qualification remain separate.

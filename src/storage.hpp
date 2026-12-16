@@ -5,6 +5,7 @@
 #include "rule_registry.hpp"
 #include "storage_db.hpp"
 #include "evidence_integrity.hpp"
+#include "notice_model.hpp"
 #include <deque>
 #include <future>
 #include <memory>
@@ -45,6 +46,7 @@ public:
     QString alert_history_path(bool write=false) const;
     QString audit_path(bool write=false) const;
     void audit_event(audit::Kind kind,std::int64_t detail=0);
+    std::function<void(notices::Kind,std::int64_t)> notice;
     void audit_import(const audit::Receipt& receipt);
     QString audit_status() const;
     QString evidence_status() const { return evidence_status_; }
