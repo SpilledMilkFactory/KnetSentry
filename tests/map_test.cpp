@@ -185,6 +185,10 @@ struct WindowTest {
             w.refresh_soc(true);check(!w.capture_.active()&&!w.approved_);
         }
         std::cout<<"SOC pause, redacted wallboard projection, filters and no implicit acquisition: PASS\n";
+        auto* communication_button=w.findChild<QPushButton*>(QStringLiteral("communicationGraphButton"));check(communication_button);
+        QTimer::singleShot(0,&w,[&]{auto* dialog=w.findChild<QDialog*>(QStringLiteral("communicationGraphDialog"));check(dialog);auto* edges=dialog->findChild<QTableWidget*>(QStringLiteral("communicationEdges"));check(edges&&edges->rowCount()==0);check(dialog->findChild<QPushButton*>(QStringLiteral("communicationRefresh")));check(!w.capture_.active()&&!w.approved_);dialog->reject();});
+        communication_button->click();check(!w.capture_.active()&&!w.approved_);
+        std::cout<<"Communication graph opens independently without acquisition: PASS\n";
         check(w.capture_session_id_.isEmpty() && w.capture_provenance_status().isEmpty());
         check(w.width() <= 1920 && w.height() <= 1080);
         if (w.screen() && w.screen()->availableGeometry().width() >= 1944 && w.screen()->availableGeometry().height() >= 1144) check(w.size() == QSize(1920, 1080));
@@ -454,10 +458,11 @@ struct WindowTest {
         auto* network_layout=static_cast<QVBoxLayout*>(network->layout());
         check(network_layout->count()==5&&network_layout->itemAt(4)->widget()==splitter);
         auto* heading_layout=network_layout->itemAt(0)->layout();
-        check(heading_layout&&heading_layout->count()==3);
+        check(heading_layout&&heading_layout->count()==4);
         check(heading_layout->itemAt(0)->widget()==network->findChild<QLabel*>(QStringLiteral("networkMapTitle")));
         check(heading_layout->itemAt(1)->widget()==network->findChild<QLabel*>(QStringLiteral("networkMapDescription")));
         check(heading_layout->itemAt(2)->widget()==w.scope_label_&&w.scope_label_->alignment().testFlag(Qt::AlignRight));
+        check(heading_layout->itemAt(3)->widget()==communication_button);
         auto* upper_layout=qobject_cast<QGridLayout*>(network_layout->itemAt(1)->layout());
         auto* dhcp_panel=network->findChild<QWidget*>(QStringLiteral("networkDhcpPanel"));
         auto* interface_panel=network->findChild<QWidget*>(QStringLiteral("networkInterfaceActions"));

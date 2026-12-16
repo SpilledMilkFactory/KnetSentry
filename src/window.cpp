@@ -9,6 +9,7 @@
 #include "asset_dialog.hpp"
 #include "local_log_dialog.hpp"
 #include "event_dialog.hpp"
+#include "communication_dialog.hpp"
 #include "notice_center.hpp"
 #include "asset_scope.hpp"
 #include "normalized_dialog.hpp"
@@ -246,6 +247,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     heading_row->addWidget(title, 0, Qt::AlignVCenter); heading_row->addWidget(description, 1);
     heading_row->addWidget(scope_label_, 0, Qt::AlignRight | Qt::AlignBottom);
     layout->addLayout(heading_row);
+    auto* communication_button=new QPushButton(QStringLiteral("Observed communication graph..."),root);communication_button->setObjectName(QStringLiteral("communicationGraphButton"));heading_row->addWidget(communication_button);
     // Compact upper controls: discovery and capture on the left, aligned action groups on the right.
     auto* upper = new QGridLayout;
     upper->setObjectName(QStringLiteral("networkUpperControls"));
@@ -444,6 +446,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     connect(log_button,&QPushButton::clicked,this,[this]{show_local_logs(this,storage_);});
     auto* events_button=new QPushButton(QStringLiteral("Open unified event explorer..."),dashboard);events_button->setObjectName(QStringLiteral("eventExplorerButton"));dash->addWidget(events_button);
     connect(events_button,&QPushButton::clicked,this,[this,tabs]{show_event_explorer(this,storage_,*traffic_page_,*alerts_page_,[this,tabs](const QString& path,Address address,std::int64_t id,unsigned vlan){tabs->setCurrentIndex(2);traffic_page_->select_evidence(path,address,id,vlan);});});
+    connect(communication_button,&QPushButton::clicked,this,[this,tabs]{show_communication_graph(this,storage_,*traffic_page_,*alerts_page_,[this,tabs](const QString& path,Address address,std::int64_t id,unsigned vlan){tabs->setCurrentIndex(2);traffic_page_->select_evidence(path,address,id,vlan);});});
     connect(asset_consent,&QCheckBox::toggled,this,[this](bool enabled){storage_.asset_history_requested=enabled;if(!enabled){asset_discovery_=asset_capture_=false;if(!asset_pending_.empty())storage_.asset_gap();asset_pending_.clear();asset_seen_.clear();}update_dashboard();});dash->addStretch();
     auto* dash_scroll=new QScrollArea(tabs);dash_scroll->setWidgetResizable(true);dash_scroll->setWidget(dashboard);dash_scroll->setFocusPolicy(Qt::StrongFocus);
     tabs->addTab(dash_scroll, QStringLiteral("Dashboard")); tabs->addTab(scrollable_page(root,tabs), QStringLiteral("Network"));

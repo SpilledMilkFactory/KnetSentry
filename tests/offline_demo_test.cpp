@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Deterministic file-only qualification. No sockets, packet transmission or replay.
 #include "packet_index.hpp"
+#include "communication_graph.hpp"
 #include "findings.hpp"
 #include "cve_db.hpp"
 #include "attack_db.hpp"
@@ -202,6 +203,13 @@ void qualify(const fs::path& dir) {
     const auto rules=analyze_findings(rule_db,*scope,0,stop,error);
     check(rules&&rules->examined==37u&&rules->scoped==37u&&rules->total_findings==5u&&rules->correlations==0u,"new rule fixture findings");
     const auto rule_rows=query_packets(rule_db,{},error); check(rule_rows&&rule_rows->size()==37u,"new rule fixture rows");
+    std::vector<events::Event> graph_rows;
+    for(const auto& row:*rule_rows){auto projected=events::packet(row,rule_db,false);check(projected.has_value(),"graph packet projection");graph_rows.push_back(std::move(*projected));}
+    const auto graph=communication::build(graph_rows,events::Source::saved_packet);
+    check(graph.matched==37u&&graph.edges.size()==26u&&graph.omitted_edges==0u&&graph.edges.front().count.packets==12u&&graph.edges.front().count.bytes==336u,"exact graph counts and aggregation");
+    const auto grouped=communication::build(graph_rows,events::Source::saved_packet,communication::prefix("10.77.0.0/24"));
+    check(grouped.edges.size()==12u&&grouped.omitted_nodes==0u,"outside prefix graph grouping");
+    std::cout<<"Communication graph: 37 indexed packets, 26 directed edges, 12 grouped edges: PASS\n";
     for (const auto& f:rules->findings) {
         const auto supporting=std::find_if(rule_rows->begin(),rule_rows->end(),[&](const auto& packet){return packet.id==f.example_id;});
         check(supporting!=rule_rows->end()&&supporting->source==f.source&&supporting->segment==rule_fixture_name&&supporting->time_us==f.last_us,"new rule evidence identity");

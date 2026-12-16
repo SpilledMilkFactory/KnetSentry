@@ -378,3 +378,5 @@ RECLAIM-07 accepted on maintainer workstation: 21/21 per preset, all seven hoste
 ### RECLAIM-09 candidate
 
 RECLAIM-08 accepted by maintainer (PR #343, NOTICE-01–03, 23/23 per preset and seven hosted CI checks). RECLAIM-09 adds SOC cards, bounded live and retained charts, source-specific drill-downs and local aggregate wallboard. Full workstation, rendered GUI and hosted CI qualification pending. See [SOC dashboard](SOC_DASHBOARD.md).
+
+RECLAIM-09 accepted (PR #344, 24/24 each preset and seven CI checks, SOC-01–03). RECLAIM-10 candidate adds observed directional communication and retained asset relationship graph; native desktop qualification pending. Next RECLAIM-11 after acceptance.

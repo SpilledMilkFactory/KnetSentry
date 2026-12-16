@@ -90,3 +90,7 @@ Fixed enum-only categories and numeric counts are distinct from underlying evide
 ### RECLAIM-09 dashboard boundary (TH-P14 / TB-P05,10)
 
 The dashboard reads authorized existing aggregates and bounded retained rows, without new acquisition, export or persistence. Local wallboard hides source/scope/path identifiers; aggregates remain sensitive to observers. No safety verdict follows from empty or incomplete observations. Distinct time bases, sample ceilings, stale labels, gaps and independent pause prevent misleading continuity. Read-only worker connections return aggregate values; filesystem stalls and sustained physical resource use remain qualification limitations.
+
+### RECLAIM-10 communication graph (TH-P11, TH-P15 / TB-P03,04,07,09)
+
+Independent source samples, scope/VLAN/family keys, observed direction bits, explicit omissions and unknown asset counts prevent fabricated topology/identity or combined counts. Graph detail is private; context searches are address-only unbound leads. Source recheck is point-in-time; no export, new acquisition, persistence or network requests. See [Communication graph](COMMUNICATION_GRAPH.md). Physical responsiveness and desktop qualification remain pending.
