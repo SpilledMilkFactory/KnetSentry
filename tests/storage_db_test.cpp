@@ -6,6 +6,7 @@
 #include "software_history.hpp"
 #include "alert_history.hpp"
 #include <filesystem>
+#include <algorithm>
 #include <iostream>
 #include <cstdlib>
 #include <chrono>
@@ -35,18 +36,25 @@ int main(int argc,char** argv) {
         if(!ks::assets::append((target/"asset_history.sqlite").string(),rows,now,error)){std::cerr<<error<<'\n';return 1;}
         std::cout<<"Wrote ten synthetic scoped observations; no network activity\n";return 0;
     }
-    if(argc==3 && (std::string_view(argv[1])=="--write-history-fixture"||std::string_view(argv[1])=="--write-correlation-fixture")) {
+    if(argc==3 && (std::string_view(argv[1])=="--write-history-fixture"||std::string_view(argv[1])=="--write-correlation-fixture"||std::string_view(argv[1])=="--write-timeline-fixture")) {
         const fs::path target=argv[2];
         if(!fs::create_directory(target))return 1;
         std::string error;const auto fixture=history_fixture();
         if(fixture.size()!=3u||!ks::append_alert_history((target/"alert_history.sqlite").string(),fixture,error)){std::cerr<<error<<"\n";return 1;}
-        if(std::string_view(argv[1])=="--write-correlation-fixture") {
+        if(std::string_view(argv[1])!="--write-history-fixture") {
             const ks::SoftwareRow prior{1767225599000LL,"correlation-prior-22","10.77.0.20","TCP inspection",22,"Open","SSH","openbsd","openssh","9.2p1","Synthetic historical response"};
             auto later=prior;later.at=1767225605000LL;later.id="correlation-later-22";later.version="9.3p1";
             const std::string key="02:00:00:00:00:01|10.77.0.0/24|02:00:00:00:00:20";
             const auto db=(target/"software.sqlite").string();
             if(!ks::save_software(db,key,{prior},error)||!ks::save_software(db,key,{later},error)){std::cerr<<error<<"\n";return 1;}
             std::cout<<"Wrote synthetic prior and later software claims; no network activity\n";
+        }
+        if(std::string_view(argv[1])=="--write-timeline-fixture"){
+            const auto db=(target/"alert_history.sqlite").string();const auto rows=ks::read_alert_history(db);
+            const auto it=std::find_if(rows.rows.begin(),rows.rows.end(),[](const auto& row){return row.constituent_a&&row.constituent_b;});
+            if(it==rows.rows.end()||!ks::transition_incident(db,it->key,0,ks::IncidentState::open,1767225603000LL,error)||!ks::transition_incident(db,it->key,1,ks::IncidentState::investigating,1767225602500LL,error)){std::cerr<<error<<'\n';return 1;}
+            const auto ledger=(target/"capture_sessions.sqlite").string();
+            if(!ks::save_snapshot(ledger,"session:00000000-0000-4000-8000-000000000001",{1767225604000LL,R"({"session_id":"00000000-0000-4000-8000-000000000001","checkpoint_utc":"2026-01-01T00:00:04.000Z","state":"stopped","provenance_gap":false})"},0,error,true)){std::cerr<<error<<'\n';return 1;}
         }
         std::cout<<"Wrote three synthetic history alerts; no network activity\n";return 0;
     }

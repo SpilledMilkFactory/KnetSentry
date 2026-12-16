@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "event_search.hpp"
+#include "timeline.hpp"
 #include <filesystem>
 #include <chrono>
 #include <iostream>
@@ -29,6 +30,9 @@ int main(){
         Request r;r.now=now;r.inputs={{Source::imported_log,logs_path,"logs",true},{Source::scoped_asset,asset_path,"assets",true},{Source::operational,audit_path,"journal",true},{Source::software,software_path,"software",true},{Source::history,missing_path,"missing",true},{Source::saved_packet,"","offline",false}};
         std::atomic_bool stop{false};auto result=search(r,stop);check(result.rows.size()==5&&result.coverage.size()==6,"mixed retained source query");check(!std::filesystem::exists(missing_path),"read never creates store");check(result.coverage.back().partial,"unavailable source status");
         const auto original=result.rows;const auto it=std::find_if(original.begin(),original.end(),[](const auto& e){return e.origin.source==Source::imported_log;});check(it!=original.end(),"log row locator");check(exact(result.rows,*it)!=nullptr,"exact record match");
+        const auto receipt=timeline::ordered(result.rows,timeline::Clock::receipt);check(receipt.size()==2,"file-backed log receipt and finding only");
+        check(timeline::related(result.rows,receipt.front()).indices.size()==1,"file-backed exact imported relationship");
+        check(timeline::ordered(result.rows,timeline::Clock::observation).size()==5,"file-backed observation ordering");
         r.filter.rule="log.auth.failure";result=search(r,stop);check(result.rows.size()==1&&result.rows.front().origin.source==Source::imported_finding,"exact rule filter");
         r.policy.set(RuleId::log_auth_failure,false);check(search(r,stop).rows.empty(),"disabled derived finding");r.filter={};r.filter.mac=asset.mac;check(search(r,stop).rows.size()==1,"no IP-only MAC association");r.filter={};r.filter.port=22;check(search(r,stop).rows.size()==1,"exact software port");
         check(logs::clear(logs_path),"delete retained records");r.filter={};result=search(r,stop);check(exact(result.rows,*it)==nullptr&&result.rows.size()==3,"removed evidence not substituted");

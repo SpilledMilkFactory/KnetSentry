@@ -189,6 +189,10 @@ struct WindowTest {
         QTimer::singleShot(0,&w,[&]{auto* dialog=w.findChild<QDialog*>(QStringLiteral("communicationGraphDialog"));check(dialog);auto* edges=dialog->findChild<QTableWidget*>(QStringLiteral("communicationEdges"));check(edges&&edges->rowCount()==0);check(dialog->findChild<QPushButton*>(QStringLiteral("communicationRefresh")));check(!w.capture_.active()&&!w.approved_);dialog->reject();});
         communication_button->click();check(!w.capture_.active()&&!w.approved_);
         std::cout<<"Communication graph opens independently without acquisition: PASS\n";
+        auto* timeline_button=w.findChild<QPushButton*>(QStringLiteral("investigativeTimelineButton"));check(timeline_button);
+        QTimer::singleShot(0,&w,[&]{auto* dialog=w.findChild<QDialog*>(QStringLiteral("investigativeTimelineDialog"));check(dialog);auto* clock=dialog->findChild<QComboBox*>(QStringLiteral("timelineClock"));check(clock&&clock->count()==3);check(dialog->findChild<QWidget*>(QStringLiteral("investigativeTimelinePlot")));clock->setCurrentIndex(1);clock->setCurrentIndex(2);check(!w.capture_.active()&&!w.approved_);dialog->reject();});
+        timeline_button->click();check(!w.capture_.active()&&!w.approved_);
+        std::cout<<"Investigative timeline separate clocks and no implicit acquisition: PASS\n";
         check(w.capture_session_id_.isEmpty() && w.capture_provenance_status().isEmpty());
         check(w.width() <= 1920 && w.height() <= 1080);
         if (w.screen() && w.screen()->availableGeometry().width() >= 1944 && w.screen()->availableGeometry().height() >= 1144) check(w.size() == QSize(1920, 1080));
