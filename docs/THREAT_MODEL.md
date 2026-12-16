@@ -86,3 +86,7 @@ Dashboard provides bounded local cross-source search, typed time/provenance labe
 ### RECLAIM-08 notification boundary (TH-P14 / TB-P05,10)
 
 Fixed enum-only categories and numeric counts are distinct from underlying evidence. DNS-derived alerts are excluded and live transport notice rows cannot be persisted. Explicit opt-in Qt window attention has no message body and resets off at launch. Generic durable rows reside in the existing private audit database with bounded age/count, fail-closed writes and independent lifecycle; clearing a notice never changes incident state. No external delivery or verified safety verdict. Physical performance and native desktop qualification remain separate.
+
+### RECLAIM-09 dashboard boundary (TH-P14 / TB-P05,10)
+
+The dashboard reads authorized existing aggregates and bounded retained rows, without new acquisition, export or persistence. Local wallboard hides source/scope/path identifiers; aggregates remain sensitive to observers. No safety verdict follows from empty or incomplete observations. Distinct time bases, sample ceilings, stale labels, gaps and independent pause prevent misleading continuity. Read-only worker connections return aggregate values; filesystem stalls and sustained physical resource use remain qualification limitations.

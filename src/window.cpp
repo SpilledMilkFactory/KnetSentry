@@ -394,7 +394,12 @@ Window::Window(bool temporary) : storage_(temporary) {
     split->setSizes({1450, 420}); layout->addWidget(split, 1);
     auto* tabs = new QTabWidget(this);
     auto* dashboard = new QWidget(tabs); auto* dash = new QVBoxLayout(dashboard);
-    auto* heading = new QLabel(QStringLiteral("Network overview"), dashboard); auto heading_font = heading->font(); heading_font.setPointSize(heading_font.pointSize()+6); heading_font.setBold(true); heading->setFont(heading_font); dash->addWidget(heading);
+    soc_panel_=new dashboard::Panel(dashboard);dash->addWidget(soc_panel_);
+    soc_panel_->navigate=[tabs](int index){tabs->setCurrentIndex(index);};
+    soc_panel_->inspect_rules=[this,tabs](int source){tabs->setCurrentIndex(3);alerts_page_->dashboard_review(source);};
+    soc_panel_->wallboard=[this]{show_soc_wallboard();};
+    soc_panel_->refresh=[this]{refresh_soc(true);};
+    auto* heading=new QLabel(QStringLiteral("Detailed operational status and investigation"),dashboard);dash->addWidget(heading);
     for (auto** label : {&dashboard_summary_, &dashboard_discovery_, &dashboard_capture_, &dashboard_storage_}) { *label = new QLabel(dashboard); (*label)->setTextFormat(Qt::PlainText); (*label)->setWordWrap(true); (*label)->setTextInteractionFlags(Qt::TextSelectableByMouse); dash->addWidget(*label); }
     auto* go = new QPushButton(QStringLiteral("Open Network"), dashboard); dash->addWidget(go);
     auto* sessions = new QPushButton(QStringLiteral("View recent capture sessions…"),dashboard); sessions->setObjectName(QStringLiteral("captureSessionsButton")); dash->addWidget(sessions);
@@ -440,7 +445,8 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* events_button=new QPushButton(QStringLiteral("Open unified event explorer..."),dashboard);events_button->setObjectName(QStringLiteral("eventExplorerButton"));dash->addWidget(events_button);
     connect(events_button,&QPushButton::clicked,this,[this,tabs]{show_event_explorer(this,storage_,*traffic_page_,*alerts_page_,[this,tabs](const QString& path,Address address,std::int64_t id,unsigned vlan){tabs->setCurrentIndex(2);traffic_page_->select_evidence(path,address,id,vlan);});});
     connect(asset_consent,&QCheckBox::toggled,this,[this](bool enabled){storage_.asset_history_requested=enabled;if(!enabled){asset_discovery_=asset_capture_=false;if(!asset_pending_.empty())storage_.asset_gap();asset_pending_.clear();asset_seen_.clear();}update_dashboard();});dash->addStretch();
-    tabs->addTab(scrollable_page(dashboard,tabs), QStringLiteral("Dashboard")); tabs->addTab(scrollable_page(root,tabs), QStringLiteral("Network"));
+    auto* dash_scroll=new QScrollArea(tabs);dash_scroll->setWidgetResizable(true);dash_scroll->setWidget(dashboard);dash_scroll->setFocusPolicy(Qt::StrongFocus);
+    tabs->addTab(dash_scroll, QStringLiteral("Dashboard")); tabs->addTab(scrollable_page(root,tabs), QStringLiteral("Network"));
     auto* scroll = new QScrollArea(tabs); scroll->setWidgetResizable(true);
     auto* settings_page = new QWidget(scroll);
     auto* settings_layout = new QVBoxLayout(settings_page);
@@ -541,8 +547,8 @@ Window::Window(bool temporary) : storage_(temporary) {
     open_saved_traffic_ = [this, tabs](Ip address) { tabs->setCurrentIndex(2); traffic_page_->select_address(address); };
     storage_.completed_capture = [this](const QString& path) { save_capture_segment(path); traffic_page_->schedule(path); };
     setCentralWidget(tabs);
-    auto* notices_center=new NoticeCenter(this,storage_,temporary);
-    storage_.notice=[notices_center](notices::Kind kind,std::int64_t count){notices_center->publish(kind,count);};
+    notice_center_=new NoticeCenter(this,storage_,temporary);
+    storage_.notice=[this](notices::Kind kind,std::int64_t count){notice_center_->publish(kind,count);};
     tabs->setAccessibleName(QStringLiteral("Main navigation"));intel->setAccessibleName(QStringLiteral("Intelligence catalogs"));
     interfaces_->setAccessibleName(QStringLiteral("Network interface"));repeat_minutes->setAccessibleName(QStringLiteral("Discovery repeat interval in minutes"));
     map_layout_->setAccessibleName(QStringLiteral("Network map arrangement"));
@@ -681,6 +687,8 @@ Window::Window(bool temporary) : storage_(temporary) {
     };
     if (storage_.theme != Theme::system) apply_theme();
     reload_lans(); update_alert_scope(); if (!temporary) restore_inventory(); update_summary(); update_inspector(); update_dashboard();
+    refresh_soc(true);
+    soc_tick_.setInterval(1000);connect(&soc_tick_,&QTimer::timeout,this,[this]{refresh_soc();});soc_tick_.start();
     for (const auto& path : {QStringLiteral("/usr/share/ieee-data/oui.txt"), QStringLiteral("/usr/share/misc/oui.txt")}) {
         if (QFileInfo(path).isFile()) { load_manufacturers(path); if (manufacturers_.size()) break; }
     }
@@ -751,6 +759,7 @@ void Window::closeEvent(QCloseEvent* event) {
     QMainWindow::closeEvent(event);
 }
 Window::~Window() {
+    soc_tick_.stop();if(soc_job_.valid())soc_job_.wait();
     capture_tick_.stop(); audit_tick_.stop();
     storage_.completed_capture = [this](const QString& path) { save_capture_segment(path); };
     QString worker_error; const bool worker_ok=capture_.quiesce(worker_error);
@@ -944,6 +953,7 @@ void Window::start_capture() {
     scope_label_->setText(scope_text(lan.scope));
     auto& self = ensure(lan.scope.local); self.local = true; set_mac(lan.scope.local, lan.mac); self.hostname = QHostInfo::localHostName().left(253); self.hostname_source=QStringLiteral("Local OS"); update_device(lan.scope.local);
     capture_start_->setEnabled(false); capture_stop_->setEnabled(true); promiscuous_->setEnabled(false); stop_->setEnabled(true);
+    soc_series_.reset();soc_sample_clock_.invalidate();
     last_render_ms_ = 0; set_capture_status(strongest_status(storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::success,capture_provenance_gap_?StatusTone::warning:StatusTone::neutral),QStringLiteral("Capture active · waiting for first measurement\n") + capture_source_text_ + QStringLiteral("\nRaw: ") + storage_.recording_summary() + capture_provenance_status()); capture_tick_.start(100); update_dashboard();
 }
 QString Window::capture_queue_status() const {
@@ -1065,6 +1075,7 @@ void Window::poll_capture() {
     if(fault&&!recording_fault_reported_)storage_.audit_event(audit::Kind::recording_fault);
     recording_fault_reported_=fault;
     const auto& traffic = capture_.traffic(); const auto& stats = capture_.stats();
+    soc_series_.observe(now,{{traffic.inbound.bytes,traffic.outbound.bytes,traffic.local.bytes},{traffic.inbound.packets,traffic.outbound.packets,traffic.local.packets},alerts_page_->detection()->counters().emitted});soc_sample_clock_.start();
     render_traffic(traffic, now);
     const auto rate = stats.rate_available ? QString::number(stats.bits_per_second / 1000.0, 'f', 1) + QStringLiteral(" kbit/s") : QStringLiteral("measuring");
     set_capture_status(strongest_status((capture_provenance_gap_||!stats.kernel_drops.has_value()||stats.kernel_drops.value_or(0)||stats.rejected||traffic.omitted_link_packets||stats.full_batches||capture_.queue_stats().dropped||stats.invalid_recording_metadata)?StatusTone::warning:StatusTone::success,storage_.raw_tone()>=StatusTone::warning?storage_.raw_tone():StatusTone::neutral),QStringLiteral("Capture active · %1 observed · In %2 B | Out %3 B | LAN %4 B · Kernel drops: %5 · Rejected: %6 · Omitted link packets: %7\nTCP %8 | UDP %9 | ICMP/ICMPv6 %10 | Other %11 packets · Poll budget hits %12 · up to 128 recent local pairs")
@@ -1564,6 +1575,72 @@ void Window::update_dashboard() {
     status_message(dashboard_storage_,storage_.combined_tone(),QStringLiteral("Raw: %1\nSQLite: %2").arg(storage_.recording_summary(), storage_.index_status.isEmpty() ? QStringLiteral("No saved inventory yet") : storage_.index_status));
     if (!storage_.settings_status.isEmpty()) status_message(dashboard_storage_,storage_.combined_tone(),status_plain_text(dashboard_storage_) + QStringLiteral("\n") + storage_.settings_status);
     if (!capture_.active() && last_traffic_.size() == 4) status_message(dashboard_capture_,status_tone(capture_status_),status_plain_text(dashboard_capture_) + QStringLiteral("\nLast saved capture totals (not live): In %1 B | Out %2 B | LAN %3 B · %4").arg(last_traffic_[0].toString(), last_traffic_[1].toString(), last_traffic_[2].toString(), last_traffic_[3].toString()));
+}
+void Window::show_soc_wallboard() {
+    if(soc_wallboard_){soc_wallboard_->raise();soc_wallboard_->activateWindow();return;}
+    auto* dialog=new QDialog(this);dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setObjectName(QStringLiteral("socWallboardDialog"));dialog->setWindowTitle(QStringLiteral("KnetSentry local wallboard"));
+    auto* layout=new QVBoxLayout(dialog);soc_wall_panel_=new dashboard::Panel(dialog,true);auto* scroll=new QScrollArea(dialog);scroll->setWidgetResizable(true);scroll->setWidget(soc_wall_panel_);layout->addWidget(scroll);soc_wallboard_=dialog;name_input_fields(dialog);
+    dialog->showFullScreen();refresh_soc();
+}
+void Window::refresh_soc(bool force) {
+    if(!soc_panel_||!traffic_page_||!alerts_page_||!notice_center_)return;
+    const bool visible=soc_panel_->isVisible()||soc_wall_panel_;
+    if(!visible&&!force)return;
+    const bool presenting=((force||soc_panel_->isVisible())&&!soc_panel_->paused())||(soc_wall_panel_&&!soc_wall_panel_->paused());
+    if(!presenting)return;
+    // At most one aggregate read in flight, at 15-second intervals or explicit
+    // refresh. No read while neither view is visible; acquisition is independent.
+    bool due=force||!soc_store_clock_.isValid()||soc_store_clock_.elapsed()>=15000;
+    if(due||soc_job_.valid()){
+        const auto safe=[](const QString& path){return QFileInfo(path).isFile()&&!QFileInfo(path).isSymLink()?path:QString{};};
+        const SocKey key{safe(storage_.alert_history_path()),traffic_page_->dashboard_index_path(),safe(storage_.audit_path()),storage_.index_days};
+        if(key!=soc_key_){soc_stored_={};soc_key_=key;soc_store_clock_.invalidate();due=true;}
+        if(force&&soc_job_.valid())soc_store_clock_.invalidate();
+        if(soc_job_.valid()&&soc_job_.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+            try{auto result=soc_job_.get();if(soc_job_key_==key)soc_stored_=std::move(result);}catch(const std::exception&){soc_stored_={};soc_stored_.history_state=soc_stored_.packet_state=soc_stored_.catalog_state=QStringLiteral("Aggregate read failed");}
+        }
+        if(due&&!soc_job_.valid()){
+            soc_store_clock_.start();soc_job_key_=key;
+            std::size_t checked=0,unready=0;
+            for(const auto* pool:{&storage_.raw,&storage_.indexed})for(std::size_t i=0;i<std::min<std::size_t>(8,pool->size());++i){++checked;if(storage_.volume_tone((*pool)[i],pool==&storage_.raw)>=StatusTone::warning)++unready;}
+            soc_volume_warning_=unready!=0;
+            soc_volume_health_=QStringLiteral("%1/%2 sampled locations ready at %3 MiB reserve%4").arg(checked-unready).arg(checked).arg(storage_.reserve_mib).arg(storage_.raw.size()>8||storage_.indexed.size()>8?QStringLiteral(" · partial (8 per role)"):QString{});
+
+            const auto [history,packets,audit_store,days]=key;
+            const auto cutoff=days>0?std::max<qint64>(0,QDateTime::currentMSecsSinceEpoch()-static_cast<qint64>(days)*86400000)*1000:0;
+            if(history.isEmpty()&&packets.isEmpty()&&audit_store.isEmpty())soc_stored_=dashboard::read_stored({},{},{},cutoff);
+            else try{soc_job_=std::async(std::launch::async,[history,packets,audit_store,cutoff]{return dashboard::read_stored(history.toUtf8().toStdString(),packets.toUtf8().toStdString(),audit_store.toUtf8().toStdString(),cutoff);});}
+            catch(const std::exception&){soc_stored_={};soc_stored_.history_state=soc_stored_.packet_state=soc_stored_.catalog_state=QStringLiteral("Aggregate worker unavailable");}
+        }
+    }
+    dashboard::Snapshot s;s.at=QDateTime::currentMSecsSinceEpoch();s.active=capture_.active();s.measured=s.active&&soc_sample_clock_.isValid()&&soc_sample_clock_.elapsed()<=3000;
+    s.source=s.active?capture_source_text_:QStringLiteral("No active source");
+    const auto mode=capture_session_metadata_.value(QStringLiteral("mode")).toString();
+    s.mode=!s.active?QStringLiteral("No active input"):mode==QStringLiteral("inline_bridge")?QStringLiteral("Inline bridge"):mode==QStringLiteral("dedicated_receive")?QStringLiteral("Dedicated receive input"):mode==QStringLiteral("ordinary_host")?QStringLiteral("Ordinary host input"):QStringLiteral("Input mode unknown");
+    s.measurement=s.measured?QStringLiteral("Last live sample %1 ms ago").arg(soc_sample_clock_.elapsed()):QStringLiteral("Live measurement unavailable");
+    s.scope=s.active?QStringLiteral("IPv4: %1 · IPv6: %2").arg(capture_session_metadata_.value(QStringLiteral("scope")).toString(),capture_session_metadata_.value(QStringLiteral("ipv6_scopes")).toString().isEmpty()?QStringLiteral("none supported"):capture_session_metadata_.value(QStringLiteral("ipv6_scopes")).toString()):QStringLiteral("Discovery and retained history are separate");
+    std::size_t responded=0,missing=0,cache=0,passive=0,historical=0;
+    for(const auto& [address,device]:devices_){(void)address;if(device.responded)++responded;if(device.mark==RefreshMark::missing)++missing;if(device.cached&&!device.responded)++cache;if(device.passive)++passive;if(device.historical)++historical;}
+    s.inventory=QStringLiteral("%1 known addresses (not verified assets)\n%2 TCP response · %3 cache hint · %4 not confirmed\n%5 traffic-observed · %6 historical flags (may overlap)").arg(dashboard::number(devices_.size()),dashboard::number(responded),dashboard::number(cache),dashboard::number(missing),dashboard::number(passive),dashboard::number(historical));
+    const auto detector=alerts_page_->detection()->snapshot();const auto flows=traffic_page_->flows()->counters();
+    s.flow=QStringLiteral("%1 retained flow tuples · %2 created · %3 evicted (%4)").arg(dashboard::number(flows.retained),dashboard::number(flows.created),dashboard::number(flows.evicted),s.active?QStringLiteral("session"):QStringLiteral("last session / not live"));
+    s.alerts=QStringLiteral("%1 emitted · %2 retained review alerts · %3 evicted (%4)").arg(dashboard::number(detector.counters.emitted),dashboard::number(detector.counters.retained),dashboard::number(detector.counters.evicted),s.active?QStringLiteral("session"):QStringLiteral("last session / not live"));
+    if(s.measured)for(const auto& row:detector.rows){const auto id=rule_id(row.rule);if(known_rule(id))s.live_rules.add(definition(id).key,{});}
+    if(alerts_page_->dashboard_findings_available()){
+        s.saved_available=true;
+        for(const auto& event:alerts_page_->explorer_findings())if(const auto* f=std::get_if<events::FindingData>(&event.payload))s.saved_rules.add(f->rule_key,event.time.epoch_ms);
+        s.findings=QStringLiteral("%1 displayed saved findings · current bounded report").arg(s.saved_rules.total);
+    }else s.findings=QStringLiteral("Saved findings: report unavailable / not analyzed");
+    const auto& stats=capture_.stats();const auto& queue=capture_.queue_stats();
+    s.health=s.measured?QStringLiteral("Kernel drops: %1 · rejected: %2\nQueue: %3 frames · dropped: %4 · poll budget hits: %5 · invalid metadata: %6 · provenance: %7").arg(stats.kernel_drops?QString::number(*stats.kernel_drops):QStringLiteral("unknown"),dashboard::number(stats.rejected),dashboard::number(queue.items),dashboard::number(queue.dropped),dashboard::number(stats.full_batches),dashboard::number(stats.invalid_recording_metadata),capture_provenance_gap_?QStringLiteral("gap"):QStringLiteral("no gap reported")):QStringLiteral("Live health counters: unavailable / stale");
+    s.health_tone=storage_.combined_tone()>=StatusTone::warning?storage_.combined_tone():(soc_volume_warning_||(s.measured&&(!stats.kernel_drops||*stats.kernel_drops||queue.dropped||stats.rejected||stats.full_batches||stats.invalid_recording_metadata||capture_provenance_gap_))?StatusTone::warning:StatusTone::neutral);
+    s.recording=QStringLiteral("Recording: %1 · written %2 · missed %3 · completed segments %4").arg(storage_.recording()?QStringLiteral("active"):QStringLiteral("off"),dashboard::number(storage_.written_packets),dashboard::number(storage_.missed),dashboard::number(storage_.completed_segments));
+    s.storage=QStringLiteral("Configured locations: %1 raw / %2 indexed · %3").arg(storage_.raw.size()).arg(storage_.indexed.size()).arg(!storage_.configuration_ok()?QStringLiteral("configuration refused"):storage_.combined_tone()>=StatusTone::warning?QStringLiteral("review storage status"):QStringLiteral("see Settings for availability"));
+    if(s.measured){const auto& traffic=capture_.traffic();for(std::size_t i=0;i<4;++i){s.packet_protocols[i]=traffic.protocols[i].packets;s.packet_bytes[i]=traffic.protocols[i].bytes;}s.series=soc_series_;}
+    s.storage+=QStringLiteral("\n")+soc_volume_health_;
+    s.stored=soc_stored_;s.packet_scope=std::get<1>(soc_key_);s.notices=notice_center_->dashboard_summary();
+    if(force||soc_panel_->isVisible())soc_panel_->present(s);
+    if(soc_wall_panel_){s.source.clear();s.scope.clear();s.packet_scope.clear();soc_wall_panel_->present(s);}
 }
 void Window::observe_asset(Ip address,assets::Kind kind,const QString& mac) {
     if(!asset_discovery_||!storage_.asset_history_requested||!approved_||!approved_->scope.contains(address))return;

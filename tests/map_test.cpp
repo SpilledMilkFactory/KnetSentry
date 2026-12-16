@@ -170,6 +170,21 @@ struct WindowTest {
             dialog->findChild<QPushButton*>(QStringLiteral("acknowledgeNotice"))->click();check(table->item(0,6)->text()==QStringLiteral("Yes"));dialog->reject();
         });
         notice_button->click();check(notice_button->text().contains(QStringLiteral("0 unread")));
+        {
+            auto* pause=w.findChild<QCheckBox*>(QStringLiteral("socPause"));auto* stamp=w.findChild<QLabel*>(QStringLiteral("socStamp"));
+            auto* capture_card=w.findChild<QLabel*>(QStringLiteral("socHeadline0"));auto* wall=w.findChild<QPushButton*>(QStringLiteral("socWallboard"));
+            check(pause&&stamp&&capture_card&&wall&&!pause->isChecked()&&capture_card->text().contains(QStringLiteral("Stopped")));
+            dashboard::Snapshot first;first.at=1000;first.source=QStringLiteral("private-interface-test");first.scope=QStringLiteral("private-scope-test");first.inventory=QStringLiteral("3 known addresses");
+            w.soc_panel_->present(first);check(w.findChild<QLabel*>(QStringLiteral("socCard0"))->text().contains(first.source));pause->setChecked(true);
+            auto changed=first;changed.inventory=QStringLiteral("4 known addresses");changed.at=2000;w.soc_panel_->present(changed);
+            check(stamp->text().contains(QStringLiteral("PAUSED"))&&w.findChild<QLabel*>(QStringLiteral("socHeadline1"))->text()==first.inventory);
+            pause->setChecked(false);w.soc_panel_->present(changed);check(w.findChild<QLabel*>(QStringLiteral("socHeadline1"))->text()==changed.inventory);
+            QDialog redacted;dashboard::Panel aggregate(&redacted,true);aggregate.present(first);
+            check(!aggregate.findChild<QLabel*>(QStringLiteral("socCard0"))->text().contains(first.source)&&!aggregate.findChild<QLabel*>(QStringLiteral("socCard0"))->text().contains(first.scope));
+            auto* rule_source=w.findChild<QComboBox*>(QStringLiteral("socRuleSource"));check(rule_source&&rule_source->count()==3);rule_source->setCurrentIndex(2);rule_source->setCurrentIndex(0);
+            w.refresh_soc(true);check(!w.capture_.active()&&!w.approved_);
+        }
+        std::cout<<"SOC pause, redacted wallboard projection, filters and no implicit acquisition: PASS\n";
         check(w.capture_session_id_.isEmpty() && w.capture_provenance_status().isEmpty());
         check(w.width() <= 1920 && w.height() <= 1080);
         if (w.screen() && w.screen()->availableGeometry().width() >= 1944 && w.screen()->availableGeometry().height() >= 1144) check(w.size() == QSize(1920, 1080));
@@ -822,6 +837,9 @@ struct WindowTest {
                 incident_detector->observe(PacketMetadata{Packet{*parse_ipv4("192.0.2.10"),*parse_ipv4("10.77.0.50"),40,6,0},49152u,3389u,{}},1000);
                 incident_detector->end_session();incident_page.flush_history(true);
                 check(incident_detector->counters().history_committed==1u&&incident_detector->history_stats().pending==0u);
+                const auto aggregate=dashboard::read_stored(incident_storage.alert_history_path().toUtf8().toStdString(),{},{},0);
+                check(aggregate.history.total==1u&&aggregate.history.counts[static_cast<std::size_t>(RuleId::admin)]==1u&&aggregate.incidents[0]==1u);
+                check(aggregate.packets.times.empty()&&aggregate.packet_state.contains(QStringLiteral("No available")));
                 QTimer::singleShot(0,&incident_page,[&]{
                     auto* history_table=incident_page.findChild<QTableWidget*>(QStringLiteral("alertHistoryTable"));
                     auto* open_incident=incident_page.findChild<QPushButton*>(QStringLiteral("openHistoryIncident"));

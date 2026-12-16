@@ -14,7 +14,8 @@ struct HistoryRow {
 struct IncidentEvent { std::int64_t sequence{}, at{}; IncidentState state{}; };
 struct HistoryPage { std::vector<HistoryRow> rows; bool more{}; std::string error; };
 inline constexpr std::size_t history_row_limit=4096, history_page_limit=200, incident_event_limit=64;
-// GUI-thread-only SQLite API. All mutations transactional; no payload or DNS names.
+// Mutations are GUI-thread-only and transactional; no payload or DNS names.
+// read_alert_history owns a separate read-only connection and may run in a local worker.
 bool append_alert_history(const std::string& path,const std::vector<HistoryEvent>& batch,std::string& error);
 HistoryPage read_alert_history(const std::string& path,std::int64_t before=0);
 std::vector<IncidentEvent> read_incident_events(const std::string& path,std::int64_t key,std::string& error);

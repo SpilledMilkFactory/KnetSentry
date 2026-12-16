@@ -28,6 +28,8 @@ public:
     std::shared_ptr<ContinuousDetection> detection() const { return detection_; }
     void set_capture_session_id(const QString& id) { capture_session_id_=id; capture_started_ms_=pending_started_ms_; capture_epoch_=detection_->counters().epoch; }
     std::vector<events::Event> explorer_findings() const;
+    void dashboard_review(int source) {if(source==0)show_live_alerts();else if(source==2)show_history();}
+    bool dashboard_findings_available() const {return !report_path_.isEmpty()&&available_path(report_path_); }
     std::vector<events::Event> explorer_alerts(bool metadata_consent) const;
     void invalidate();
     bool history_requested() const;
