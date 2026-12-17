@@ -53,3 +53,7 @@ See [Observed communication and asset relationships](COMMUNICATION_GRAPH.md) for
 ### Investigative timeline
 
 [Investigative timeline](INVESTIGATIVE_TIMELINE.md) provides chronological sampled lanes, synchronized evidence selection, separate occurrence/receipt/untimed clocks and exact related record navigation without new acquisition, identity joins or causal inference.
+
+### Workspace and accessibility
+
+[Portable workspace and accessibility](WORKSPACE.md) describes Dashboard presets, persistent presentation preferences, split investigation panes, wallboard sizing and keyboard/reduced-motion behavior.

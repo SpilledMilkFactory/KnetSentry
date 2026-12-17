@@ -358,6 +358,7 @@ int main(int argc, char** argv) try {
         CHECK(persisted.indexed.empty());
         CHECK(persisted.add(persisted.raw, primary));
         CHECK(persisted.add(persisted.indexed, primary));
+        persisted.workspace_layout={ks::workspace::Profile::investigation,true,false,35};
         persisted.record = true; persisted.raw_days = 7; persisted.reserve_mib=0; persisted.persist();
         CHECK(persisted.save_history(QStringLiteral("restart-scope"),{history_second}));
     }
@@ -375,6 +376,7 @@ int main(int argc, char** argv) try {
         CHECK(restored.raw.size() == 1);
         CHECK(restored.indexed.size() == 1);
         CHECK(restored.record);
+        CHECK((restored.workspace_layout==ks::workspace::Layout{ks::workspace::Profile::investigation,true,false,35}));
         CHECK(restored.raw_days == 7);
         CHECK(restored.raw.front().path == QFileInfo(primary).canonicalFilePath());
         CHECK(restored.indexed.front().path == QFileInfo(primary).canonicalFilePath());
@@ -382,6 +384,20 @@ int main(int argc, char** argv) try {
         const auto restored_history=restored.history(QStringLiteral("restart-scope"));
         CHECK(restored_history.error.empty()&&restored_history.rows.size()==1&&restored_history.rows.front().version=="9.3p1");
     }
+    {
+        QSettings malformed(settings_file,QSettings::IniFormat);
+        malformed.setValue(QStringLiteral("workspaceProfile"),QStringLiteral("invalid"));
+        malformed.setValue(QStringLiteral("workspaceOverview"),QStringLiteral("invalid"));
+        malformed.setValue(QStringLiteral("workspaceDetails"),QStringLiteral("invalid"));
+        malformed.setValue(QStringLiteral("workspaceResultShare"),1000);
+        malformed.sync();
+    }
+    {
+        ks::Storage restored(false,128,settings_file);
+        CHECK(restored.configuration_ok()&&restored.workspace_layout==ks::workspace::Layout{});
+        CHECK(restored.record&&restored.raw.size()==1&&restored.indexed.size()==1);
+    }
+    std::cout<<"Workspace presentation round trip and invalid-field fallback: PASS\n";
     // The built-in paths are portable, while an explicitly chosen fallback retains
     // its absolute path and mount identity. Moving the folder must retain the UUID.
     const auto portable = root.filePath(QStringLiteral("portable"));

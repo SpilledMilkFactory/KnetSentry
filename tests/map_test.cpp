@@ -12,6 +12,8 @@
 #include "portable_appearance.hpp"
 #include "normalized_dialog.hpp"
 #include "asset_scope.hpp"
+#include "timeline_plot.hpp"
+#include <QSplitter>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QShortcut>
@@ -185,12 +187,39 @@ struct WindowTest {
             w.refresh_soc(true);check(!w.capture_.active()&&!w.approved_);
         }
         std::cout<<"SOC pause, redacted wallboard projection, filters and no implicit acquisition: PASS\n";
+        {
+            auto* profile=w.findChild<QComboBox*>(QStringLiteral("workspaceProfile"));
+            auto* overview=w.findChild<QCheckBox*>(QStringLiteral("workspaceOverview"));
+            auto* operational=w.findChild<QCheckBox*>(QStringLiteral("workspaceDetails"));
+            auto* panel=w.findChild<QWidget*>(QStringLiteral("workspaceOperationalPanel"));
+            auto* reset=w.findChild<QPushButton*>(QStringLiteral("workspaceReset"));
+            check(profile&&overview&&operational&&panel&&reset);
+            profile->setCurrentIndex(1);check(w.soc_panel_->isHidden()&&!panel->isHidden());
+            profile->setCurrentIndex(2);check(!w.soc_panel_->isHidden()&&panel->isHidden()&&!w.soc_wallboard_);
+            overview->setChecked(false);check(w.soc_panel_->isHidden()&&panel->isHidden());
+            operational->setChecked(true);check(!panel->isHidden());
+            reset->click();check(w.storage_.workspace_layout==workspace::Layout{}&&!panel->isHidden()&&!w.soc_panel_->isHidden());
+            check(!w.capture_.active()&&!w.approved_&&!w.storage_.asset_history_requested);
+        }
+        {
+            TimelinePlot fixture(nullptr);fixture.resize(860,fixture.minimumSizeHint().height());
+            auto font=fixture.font();font.setPointSize(18);fixture.setFont(font);
+            fixture.resize(860,fixture.minimumSizeHint().height());
+            timeline::Markers markers;markers[7][0]={1,2};fixture.present(markers,{2});
+            QImage image(fixture.size(),QImage::Format_ARGB32_Premultiplied);image.fill(Qt::transparent);
+            QElapsedTimer elapsed;elapsed.start();fixture.render(&image);
+            std::cout<<"Workspace populated timeline render: "<<elapsed.nsecsElapsed()/1000<<" us (offscreen fixture, not physical throughput)\n";
+            check(!image.isNull()&&fixture.height()>=fixture.minimumSizeHint().height());
+            check(qAlpha(image.pixel(0,fixture.height()-2))!=0);
+        }
+        std::cout<<"Workspace presets, panel recovery, reset and populated timeline render: PASS\n";
+
         auto* communication_button=w.findChild<QPushButton*>(QStringLiteral("communicationGraphButton"));check(communication_button);
         QTimer::singleShot(0,&w,[&]{auto* dialog=w.findChild<QDialog*>(QStringLiteral("communicationGraphDialog"));check(dialog);auto* edges=dialog->findChild<QTableWidget*>(QStringLiteral("communicationEdges"));check(edges&&edges->rowCount()==0);check(dialog->findChild<QPushButton*>(QStringLiteral("communicationRefresh")));check(!w.capture_.active()&&!w.approved_);dialog->reject();});
         communication_button->click();check(!w.capture_.active()&&!w.approved_);
         std::cout<<"Communication graph opens independently without acquisition: PASS\n";
         auto* timeline_button=w.findChild<QPushButton*>(QStringLiteral("investigativeTimelineButton"));check(timeline_button);
-        QTimer::singleShot(0,&w,[&]{auto* dialog=w.findChild<QDialog*>(QStringLiteral("investigativeTimelineDialog"));check(dialog);auto* clock=dialog->findChild<QComboBox*>(QStringLiteral("timelineClock"));check(clock&&clock->count()==3);check(dialog->findChild<QWidget*>(QStringLiteral("investigativeTimelinePlot")));clock->setCurrentIndex(1);clock->setCurrentIndex(2);check(!w.capture_.active()&&!w.approved_);dialog->reject();});
+        QTimer::singleShot(0,&w,[&]{auto* dialog=w.findChild<QDialog*>(QStringLiteral("investigativeTimelineDialog"));check(dialog);auto* clock=dialog->findChild<QComboBox*>(QStringLiteral("timelineClock"));check(clock&&clock->count()==3);auto* plot=dialog->findChild<QWidget*>(QStringLiteral("investigativeTimelinePlot"));auto* result_split=dialog->findChild<QSplitter*>(QStringLiteral("investigationResultsSplit"));check(plot&&result_split&&dialog->findChild<QScrollArea*>());check(plot->height()>=plot->minimumHeight());check(result_split->count()==2&&!result_split->childrenCollapsible());clock->setCurrentIndex(1);clock->setCurrentIndex(2);check(!w.capture_.active()&&!w.approved_);dialog->reject();});
         timeline_button->click();check(!w.capture_.active()&&!w.approved_);
         std::cout<<"Investigative timeline separate clocks and no implicit acquisition: PASS\n";
         check(w.capture_session_id_.isEmpty() && w.capture_provenance_status().isEmpty());

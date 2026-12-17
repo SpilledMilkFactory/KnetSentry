@@ -33,3 +33,5 @@ Retained packet charts query the selected available Traffic index, honoring the 
 ## Qualification limits
 
 Known fixture bucket totals, session reset/gap handling, bounded sample sizes and GUI integration are regression targets. Real desktop geometry, graphics, capture and responsiveness require maintainer GUI qualification; sustained Raspberry Pi 3B+ and other physical performance testing remains outstanding. Read-only sampling is not an independent audit, and cannot guarantee visibility of all LAN traffic or completeness of retained evidence.
+
+RECLAIM-12: the Dashboard workspace selector can collapse the overview or operational panel and explicitly launch the separate aggregate wallboard. Wallboard cards remain aligned at the top; extra vertical space is assigned to chart rendering. Existing 1-second display / 15-second automatic retained sampling and pause semantics remain. Ordinary Dashboard and wallboard have different privacy guarantees. See [workspace](WORKSPACE.md).

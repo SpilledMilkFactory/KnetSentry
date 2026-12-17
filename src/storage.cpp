@@ -100,6 +100,15 @@ Storage::Storage(bool temporary, qint64 segment_limit, const QString& settings_f
     theme = stored_theme == QStringLiteral("light") ? Theme::light : stored_theme == QStringLiteral("dark") ? Theme::dark : Theme::system;
     ui_scale=validated_ui_scale(settings_->value(QStringLiteral("uiScalePercent"),100).toInt());
     colorblind=settings_->value(QStringLiteral("colorblindMode"),false).toBool();
+    const auto profile_value=settings_->value(QStringLiteral("workspaceProfile"),0);
+    workspace_layout=workspace::preset(workspace::profile(config_int(profile_value,0,2)?profile_value.toInt():0));
+    const auto overview=settings_->value(QStringLiteral("workspaceOverview"),workspace_layout.overview);
+    const auto details=settings_->value(QStringLiteral("workspaceDetails"),workspace_layout.details);
+    const auto result_share=settings_->value(QStringLiteral("workspaceResultShare"),60);
+    if(config_bool(overview))workspace_layout.overview=overview.toBool();
+    if(config_bool(details))workspace_layout.details=details.toBool();
+    workspace_layout.result_share=config_int(result_share,25,75)?result_share.toInt():60;
+
     discovery_minutes = std::clamp(settings_->value(QStringLiteral("discoveryMinutes"),2).toInt(),1,1440);
     repeat_discovery = settings_->value(QStringLiteral("repeatDiscovery"),true).toBool();
     raw_days = std::clamp(settings_->value(QStringLiteral("rawDays"), 0).toInt(), 0, 3650);
@@ -252,6 +261,10 @@ void Storage::persist() {
     settings_->setValue(QStringLiteral("theme"), theme == Theme::light ? QStringLiteral("light") : theme == Theme::dark ? QStringLiteral("dark") : QStringLiteral("system"));
     settings_->setValue(QStringLiteral("uiScalePercent"),validated_ui_scale(ui_scale));
     settings_->setValue(QStringLiteral("colorblindMode"),colorblind);
+    settings_->setValue(QStringLiteral("workspaceProfile"),static_cast<int>(workspace_layout.profile));
+    settings_->setValue(QStringLiteral("workspaceOverview"),workspace_layout.overview);
+    settings_->setValue(QStringLiteral("workspaceDetails"),workspace_layout.details);
+    settings_->setValue(QStringLiteral("workspaceResultShare"),workspace::share(workspace_layout.result_share));
     settings_->setValue(QStringLiteral("discoveryMinutes"),discovery_minutes); settings_->setValue(QStringLiteral("repeatDiscovery"),repeat_discovery);
     settings_->setValue(QStringLiteral("autoIndex"), auto_index); settings_->setValue(QStringLiteral("record"), record); settings_->setValue(QStringLiteral("fullPackets"), full_packets); settings_->setValue(QStringLiteral("rawDays"), raw_days);
     settings_->setValue(QStringLiteral("indexDays"), index_days); settings_->setValue(QStringLiteral("reserve"), std::clamp(reserve_mib,16,65536)); settings_->setValue(QStringLiteral("pressureDays"), pressure_days); settings_->sync();

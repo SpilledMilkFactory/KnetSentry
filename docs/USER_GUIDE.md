@@ -467,3 +467,7 @@ Open Network → **Observed communication graph...**. Choose current/last-sessio
 ### Investigative timeline
 
 [Investigative timeline](INVESTIGATIVE_TIMELINE.md) provides chronological sampled lanes, synchronized evidence selection, separate occurrence/receipt/untimed clocks and exact related record navigation without new acquisition, identity joins or causal inference.
+
+### Workspace and accessibility
+
+Use Dashboard → **Workspace** to pick Dashboard, Investigation or Wallboard-ready, toggle either panel independently, or reset layout. **Open aggregate wallboard** explicitly opens the existing redacted full-screen window; selecting a profile alone does not launch it. The investigative timeline and unified explorer provide a vertical splitter and two keyboard-operable space adjustment buttons. Scroll the body when the window is small or UI scale is enlarged. See [the workspace guide](WORKSPACE.md) for presentation persistence, accessibility and privacy.
