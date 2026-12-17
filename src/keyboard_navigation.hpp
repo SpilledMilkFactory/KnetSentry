@@ -62,13 +62,14 @@ inline void name_input_fields(QWidget* root) {
 }
 // Transfer custom dialog layouts into a scrollable viewport at enlarged scale.
 // Native file/confirmation dialogs remain under Qt/platform control.
-inline void prepare_accessible_dialog(QDialog* dialog) {
+inline void prepare_accessible_dialog(QDialog* dialog,bool always_scroll=false) {
     name_input_fields(dialog);
-    if(!enlarged_ui()||!dialog->layout())return;
+    if((!always_scroll&&!enlarged_ui())||!dialog->layout())return;
     auto* content=new QWidget;
     content->setLayout(dialog->layout());
     auto* layout=new QVBoxLayout(dialog);layout->setContentsMargins(0,0,0,0);
-    layout->addWidget(scrollable_page(content,dialog));
+    auto* viewport=new QScrollArea(dialog);viewport->setWidgetResizable(true);viewport->setWidget(content);viewport->setFocusPolicy(Qt::StrongFocus);
+    layout->addWidget(viewport);
     if(auto* screen=dialog->screen()) {
         const auto size=screen->availableGeometry().size();
         dialog->resize(qMin(dialog->width(),qMax(240,size.width()-32)),qMin(dialog->height(),qMax(200,size.height()-64)));

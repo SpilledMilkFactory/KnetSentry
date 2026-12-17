@@ -164,3 +164,5 @@ Network → Observed communication graph provides bounded directional flow, save
 
 
 See [Investigative timeline](docs/INVESTIGATIVE_TIMELINE.md) for bounded chronological investigation and explicit evidence navigation.
+
+[Portable workspace and accessibility](docs/WORKSPACE.md): Dashboard, Investigation, Wallboard-ready presets, independent panel visibility, persistent presentation-only settings, scrollable timelines and split evidence panes. The explicit aggregate wallboard remains separate from the ordinary private Dashboard.

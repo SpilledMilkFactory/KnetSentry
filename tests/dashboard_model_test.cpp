@@ -1,11 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #include "dashboard_model.hpp"
+#include "workspace_model.hpp"
 #include <cstdlib>
 #include <iostream>
 using namespace ks::dashboard;
 static void check(bool ok){if(!ok)std::abort();}
 int main(){
+    using namespace ks::workspace;
+    check(preset(Profile::dashboard)==Layout{});
+    check(preset(Profile::investigation)==Layout{Profile::investigation,false,true,60});
+    check(preset(Profile::wallboard)==Layout{Profile::wallboard,true,false,60});
+    check(profile(-1)==Profile::dashboard&&profile(3)==Profile::dashboard);
+    check(share(24)==60&&share(25)==25&&share(75)==75&&share(76)==60);
     Series series; Counters c;
     series.observe(1000,c);check(series.rows().empty());
     c.bytes={100,200,300};c.packets={1,2,3};c.alerts=2;

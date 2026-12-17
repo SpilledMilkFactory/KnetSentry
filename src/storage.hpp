@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Chris Sutton
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "workspace_model.hpp"
 #include "status_message.hpp"
 #include "rule_registry.hpp"
 #include "storage_db.hpp"
@@ -35,6 +36,7 @@ public:
     Theme theme{Theme::system};
     int ui_scale{100};
     bool colorblind{};
+    workspace::Layout workspace_layout;
     QString settings_status;
     bool configuration_ok() const { return configuration_ok_; }
     QString settings_path() const { return settings_path_; }

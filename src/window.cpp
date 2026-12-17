@@ -396,15 +396,55 @@ Window::Window(bool temporary) : storage_(temporary) {
     split->setSizes({1450, 420}); layout->addWidget(split, 1);
     auto* tabs = new QTabWidget(this);
     auto* dashboard = new QWidget(tabs); auto* dash = new QVBoxLayout(dashboard);
+    auto* workspace_controls=new QGridLayout;
+    auto* profile_label=new QLabel(QStringLiteral("Workspace"),dashboard);
+    auto* profile=new QComboBox(dashboard);profile->setObjectName(QStringLiteral("workspaceProfile"));
+    profile->addItems({QStringLiteral("Dashboard"),QStringLiteral("Investigation"),QStringLiteral("Wallboard-ready")});
+    profile_label->setBuddy(profile);profile->setAccessibleName(QStringLiteral("Workspace profile"));
+    workspace_controls->addWidget(profile_label,0,0);workspace_controls->addWidget(profile,0,1);
+    auto* overview_toggle=new QCheckBox(QStringLiteral("SOC overview"),dashboard);overview_toggle->setObjectName(QStringLiteral("workspaceOverview"));
+    auto* details_toggle=new QCheckBox(QStringLiteral("Operational details and investigation"),dashboard);details_toggle->setObjectName(QStringLiteral("workspaceDetails"));
+    workspace_controls->addWidget(overview_toggle,1,0,1,2);workspace_controls->addWidget(details_toggle,1,2,1,2);
+    auto* wallboard_open=new QPushButton(QStringLiteral("Open aggregate wallboard"),dashboard);workspace_controls->addWidget(wallboard_open,0,2);
+    auto* workspace_reset=new QPushButton(QStringLiteral("Reset layout"),dashboard);workspace_reset->setObjectName(QStringLiteral("workspaceReset"));workspace_controls->addWidget(workspace_reset,0,3);workspace_controls->setColumnStretch(4,1);
+    dash->addLayout(workspace_controls);
+    auto* workspace_status=new QLabel(dashboard);workspace_status->setWordWrap(true);dash->addWidget(workspace_status);
     soc_panel_=new dashboard::Panel(dashboard);dash->addWidget(soc_panel_);
+    auto* operational=new QWidget(dashboard);operational->setObjectName(QStringLiteral("workspaceOperationalPanel"));
+    auto* operational_layout=new QVBoxLayout(operational);operational_layout->setContentsMargins(0,0,0,0);dash->addWidget(operational);
+    const auto layout_apply=[this,profile,overview_toggle,details_toggle,operational,workspace_status]{
+        const QSignalBlocker p(profile),o(overview_toggle),d(details_toggle);
+        const auto& selected=storage_.workspace_layout;
+        profile->setCurrentIndex(static_cast<int>(selected.profile));overview_toggle->setChecked(selected.overview);details_toggle->setChecked(selected.details);
+        soc_panel_->setVisible(selected.overview);operational->setVisible(selected.details);
+        status_message(workspace_status,!storage_.settings_status.isEmpty()?StatusTone::error:StatusTone::neutral,!storage_.settings_status.isEmpty()?storage_.settings_status:
+            !selected.overview&&!selected.details?QStringLiteral("Both panels hidden. Re-enable either above or reset layout."):
+            selected.profile==workspace::Profile::wallboard?QStringLiteral("Dashboard may contain private details. Open aggregate wallboard for redacted display."):QString{});
+        workspace_status->setVisible(!workspace_status->text().isEmpty());
+    };
+    connect(profile,&QComboBox::currentIndexChanged,this,[this,layout_apply](int index){
+        if(index<0)return;
+        storage_.workspace_layout=workspace::preset(workspace::profile(index));storage_.persist();layout_apply();refresh_soc();
+    });
+    connect(overview_toggle,&QCheckBox::toggled,this,[this,layout_apply](bool checked){
+        storage_.workspace_layout.overview=checked;storage_.persist();layout_apply();refresh_soc();
+    });
+    connect(details_toggle,&QCheckBox::toggled,this,[this,layout_apply](bool checked){
+        storage_.workspace_layout.details=checked;storage_.persist();layout_apply();
+    });
+    connect(workspace_reset,&QPushButton::clicked,this,[this,layout_apply]{
+        storage_.workspace_layout={};storage_.persist();layout_apply();refresh_soc();
+    });
+    connect(wallboard_open,&QPushButton::clicked,this,[this]{show_soc_wallboard();});
+    layout_apply();
     soc_panel_->navigate=[tabs](int index){tabs->setCurrentIndex(index);};
     soc_panel_->inspect_rules=[this,tabs](int source){tabs->setCurrentIndex(3);alerts_page_->dashboard_review(source);};
     soc_panel_->wallboard=[this]{show_soc_wallboard();};
     soc_panel_->refresh=[this]{refresh_soc(true);};
-    auto* heading=new QLabel(QStringLiteral("Detailed operational status and investigation"),dashboard);dash->addWidget(heading);
-    for (auto** label : {&dashboard_summary_, &dashboard_discovery_, &dashboard_capture_, &dashboard_storage_}) { *label = new QLabel(dashboard); (*label)->setTextFormat(Qt::PlainText); (*label)->setWordWrap(true); (*label)->setTextInteractionFlags(Qt::TextSelectableByMouse); dash->addWidget(*label); }
-    auto* go = new QPushButton(QStringLiteral("Open Network"), dashboard); dash->addWidget(go);
-    auto* sessions = new QPushButton(QStringLiteral("View recent capture sessions…"),dashboard); sessions->setObjectName(QStringLiteral("captureSessionsButton")); dash->addWidget(sessions);
+    auto* heading=new QLabel(QStringLiteral("Detailed operational status and investigation"),dashboard);operational_layout->addWidget(heading);
+    for (auto** label : {&dashboard_summary_, &dashboard_discovery_, &dashboard_capture_, &dashboard_storage_}) { *label = new QLabel(dashboard); (*label)->setTextFormat(Qt::PlainText); (*label)->setWordWrap(true); (*label)->setTextInteractionFlags(Qt::TextSelectableByMouse); operational_layout->addWidget(*label); }
+    auto* go = new QPushButton(QStringLiteral("Open Network"), dashboard); operational_layout->addWidget(go);
+    auto* sessions = new QPushButton(QStringLiteral("View recent capture sessions…"),dashboard); sessions->setObjectName(QStringLiteral("captureSessionsButton")); operational_layout->addWidget(sessions);
     connect(sessions,&QPushButton::clicked,this,[this] {
         QString error; const auto rows=storage_.capture_sessions(error);
         QDialog dialog(this); dialog.setWindowTitle(QStringLiteral("Saved capture-session provenance"));
@@ -431,22 +471,22 @@ Window::Window(bool temporary) : storage_(temporary) {
         auto* close=new QDialogButtonBox(QDialogButtonBox::Close,&dialog); layout->addWidget(close);
         connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject); dialog.resize(760,520); dialog.exec();
     });
-    auto* findings_status = new QLabel(QStringLiteral("Saved traffic findings: not analyzed yet"), dashboard); findings_status->setTextFormat(Qt::PlainText); findings_status->setWordWrap(true); dash->addWidget(findings_status);
-    auto* go_alerts = new QPushButton(QStringLiteral("Open Alerts"), dashboard); dash->addWidget(go_alerts);
-    dashboard_audit_=new QLabel(dashboard);dashboard_audit_->setTextFormat(Qt::PlainText);dashboard_audit_->setWordWrap(true);dash->addWidget(dashboard_audit_);
-    auto* audit_button=new QPushButton(QStringLiteral("View operational journal and evidence integrity..."),dashboard);audit_button->setObjectName(QStringLiteral("operationalAuditButton"));dash->addWidget(audit_button);
+    auto* findings_status = new QLabel(QStringLiteral("Saved traffic findings: not analyzed yet"), dashboard); findings_status->setTextFormat(Qt::PlainText); findings_status->setWordWrap(true); operational_layout->addWidget(findings_status);
+    auto* go_alerts = new QPushButton(QStringLiteral("Open Alerts"), dashboard); operational_layout->addWidget(go_alerts);
+    dashboard_audit_=new QLabel(dashboard);dashboard_audit_->setTextFormat(Qt::PlainText);dashboard_audit_->setWordWrap(true);operational_layout->addWidget(dashboard_audit_);
+    auto* audit_button=new QPushButton(QStringLiteral("View operational journal and evidence integrity..."),dashboard);audit_button->setObjectName(QStringLiteral("operationalAuditButton"));operational_layout->addWidget(audit_button);
     connect(audit_button,&QPushButton::clicked,this,[this]{show_operational_audit(this,storage_);});
     auto* asset_consent=new QCheckBox(QStringLiteral("Retain scoped asset observations on newly approved activity (local disk)"),dashboard);
-    asset_consent->setObjectName(QStringLiteral("assetHistoryConsent"));asset_consent->setEnabled(!temporary);dash->addWidget(asset_consent);
-    asset_status_=new QLabel(dashboard);asset_status_->setTextFormat(Qt::PlainText);asset_status_->setWordWrap(true);dash->addWidget(asset_status_);
-    auto* asset_button=new QPushButton(QStringLiteral("View scoped asset history and relationships..."),dashboard);asset_button->setObjectName(QStringLiteral("assetHistoryButton"));dash->addWidget(asset_button);
+    asset_consent->setObjectName(QStringLiteral("assetHistoryConsent"));asset_consent->setEnabled(!temporary);operational_layout->addWidget(asset_consent);
+    asset_status_=new QLabel(dashboard);asset_status_->setTextFormat(Qt::PlainText);asset_status_->setWordWrap(true);operational_layout->addWidget(asset_status_);
+    auto* asset_button=new QPushButton(QStringLiteral("View scoped asset history and relationships..."),dashboard);asset_button->setObjectName(QStringLiteral("assetHistoryButton"));operational_layout->addWidget(asset_button);
     connect(asset_button,&QPushButton::clicked,this,[this]{show_asset_history(this,storage_);});
     auto* log_button=new QPushButton(QStringLiteral("Import and review authorized local logs..."),dashboard);
-    log_button->setObjectName(QStringLiteral("localLogButton"));dash->addWidget(log_button);
+    log_button->setObjectName(QStringLiteral("localLogButton"));operational_layout->addWidget(log_button);
     connect(log_button,&QPushButton::clicked,this,[this]{show_local_logs(this,storage_);});
-    auto* events_button=new QPushButton(QStringLiteral("Open unified event explorer..."),dashboard);events_button->setObjectName(QStringLiteral("eventExplorerButton"));dash->addWidget(events_button);
+    auto* events_button=new QPushButton(QStringLiteral("Open unified event explorer..."),dashboard);events_button->setObjectName(QStringLiteral("eventExplorerButton"));operational_layout->addWidget(events_button);
     connect(events_button,&QPushButton::clicked,this,[this,tabs]{show_event_explorer(this,storage_,*traffic_page_,*alerts_page_,[this,tabs](const QString& path,Address address,std::int64_t id,unsigned vlan){tabs->setCurrentIndex(2);traffic_page_->select_evidence(path,address,id,vlan);});});
-    auto* timeline_button=new QPushButton(QStringLiteral("Open investigative timeline..."),dashboard);timeline_button->setObjectName(QStringLiteral("investigativeTimelineButton"));dash->addWidget(timeline_button);
+    auto* timeline_button=new QPushButton(QStringLiteral("Open investigative timeline..."),dashboard);timeline_button->setObjectName(QStringLiteral("investigativeTimelineButton"));operational_layout->addWidget(timeline_button);
     connect(timeline_button,&QPushButton::clicked,this,[this,tabs]{show_event_explorer(this,storage_,*traffic_page_,*alerts_page_,[this,tabs](const QString& path,Address address,std::int64_t id,unsigned vlan){tabs->setCurrentIndex(2);traffic_page_->select_evidence(path,address,id,vlan);},{},true);});
     connect(communication_button,&QPushButton::clicked,this,[this,tabs]{show_communication_graph(this,storage_,*traffic_page_,*alerts_page_,[this,tabs](const QString& path,Address address,std::int64_t id,unsigned vlan){tabs->setCurrentIndex(2);traffic_page_->select_evidence(path,address,id,vlan);});});
     connect(asset_consent,&QCheckBox::toggled,this,[this](bool enabled){storage_.asset_history_requested=enabled;if(!enabled){asset_discovery_=asset_capture_=false;if(!asset_pending_.empty())storage_.asset_gap();asset_pending_.clear();asset_seen_.clear();}update_dashboard();});dash->addStretch();

@@ -101,3 +101,7 @@ Independent source samples, scope/VLAN/family keys, observed direction bits, exp
 [Investigative timeline](INVESTIGATIVE_TIMELINE.md) provides chronological sampled lanes, synchronized evidence selection, separate occurrence/receipt/untimed clocks and exact related record navigation without new acquisition, identity joins or causal inference.
 
 RECLAIM-11 specifically requalifies TB-P04/P05/P07 and TH-P04/P05/P07/P08/P11: only exact normalized source rechecks, bounded snapshot layout, scope-bound references, separate clock bases and no automatic acquisition or export. Clock reversal is an observed source-order discrepancy, not a corrected clock or causal assertion. Existing process-level privileges, local-writer/TOCTOU and non-authenticity limitations remain.
+
+### RECLAIM-12 presentation preferences (TB-P04/P07; TH-P01/P05/P08/P15)
+
+Bounded optional layout values restore only view visibility and the investigation split. Invalid presentation fields default without overriding valid security-sensitive configuration or authorization; existing malformed/unsupported configuration refusal remains. The wallboard is still a separate explicit redacted projection. Hidden panels can be restored from always-accessible controls. No network, raw storage, retention consent, evidence export, or identity semantics change. Tests extend dashboard_model, storage_pool and map_refresh; rendered native and physical qualification are distinct.
