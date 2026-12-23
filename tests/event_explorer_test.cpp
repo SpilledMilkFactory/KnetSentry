@@ -47,7 +47,7 @@ int main(){
     check(capture_report.groups.size()==1);
     check(capture_report.groups.front().rows.size()==3);
     check(capture_report.groups.front().partial);
-    check(capture_report.groups.front().vlan==20);
+    check(capture_report.groups.front().vlan==20u);
     check(capture_report.omitted==2);
     check(capture_report.events_examined==8);
     // Reversing input order preserves groups and constituent identities.
