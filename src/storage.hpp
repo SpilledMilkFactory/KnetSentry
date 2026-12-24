@@ -6,6 +6,7 @@
 #include "rule_registry.hpp"
 #include "risk_model.hpp"
 #include "hunt_model.hpp"
+#include "sigma_model.hpp"
 #include "storage_db.hpp"
 #include "evidence_integrity.hpp"
 #include "notice_model.hpp"
@@ -33,6 +34,7 @@ public:
     std::vector<hunt::SavedSearch> saved_searches; // portable configuration, validated on load
     std::vector<hunt::Annotation> hunt_annotations; // portable configuration, validated on load
     std::vector<hunt::Hypothesis> hunt_hypotheses; // GUI-owned session-local, deliberately not persisted
+    std::vector<sigma::Rule> imported_rules; // GUI-owned session-local Sigma subset rules, deliberately not persisted
     // Explicit settings files isolate fixtures; opt in to portable defaults for relocation tests.
     explicit Storage(bool temporary = false, qint64 segment_limit = 8 * 1024 * 1024,
                      const QString& settings_file = {}, bool portable_defaults = false);
