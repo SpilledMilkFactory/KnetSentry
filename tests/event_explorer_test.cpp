@@ -4,6 +4,7 @@
 #include "event_search.hpp"
 #include "event_correlation.hpp"
 #include "asset_correlation.hpp"
+#include "risk_events.hpp"
 #include <iostream>
 using namespace ks;
 int main(){
@@ -166,5 +167,75 @@ int main(){
     const auto capped_cross_report=explorer::asset_correlate(correlation_input(capped_cross),cross_options);
     check(capped_cross_report.associations.size()==1);
     check(capped_cross_report.truncated);
-    std::cout<<"PASS: cross-source keyset, exact filters, unknown time, VLAN and claim isolation, bounded temporal correlation, cross-asset claim ambiguity\n";
+    // M10.4 explainable address risk review indicators with session-local weights.
+    const auto claim=[&](risk::FactorKind kind,const char* address,const std::string& label){return risk::Claim{kind,address_of(address),label};};
+    risk::Weights weights;
+    check(weights.get(risk::FactorKind::saved_finding)==5u&&weights.get(risk::FactorKind::live_alert)==3u&&weights.get(risk::FactorKind::asset_observation)==1u&&weights.get(risk::FactorKind::software_observation)==2u);
+    check(!weights.set(risk::FactorKind::saved_finding,101u)&&weights.set(risk::FactorKind::saved_finding,7u)&&weights.get(risk::FactorKind::saved_finding)==7u);
+    weights.restore_defaults();check(weights.get(risk::FactorKind::saved_finding)==5u);
+    const auto empty_report=risk::score_claims({},weights);
+    check(empty_report.scores.empty()&&empty_report.claims_examined==0u);
+    const auto single=risk::score_claims({claim(risk::FactorKind::saved_finding,"10.9.0.1","net.tcp.ports")},weights);
+    check(single.scores.size()==1u&&single.scores[0].score==5u&&single.scores[0].factors.size()==1u&&single.scores[0].factors[0].contribution==5u&&single.claims_scored==1u&&single.claims_excluded==0u);
+    // Multi-category address: 5+3+2+1 = 11, factors sorted by contribution descending.
+    const std::vector<risk::Claim> multi_claims{claim(risk::FactorKind::saved_finding,"10.9.0.1","net.tcp.ports"),claim(risk::FactorKind::live_alert,"10.9.0.1","net.tcp.ports"),claim(risk::FactorKind::asset_observation,"10.9.0.1","OS neighbor cache hint"),claim(risk::FactorKind::software_observation,"10.9.0.1","Acme Widget")};
+    const auto multi=risk::score_claims(multi_claims,weights);
+    check(multi.scores.size()==1u&&multi.scores[0].score==11u&&multi.scores[0].factors.size()==4u);
+    check(multi.scores[0].factors[0].contribution==5u&&multi.scores[0].factors[1].contribution==3u&&multi.scores[0].factors[2].contribution==2u&&multi.scores[0].factors[3].contribution==1u);
+    // Input order does not change scores or factor ordering.
+    auto reversed_claims=multi_claims;std::reverse(reversed_claims.begin(),reversed_claims.end());
+    const auto reversed_multi=risk::score_claims(reversed_claims,weights);
+    check(reversed_multi.scores.size()==1u&&reversed_multi.scores[0].score==11u&&reversed_multi.scores[0].factors.size()==4u&&reversed_multi.scores[0].factors[0].label==multi.scores[0].factors[0].label);
+    // Group count cap: 12 identical claims contribute 10 x weight, flagged as capped.
+    std::vector<risk::Claim> dozen;for(int i=0;i<12;++i)dozen.push_back(claim(risk::FactorKind::saved_finding,"10.9.0.2","net.tcp.ports"));
+    const auto capped_group=risk::score_claims(dozen,weights);
+    check(capped_group.scores.size()==1u&&capped_group.scores[0].factors[0].count==12u&&capped_group.scores[0].factors[0].count_capped&&capped_group.scores[0].factors[0].contribution==50u&&capped_group.scores[0].score==50u);
+    // Weight 0 excludes the category; all-zero weights produce no scores.
+    risk::Weights zero_weights;check(zero_weights.set(risk::FactorKind::saved_finding,0u));
+    const auto excluded=risk::score_claims({claim(risk::FactorKind::saved_finding,"10.9.0.3","net.tcp.ports"),claim(risk::FactorKind::live_alert,"10.9.0.3","net.tcp.ports")},zero_weights);
+    check(excluded.claims_excluded==1u&&excluded.claims_scored==1u&&excluded.scores.size()==1u&&excluded.scores[0].score==3u&&excluded.scores[0].factors.size()==1u);
+    risk::Weights all_zero;for(const auto kind:{risk::FactorKind::saved_finding,risk::FactorKind::live_alert,risk::FactorKind::asset_observation,risk::FactorKind::software_observation})check(all_zero.set(kind,0u));
+    check(risk::score_claims({claim(risk::FactorKind::saved_finding,"10.9.0.4","x")},all_zero).scores.empty());
+    // Score cap: two groups at weight 100 with 10 claims each total 2000, capped at 1000.
+    risk::Weights high;check(high.set(risk::FactorKind::saved_finding,100u));
+    std::vector<risk::Claim> heavy;for(int i=0;i<10;++i){heavy.push_back(claim(risk::FactorKind::saved_finding,"10.9.0.5","rule-a"));heavy.push_back(claim(risk::FactorKind::saved_finding,"10.9.0.5","rule-b"));}
+    const auto capped_score=risk::score_claims(heavy,high);
+    check(capped_score.scores.size()==1u&&capped_score.scores[0].score==1000u&&capped_score.scores[0].score_capped&&capped_score.scores[0].factors.size()==2u);
+    // Factor list cap: 20 distinct labels on one address keep 16 groups, flagged.
+    std::vector<risk::Claim> many_labels;for(int i=0;i<20;++i)many_labels.push_back(claim(risk::FactorKind::saved_finding,"10.9.0.6","rule-"+std::to_string(i)));
+    const auto capped_factors=risk::score_claims(many_labels,weights);
+    check(capped_factors.scores.size()==1u&&capped_factors.scores[0].factors.size()==16u&&capped_factors.scores[0].factors_truncated);
+    // Address cap: 300 distinct addresses keep the 256 lowest (score ties break by address).
+    std::vector<risk::Claim> many_addresses;
+    for(unsigned i=0;i<300;++i){const std::string text="10.7."+std::to_string(i/254)+"."+std::to_string(i%254+1);many_addresses.push_back(risk::Claim{risk::FactorKind::saved_finding,address_of(text.c_str()),"net.tcp.ports"});}
+    const auto capped_addresses=risk::score_claims(many_addresses,weights);
+    check(capped_addresses.scores.size()==256u&&capped_addresses.addresses_omitted==44u&&capped_addresses.truncated&&capped_addresses.scores.front().address==address_of("10.7.0.1"));
+    // Event extraction: findings, live alerts, scoped asset and software observations
+    // are attributed by observed address; other events are not risk inputs.
+    Finding risk_finding{};risk_finding.kind=FindingKind::port_fanout;risk_finding.source=address_of("10.9.1.1");risk_finding.port=80;risk_finding.count=12;risk_finding.first_us=1000;risk_finding.last_us=2000;risk_finding.example_id=1;risk_finding.applied_threshold=12;
+    const auto risk_finding_event=events::finding(risk_finding,"index-a","Many TCP destination ports",6);
+    check(risk_finding_event.has_value());
+    LiveAlert risk_live{};risk_live.id=1;risk_live.rule=LiveRule::tcp_ports;risk_live.count=12;
+    risk_live.first={1,1000,address_of("10.9.1.2"),address_of("10.9.1.9"),0,6,80,false};
+    risk_live.last={2,2000,address_of("10.9.1.2"),address_of("10.9.1.9"),0,6,80,false};
+    const auto risk_alert_event=events::alert(risk_live,session_a,base,false);
+    check(risk_alert_event.has_value());
+    SoftwareRow risk_sw{};risk_sw.at=1000;risk_sw.id="sw-1";risk_sw.address="10.9.1.4";risk_sw.source="TCP inspection";risk_sw.port=80;risk_sw.outcome="Open";risk_sw.protocol="TCP";risk_sw.vendor="Acme";risk_sw.product="Widget";risk_sw.version="1.0";
+    const auto risk_sw_event=events::software(risk_sw,"D:scope-a");
+    check(risk_sw_event.has_value());
+    std::vector<events::Event> risk_rows{*risk_finding_event,*risk_alert_event,neighbor_claim("D:scope-a","10.9.1.3","02:00:00:00:00:01","ref-r1",11),*risk_sw_event,net_event(events::Source::saved_packet,"index-a","p1",capture_at(base),address_of("10.9.1.5"),address_of("10.9.1.6"),0)};
+    std::vector<risk::Claim> extracted;const auto extraction=risk::claims_from_events(risk_rows,extracted);
+    check(extraction.examined==5u&&extraction.attributed==4u&&extraction.omitted==1u&&extracted.size()==4u);
+    check(extracted[0].kind==risk::FactorKind::saved_finding&&extracted[0].address==address_of("10.9.1.1")&&extracted[0].label=="net.tcp.ports");
+    check(extracted[1].kind==risk::FactorKind::live_alert&&extracted[1].address==address_of("10.9.1.2")&&extracted[1].label=="net.tcp.ports");
+    check(extracted[2].kind==risk::FactorKind::asset_observation&&extracted[2].address==address_of("10.9.1.3")&&extracted[2].label=="OS neighbor cache hint");
+    check(extracted[3].kind==risk::FactorKind::software_observation&&extracted[3].address==address_of("10.9.1.4")&&extracted[3].label=="Acme Widget");
+    // Full pipeline: four distinct addresses score 5, 3, 2, 1 in descending order.
+    const auto pipeline=risk::score_claims(extracted,weights);
+    check(pipeline.scores.size()==4u);
+    check(pipeline.scores[0].score==5u&&pipeline.scores[0].address==address_of("10.9.1.1"));
+    check(pipeline.scores[1].score==3u&&pipeline.scores[1].address==address_of("10.9.1.2"));
+    check(pipeline.scores[2].score==2u&&pipeline.scores[2].address==address_of("10.9.1.4"));
+    check(pipeline.scores[3].score==1u&&pipeline.scores[3].address==address_of("10.9.1.3"));
+    std::cout<<"PASS: cross-source keyset, exact filters, unknown time, VLAN and claim isolation, bounded temporal correlation, cross-asset claim ambiguity, explainable risk review indicators\n";
 }
