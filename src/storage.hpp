@@ -4,6 +4,7 @@
 #include "workspace_model.hpp"
 #include "status_message.hpp"
 #include "rule_registry.hpp"
+#include "risk_model.hpp"
 #include "storage_db.hpp"
 #include "evidence_integrity.hpp"
 #include "notice_model.hpp"
@@ -27,6 +28,7 @@ struct Volume { QString path, root; QByteArray device; bool portable_default{}; 
 class Storage {
 public:
     RulePolicy rule_policy; // GUI-owned, deliberately reset on restart
+    risk::Weights risk_weights; // GUI-owned, deliberately reset on restart
     // Explicit settings files isolate fixtures; opt in to portable defaults for relocation tests.
     explicit Storage(bool temporary = false, qint64 segment_limit = 8 * 1024 * 1024,
                      const QString& settings_file = {}, bool portable_defaults = false);
