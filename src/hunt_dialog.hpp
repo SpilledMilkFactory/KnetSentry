@@ -23,7 +23,7 @@ namespace ks {
 // the validated portable configuration, session-local hypotheses, and an
 // explicit analyst-chosen documentation export. Loading a saved search only
 // returns a filter for the explorer form; the analyst presses Search themselves.
-inline void show_hunt_session(QWidget* parent,Storage& storage,const explorer::Filter& applied,const std::optional<explorer::Key>& selected,std::optional<explorer::Filter>& apply_search){
+inline void show_hunt_session(QWidget* parent,Storage& storage,const explorer::Filter& applied,const std::optional<explorer::Key>& selected,const std::optional<Address>& pivot,std::optional<explorer::Filter>& apply_search){
     QDialog dialog(parent);dialog.setObjectName(QStringLiteral("huntSessionDialog"));dialog.setWindowTitle(QStringLiteral("Hunt session: saved searches, annotations, hypotheses"));dialog.resize(980,720);
     auto* layout=new QVBoxLayout(&dialog);
     auto* note=new QLabel(QStringLiteral("Reproduce and document a threat-hunting session. Saved searches and annotations are stored in the validated portable configuration (owner-only file, no-op when settings are unavailable); hypotheses are session-local and never persisted. Loading a saved search only fills the explorer form; you press Search / refresh yourself. No automatic acquisition, no network egress. Annotations and hypotheses are single-line review notes, not verified identity or compromise verdicts."),&dialog);
@@ -56,6 +56,12 @@ inline void show_hunt_session(QWidget* parent,Storage& storage,const explorer::F
     auto* delete_hypothesis=new QPushButton(QStringLiteral("Delete selected"),hypotheses_box);
     hypothesis_buttons->addWidget(add_hypothesis);hypothesis_buttons->addWidget(delete_hypothesis);hypotheses_layout->addLayout(hypothesis_buttons);
     layout->addWidget(hypotheses_box);
+    auto* assets_box=new QGroupBox(QStringLiteral("Related assets (retained scoped observations)"),&dialog);
+    auto* assets_layout=new QVBoxLayout(assets_box);
+    auto* assets_note=new QLabel(assets_box);assets_note->setWordWrap(true);assets_note->setTextFormat(Qt::PlainText);assets_layout->addWidget(assets_note);
+    auto* asset_list=new QListWidget(assets_box);asset_list->setObjectName(QStringLiteral("huntRelatedAssetsList"));assets_layout->addWidget(asset_list);
+    auto* refresh_assets=new QPushButton(QStringLiteral("Refresh related assets"),assets_box);assets_layout->addWidget(refresh_assets);
+    layout->addWidget(assets_box);
     auto* document_button=new QPushButton(QStringLiteral("Document hunt session..."),&dialog);document_button->setObjectName(QStringLiteral("huntDocumentButton"));layout->addWidget(document_button);
     auto* close=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);layout->addWidget(close);
     QObject::connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
@@ -174,7 +180,28 @@ inline void show_hunt_session(QWidget* parent,Storage& storage,const explorer::F
         QFile::setPermissions(path,QFileDevice::ReadOwner|QFileDevice::WriteOwner);
         status->setText(QStringLiteral("Hunt session record written to %1 (analyst-chosen file; no automatic acquisition).").arg(path));
     });
-    refresh_searches();refresh_annotations();refresh_hypotheses();
+    const auto load_related=[&]{
+        asset_list->clear();
+        if(!pivot){
+            assets_note->setText(QStringLiteral("No event was selected when this dialog opened; no pivot address for related assets."));
+            refresh_assets->setEnabled(false);return;
+        }
+        refresh_assets->setEnabled(true);
+        const auto text=address_text(*pivot);
+        auto note=QStringLiteral("Pivot address %1 · offline retained scoped observations within the existing retention window; not verified assets; no identity assessment; matches address or peer.").arg(QString::fromStdString(text));
+        const auto path=storage.asset_path();
+        if(path.isEmpty()){assets_note->setText(note+QStringLiteral("\nAsset history store unavailable or not configured."));return;}
+        const auto now=QDateTime::currentMSecsSinceEpoch();
+        assets::Query filter;filter.address=text;filter.at=now;filter.now=now;
+        const auto page=assets::query(path.toUtf8().toStdString(),filter);
+        if(!page.error.empty()){assets_note->setText(note+QStringLiteral("\n%1").arg(QString::fromStdString(page.error)));return;}
+        assets_note->setText(note+QStringLiteral("\n%1 retained observation(s)%2.").arg(static_cast<qulonglong>(page.rows.size())).arg(page.more?QStringLiteral(" · more rows available (use Pivot: asset history for paging)"):QString{}));
+        for(const auto& row:page.rows)
+            asset_list->addItem(QStringLiteral("%1 · %2 · MAC %3 · last %4").arg(QString::fromStdString(row.scope),QString::fromLatin1(assets::title(row.kind)),row.mac.empty()?QStringLiteral("-"):QString::fromStdString(row.mac),QString::fromStdString(hunt::utc_text(row.last))));
+        if(page.rows.empty())asset_list->addItem(QStringLiteral("(no retained observations for this address)"));
+    };
+    QObject::connect(refresh_assets,&QPushButton::clicked,&dialog,[&]{load_related();});
+    refresh_searches();refresh_annotations();refresh_hypotheses();load_related();
     prepare_accessible_dialog(&dialog,true);dialog.exec();
 }
 }

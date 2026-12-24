@@ -91,4 +91,12 @@ inline bool matches(const Annotation& annotation,const explorer::Key& key){
     if(annotation.has_time)return key.time&&*key.time==annotation.time_ms;
     return !key.time;
 }
+// Pivot address for investigative workflows: the event's primary observed
+// address (fields a), falling back to the peer (fields b) when the primary is
+// absent or unparseable. No identity inference; the analyst chooses to pivot.
+inline std::optional<Address> pivot_address(const events::Event& event){
+    const auto f=explorer::fields(event);
+    if(f.a)return f.a;
+    return f.b;
+}
 }

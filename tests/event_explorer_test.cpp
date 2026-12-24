@@ -303,5 +303,16 @@ int main(){
     check(record.find("no automatic acquisition")!=std::string::npos);
     const auto empty_record=hunt::document({},{},{},base);
     check(empty_record.find("(none)")!=std::string::npos);
-    std::cout<<"PASS: cross-source keyset, exact filters, unknown time, VLAN and claim isolation, bounded temporal correlation, cross-asset claim ambiguity, explainable risk review indicators, hunt session model\n";
+    // M10.5 increment 2: pivot address extraction (primary address, peer fallback).
+    check(hunt::pivot_address(*risk_finding_event)==address_of("10.9.1.1"));
+    check(hunt::pivot_address(*risk_alert_event)==address_of("10.9.1.2"));
+    check(hunt::pivot_address(*risk_sw_event)==address_of("10.9.1.4"));
+    check(hunt::pivot_address(risk_rows[2])==address_of("10.9.1.3"));
+    check(hunt::pivot_address(risk_rows[4])==address_of("10.9.1.5"));
+    check(!hunt::pivot_address(*op).has_value());
+    // Defensive peer fallback when the primary address is absent or unparseable.
+    assets::Observation peer_row{"D:scope-a","not-an-address","02:00:00:00:00:09","10.9.1.77","ref-peer",assets::Kind::neighbor,0,0,0,1000,1000,0,12};
+    const events::Event peer_event{{events::Source::scoped_asset,"asset-db","peer-rec"},{events::TimeBasis::reported,1000,{},{}},0,0,0,0,0,events::Payload{events::ScopedAssetData{peer_row}}};
+    check(hunt::pivot_address(peer_event)==address_of("10.9.1.77"));
+    std::cout<<"PASS: cross-source keyset, exact filters, unknown time, VLAN and claim isolation, bounded temporal correlation, cross-asset claim ambiguity, explainable risk review indicators, hunt session model and pivots\n";
 }
