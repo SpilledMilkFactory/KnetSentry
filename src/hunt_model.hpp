@@ -75,33 +75,71 @@ inline std::string utc_text(std::int64_t ms){
     if(year<0)year=0;else if(year>9999)year=9999; // app times are bounded by assets::max_time (9999-12-31)
     const auto pad=[](long long value,std::size_t width){
         auto text=std::to_string(value);
-        return text.size()<width?std::string(width-text.size(),'0')+text:text;
+        if(text.size()<width)text.insert(0,width-text.size(),'0');
+        return text;
     };
-    return pad(year,4)+"-"+pad(month,2)+"-"+pad(day,2)+"T"+pad(hour,2)+":"+pad(minute,2)+":"+pad(second,2)+"."+pad(millis,3)+"Z";
+    // Member appends only: GCC 12 -O3 emits a -Wrestrict false positive on
+    // free operator+(const char*, std::string&&) concatenation chains.
+    std::string out=pad(year,4);
+    out+="-";out+=pad(month,2);out+="-";out+=pad(day,2);out+="T";
+    out+=pad(hour,2);out+=":";out+=pad(minute,2);out+=":";out+=pad(second,2);
+    out+=".";out+=pad(millis,3);out+="Z";
+    return out;
 }
 // Plain-text hunt session record: hypotheses, annotations and saved searches so
 // an analyst can reproduce and document the session. Contains no packet data.
 inline std::string document(const std::vector<Hypothesis>& hypotheses,const std::vector<Annotation>& annotations,const std::vector<SavedSearch>& searches,std::int64_t generated_ms){
     std::string out="KnetSentry hunt session record\n";
-    out+="Generated: "+utc_text(generated_ms)+"\n";
+    out+="Generated: ";
+    out+=utc_text(generated_ms);
+    out+="\n";
     out+="Review documentation only: no packet data, no verified identity, no compromise verdict, no automatic acquisition.\n\n";
     out+="Hypotheses (session-local, not persisted):\n";
     if(hypotheses.empty())out+="  (none)\n";
-    for(std::size_t i=0;i<hypotheses.size();++i)out+="  "+std::to_string(i+1)+". "+hypotheses[i].text+" (recorded "+utc_text(hypotheses[i].at_ms)+")\n";
+    for(std::size_t i=0;i<hypotheses.size();++i){
+        out+="  ";
+        out+=std::to_string(i+1);
+        out+=". ";
+        out+=hypotheses[i].text;
+        out+=" (recorded ";
+        out+=utc_text(hypotheses[i].at_ms);
+        out+=")\n";
+    }
     out+="\nAnnotations (portable configuration):\n";
     if(annotations.empty())out+="  (none)\n";
     for(std::size_t i=0;i<annotations.size();++i){
         const auto& annotation=annotations[i];
-        out+="  "+std::to_string(i+1)+". event "+annotation.source+" / "+annotation.scope+" / "+annotation.record;
-        out+=(annotation.has_time?" @ "+utc_text(annotation.time_ms):" @ unknown time");
-        out+=": "+annotation.text+"\n";
+        out+="  ";
+        out+=std::to_string(i+1);
+        out+=". event ";
+        out+=annotation.source;
+        out+=" / ";
+        out+=annotation.scope;
+        out+=" / ";
+        out+=annotation.record;
+        if(annotation.has_time){
+            out+=" @ ";
+            out+=utc_text(annotation.time_ms);
+        }else out+=" @ unknown time";
+        out+=": ";
+        out+=annotation.text;
+        out+="\n";
     }
     out+="\nSaved searches (portable configuration; load in the event explorer and press Search / refresh to reproduce):\n";
     if(searches.empty())out+="  (none)\n";
     for(std::size_t i=0;i<searches.size();++i){
         const auto& search=searches[i];
-        out+="  "+std::to_string(i+1)+". "+search.name+":";
-        for(std::size_t f=0;f<field_names.size();++f)if(!search.fields.values[f].empty())out+=" "+std::string(field_names[f])+"="+search.fields.values[f];
+        out+="  ";
+        out+=std::to_string(i+1);
+        out+=". ";
+        out+=search.name;
+        out+=":";
+        for(std::size_t f=0;f<field_names.size();++f)if(!search.fields.values[f].empty()){
+            out+=" ";
+            out+=field_names[f];
+            out+="=";
+            out+=search.fields.values[f];
+        }
         out+="\n";
     }
     out+="\nReproduction: open the unified event explorer, apply each saved search, and press Search / refresh. This record triggers no capture, egress or retention.\n";
