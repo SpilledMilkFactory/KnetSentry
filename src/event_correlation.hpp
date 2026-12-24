@@ -135,6 +135,11 @@ inline CorrelationReport correlate(const CorrelationInput& input,const Correlati
         const auto clk=clock(e);
         const auto f=fields(e);
         if(!clk||(!f.a&&!f.b)){++report.omitted;continue;}
+        // Self-addressed events are not correlation material: counting both
+        // endpoint fields of one packet would form phantom groups with
+        // duplicate row indices. Matches asset_correlate endpoint exclusion
+        // and the live path's self-traffic refusal.
+        if(f.a&&f.b&&*f.a==*f.b){++report.omitted;continue;}
         const bool session_based=clk->basis==TimeBasis::session_relative||clk->basis==TimeBasis::derived_session;
         const std::string scope_key=session_based?clk->session:e.origin.scope;
         for(const auto* address:{&f.a,&f.b}){
