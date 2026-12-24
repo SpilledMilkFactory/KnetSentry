@@ -3,6 +3,7 @@
 #include "event_explorer.hpp"
 #include "event_search.hpp"
 #include "event_correlation.hpp"
+#include "asset_correlation.hpp"
 #include <iostream>
 using namespace ks;
 int main(){
@@ -112,5 +113,58 @@ int main(){
     const auto capped_report=explorer::correlate(correlation_input(capped_search),capped_options);
     check(capped_report.groups.size()==1);
     check(capped_report.truncated);
-    std::cout<<"PASS: cross-source keyset, exact filters, unknown time, VLAN and claim isolation, bounded temporal correlation\n";
+    // M10.2 cross-asset associations preserve scoped identity claims and ambiguity.
+    const auto neighbor_claim=[&](const char* scope,const char* address,const char* mac,const char* reference,std::int64_t id){
+        assets::Observation row{scope,address,mac,{},reference,assets::Kind::neighbor,0,0,0,1000,1000,0,id};
+        const auto event=events::scoped_asset(row,"asset-db");check(event.has_value());return *event;
+    };
+    explorer::Search cross_search;
+    cross_search.rows.push_back(net_event(events::Source::saved_packet,"index-a","c1",capture_at(base),address_of("10.0.0.1"),address_of("10.0.0.2"),0));
+    cross_search.rows.push_back(net_event(events::Source::saved_packet,"index-a","c2",capture_at(base+1000),address_of("10.0.0.1"),address_of("10.0.0.2"),0));
+    cross_search.rows.push_back(net_event(events::Source::saved_packet,"index-a","self",capture_at(base+2000),address_of("10.0.0.1"),address_of("10.0.0.1"),0));
+    cross_search.rows.push_back(neighbor_claim("D:scope-a","10.0.0.1","02:00:00:00:00:01","ref-a",1));
+    const auto cross_report=explorer::asset_correlate(correlation_input(cross_search));
+    check(cross_report.associations.size()==1);
+    check(cross_report.candidates==2);
+    check(cross_report.omitted==0);
+    const auto& association=cross_report.associations.front();
+    check(association.a==address_of("10.0.0.1")&&association.b==address_of("10.0.0.2"));
+    check(association.rows.size()==2);
+    check(association.a_status==explorer::ClaimStatus::single_claim);
+    check(association.b_status==explorer::ClaimStatus::no_claim);
+    check(association.a_claims.size()==1);
+    check(cross_report.ambiguous_addresses==1);
+    // A repeated observation of the SAME scoped claim does not create a conflict.
+    explorer::Search dedup_search=cross_search;
+    dedup_search.rows.push_back(neighbor_claim("D:scope-a","10.0.0.1","02:00:00:00:00:01","ref-a-dup",2));
+    const auto dedup_report=explorer::asset_correlate(correlation_input(dedup_search));
+    check(dedup_report.associations.size()==1);
+    check(dedup_report.associations.front().a_status==explorer::ClaimStatus::single_claim);
+    check(dedup_report.associations.front().a_claims.size()==1);
+    // A different scoped claim for the same address is conflicting and stays ambiguous.
+    explorer::Search conflict_search=cross_search;
+    conflict_search.rows.push_back(neighbor_claim("D:scope-b","10.0.0.1","02:00:00:00:00:02","ref-b",3));
+    const auto conflict_report=explorer::asset_correlate(correlation_input(conflict_search));
+    check(conflict_report.associations.size()==1);
+    check(conflict_report.associations.front().a_status==explorer::ClaimStatus::conflicting_claims);
+    check(conflict_report.associations.front().a_claims.size()==2);
+    check(conflict_report.ambiguous_addresses==2);
+    check(conflict_report.associations.front().note.find("ambiguous")!=std::string::npos);
+    // Input order does not change associations or claim statuses.
+    explorer::Search reversed_cross=conflict_search;std::reverse(reversed_cross.rows.begin(),reversed_cross.rows.end());
+    const auto reversed_cross_report=explorer::asset_correlate(correlation_input(reversed_cross));
+    check(reversed_cross_report.associations.size()==conflict_report.associations.size());
+    check(reversed_cross_report.associations.front().a_status==conflict_report.associations.front().a_status);
+    check(reversed_cross_report.ambiguous_addresses==conflict_report.ambiguous_addresses);
+    // Association caps are reported as truncated.
+    explorer::Search capped_cross;
+    capped_cross.rows.push_back(net_event(events::Source::saved_packet,"index-a","p1",capture_at(base),address_of("10.2.0.1"),address_of("10.2.0.2"),0));
+    capped_cross.rows.push_back(net_event(events::Source::saved_packet,"index-a","p2",capture_at(base+1000),address_of("10.2.0.1"),address_of("10.2.0.2"),0));
+    capped_cross.rows.push_back(net_event(events::Source::saved_packet,"index-a","p3",capture_at(base),address_of("10.2.0.3"),address_of("10.2.0.4"),0));
+    capped_cross.rows.push_back(net_event(events::Source::saved_packet,"index-a","p4",capture_at(base+1000),address_of("10.2.0.3"),address_of("10.2.0.4"),0));
+    explorer::CorrelationOptions cross_options{};cross_options.max_groups=1;
+    const auto capped_cross_report=explorer::asset_correlate(correlation_input(capped_cross),cross_options);
+    check(capped_cross_report.associations.size()==1);
+    check(capped_cross_report.truncated);
+    std::cout<<"PASS: cross-source keyset, exact filters, unknown time, VLAN and claim isolation, bounded temporal correlation, cross-asset claim ambiguity\n";
 }
