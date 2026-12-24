@@ -5,6 +5,7 @@
 #include "status_message.hpp"
 #include "rule_registry.hpp"
 #include "risk_model.hpp"
+#include "hunt_model.hpp"
 #include "storage_db.hpp"
 #include "evidence_integrity.hpp"
 #include "notice_model.hpp"
@@ -29,6 +30,9 @@ class Storage {
 public:
     RulePolicy rule_policy; // GUI-owned, deliberately reset on restart
     risk::Weights risk_weights; // GUI-owned, deliberately reset on restart
+    std::vector<hunt::SavedSearch> saved_searches; // portable configuration, validated on load
+    std::vector<hunt::Annotation> hunt_annotations; // portable configuration, validated on load
+    std::vector<hunt::Hypothesis> hunt_hypotheses; // GUI-owned session-local, deliberately not persisted
     // Explicit settings files isolate fixtures; opt in to portable defaults for relocation tests.
     explicit Storage(bool temporary = false, qint64 segment_limit = 8 * 1024 * 1024,
                      const QString& settings_file = {}, bool portable_defaults = false);

@@ -3,6 +3,7 @@
 #include "storage.hpp"
 #include "portable_appearance.hpp"
 #include "portable_config.hpp"
+#include "hunt_explorer.hpp"
 #include <QCoreApplication>
 #include <QTemporaryDir>
 #include <QDir>
@@ -473,6 +474,61 @@ int main(int argc, char** argv) try {
         CHECK(local.raw.empty() && local.indexed.empty());
         local.persist(); CHECK(!local.settings_status.isEmpty());
     }
+    // M10.5 hunt persistence: saved searches and annotations round-trip through the validated portable configuration.
+    const auto hunt_dir=root.filePath(QStringLiteral("hunt-fixture"));
+    CHECK(QDir().mkpath(hunt_dir));
+    const auto hunt_ini=QDir(hunt_dir).filePath(QStringLiteral("settings.ini"));
+    {
+        ks::Storage hunt(false,128,hunt_ini,true);
+        CHECK(hunt.configuration_ok());
+        ks::explorer::Filter filter;
+        filter.source=ks::events::Source::saved_packet;filter.from=1000000;filter.to=1060000;
+        filter.address=*ks::parse_address("10.3.0.1");filter.vlan=20;filter.protocol=6;filter.port=443;
+        filter.mac="02:00:00:00:00:01";filter.rule="net.tcp.ports";filter.scope="index-a";filter.reference="42";filter.level="Review";
+        const auto fields=ks::hunt::fields_from(filter);
+        CHECK(fields.has_value());
+        hunt.saved_searches.push_back(ks::hunt::SavedSearch{"fanout review",*fields});
+        const ks::explorer::Key event_key{1000000,ks::events::Source::saved_packet,"index-a","42"};
+        hunt.hunt_annotations.push_back(ks::hunt::annotation_from(event_key,"reviewed constituent"));
+        hunt.hunt_hypotheses.push_back(ks::hunt::Hypothesis{"session-only hypothesis",1000000});
+        hunt.persist();
+        CHECK(hunt.settings_status.isEmpty());
+    }
+    {
+        ks::Storage reopened(false,128,hunt_ini,true);
+        CHECK(reopened.configuration_ok());
+        CHECK(reopened.saved_searches.size()==1u);
+        CHECK(reopened.saved_searches[0].name=="fanout review");
+        const auto loaded=ks::hunt::filter_from(reopened.saved_searches[0].fields);
+        CHECK(loaded.has_value());
+        CHECK(loaded->source==ks::events::Source::saved_packet&&loaded->from==1000000&&loaded->to==1060000);
+        CHECK(loaded->address==ks::parse_address("10.3.0.1")&&loaded->vlan==20u&&loaded->protocol==6u&&loaded->port==443u);
+        CHECK(loaded->mac=="02:00:00:00:00:01"&&loaded->rule=="net.tcp.ports"&&loaded->scope=="index-a"&&loaded->reference=="42"&&loaded->level=="Review");
+        CHECK(reopened.hunt_annotations.size()==1u);
+        CHECK(reopened.hunt_annotations[0].text=="reviewed constituent"&&reopened.hunt_annotations[0].has_time&&reopened.hunt_annotations[0].time_ms==1000000);
+        CHECK(reopened.hunt_annotations[0].source=="saved_packet"&&reopened.hunt_annotations[0].scope=="index-a"&&reopened.hunt_annotations[0].record=="42");
+        CHECK(reopened.hunt_hypotheses.empty()); // session-local, deliberately not persisted
+    }
+    // Tampered hunt keys are refused by portable configuration validation.
+    const auto hunt_tamper=[&](const QString& key,const QVariant& value){
+        const auto dir=QDir(hunt_dir).filePath(QStringLiteral("tamper-%1").arg(case_number++));
+        CHECK(QDir().mkpath(dir));
+        const auto path=QDir(dir).filePath(QStringLiteral("settings.ini"));
+        CHECK(QFile::copy(hunt_ini,path));
+        QSettings ini(path,QSettings::IniFormat);
+        ini.setValue(key,value);ini.sync();
+        CHECK(!ks::inspect_config(path).error.isEmpty());
+        ks::Storage rejected(false,128,path,true);
+        CHECK(!rejected.configuration_ok());
+    };
+    hunt_tamper(QStringLiteral("huntSearches/size"),999);
+    hunt_tamper(QStringLiteral("huntSearches/1/name"),QStringLiteral("bad\nname"));
+    hunt_tamper(QStringLiteral("huntSearches/1/vlan"),QStringLiteral("abc"));
+    hunt_tamper(QStringLiteral("huntSearches/9/name"),QStringLiteral("orphan"));
+    hunt_tamper(QStringLiteral("huntSearches/1/unknown"),QStringLiteral("x"));
+    hunt_tamper(QStringLiteral("huntAnnotations/1/time"),QStringLiteral("12x"));
+    hunt_tamper(QStringLiteral("huntAnnotations/1/text"),QString(600,QChar('x')));
+    std::cout << "Hunt session saved searches and annotations portable persistence: PASS\n";
     std::cout << "Portable settings, default path relocation and missing-root refusal: PASS\n";
     std::cout << "Isolated storage settings round trip: PASS\n";
     std::cout << "Independent storage pools, PCAP rotation, fallback, all-unavailable and reconnect: PASS\n";

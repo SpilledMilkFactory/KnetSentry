@@ -12,6 +12,8 @@
 #include <QTemporaryFile>
 #include <QUuid>
 #include <QVariant>
+#include <charconv>
+#include "hunt_model.hpp"
 
 namespace ks {
 inline constexpr int portable_config_version=1;
@@ -102,6 +104,79 @@ inline ConfigValidation validate_config(QSettings& settings,bool existing) {
     if (settings.contains(QStringLiteral("discoveryMinutes")) && !config_int(settings.value(QStringLiteral("discoveryMinutes")),1,1440)) return bad(QStringLiteral("discoveryMinutes"));
     for (const auto& key:{QStringLiteral("cveSyncDays"),QStringLiteral("cpeSyncDays")}) {
         if (settings.contains(key) && !config_int(settings.value(key),1,365)) return bad(key);
+    }
+    // Hunt-session arrays (saved searches, annotations). Structure, types,
+    // lengths, control characters and digit fields are validated here; semantic
+    // filter ranges are enforced when a saved search is applied (hunt_explorer.hpp).
+    const auto config_hunt_text=[](const QVariant& value,std::size_t maximum){
+        if(!config_text(value))return false;
+        const auto text=value.toString();
+        if(text.size()>static_cast<int>(maximum))return false;
+        for(const auto c:text)if(c.unicode()<0x20||c.unicode()==0x7f)return false;
+        return true;
+    };
+    const auto config_hunt_digits=[](const QVariant& value){
+        if(!config_text(value))return false;
+        const auto text=value.toString();
+        if(text.isEmpty())return true;
+        for(const auto c:text)if(c<QLatin1Char('0')||c>QLatin1Char('9'))return false;
+        const auto utf8=text.toUtf8();
+        std::int64_t parsed{};
+        const auto result=std::from_chars(utf8.constData(),utf8.constData()+utf8.size(),parsed);
+        return result.ec==std::errc{}&&result.ptr==utf8.constData()+utf8.size()&&parsed>=0;
+    };
+    const auto hunt_array=[&](const QString& key,int maximum,const QList<QString>& required,const QList<QPair<QString,std::size_t>>& fields,const QList<QString>& digit_fields)->ConfigValidation{
+        const auto prefix=key+QStringLiteral("/");
+        const auto keys=settings.allKeys();
+        bool any=false;
+        for(const auto& k:keys)if(k.startsWith(prefix)){any=true;break;}
+        if(!any)return {{},legacy};
+        const auto size_key=key+QStringLiteral("/size");
+        if(!settings.contains(size_key))return bad(size_key);
+        const auto size_value=settings.value(size_key);
+        if(!config_int(size_value,0,maximum))return bad(size_key);
+        const int size=size_value.toInt();
+        for(const auto& k:keys){
+            if(!k.startsWith(prefix)||k==size_key)continue;
+            const auto parts=k.mid(prefix.size()).split(QLatin1Char('/'));
+            if(parts.size()!=2)return bad(k);
+            bool ok=false;const int index=parts[0].toInt(&ok);
+            if(!ok||index<1||index>size)return bad(k);
+            bool known=false;
+            for(const auto& field:fields)if(field.first==parts[1]){known=true;break;}
+            if(!known)return bad(k);
+        }
+        settings.beginReadArray(key);
+        for(int i=0;i<size;++i){
+            settings.setArrayIndex(i);
+            for(const auto& field:fields){
+                if(!settings.contains(field.first)){
+                    if(required.contains(field.first)){settings.endArray();return bad(key);}
+                    continue;
+                }
+                const auto value=settings.value(field.first);
+                const bool valid=digit_fields.contains(field.first)?config_hunt_digits(value):config_hunt_text(value,field.second);
+                if(!valid){settings.endArray();return bad(key);}
+            }
+        }
+        settings.endArray();
+        return {{},legacy};
+    };
+    {
+        QList<QPair<QString,std::size_t>> search_fields{{QStringLiteral("name"),hunt::max_name}};
+        QList<QString> search_digits;
+        for(std::size_t f=0;f<hunt::field_names.size();++f){
+            const auto name=QString::fromLatin1(hunt::field_names[f]);
+            search_fields.append({name,hunt::field_limits[f]});
+            if(name==QStringLiteral("from")||name==QStringLiteral("to")||name==QStringLiteral("family")||name==QStringLiteral("vlan")||name==QStringLiteral("protocol")||name==QStringLiteral("port")||name==QStringLiteral("severity"))search_digits.append(name);
+        }
+        const auto search_error=hunt_array(QStringLiteral("huntSearches"),static_cast<int>(hunt::max_saved_searches),{QStringLiteral("name")},search_fields,search_digits);
+        if(!search_error.error.isEmpty())return search_error;
+        const auto annotation_error=hunt_array(QStringLiteral("huntAnnotations"),static_cast<int>(hunt::max_annotations),
+            {QStringLiteral("source"),QStringLiteral("scope"),QStringLiteral("record"),QStringLiteral("text")},
+            {{QStringLiteral("source"),32},{QStringLiteral("scope"),512},{QStringLiteral("record"),1024},{QStringLiteral("time"),20},{QStringLiteral("text"),hunt::max_annotation_text}},
+            {QStringLiteral("time")});
+        if(!annotation_error.error.isEmpty())return annotation_error;
     }
     return {{},legacy};
 }

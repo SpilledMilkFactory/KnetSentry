@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include "portable_config.hpp"
 #include "portable_appearance.hpp"
+#include <charconv>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -115,6 +116,60 @@ Storage::Storage(bool temporary, qint64 segment_limit, const QString& settings_f
     index_days = std::clamp(settings_->value(QStringLiteral("indexDays"), 0).toInt(), 0, 3650);
     pressure_days = std::clamp(settings_->value(QStringLiteral("pressureDays"), 0).toInt(), 0, 3650);
     reserve_mib = std::clamp(settings_->value(QStringLiteral("reserve"), 128).toInt(), 16, 65536);
+    const auto hunt_text=[this](const QString& key,std::size_t maximum)->std::optional<std::string>{
+        if(!settings_->contains(key))return std::string{};
+        const auto value=settings_->value(key);
+        if(!config_text(value))return std::nullopt;
+        const auto text=value.toString().toStdString();
+        if(text.size()>maximum)return std::nullopt;
+        return text;
+    };
+    if(settings_->contains(QStringLiteral("huntSearches/size"))){
+        const int size=settings_->value(QStringLiteral("huntSearches/size")).toInt();
+        if(size>=0&&size<=static_cast<int>(hunt::max_saved_searches)){
+            settings_->beginReadArray(QStringLiteral("huntSearches"));
+            for(int i=0;i<size;++i){
+                settings_->setArrayIndex(i);
+                const auto name=hunt_text(QStringLiteral("name"),hunt::max_name);
+                if(!name||!hunt::valid_text(*name,hunt::max_name))continue;
+                hunt::SavedSearch search{*name,{}};
+                bool ok=true;
+                for(std::size_t f=0;f<hunt::field_names.size();++f){
+                    const auto value=hunt_text(QString::fromLatin1(hunt::field_names[f]),hunt::field_limits[f]);
+                    if(!value){ok=false;break;}
+                    search.fields.values[f]=*value;
+                }
+                if(ok)saved_searches.push_back(std::move(search));
+            }
+            settings_->endArray();
+        }
+    }
+    if(settings_->contains(QStringLiteral("huntAnnotations/size"))){
+        const int size=settings_->value(QStringLiteral("huntAnnotations/size")).toInt();
+        if(size>=0&&size<=static_cast<int>(hunt::max_annotations)){
+            settings_->beginReadArray(QStringLiteral("huntAnnotations"));
+            for(int i=0;i<size;++i){
+                settings_->setArrayIndex(i);
+                const auto source=hunt_text(QStringLiteral("source"),32);
+                const auto scope=hunt_text(QStringLiteral("scope"),512);
+                const auto record=hunt_text(QStringLiteral("record"),1024);
+                const auto time=hunt_text(QStringLiteral("time"),20);
+                const auto text=hunt_text(QStringLiteral("text"),hunt::max_annotation_text);
+                if(!source||!scope||!record||!time||!text)continue;
+                if(!hunt::valid_text(*source,32)||!hunt::valid_text(*scope,512)||!hunt::valid_text(*record,1024)||!hunt::valid_text(*text,hunt::max_annotation_text))continue;
+                hunt::Annotation annotation{*source,*scope,*record,*text,0,false};
+                if(!time->empty()){
+                    std::int64_t at{};
+                    const auto* begin=time->data();const auto* end=begin+time->size();
+                    const auto parsed=std::from_chars(begin,end,at);
+                    if(parsed.ec!=std::errc{}||parsed.ptr!=end||at<0)continue;
+                    annotation.has_time=true;annotation.time_ms=at;
+                }
+                hunt_annotations.push_back(std::move(annotation));
+            }
+            settings_->endArray();
+        }
+    }
     if (!settings_->contains(QStringLiteral("id"))) {
         // Explicit settings fixtures without portable defaults remain empty.
         if (!portable_root_.isEmpty()) {
@@ -267,7 +322,30 @@ void Storage::persist() {
     settings_->setValue(QStringLiteral("workspaceResultShare"),workspace::share(workspace_layout.result_share));
     settings_->setValue(QStringLiteral("discoveryMinutes"),discovery_minutes); settings_->setValue(QStringLiteral("repeatDiscovery"),repeat_discovery);
     settings_->setValue(QStringLiteral("autoIndex"), auto_index); settings_->setValue(QStringLiteral("record"), record); settings_->setValue(QStringLiteral("fullPackets"), full_packets); settings_->setValue(QStringLiteral("rawDays"), raw_days);
-    settings_->setValue(QStringLiteral("indexDays"), index_days); settings_->setValue(QStringLiteral("reserve"), std::clamp(reserve_mib,16,65536)); settings_->setValue(QStringLiteral("pressureDays"), pressure_days); settings_->sync();
+    settings_->setValue(QStringLiteral("indexDays"), index_days); settings_->setValue(QStringLiteral("reserve"), std::clamp(reserve_mib,16,65536)); settings_->setValue(QStringLiteral("pressureDays"), pressure_days);
+    const auto hunt_search_count=std::min(saved_searches.size(),hunt::max_saved_searches);
+    settings_->beginWriteArray(QStringLiteral("huntSearches"),static_cast<int>(hunt_search_count));
+    for(std::size_t i=0;i<hunt_search_count;++i){
+        settings_->setArrayIndex(static_cast<int>(i));
+        const auto& search=saved_searches[i];
+        settings_->setValue(QStringLiteral("name"),QString::fromStdString(search.name));
+        for(std::size_t f=0;f<hunt::field_names.size();++f)
+            settings_->setValue(QString::fromLatin1(hunt::field_names[f]),QString::fromStdString(search.fields.values[f]));
+    }
+    settings_->endArray();
+    const auto hunt_annotation_count=std::min(hunt_annotations.size(),hunt::max_annotations);
+    settings_->beginWriteArray(QStringLiteral("huntAnnotations"),static_cast<int>(hunt_annotation_count));
+    for(std::size_t i=0;i<hunt_annotation_count;++i){
+        settings_->setArrayIndex(static_cast<int>(i));
+        const auto& annotation=hunt_annotations[i];
+        settings_->setValue(QStringLiteral("source"),QString::fromStdString(annotation.source));
+        settings_->setValue(QStringLiteral("scope"),QString::fromStdString(annotation.scope));
+        settings_->setValue(QStringLiteral("record"),QString::fromStdString(annotation.record));
+        settings_->setValue(QStringLiteral("time"),annotation.has_time?QString::number(static_cast<qlonglong>(annotation.time_ms)):QString{});
+        settings_->setValue(QStringLiteral("text"),QString::fromStdString(annotation.text));
+    }
+    settings_->endArray();
+    settings_->sync();
     if (settings_->status() != QSettings::NoError) settings_status = QStringLiteral("Portable settings could not be saved");
     else {
         QFile::setPermissions(settings_path_, QFileDevice::ReadOwner | QFileDevice::WriteOwner);

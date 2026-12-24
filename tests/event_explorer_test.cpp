@@ -5,6 +5,7 @@
 #include "event_correlation.hpp"
 #include "asset_correlation.hpp"
 #include "risk_events.hpp"
+#include "hunt_explorer.hpp"
 #include <iostream>
 using namespace ks;
 int main(){
@@ -237,5 +238,70 @@ int main(){
     check(pipeline.scores[1].score==3u&&pipeline.scores[1].address==address_of("10.9.1.2"));
     check(pipeline.scores[2].score==2u&&pipeline.scores[2].address==address_of("10.9.1.4"));
     check(pipeline.scores[3].score==1u&&pipeline.scores[3].address==address_of("10.9.1.3"));
-    std::cout<<"PASS: cross-source keyset, exact filters, unknown time, VLAN and claim isolation, bounded temporal correlation, cross-asset claim ambiguity, explainable risk review indicators\n";
+    // M10.5 hunt session model: saved searches, annotations, hypotheses, documentation.
+    check(hunt::utc_text(0)=="1970-01-01T00:00:00.000Z");
+    check(hunt::utc_text(1000000)=="1970-01-01T00:16:40.000Z");
+    check(hunt::utc_text(1767225600000)=="2026-01-01T00:00:00.000Z");
+    check(hunt::utc_text(1767225600123)=="2026-01-01T00:00:00.123Z");
+    check(hunt::valid_text("plain note",512)&&!hunt::valid_text("",512)&&!hunt::valid_text("bad\nline",512)&&!hunt::valid_text(std::string(600,'x'),512));
+    check(hunt::valid_text("utf8 \xc3\xa9 ok",512)&&!hunt::valid_text("\xc3\x28",512)&&hunt::valid_text("",512,true));
+    // Filter <-> SearchFields round trip preserves every field.
+    explorer::Filter full;
+    full.source=events::Source::saved_packet;full.from=base;full.to=base+60000;full.address=address_of("10.3.0.1");
+    full.family=4;full.vlan=20;full.protocol=6;full.port=443;full.severity=5;
+    full.mac="02:00:00:00:00:01";full.rule="net.tcp.ports";full.scope="index-a";full.reference="42";full.level="Review";
+    const auto full_fields=hunt::fields_from(full);
+    check(full_fields.has_value());
+    const auto round_trip=hunt::filter_from(*full_fields);
+    check(round_trip.has_value());
+    check(round_trip->source==full.source&&round_trip->from==full.from&&round_trip->to==full.to&&round_trip->address==full.address);
+    check(round_trip->family==full.family&&round_trip->vlan==full.vlan&&round_trip->protocol==full.protocol&&round_trip->port==full.port&&round_trip->severity==full.severity);
+    check(round_trip->mac==full.mac&&round_trip->rule==full.rule&&round_trip->scope==full.scope&&round_trip->reference==full.reference&&round_trip->level==full.level);
+    const auto empty_fields=hunt::fields_from(explorer::Filter{});
+    check(empty_fields.has_value());
+    const auto empty_round=hunt::filter_from(*empty_fields);
+    check(empty_round.has_value()&&!empty_round->source&&!empty_round->from&&!empty_round->to&&!empty_round->address&&empty_round->scope.empty()&&empty_round->level.empty());
+    // Malformed or out-of-range saved fields are refused, never clamped.
+    auto bad_fields=*full_fields;
+    bad_fields.set(hunt::Field::vlan,"99999");
+    check(!hunt::filter_from(bad_fields).has_value());
+    bad_fields=*full_fields;bad_fields.set(hunt::Field::source,"not_a_source");
+    check(!hunt::filter_from(bad_fields).has_value());
+    bad_fields=*full_fields;bad_fields.set(hunt::Field::address,"999.1.1.1");
+    check(!hunt::filter_from(bad_fields).has_value());
+    bad_fields=*full_fields;bad_fields.set(hunt::Field::mac,"not-a-mac");
+    check(!hunt::filter_from(bad_fields).has_value());
+    bad_fields=*full_fields;bad_fields.set(hunt::Field::level,"High");
+    check(!hunt::filter_from(bad_fields).has_value());
+    bad_fields=*full_fields;bad_fields.set(hunt::Field::from,"12x5");
+    check(!hunt::filter_from(bad_fields).has_value());
+    bad_fields=*full_fields;bad_fields.set(hunt::Field::family,"5");
+    check(!hunt::filter_from(bad_fields).has_value());
+    explorer::Filter long_filter;long_filter.scope=std::string(600,'s');
+    check(!hunt::fields_from(long_filter).has_value());
+    // Annotation identity matches the event key tuple, including unknown time.
+    const explorer::Key annotated_key{base,events::Source::saved_packet,"index-a","42"};
+    const auto annotation=hunt::annotation_from(annotated_key,"reviewed");
+    check(annotation.has_time&&annotation.time_ms==base&&annotation.source=="saved_packet"&&annotation.scope=="index-a"&&annotation.record=="42"&&annotation.text=="reviewed");
+    check(hunt::matches(annotation,annotated_key));
+    check(!hunt::matches(annotation,explorer::Key{base,events::Source::saved_packet,"index-a","43"}));
+    check(!hunt::matches(annotation,explorer::Key{base+1,events::Source::saved_packet,"index-a","42"}));
+    check(!hunt::matches(annotation,explorer::Key{base,events::Source::live_alert,"index-a","42"}));
+    const explorer::Key unknown_time_key{std::nullopt,events::Source::flow,"session-a","f1"};
+    const auto unknown_annotation=hunt::annotation_from(unknown_time_key,"no clock");
+    check(!unknown_annotation.has_time&&hunt::matches(unknown_annotation,unknown_time_key));
+    check(!hunt::matches(unknown_annotation,annotated_key)&&!hunt::matches(annotation,unknown_time_key));
+    // Hunt session document contains hypotheses, annotations and saved searches.
+    const std::vector<hunt::Hypothesis> hunt_hypotheses{{"scanning hypothesis",base}};
+    const std::vector<hunt::Annotation> hunt_annotations{annotation};
+    const std::vector<hunt::SavedSearch> hunt_searches{{"fanout review",*full_fields}};
+    const auto record=hunt::document(hunt_hypotheses,hunt_annotations,hunt_searches,base);
+    check(record.find("KnetSentry hunt session record")!=std::string::npos);
+    check(record.find("scanning hypothesis")!=std::string::npos&&record.find("reviewed")!=std::string::npos);
+    check(record.find("fanout review")!=std::string::npos&&record.find("net.tcp.ports")!=std::string::npos);
+    check(record.find("saved_packet / index-a / 42")!=std::string::npos);
+    check(record.find("no automatic acquisition")!=std::string::npos);
+    const auto empty_record=hunt::document({},{},{},base);
+    check(empty_record.find("(none)")!=std::string::npos);
+    std::cout<<"PASS: cross-source keyset, exact filters, unknown time, VLAN and claim isolation, bounded temporal correlation, cross-asset claim ambiguity, explainable risk review indicators, hunt session model\n";
 }
