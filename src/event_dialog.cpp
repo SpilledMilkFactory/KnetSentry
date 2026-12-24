@@ -5,6 +5,8 @@
 #include "event_correlation.hpp"
 #include "asset_correlation.hpp"
 #include "risk_dialog.hpp"
+#include "hunt_dialog.hpp"
+#include "asset_dialog.hpp"
 #include "timeline_plot.hpp"
 #include "observation_research.hpp"
 #include "traffic_page.hpp"
@@ -178,7 +180,7 @@ void show_event_explorer(QWidget* parent,Storage& storage,TrafficPage& traffic,A
     auto* relation=new QComboBox(&dialog);relation->setAccessibleName(QStringLiteral("Exact related sampled records"));auto* jump=new QPushButton(QStringLiteral("Select related record"),&dialog);auto* research=new QPushButton(QStringLiteral("Research selected observation locally..."),&dialog);
     if(timeline_mode){layout->addWidget(relation_label);auto* related_controls=new QHBoxLayout;related_controls->addWidget(relation,1);related_controls->addWidget(jump);related_controls->addWidget(research);layout->addLayout(related_controls);}
     else{relation_label->hide();relation->hide();jump->hide();research->hide();}
-    auto* actions=new QHBoxLayout;layout->addLayout(actions);auto* recheck=new QPushButton(QStringLiteral("Recheck selected source"),&dialog);actions->addWidget(recheck);auto* open=new QPushButton(QStringLiteral("Open exact saved packet in Traffic"),&dialog);actions->addWidget(open);auto* save=new QPushButton(QStringLiteral("Export eligible rows on this page..."),&dialog);actions->addWidget(save);auto* risk_review=new QPushButton(QStringLiteral("Address risk review..."),&dialog);risk_review->setObjectName(QStringLiteral("eventRiskReviewButton"));actions->addWidget(risk_review);if(timeline_mode)risk_review->hide();auto* close=new QPushButton(QStringLiteral("Close"),&dialog);actions->addWidget(close);
+    auto* actions=new QHBoxLayout;layout->addLayout(actions);auto* recheck=new QPushButton(QStringLiteral("Recheck selected source"),&dialog);actions->addWidget(recheck);auto* open=new QPushButton(QStringLiteral("Open exact saved packet in Traffic"),&dialog);actions->addWidget(open);auto* save=new QPushButton(QStringLiteral("Export eligible rows on this page..."),&dialog);actions->addWidget(save);auto* risk_review=new QPushButton(QStringLiteral("Address risk review..."),&dialog);risk_review->setObjectName(QStringLiteral("eventRiskReviewButton"));actions->addWidget(risk_review);if(timeline_mode)risk_review->hide();auto* hunt_session=new QPushButton(QStringLiteral("Hunt session..."),&dialog);hunt_session->setObjectName(QStringLiteral("eventHuntButton"));actions->addWidget(hunt_session);auto* pivot_search=new QPushButton(QStringLiteral("Pivot: address search"),&dialog);pivot_search->setObjectName(QStringLiteral("eventPivotAddressButton"));actions->addWidget(pivot_search);auto* pivot_assets=new QPushButton(QStringLiteral("Pivot: asset history"),&dialog);pivot_assets->setObjectName(QStringLiteral("eventPivotAssetButton"));actions->addWidget(pivot_assets);auto* close=new QPushButton(QStringLiteral("Close"),&dialog);actions->addWidget(close);
     std::future<Search> job;std::shared_ptr<std::atomic_bool> stop;QTimer poll(&dialog);poll.setInterval(50);
     Search current;std::vector<CorrelationGroup> current_correlations;std::vector<AssetAssociation> current_associations;Filter applied;Page visible;std::optional<Key> cursor;std::optional<Event> selected_target;std::vector<Event> export_targets;QString export_dir;enum class Operation{query,check,open_packet,export_page,research_context};Operation operation=Operation::query;
     std::size_t offset{};std::optional<timeline::Range> range;std::vector<std::size_t> chronological;std::set<std::size_t> reversals;
@@ -190,9 +192,13 @@ void show_event_explorer(QWidget* parent,Storage& storage,TrafficPage& traffic,A
         return {};
     };
     const auto selected=[&]()->const Event*{const int row=table->currentRow();if(row<0||table->selectedItems().isEmpty()||static_cast<std::size_t>(row)>=visible.indices.size())return nullptr;return &current.rows[visible.indices[static_cast<std::size_t>(row)]];};
+    const auto pivot_address=[&]() -> std::optional<Address>{const auto* event=selected();return event?hunt::pivot_address(*event):std::optional<Address>{};};
     const auto buttons=[&]{const bool busy=job.valid();table->setEnabled(!busy);correlations->setEnabled(!busy);asset_table->setEnabled(!busy);const auto* e=selected();run->setEnabled(!busy);cancel->setEnabled(busy);older->setEnabled(!busy&&visible.more);first->setEnabled(!busy&&(timeline_mode?offset>0:cursor.has_value()));recheck->setEnabled(!busy&&e);open->setEnabled(!busy&&e&&e->origin.source==Source::saved_packet&&static_cast<bool>(inspect));save->setEnabled(!busy&&std::any_of(visible.indices.begin(),visible.indices.end(),[&](auto i){return current.rows[i].exportable();}));
         if(timeline_mode){clock->setEnabled(!busy);plot->setEnabled(!busy);fit->setEnabled(!busy);for(auto* b:{zoom_in,zoom_out,earlier,later})b->setEnabled(!busy&&range.has_value()&&mode()!=timeline::Clock::untimed);jump->setEnabled(!busy&&relation->currentIndex()>=0);research->setEnabled(!busy&&e&&anchor(*e).has_value());}
         risk_review->setEnabled(!busy&&!current.rows.empty());
+        hunt_session->setEnabled(!busy);
+        pivot_search->setEnabled(!busy&&pivot_address().has_value());
+        pivot_assets->setEnabled(!busy&&pivot_address().has_value());
     };
     const auto render_correlations=[&]{
         if(timeline_mode)return;
@@ -295,6 +301,38 @@ void show_event_explorer(QWidget* parent,Storage& storage,TrafficPage& traffic,A
         const auto it=std::find(visible.indices.begin(),visible.indices.end(),target);
         if(it!=visible.indices.end()){const int r=static_cast<int>(it-visible.indices.begin());table->selectRow(r);table->setCurrentCell(r,0);}
         else status_message(status,StatusTone::notice,QStringLiteral("First association constituent is outside the current result page; page to it before selection."));
+    });
+    const auto fill_form=[&](const Filter& filter){
+        source->setCurrentIndex(filter.source?source->findData(static_cast<int>(*filter.source)):0);
+        const auto utc_field=[](std::int64_t ms){return QDateTime::fromMSecsSinceEpoch(ms,QTimeZone::utc()).toString(Qt::ISODateWithMs);};
+        from->setText(filter.from?utc_field(*filter.from):QString{});
+        to->setText(filter.to?utc_field(*filter.to):QString{});
+        address->setText(filter.address?str(address_text(*filter.address)):QString{});
+        family->setText(filter.family?QString::number(*filter.family):QString{});
+        vlan->setText(filter.vlan?QString::number(*filter.vlan):QString{});
+        protocol->setText(filter.protocol?QString::number(*filter.protocol):QString{});
+        port->setText(filter.port?QString::number(*filter.port):QString{});
+        severity->setText(filter.severity?QString::number(*filter.severity):QString{});
+        mac->setText(str(filter.mac));rule->setText(str(filter.rule));scope->setText(str(filter.scope));reference->setText(str(filter.reference));
+        level->setCurrentIndex(filter.level.empty()?0:filter.level=="Review"?1:2);
+    };
+    QObject::connect(hunt_session,&QPushButton::clicked,&dialog,[&]{
+        std::optional<Key> selected_key;
+        if(const auto* event=selected())selected_key=key(*event);
+        std::optional<Filter> apply_search;
+        show_hunt_session(&dialog,storage,applied,selected_key,pivot_address(),apply_search);
+        if(apply_search){fill_form(*apply_search);status_message(status,StatusTone::notice,QStringLiteral("Saved search loaded into the form; press Search / refresh to run it. No automatic acquisition."));}
+    });
+    QObject::connect(pivot_search,&QPushButton::clicked,&dialog,[&]{
+        const auto pivot=pivot_address();
+        if(!pivot)return;
+        address->setText(str(address_text(*pivot)));
+        status_message(status,StatusTone::notice,QStringLiteral("Pivot address loaded into the Exact IP filter; press Search / refresh to run it. No automatic acquisition."));
+    });
+    QObject::connect(pivot_assets,&QPushButton::clicked,&dialog,[&]{
+        const auto pivot=pivot_address();
+        if(!pivot)return;
+        show_asset_history(&dialog,storage,QString{},str(address_text(*pivot)));
     });
     QObject::connect(risk_review,&QPushButton::clicked,&dialog,[&]{show_risk_review(&dialog,storage,current.rows);});
     QObject::connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);buttons();prepare_accessible_dialog(&dialog,true);dialog.exec();if(split_changed){const auto sizes=results_split->sizes();const int total=sizes[0]+sizes[1];if(total>0){storage.workspace_layout.result_share=std::clamp(sizes[0]*100/total,25,75);storage.persist();}}if(stop)stop->store(true);if(job.valid())job.wait();
