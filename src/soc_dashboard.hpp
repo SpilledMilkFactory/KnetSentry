@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "dashboard_model.hpp"
+#include "anomaly_model.hpp"
 #include "status_message.hpp"
 #include "alert_history.hpp"
 #include "operational_audit.hpp"
@@ -148,6 +149,7 @@ public:
         auto* traffic_filter=new QHBoxLayout;traffic_filter->addWidget(new QLabel(QStringLiteral("Traffic chart source"),this));packet_source_=new QComboBox(this);packet_source_->addItems({QStringLiteral("Live session (rates / protocols)"),QStringLiteral("Retained packet sample (time / protocols)")});packet_source_->setObjectName(QStringLiteral("socProtocolSource"));packet_source_->setAccessibleName(QStringLiteral("Traffic chart source"));traffic_filter->addWidget(packet_source_);traffic_filter->addStretch();layout->addLayout(traffic_filter);
         auto* charts=new QGridLayout;rate_=new Chart(this);rate_->setObjectName(QStringLiteral("socRateChart"));distribution_=new Chart(this);distribution_->setObjectName(QStringLiteral("socProtocolChart"));trend_=new Chart(this);trend_->setObjectName(QStringLiteral("socTrendChart"));rules_=new Chart(this);rules_->setObjectName(QStringLiteral("socRuleChart"));rules_->setMinimumHeight(200);
         charts->addWidget(rate_,0,0);charts->addWidget(distribution_,0,1);charts->addWidget(trend_,1,0);charts->addWidget(rules_,1,1);charts->setColumnStretch(0,1);charts->setColumnStretch(1,1);layout->addLayout(charts,redacted?1:0);
+        anomaly_=new QLabel(this);anomaly_->setObjectName(QStringLiteral("socAnomaly"));anomaly_->setWordWrap(true);anomaly_->setTextFormat(Qt::PlainText);anomaly_->setAccessibleName(QStringLiteral("Session-local anomaly screening"));layout->addWidget(anomaly_);
         if(redacted){for(auto* chart:{rate_,distribution_,trend_,rules_})chart->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);}
         if(!redacted){auto* drill=new QHBoxLayout;for(const auto& entry:{std::pair{QStringLiteral("Inspect Traffic"),2},std::pair{QStringLiteral("Inspect Intelligence"),4},std::pair{QStringLiteral("Storage settings"),5}}){auto* b=new QPushButton(entry.first,this);drill->addWidget(b);connect(b,&QPushButton::clicked,this,[this,index=entry.second]{if(navigate)navigate(index);});}auto* rule_button=new QPushButton(QStringLiteral("Inspect selected alert source"),this);rule_button->setObjectName(QStringLiteral("socInspectRules"));drill->addWidget(rule_button);connect(rule_button,&QPushButton::clicked,this,[this]{if(inspect_rules)inspect_rules(source_->currentIndex());});layout->addLayout(drill);}
         for(auto* combo:{window_,metric_,direction_,source_,packet_source_})connect(combo,&QComboBox::currentIndexChanged,this,[this]{render();});
@@ -191,7 +193,33 @@ private:
         if(source_index==0){std::uint64_t previous{};if(s.active&&s.measured)for(const auto& row:s.series.rows()){const auto age=s.series.end()-row.end_ms;if(static_cast<double>(age)>span)continue;points.push_back({1.0-static_cast<double>(age)/span,static_cast<double>(row.delta.alerts),previous!=row.end_ms-row.duration_ms});previous=row.end_ms;}}
         else if(!sample.times.empty()){const auto bins=event_minutes(sample.times,minutes);for(std::size_t i=0;i<bins.size();++i)points.push_back({static_cast<double>(i)/static_cast<double>(bins.size()-1),static_cast<double>(bins[i]),false});}
         trend_->lines({source_index==0?QStringLiteral("Emitted / interval"):QStringLiteral("Sample rows / minute")},{std::move(points)},source_index==0?QStringLiteral("Live detector emissions · interval counts"):sample.times.empty()?QStringLiteral("No sampled event timestamps"):QStringLiteral("Sample counts / UTC minute · ends %1").arg(utc(*std::max_element(sample.times.begin(),sample.times.end()))));
+        const auto fmt=[](double v){return QString::number(v,'g',4);};
+        const auto section=[&](const anomaly::Report& report,const QString& name,const QString& unit,std::int64_t age_base,std::int64_t age_unit,const QString& age_suffix){
+            if(!report.baseline.sufficient)return QStringLiteral("%1: insufficient session-local baseline (%2 usable of %3 examined, need %4); nothing flagged").arg(name).arg(static_cast<qulonglong>(report.baseline.samples)).arg(static_cast<qulonglong>(report.examined)).arg(static_cast<qulonglong>(report.options.min_baseline));
+            QStringList out{QStringLiteral("%1: median %2 · MAD %3 · threshold %4 %5 · %6 examined · %7 flagged%8").arg(name).arg(fmt(report.baseline.median)).arg(fmt(report.baseline.mad)).arg(fmt(report.baseline.threshold)).arg(unit).arg(static_cast<qulonglong>(report.examined)).arg(static_cast<qulonglong>(report.flags.size())).arg(report.truncated?QStringLiteral(" · TRUNCATED"):QString{})};
+            std::size_t shown=0;
+            for(const auto& flag:report.flags){
+                if(shown>=2){out.append(QStringLiteral("  · … %1 more flagged").arg(static_cast<qulonglong>(report.flags.size()-shown)));break;}
+                const QString when=flag.at_ms>0?QStringLiteral("T-%1%2").arg((age_base-flag.at_ms)/age_unit).arg(age_suffix):QStringLiteral("index %1").arg(static_cast<qulonglong>(flag.index));
+                out.append(QStringLiteral("  · %1 · %2 %3 vs median %4%5").arg(when).arg(fmt(flag.value)).arg(unit).arg(fmt(flag.median)).arg(flag.median>0?QStringLiteral(" · %1× median").arg(fmt(flag.multiple)):QStringLiteral(" · zero baseline")));
+                ++shown;
+            }
+            return out.join(QLatin1Char('\n'));
+        };
+        QStringList screen{QStringLiteral("Anomaly screen · deterministic session-local robust baseline only: flag when value > median + max(6×MAD, 2×median, +1); no historical baseline, no new collection, no persistence")};
+        if(s.active&&s.measured){
+            const auto metric=metric_->currentIndex()?anomaly::Metric::packets_total:anomaly::Metric::bytes_total;
+            const auto end=static_cast<std::int64_t>(s.series.end());
+            screen.append(section(anomaly::screen_series(s.series,metric),QStringLiteral("Live ")+QString::fromLatin1(anomaly::metric_name(metric)),metric_->currentIndex()?QStringLiteral("packets/s"):QStringLiteral("bytes/s"),end,1000,QStringLiteral("s")));
+            screen.append(section(anomaly::screen_series(s.series,anomaly::Metric::alerts),QStringLiteral("Live ")+QString::fromLatin1(anomaly::metric_name(anomaly::Metric::alerts)),QStringLiteral("alerts/interval"),end,1000,QStringLiteral("s")));
+        }else screen.append(QStringLiteral("Live series: no active measured session; nothing screened"));
+        if(packet_source_->currentIndex()!=0){
+            if(h.packets.times.empty())screen.append(QStringLiteral("Retained packet sample: no sampled timestamps; nothing screened"));
+            else{const auto latest=*std::max_element(h.packets.times.begin(),h.packets.times.end());screen.append(section(anomaly::screen_buckets(event_minutes(h.packets.times,minutes),latest),QStringLiteral("Retained packet sample"),QStringLiteral("packets/min"),latest,60000,QStringLiteral("min")));}
+        }
+        screen.append(QStringLiteral("Limitations: explainable screening aid, not a safety, coverage or intrusion verdict; screened values are part of their own baseline so sustained level shifts may not flag, while brief spikes against a stable baseline are the primary detection case; gradual trends inflate spread and may mask changes; single-unit blips against a zero baseline do not flag by design; flow summaries are cumulative session counters without a retained time series and are not screened; retained alert-history frequency is not screened in this increment"));
+        anomaly_->setText(screen.join(QLatin1Char('\n')));
     }
-    bool redacted_{};Snapshot data_;QCheckBox* pause_{};QPushButton* refresh_{};QLabel* stamp_{};std::array<QLabel*,6> cards_{},headlines_{};QComboBox *window_{},*metric_{},*direction_{},*source_{},*packet_source_{};Chart *rate_{},*distribution_{},*trend_{},*rules_{};
+    bool redacted_{};Snapshot data_;QCheckBox* pause_{};QPushButton* refresh_{};QLabel* stamp_{};std::array<QLabel*,6> cards_{},headlines_{};QComboBox *window_{},*metric_{},*direction_{},*source_{},*packet_source_{};Chart *rate_{},*distribution_{},*trend_{},*rules_{};QLabel* anomaly_{};
 };
 }
