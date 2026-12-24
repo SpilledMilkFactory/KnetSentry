@@ -6,6 +6,7 @@
 #include "normalized_dialog.hpp"
 #include "storage.hpp"
 #include "sigma_model.hpp"
+#include "rule_authoring_dialog.hpp"
 #include "table_copy_menu.hpp"
 #include "keyboard_navigation.hpp"
 #include <QStringList>
@@ -49,19 +50,20 @@ inline bool edit_rule_policy(QWidget* parent,RulePolicy& policy,bool active){
 }
 inline void show_imported_rule_review(QWidget* parent,Storage& storage){
     QDialog dialog(parent);dialog.setObjectName(QStringLiteral("importedRuleDialog"));dialog.setWindowTitle(QStringLiteral("Retained endpoint log rule review"));dialog.resize(1050,700);auto* layout=new QVBoxLayout(&dialog);
-    auto* note=new QLabel(QStringLiteral("Read-only review of retained, unexpired source records, 200 per page. One finding per matching retained record; duplicate imports are handled by the log store. Imported Sigma subset rules (session-local, never persisted) also match retained endpoint records; unsupported constructs are rejected with explicit reasons and licensing is acknowledged at import. No network activity, new alert persistence, identity binding or real-time endpoint visibility. Source claims are not proof of an attack. Use source record IDs in local log history; deletion/expiry removes review evidence."),&dialog);note->setWordWrap(true);layout->addWidget(note);
+    auto* note=new QLabel(QStringLiteral("Read-only review of retained, unexpired source records, 200 per page. One finding per matching retained record; duplicate imports are handled by the log store. Imported Sigma subset rules and analyst-authored custom rules (both session-local, never persisted) also match retained endpoint records; unsupported Sigma constructs are rejected with explicit reasons, licensing is acknowledged at import, and authored rules are validated and testable in the editor before saving. No network activity, new alert persistence, identity binding or real-time endpoint visibility. Source claims are not proof of an attack. Use source record IDs in local log history; deletion/expiry removes review evidence."),&dialog);note->setWordWrap(true);layout->addWidget(note);
     auto* status=new QLabel(&dialog);status->setWordWrap(true);status->setTextFormat(Qt::PlainText);layout->addWidget(status);
     auto* sigma_bar=new QHBoxLayout;
     auto* sigma_import=new QPushButton(QStringLiteral("Import Sigma rule (bounded subset)..."),&dialog);sigma_import->setObjectName(QStringLiteral("sigmaImportButton"));
-    auto* sigma_remove=new QPushButton(QStringLiteral("Remove selected imported rule"),&dialog);sigma_remove->setObjectName(QStringLiteral("sigmaRemoveButton"));
-    sigma_bar->addWidget(sigma_import);sigma_bar->addWidget(sigma_remove);layout->addLayout(sigma_bar);
-    auto* sigma_list=new QListWidget(&dialog);sigma_list->setObjectName(QStringLiteral("sigmaRuleList"));sigma_list->setMaximumHeight(90);sigma_list->setAccessibleName(QStringLiteral("Imported Sigma rules (session-local)"));layout->addWidget(sigma_list);
-    auto* table=new QTableWidget(0,8,&dialog);table->setObjectName(QStringLiteral("importedRuleTable"));table->setHorizontalHeaderLabels({QStringLiteral("Retained ID"),QStringLiteral("Rule ID / v1"),QStringLiteral("Source label"),QStringLiteral("Sender claim"),QStringLiteral("Outcome claim"),QStringLiteral("Reported time"),QStringLiteral("Record SHA-256"),QStringLiteral("Sigma rule matches")});table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setSelectionBehavior(QAbstractItemView::SelectRows);table->setSelectionMode(QAbstractItemView::SingleSelection);table->horizontalHeader()->setStretchLastSection(true);install_table_copy_menu(table);layout->addWidget(table);
+    auto* author_button=new QPushButton(QStringLiteral("Author custom rule..."),&dialog);author_button->setObjectName(QStringLiteral("authorRuleButton"));
+    auto* sigma_remove=new QPushButton(QStringLiteral("Remove selected custom rule"),&dialog);sigma_remove->setObjectName(QStringLiteral("sigmaRemoveButton"));
+    sigma_bar->addWidget(sigma_import);sigma_bar->addWidget(author_button);sigma_bar->addWidget(sigma_remove);layout->addLayout(sigma_bar);
+    auto* sigma_list=new QListWidget(&dialog);sigma_list->setObjectName(QStringLiteral("sigmaRuleList"));sigma_list->setMaximumHeight(90);sigma_list->setAccessibleName(QStringLiteral("Custom rules (imported Sigma and analyst-authored, session-local)"));layout->addWidget(sigma_list);
+    auto* table=new QTableWidget(0,8,&dialog);table->setObjectName(QStringLiteral("importedRuleTable"));table->setHorizontalHeaderLabels({QStringLiteral("Retained ID"),QStringLiteral("Rule ID / v1"),QStringLiteral("Source label"),QStringLiteral("Sender claim"),QStringLiteral("Outcome claim"),QStringLiteral("Reported time"),QStringLiteral("Record SHA-256"),QStringLiteral("Custom rule matches")});table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setSelectionBehavior(QAbstractItemView::SelectRows);table->setSelectionMode(QAbstractItemView::SingleSelection);table->horizontalHeader()->setStretchLastSection(true);install_table_copy_menu(table);layout->addWidget(table);
     auto* newest=new QPushButton(QStringLiteral("Review newest page"),&dialog);auto* older=new QPushButton(QStringLiteral("Older source page"),&dialog);layout->addWidget(newest);layout->addWidget(older);auto* normalized=new QPushButton(QStringLiteral("Preview normalized log finding..."),&dialog);layout->addWidget(normalized);auto* close=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);layout->addWidget(close);QObject::connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     std::int64_t cursor=0,current_before=0;const auto policy=storage.rule_policy;std::vector<std::optional<events::Event>> projections;
     const auto refresh_sigma=[&]{
         sigma_list->clear();
-        for(const auto& rule:storage.imported_rules)sigma_list->addItem(QStringLiteral("%1 — %2 [%3]").arg(QString::fromStdString(rule.key),QString::fromStdString(rule.title),QString::fromStdString(rule.license)));
+        for(const auto& rule:storage.imported_rules)sigma_list->addItem(QStringLiteral("%1 — %2 [%3] (%4)").arg(QString::fromStdString(rule.key),QString::fromStdString(rule.title),QString::fromStdString(rule.license),QString::fromStdString(rule.source)));
         sigma_remove->setEnabled(!storage.imported_rules.empty());
     };
     const auto load=[&](std::int64_t before){
@@ -93,7 +95,7 @@ inline void show_imported_rule_review(QWidget* parent,Storage& storage){
         }
         if(!page.rows.empty())cursor=page.rows.back().id;
         older->setEnabled(page.more&&cursor>0);table->resizeColumnsToContents();
-        status->setText(QStringLiteral("%1 review findings / %2 source records examined · %3 · %4 imported Sigma rules (session-local) · no match is not a safety verdict")
+        status->setText(QStringLiteral("%1 review findings / %2 source records examined · %3 · %4 custom rules (session-local) · no match is not a safety verdict")
             .arg(table->rowCount()).arg(static_cast<qulonglong>(page.rows.size()))
             .arg(page.more?QStringLiteral("more source pages available"):QStringLiteral("end of page set"))
             .arg(static_cast<qulonglong>(storage.imported_rules.size())));
@@ -147,11 +149,12 @@ inline void show_imported_rule_review(QWidget* parent,Storage& storage){
         if(preview.exec()==QDialog::Accepted){refresh_sigma();load(current_before);}
     };
     QObject::connect(sigma_import,&QPushButton::clicked,&dialog,[&]{import_sigma();});
+    QObject::connect(author_button,&QPushButton::clicked,&dialog,[&]{if(show_rule_authoring(&dialog,storage)){refresh_sigma();load(current_before);}});
     QObject::connect(sigma_remove,&QPushButton::clicked,&dialog,[&]{
         const int row=sigma_list->currentRow();
-        if(row<0||static_cast<std::size_t>(row)>=storage.imported_rules.size()){status->setText(QStringLiteral("Select an imported rule first."));return;}
+        if(row<0||static_cast<std::size_t>(row)>=storage.imported_rules.size()){status->setText(QStringLiteral("Select a custom rule first."));return;}
         storage.imported_rules.erase(storage.imported_rules.begin()+row);
-        status->setText(QStringLiteral("Imported rule removed (session-local)."));refresh_sigma();load(current_before);
+        status->setText(QStringLiteral("Custom rule removed (session-local)."));refresh_sigma();load(current_before);
     });
     QObject::connect(table,&QTableWidget::itemSelectionChanged,&dialog,[&]{
         const int row=table->currentRow();
