@@ -26,7 +26,7 @@ Search search(const Request& request,const std::atomic_bool& stop){
         if(stop.load()){result.cancelled=true;break;}
         const auto src=in.source;
         if(!needed(q,src)&&!(src==Source::history&&needed(q,Source::incident))&&!(src==Source::imported_log&&needed(q,Source::imported_finding)))continue;
-        Coverage c{in.label,"Read bounded sample",0,false};bool missing=false;
+        Coverage c{in.label,"Read bounded sample",0,false};bool missing=false;c.source=src;
         if(!in.available||!safe_file(in.path,missing)){
             c.status=in.available&&missing?"Not present (no retained store or removed)":"Unavailable / unsafe store";c.partial=!(in.available&&missing);result.coverage.push_back(std::move(c));continue;
         }

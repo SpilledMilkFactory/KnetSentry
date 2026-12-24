@@ -3,9 +3,10 @@
 #pragma once
 #include "event_explorer.hpp"
 #include "storage_db.hpp"
+#include <optional>
 namespace ks::explorer {
 struct Input { Source source; std::string path,label; bool available{}; };
-struct Coverage { std::string label,status; std::size_t examined{}; bool partial{}; };
+struct Coverage { std::string label,status; std::size_t examined{}; bool partial{}; std::optional<Source> source{}; };
 struct Search { std::vector<Event> rows; std::vector<Coverage> coverage; bool cancelled{}; };
 struct Request {
     Filter filter; std::vector<Input> inputs;
