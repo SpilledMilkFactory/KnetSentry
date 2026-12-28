@@ -17,4 +17,7 @@ struct ScopedSnapshot { std::string scope; Snapshot snapshot; };
 std::vector<ScopedSnapshot> explore_inventory(const std::string& path,std::int64_t cutoff,std::int64_t through,bool& partial,std::string& error);
 bool prune_snapshots(const std::string& path, std::int64_t cutoff, std::string& error);
 std::optional<Snapshot> load_snapshot(const std::string& path, const std::string& scope, std::string& error);
+// Segment scopes whose retained provenance claim names the session (newest first, at most
+// three so ambiguity is detectable). A claim is not verified identity.
+std::vector<std::string> segment_scopes_for_session(const std::string& path, const std::string& session_id, std::string& error);
 }

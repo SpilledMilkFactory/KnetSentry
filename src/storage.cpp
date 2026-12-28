@@ -264,6 +264,20 @@ std::vector<Snapshot> Storage::capture_sessions(QString& error) const {
     auto rows=recent_capture_sessions(path.toUtf8().toStdString(),index_days ? QDateTime::currentMSecsSinceEpoch()-static_cast<qint64>(index_days)*86400000 : 0,message);
     error=QString::fromStdString(message); return rows;
 }
+QString Storage::session_segment_suggestion(const QString& session_id, QString& error) const {
+    error.clear();
+    const auto path=capture_provenance_path();
+    if(path.isEmpty()||QFileInfo(path).isSymLink()){error=QStringLiteral("Capture provenance storage unavailable");return {};}
+    if(!QFileInfo::exists(path))return {};
+    std::string message;
+    const auto scopes=segment_scopes_for_session(path.toUtf8().toStdString(),session_id.toStdString(),message);
+    if(!message.empty()){error=QString::fromStdString(message);return {};}
+    if(scopes.size()>1u){error=QStringLiteral("Multiple segment records claim this session; choose the segment manually");return {};}
+    if(scopes.empty())return {};
+    const auto name=QString::fromStdString(scopes.front()).mid(8); // strip the "segment:" scope prefix
+    if(!audit::valid_segment(name.toStdString())){error=QStringLiteral("Provenance claim is not a valid completed-capture identity");return {};}
+    return name;
+}
 Storage::~Storage() { stop_recording(); finish_evidence(); }
 namespace {
 QString alias_setting(const QString& key) {
@@ -395,13 +409,18 @@ bool Storage::remove_expired_capture(const QFileInfo& file) {
     std::string error;
     const auto path=audit_path();
     const auto pinned=path.isEmpty()?std::vector<std::string>{}:audit::protected_segments(path.toUtf8().toStdString(),error);
-    const bool blocked=path.isEmpty()||!error.empty()||retention_held()||
+    std::string hold_error;
+    const auto history=alert_history_path();
+    // Any evidence association of an active incident naming this segment holds it; the
+    // check fails closed when the history ledger is present but unreadable.
+    const bool evidence_hold=!history.isEmpty()&&QFileInfo::exists(history)&&audit::segment_incident_hold(history.toUtf8().toStdString(),name.toStdString(),hold_error);
+    const bool blocked=path.isEmpty()||!error.empty()||retention_held()||evidence_hold||
         std::find(pinned.begin(),pinned.end(),name.toStdString())!=pinned.end()||
         (evidence_job_.valid()&&evidence_request_.segment==name)||
         std::any_of(evidence_queue_.begin(),evidence_queue_.end(),[&](const auto& item){return item.segment==name;});
     if(blocked) {
         if(!retention_reported_)audit_event(audit::Kind::retention_refused);
-        retention_reported_=true;retention_status_=QStringLiteral("Raw retention held: protected/pending evidence, active incident or unavailable ledger");return false;
+        retention_reported_=true;retention_status_=QStringLiteral("Raw retention held: protected/pending/associated evidence, active incident or unavailable ledger");return false;
     }
     if(!remove_capture(file))return false;
     audit_event(audit::Kind::capture_removed);return true;

@@ -70,6 +70,9 @@ public:
     bool retention_held() const;
     bool save_capture_provenance(const QString& key, const QByteArray& json);
     std::vector<Snapshot> capture_sessions(QString& error) const;
+    // Unique segment name whose retained provenance record claims the session, or empty.
+    // A provenance claim is not verified identity; ambiguity is refused with an error.
+    QString session_segment_suggestion(const QString& session_id, QString& error) const;
     QString output_path(const Volume& v, bool is_raw) const { return folder(v, is_raw, false); }
     int discovery_minutes{2};
     bool repeat_discovery{true};

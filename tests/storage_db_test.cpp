@@ -101,6 +101,24 @@ int main(int argc,char** argv) {
     check(sqlite3_finalize(integrity) == SQLITE_OK);
     check(sqlite3_close(readonly) == SQLITE_OK);
     std::cout << "SQLite read-only integrity_check: ok\n";
+    // Provenance segment claims: bounded json_extract lookup, ambiguity and malformed rows.
+    {
+        const auto provenance=(path / "provenance.sqlite").string();
+        const auto session="00000000-0000-4000-8000-000000000031";
+        check(ks::save_snapshot(provenance,"segment:capture-00000000-0000-4000-8000-000000000041.pcap",{100,R"({"session_id":"00000000-0000-4000-8000-000000000031","completed_pcap":"capture-00000000-0000-4000-8000-000000000041.pcap","finalized_utc":"2026-01-01T00:00:01.000Z"})"},0,error));
+        check(ks::save_snapshot(provenance,"session:00000000-0000-4000-8000-000000000031",{200,R"({"session_id":"00000000-0000-4000-8000-000000000031","state":"stopped"})"},0,error));
+        check(ks::save_snapshot(provenance,"segment:capture-00000000-0000-4000-8000-000000000042.pcap",{300,"not json at all"},0,error));
+        auto claims=ks::segment_scopes_for_session(provenance,session,error);
+        check(error.empty()&&claims.size()==1u&&claims.front()=="segment:capture-00000000-0000-4000-8000-000000000041.pcap");
+        check(ks::save_snapshot(provenance,"segment:capture-00000000-0000-4000-8000-000000000043.pcap",{400,R"({"session_id":"00000000-0000-4000-8000-000000000031","completed_pcap":"capture-00000000-0000-4000-8000-000000000043.pcap"})"},0,error));
+        claims=ks::segment_scopes_for_session(provenance,session,error);
+        check(error.empty()&&claims.size()==2u&&claims.front()=="segment:capture-00000000-0000-4000-8000-000000000043.pcap");
+        claims=ks::segment_scopes_for_session(provenance,"00000000-0000-4000-8000-000000000099",error);
+        check(error.empty()&&claims.empty());
+        claims=ks::segment_scopes_for_session(provenance,"short",error);
+        check(claims.empty()&&!error.empty());
+        std::cout << "Provenance segment claims, ambiguity and malformed-row isolation: PASS\n";
+    }
     const auto history=(path / "software.sqlite").string();
     const ks::SoftwareRow first{100,"scan-a-22","10.77.0.2","TCP inspection",22,"Open","SSH","openbsd","openssh","9.2p1","Synthetic SSH banner"};
     auto newer=first;newer.at=200;newer.id="scan-b-22";newer.address="10.77.0.3";newer.version="9.3p1";
@@ -218,7 +236,7 @@ int main(int argc,char** argv) {
     check(ks::prune_oldest_history(alerts,removed,error)&&removed==100u&&ks::append_alert_history(alerts,{overflow},error));
     std::cout<<"Persistent alert identity, atomic retries, privacy refusal, incident transitions/reopen, active protection, retention and pagination: PASS\n";
 
-    // M11.1 incident case management: severity defaults, validated case-field updates, v1->v2 migration.
+    // M11.1 incident case management: severity defaults, validated case-field updates, v1->v3 migration.
     {
         const auto cases=(path/"incident_cases.sqlite").string();
         const auto legacy_event=case_event("00000000-0000-4000-8000-000000000011",ks::LiveRule::legacy,1u);
@@ -245,7 +263,7 @@ int main(int argc,char** argv) {
         check(std::string(ks::incident_severity_title(ks::IncidentSeverity::critical))=="Critical");
         check(!ks::transition_incident(cases,key,version+1,ks::IncidentState::resolved,1767225702000LL,error));
         check(ks::transition_incident(cases,key,version+1,ks::IncidentState::open,1767225702000LL,error));
-        // v1 -> v2 migration: build a version-1 database with the original schema.
+        // v1 -> v3 migration: build a version-1 database with the original schema.
         const auto legacy_db=(path/"incident_v1.sqlite").string();
         {
             sqlite3* raw=nullptr;check(sqlite3_open(legacy_db.c_str(),&raw)==SQLITE_OK);
@@ -279,11 +297,117 @@ int main(int argc,char** argv) {
         {
             sqlite3* raw=nullptr;check(sqlite3_open_v2(legacy_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
             sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
-            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==2);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==3);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
         }
         check(ks::transition_incident(legacy_db,v1_key,1,ks::IncidentState::open,1767225900000LL,error));
         check(!ks::audit::no_active_incidents(legacy_db,error)); // open incident holds automatic raw deletion
-        std::cout<<"Incident case fields, severity defaults, validated updates and v1->v2 schema migration: PASS\n";
+        std::cout<<"Incident case fields, severity defaults, validated updates and v1->v3 schema migration: PASS\n";
+    }
+
+    // M11.2 evidence association and preservation: provenance + integrity snapshots, custody holds, v2->v3 migration.
+    {
+        const auto evidence_db=(path/"incident_evidence.sqlite").string();
+        const auto segment="capture-00000000-0000-4000-8000-000000000021.pcap";
+        const auto segment_b="capture-00000000-0000-4000-8000-000000000022.pcap";
+        check(ks::append_alert_history(evidence_db,{case_event("00000000-0000-4000-8000-000000000013",ks::LiveRule::tcp_ports,3u)},error));
+        auto view=ks::read_alert_history(evidence_db);
+        check(view.error.empty()&&view.rows.size()==1u);
+        const auto key=view.rows.front().key;
+        const auto digest=std::string(64,'a');
+        check(ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment,7,1767226000000LL,digest,1000,1,true,error));
+        check(ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::segment_artifact,segment,0,1767226001000LL,"",0,0,false,error));
+        auto rows=ks::read_incident_evidence(evidence_db,key,error);
+        check(error.empty()&&rows.size()==2u);
+        check(rows[0].kind==ks::EvidenceKind::packet_record&&rows[0].segment==segment&&rows[0].ordinal==7&&rows[0].added_ms==1767226000000LL&&rows[0].digest==digest&&rows[0].bytes==1000&&rows[0].check_state==1&&rows[0].pinned);
+        check(rows[1].kind==ks::EvidenceKind::segment_artifact&&rows[1].ordinal==0&&rows[1].digest.empty()&&rows[1].bytes==0&&rows[1].check_state==0&&!rows[1].pinned);
+        check(std::string(ks::incident_evidence_kind_title(ks::EvidenceKind::packet_record))=="Packet record");
+        check(std::string(ks::incident_evidence_kind_title(ks::EvidenceKind::segment_artifact))=="Segment artifact");
+        // duplicate and invalid associations are refused
+        check(!ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment,7,1767226002000LL,digest,1000,1,true,error));
+        check(!ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,"capture-x.pcap",7,1767226002000LL,"",0,0,false,error));
+        check(!ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment,0,1767226002000LL,"",0,0,false,error));
+        check(!ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::segment_artifact,segment,5,1767226002000LL,"",0,0,false,error));
+        check(!ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment,8,1767226002000LL,std::string(63,'a'),1000,1,false,error));
+        check(!ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment,8,1767226002000LL,std::string(64,'g'),1000,1,false,error));
+        check(!ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment,8,1767226002000LL,digest,10,1,false,error));
+        check(!ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment,8,1767226002000LL,digest,1000,5,false,error));
+        check(!ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment,8,1767226002000LL,"",0,0,true,error));
+        check(!ks::associate_incident_evidence(evidence_db,0,ks::EvidenceKind::packet_record,segment,8,1767226002000LL,"",0,0,false,error));
+        check(!ks::associate_incident_evidence(evidence_db,9999,ks::EvidenceKind::packet_record,segment,8,1767226002000LL,"",0,0,false,error));
+        check(!ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment,8,0,"",0,0,false,error));
+        // per-incident bound: 64 associations maximum
+        for(std::int64_t ord=8;ord<70;++ord)check(ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment,ord,1767226003000LL+ord,"",0,0,false,error));
+        rows=ks::read_incident_evidence(evidence_db,key,error);
+        check(error.empty()&&rows.size()==ks::incident_evidence_limit);
+        check(!ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment,70,1767226004000LL,"",0,0,false,error));
+        // removal is explicit; removing a missing association is refused
+        check(ks::remove_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment,7,error));
+        check(!ks::remove_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment,7,error));
+        rows=ks::read_incident_evidence(evidence_db,key,error);
+        check(error.empty()&&rows.size()==ks::incident_evidence_limit-1u);
+        auto bad_read=ks::read_incident_evidence(evidence_db,0,error);
+        check(bad_read.empty()&&!error.empty());
+        // custody hold: any association naming a segment holds it while the incident is active
+        check(ks::associate_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment_b,3,1767226005000LL,"",0,0,false,error));
+        check(!ks::audit::segment_incident_hold(evidence_db,segment,error)&&!ks::audit::segment_incident_hold(evidence_db,segment_b,error));
+        check(ks::transition_incident(evidence_db,key,0,ks::IncidentState::open,1767226010000LL,error));
+        check(ks::audit::segment_incident_hold(evidence_db,segment,error));
+        check(ks::audit::segment_incident_hold(evidence_db,segment_b,error));
+        check(ks::transition_incident(evidence_db,key,1,ks::IncidentState::resolved,1767226011000LL,error));
+        check(!ks::audit::segment_incident_hold(evidence_db,segment,error)&&!ks::audit::segment_incident_hold(evidence_db,segment_b,error));
+        check(ks::transition_incident(evidence_db,key,2,ks::IncidentState::open,1767226012000LL,error));
+        check(ks::audit::segment_incident_hold(evidence_db,segment_b,error));
+        check(ks::remove_incident_evidence(evidence_db,key,ks::EvidenceKind::packet_record,segment_b,3,error));
+        check(!ks::audit::segment_incident_hold(evidence_db,segment_b,error));
+        check(ks::audit::segment_incident_hold(evidence_db,"bad",error)&&!error.empty());
+        check(ks::audit::segment_incident_hold((path/"missing-history.sqlite").string(),segment,error)&&!error.empty());
+        // deleting the incident row cascades its associations
+        check(ks::transition_incident(evidence_db,key,3,ks::IncidentState::resolved,1767226013000LL,error));
+        check(ks::delete_history_row(evidence_db,key,4,error));
+        rows=ks::read_incident_evidence(evidence_db,key,error);
+        check(error.empty()&&rows.empty());
+        check(!ks::audit::segment_incident_hold(evidence_db,segment,error));
+        // v2 -> v3 migration: build a version-2 database with the case-field schema.
+        const auto v2_db=(path/"incident_evidence_v2.sqlite").string();
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(v2_db.c_str(),&raw)==SQLITE_OK);
+            const char* v2_schema="CREATE TABLE alert_history(id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, alert_id INTEGER NOT NULL, started_ms INTEGER NOT NULL, "
+                "rule TEXT NOT NULL, source TEXT NOT NULL, destination TEXT NOT NULL, vlan INTEGER NOT NULL, transport INTEGER NOT NULL, "
+                "threshold_count INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL, evidence TEXT NOT NULL, constituent_a INTEGER NOT NULL, constituent_b INTEGER NOT NULL, "
+                "state INTEGER NOT NULL DEFAULT 0 CHECK(state BETWEEN 0 AND 3), version INTEGER NOT NULL DEFAULT 0, "
+                "severity INTEGER NOT NULL DEFAULT 1 CHECK(severity BETWEEN 0 AND 3), owner TEXT NOT NULL DEFAULT '', "
+                "description TEXT NOT NULL DEFAULT '', updated_ms INTEGER NOT NULL DEFAULT 0, UNIQUE(session,alert_id));"
+                "CREATE TABLE incident_events(alert_key INTEGER NOT NULL REFERENCES alert_history(id) ON DELETE CASCADE, "
+                "sequence INTEGER NOT NULL, at_ms INTEGER NOT NULL, state INTEGER NOT NULL CHECK(state BETWEEN 1 AND 3), PRIMARY KEY(alert_key,sequence));"
+                "INSERT INTO alert_history(session,alert_id,started_ms,rule,source,destination,vlan,transport,threshold_count,elapsed_ms,evidence,constituent_a,constituent_b,state,version,severity,owner,description,updated_ms) "
+                "VALUES('00000000-0000-4000-8000-000000000014',9,1767225600000,'Many TCP destination ports','10.77.0.20','10.77.0.50',0,6,2,1000,"
+                "'Accepted packet ordinal 1 at 1000 ms: 10.77.0.20 -> 10.77.0.50, destination port 443',0,0,0,0,2,'analyst-3','Prior case',1767225500000);"
+                "PRAGMA application_id=1263741000; PRAGMA user_version=2;";
+            char* err=nullptr;check(sqlite3_exec(raw,v2_schema,nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        auto v2_view=ks::read_alert_history(v2_db);
+        check(v2_view.error.empty()&&v2_view.rows.size()==1u&&v2_view.rows.front().owner=="analyst-3");
+        const auto v2_key=v2_view.rows.front().key;
+        auto v2_rows=ks::read_incident_evidence(v2_db,v2_key,error);
+        check(error.empty()&&v2_rows.empty()); // no association table before schema v3
+        check(!ks::audit::segment_incident_hold(v2_db,segment,error));
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open_v2(v2_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
+            sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==2);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        check(ks::associate_incident_evidence(v2_db,v2_key,ks::EvidenceKind::segment_artifact,segment,0,1767226100000LL,"",0,0,false,error)); // write migrates
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open_v2(v2_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
+            sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==3);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        auto v3_view=ks::read_alert_history(v2_db);
+        check(v3_view.error.empty()&&v3_view.rows.size()==1u&&v3_view.rows.front().rule=="Many TCP destination ports"&&v3_view.rows.front().owner=="analyst-3"&&v3_view.rows.front().description=="Prior case");
+        auto v3_rows=ks::read_incident_evidence(v2_db,v2_key,error);
+        check(error.empty()&&v3_rows.size()==1u&&v3_rows.front().kind==ks::EvidenceKind::segment_artifact&&v3_rows.front().segment==segment);
+        std::cout<<"Incident evidence associations, integrity snapshots, custody holds and v2->v3 schema migration: PASS\n";
     }
     fs::remove_all(path);
     std::cout << "SQLite snapshot persistence, monotonic replacement, retention and write refusal: PASS\n";

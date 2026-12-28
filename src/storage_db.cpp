@@ -87,6 +87,23 @@ std::optional<Snapshot> load_snapshot(const std::string& path, const std::string
     if (!text || size < 0 || size > 2 * 1024 * 1024) { error = "Invalid snapshot"; return {}; }
     return Snapshot{sqlite3_column_int64(stmt.get(), 0), std::string(reinterpret_cast<const char*>(text), static_cast<std::size_t>(size))};
 }
+std::vector<std::string> segment_scopes_for_session(const std::string& path, const std::string& session_id, std::string& error) {
+    error.clear(); std::vector<std::string> rows;
+    if (session_id.size() != 36u) { error = "Invalid session identity"; return rows; }
+    auto db = open(path, SQLITE_OPEN_READONLY, error); if (!db) return rows;
+    sqlite3_db_config(db.get(), SQLITE_DBCONFIG_DEFENSIVE, 1, nullptr); sqlite3_db_config(db.get(), SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, nullptr);
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    sqlite3_progress_handler(db.get(), 1000, [](void* ptr) { return std::chrono::steady_clock::now() >= *static_cast<std::chrono::steady_clock::time_point*>(ptr) ? 1 : 0; }, &deadline);
+    auto stmt = prepare(db.get(), "SELECT scope FROM inventory WHERE scope LIKE 'segment:%' AND json_valid(snapshot) AND json_extract(snapshot,'$.session_id')=? ORDER BY updated DESC LIMIT 3", error);
+    if (!stmt || !bind_text(stmt.get(), 1, session_id)) { if (error.empty()) error = "Provenance query failed"; return {}; }
+    int rc; while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+        const auto* scope = sqlite3_column_text(stmt.get(), 0); const auto size = sqlite3_column_bytes(stmt.get(), 0);
+        if (!scope || size < 1 || size > 1024) { error = "Invalid inventory scope"; return {}; }
+        rows.emplace_back(reinterpret_cast<const char*>(scope), static_cast<std::size_t>(size));
+    }
+    if (rc != SQLITE_DONE) { error = sqlite3_errmsg(db.get()); return {}; }
+    return rows;
+}
 std::vector<Snapshot> recent_capture_sessions(const std::string& path, std::int64_t cutoff, std::string& error) {
     error.clear(); std::vector<Snapshot> rows;
     auto db = open(path, SQLITE_OPEN_READONLY, error); if (!db) return rows;
