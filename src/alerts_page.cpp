@@ -26,6 +26,7 @@
 #include <QPushButton>
 #include <QPlainTextEdit>
 #include <QFontMetrics>
+#include <QFormLayout>
 #include <QSignalBlocker>
 #include <QStorageInfo>
 #include <QTableWidget>
@@ -148,11 +149,11 @@ void AlertsPage::flush_history(bool final) {
 void AlertsPage::show_history() {
     QDialog dialog(this); dialog.setWindowTitle(QStringLiteral("Persistent alert history and incidents")); dialog.resize(1250,700);
     auto* layout=new QVBoxLayout(&dialog);
-    auto* note=new QLabel(QStringLiteral("Locally stored transport review alerts only. Incident state is an operator decision, not proof of compromise. IDs and evidence ordinals belong to the original session, not saved Traffic. Open incidents hold automatic raw deletion; indexed metadata is not pinned. Limit 4096 alerts; active incidents protected. Explicit deletion of alert-only or resolved rows also removes their transition history. Up to 64 most recent transitions per incident; no automatic deletion of alert rows."),&dialog);
+    auto* note=new QLabel(QStringLiteral("Locally stored transport review alerts only. Incident state, severity, ownership and description are operator case decisions, not proof of compromise; case-field edits are saved to the retained history and recorded in the operational journal. IDs and evidence ordinals belong to the original session, not saved Traffic. Open incidents hold automatic raw deletion; indexed metadata is not pinned. Limit 4096 alerts; active incidents protected. Explicit deletion of alert-only or resolved rows also removes their transition history. Up to 64 most recent transitions per incident; no automatic deletion of alert rows."),&dialog);
     note->setWordWrap(true);layout->addWidget(note);
     auto* status=new QLabel(&dialog); status->setWordWrap(true); status->setObjectName(QStringLiteral("alertHistoryStatus"));layout->addWidget(status);
-    auto* table=new QTableWidget(0,8,&dialog);table->setObjectName(QStringLiteral("alertHistoryTable"));install_table_copy_menu(table);
-    table->setHorizontalHeaderLabels({QStringLiteral("History ID"),QStringLiteral("State"),QStringLiteral("Rule (review)"),QStringLiteral("Source"),QStringLiteral("Destination"),QStringLiteral("VLAN"),QStringLiteral("Transport"),QStringLiteral("Session started UTC")});
+    auto* table=new QTableWidget(0,10,&dialog);table->setObjectName(QStringLiteral("alertHistoryTable"));install_table_copy_menu(table);
+    table->setHorizontalHeaderLabels({QStringLiteral("History ID"),QStringLiteral("State"),QStringLiteral("Rule (review)"),QStringLiteral("Source"),QStringLiteral("Destination"),QStringLiteral("VLAN"),QStringLiteral("Transport"),QStringLiteral("Session started UTC"),QStringLiteral("Severity"),QStringLiteral("Owner")});
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setSelectionBehavior(QAbstractItemView::SelectRows);table->setSelectionMode(QAbstractItemView::SingleSelection);table->setAlternatingRowColors(true);table->horizontalHeader()->setStretchLastSection(true);table->setColumnWidth(2,280);layout->addWidget(table,1);
     auto* details=new QPlainTextEdit(&dialog);details->setReadOnly(true);details->setObjectName(QStringLiteral("alertHistoryDetails"));layout->addWidget(details,1);
     auto* controls=new QHBoxLayout;auto* newest=new QPushButton(QStringLiteral("Refresh / newest"),&dialog);auto* older=new QPushButton(QStringLiteral("Older"),&dialog);
@@ -160,7 +161,8 @@ void AlertsPage::show_history() {
     auto* investigate=new QPushButton(QStringLiteral("Investigating"),&dialog);investigate->setObjectName(QStringLiteral("investigateHistoryIncident"));
     auto* resolve=new QPushButton(QStringLiteral("Resolve"),&dialog);resolve->setObjectName(QStringLiteral("resolveHistoryIncident"));
     auto* remove=new QPushButton(QStringLiteral("Delete selected history"),&dialog);remove->setObjectName(QStringLiteral("deleteHistoryAlert"));
-    for(auto* button:{newest,older,open_button,investigate,resolve,remove}) controls->addWidget(button);
+    auto* edit_case=new QPushButton(QStringLiteral("Edit case fields..."),&dialog);edit_case->setObjectName(QStringLiteral("editHistoryCaseFields"));
+    for(auto* button:{newest,older,open_button,investigate,resolve,edit_case,remove}) controls->addWidget(button);
     layout->addLayout(controls);
     auto* vulnerability=new QPushButton(QStringLiteral("Research local vulnerability context..."),&dialog);vulnerability->setObjectName(QStringLiteral("researchHistoryVulnerability"));layout->addWidget(vulnerability);
     auto* prune=new QPushButton(QStringLiteral("Prune oldest 100 alert-only / resolved rows..."),&dialog);layout->addWidget(prune);
@@ -170,13 +172,16 @@ void AlertsPage::show_history() {
     const auto select=[&] {
         const auto* row=selected(); const auto state=row?row->state:IncidentState::unassigned;
         vulnerability->setEnabled(row!=nullptr);
+        edit_case->setEnabled(row!=nullptr);
         open_button->setEnabled(row&&(state==IncidentState::unassigned||state==IncidentState::resolved||state==IncidentState::investigating));
         investigate->setEnabled(row&&state==IncidentState::open);resolve->setEnabled(row&&(state==IncidentState::open||state==IncidentState::investigating));remove->setEnabled(row&&(state==IncidentState::unassigned||state==IncidentState::resolved));
         if(!row){details->clear();return;}
         auto text=QStringLiteral("Session %1 · alert %2 · threshold %3 · elapsed %4 ms\n%5").arg(QString::fromStdString(row->session),number_text(row->alert_id),QString::number(row->count),number_text(row->elapsed_ms),QString::fromStdString(row->evidence));
+        text+=QStringLiteral("\nSeverity %1 · owner %2 · case fields updated %3").arg(QString::fromLatin1(incident_severity_title(row->severity)),row->owner.empty()?QStringLiteral("unassigned"):QString::fromStdString(row->owner),row->updated_ms>0?QDateTime::fromMSecsSinceEpoch(row->updated_ms,QTimeZone::utc()).toString(Qt::ISODateWithMs):QStringLiteral("never"));
+        if(!row->description.empty())text+=QStringLiteral("\nDescription: %1").arg(QString::fromStdString(row->description));
         if(row->constituent_a)text+=QStringLiteral("\nConstituent session alert IDs %1 and %2; supporting summaries may be absent or deleted. Overlapping behavior, not independent attacks.").arg(number_text(row->constituent_a),number_text(row->constituent_b));
         std::string error;const auto events=read_incident_events(storage_.alert_history_path().toUtf8().toStdString(),row->key,error);
-        text+=QStringLiteral("\nIncident transitions (newest first; %1 total, %2 retained):").arg(QString::number(static_cast<qlonglong>(row->version)),number_text(events.size()));
+        text+=QStringLiteral("\nIncident transitions (newest first; %1 retained · case revision %2):").arg(number_text(events.size()),QString::number(static_cast<qlonglong>(row->version)));
         for(const auto& event:events)text+=QStringLiteral("\n%1 · %2 · %3").arg(QString::number(static_cast<qlonglong>(event.sequence)),QDateTime::fromMSecsSinceEpoch(event.at,QTimeZone::utc()).toString(Qt::ISODateWithMs),QString::fromLatin1(incident_state_title(event.state)));
         if(!error.empty())text+=QStringLiteral("\nTransition read error: ")+QString::fromStdString(error);
         details->setPlainText(text);
@@ -185,13 +190,38 @@ void AlertsPage::show_history() {
         flush_history();cursor=before;const auto path=storage_.alert_history_path();
         if(path.isEmpty()) {page={};page.error="History storage unavailable";} else if(!QFileInfo::exists(path)) page={};else page=read_alert_history(path.toUtf8().toStdString(),before);
         const QSignalBlocker block(table);table->clearContents();table->setRowCount(static_cast<int>(page.rows.size()));int selected_row=-1;
-        for(std::size_t idx=0;idx<page.rows.size();++idx){const auto& row=page.rows[idx];const QStringList values{QString::number(static_cast<qlonglong>(row.key)),QString::fromLatin1(incident_state_title(row.state)),QString::fromStdString(row.rule),QString::fromStdString(row.source),QString::fromStdString(row.destination),row.vlan?QString::number(row.vlan):QStringLiteral("Untagged"),row.transport==6u?QStringLiteral("TCP"):QStringLiteral("UDP"),QDateTime::fromMSecsSinceEpoch(row.started_ms,QTimeZone::utc()).toString(Qt::ISODateWithMs)};for(int col=0;col<values.size();++col)table->setItem(static_cast<int>(idx),col,new QTableWidgetItem(values.at(col)));if(row.key==keep)selected_row=static_cast<int>(idx);}
+        for(std::size_t idx=0;idx<page.rows.size();++idx){const auto& row=page.rows[idx];const QStringList values{QString::number(static_cast<qlonglong>(row.key)),QString::fromLatin1(incident_state_title(row.state)),QString::fromStdString(row.rule),QString::fromStdString(row.source),QString::fromStdString(row.destination),row.vlan?QString::number(row.vlan):QStringLiteral("Untagged"),row.transport==6u?QStringLiteral("TCP"):QStringLiteral("UDP"),QDateTime::fromMSecsSinceEpoch(row.started_ms,QTimeZone::utc()).toString(Qt::ISODateWithMs),QString::fromLatin1(incident_severity_title(row.severity)),row.owner.empty()?QStringLiteral("—"):QString::fromStdString(row.owner)};for(int col=0;col<values.size();++col)table->setItem(static_cast<int>(idx),col,new QTableWidgetItem(values.at(col)));if(row.key==keep)selected_row=static_cast<int>(idx);}
         table->clearSelection();table->setCurrentItem(nullptr);if(selected_row>=0){table->setCurrentCell(selected_row,0);table->selectRow(selected_row);}older->setEnabled(page.more&&!page.rows.empty());
         status_message(status,page.error.empty()?StatusTone::notice:StatusTone::error,page.error.empty()?QStringLiteral("%1 rows (up to 200 per page). %2").arg(number_text(page.rows.size()),history_error_):QString::fromStdString(page.error));select();
     };
     const auto transition=[&](IncidentState state) {const auto* row=selected();if(!row)return;const auto key=row->key;std::string error;const auto path=storage_.alert_history_path(true);if(!transition_incident(path.toUtf8().toStdString(),key,row->version,state,QDateTime::currentMSecsSinceEpoch(),error)){status_message(status,StatusTone::error,QString::fromStdString(error));return;}storage_.audit_event(state==IncidentState::open?audit::Kind::incident_open:state==IncidentState::investigating?audit::Kind::incident_investigating:audit::Kind::incident_resolved,key);refresh(cursor,key);};
     connect(table,&QTableWidget::itemSelectionChanged,&dialog,select);connect(newest,&QPushButton::clicked,&dialog,[&]{const auto* row=selected();refresh(0,row?row->key:0);});connect(older,&QPushButton::clicked,&dialog,[&]{if(!page.rows.empty())refresh(page.rows.back().key,0);});
     connect(open_button,&QPushButton::clicked,&dialog,[&]{transition(IncidentState::open);});connect(investigate,&QPushButton::clicked,&dialog,[&]{transition(IncidentState::investigating);});connect(resolve,&QPushButton::clicked,&dialog,[&]{transition(IncidentState::resolved);});
+    connect(edit_case,&QPushButton::clicked,&dialog,[&]{
+        const auto* row=selected();if(!row)return;const auto retained=*row;
+        QDialog editor(&dialog);editor.setObjectName(QStringLiteral("incidentCaseEditor"));editor.setWindowTitle(QStringLiteral("Edit incident case fields"));editor.resize(580,320);
+        auto* elayout=new QVBoxLayout(&editor);
+        auto* enote=new QLabel(QStringLiteral("Severity, owner and description are operator case decisions saved to the retained alert history; the change is recorded in the operational journal. Lifecycle state transitions remain separate, validated and audited. Owner empty means unassigned."),&editor);enote->setWordWrap(true);elayout->addWidget(enote);
+        auto* form=new QFormLayout;
+        auto* severity_combo=new QComboBox(&editor);severity_combo->setObjectName(QStringLiteral("incidentSeverityCombo"));severity_combo->addItems({QStringLiteral("Low"),QStringLiteral("Medium"),QStringLiteral("High"),QStringLiteral("Critical")});severity_combo->setCurrentIndex(static_cast<int>(retained.severity));
+        auto* owner_edit=new QLineEdit(QString::fromStdString(retained.owner),&editor);owner_edit->setObjectName(QStringLiteral("incidentOwnerEdit"));owner_edit->setMaxLength(static_cast<int>(incident_owner_limit));owner_edit->setPlaceholderText(QStringLiteral("Unassigned (empty)"));
+        auto* description_edit=new QLineEdit(QString::fromStdString(retained.description),&editor);description_edit->setObjectName(QStringLiteral("incidentDescriptionEdit"));description_edit->setMaxLength(static_cast<int>(incident_description_limit));description_edit->setPlaceholderText(QStringLiteral("Optional single-line case summary"));
+        form->addRow(QStringLiteral("Severity"),severity_combo);form->addRow(QStringLiteral("Owner"),owner_edit);form->addRow(QStringLiteral("Description"),description_edit);elayout->addLayout(form);
+        auto* error_label=new QLabel(&editor);error_label->setWordWrap(true);error_label->setObjectName(QStringLiteral("incidentCaseError"));elayout->addWidget(error_label);
+        auto* ebuttons=new QDialogButtonBox(QDialogButtonBox::Cancel|QDialogButtonBox::Save,&editor);elayout->addWidget(ebuttons);
+        connect(ebuttons,&QDialogButtonBox::rejected,&editor,&QDialog::reject);
+        connect(ebuttons->button(QDialogButtonBox::Save),&QPushButton::clicked,&editor,[&]{
+            const auto severity=static_cast<IncidentSeverity>(severity_combo->currentIndex());
+            const auto owner=owner_edit->text().toStdString(),description=description_edit->text().toStdString();
+            if(!sigma::valid_text(owner,incident_owner_limit,true)||!sigma::valid_text(description,incident_description_limit,true)){error_label->setText(QStringLiteral("Owner and description must be single-line UTF-8 within their bounds."));return;}
+            std::string error;const auto path=storage_.alert_history_path(true);
+            if(!update_incident_fields(path.toUtf8().toStdString(),retained.key,retained.version,severity,owner,description,QDateTime::currentMSecsSinceEpoch(),error)){error_label->setText(QString::fromStdString(error));return;}
+            storage_.audit_event(audit::Kind::incident_case_updated,retained.key);
+            editor.accept();refresh(cursor,retained.key);
+        });
+        prepare_accessible_dialog(&editor);
+        editor.exec();
+    });
     connect(remove,&QPushButton::clicked,&dialog,[&]{const auto* row=selected();if(!row)return;const auto key=row->key,version=row->version;if(QMessageBox::question(&dialog,QStringLiteral("Delete history"),QStringLiteral("Permanently delete this history row and its incident transitions? Other retained evidence is unchanged."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;std::string error;if(!delete_history_row(storage_.alert_history_path(true).toUtf8().toStdString(),key,version,error)){status_message(status,StatusTone::error,QString::fromStdString(error));return;}storage_.audit_event(audit::Kind::history_deleted,key);refresh(cursor,0);});
     connect(prune,&QPushButton::clicked,&dialog,[&]{if(QMessageBox::question(&dialog,QStringLiteral("Prune history"),QStringLiteral("Permanently delete up to 100 oldest alert-only or resolved rows and their transition histories? Open and investigating incidents are protected."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;std::size_t removed{};std::string error;if(!prune_oldest_history(storage_.alert_history_path(true).toUtf8().toStdString(),removed,error)){status_message(status,StatusTone::error,QString::fromStdString(error));return;}storage_.audit_event(audit::Kind::history_pruned,static_cast<std::int64_t>(removed));refresh(0,0);status_message(status,StatusTone::notice,QStringLiteral("Removed %1 eligible rows. %2").arg(number_text(removed),history_error_));});
     connect(vulnerability,&QPushButton::clicked,&dialog,[&]{

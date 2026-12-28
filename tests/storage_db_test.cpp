@@ -26,6 +26,15 @@ std::vector<ks::HistoryEvent> history_fixture() {
     for(unsigned idx=0;idx<7u;++idx)detector.observe(PacketMetadata{Packet{source,*parse_ipv4("10.77.0.60")+idx,40,17,0},49152u,22000u,{}},2000);
     detector.end_session();return detector.history_batch();
 }
+ks::HistoryEvent case_event(const char* session,ks::LiveRule rule,std::uint64_t id) {
+    ks::HistoryEvent event; event.session=session; event.started_ms=1767225600000LL;
+    event.alert.id=id; event.alert.rule=rule; event.alert.count=1u; event.alert.rcode=0u;
+    ks::LiveEvidence evidence{}; evidence.observation=id; evidence.elapsed_ms=1000;
+    evidence.source=*ks::parse_ipv4("10.77.0.20"); evidence.destination=*ks::parse_ipv4("10.77.0.50");
+    evidence.vlan=0u; evidence.transport=6u; evidence.port=443u; evidence.application=false;
+    event.alert.first=evidence; event.alert.last=evidence;
+    return event;
+}
 }
 int main(int argc,char** argv) {
     namespace fs = std::filesystem;
@@ -208,6 +217,74 @@ int main(int argc,char** argv) {
     auto older_history=ks::read_alert_history(alerts,history_view.rows.back().key);check(older_history.rows.size()==ks::history_page_limit&&older_history.rows.front().key<history_view.rows.back().key);
     check(ks::prune_oldest_history(alerts,removed,error)&&removed==100u&&ks::append_alert_history(alerts,{overflow},error));
     std::cout<<"Persistent alert identity, atomic retries, privacy refusal, incident transitions/reopen, active protection, retention and pagination: PASS\n";
+
+    // M11.1 incident case management: severity defaults, validated case-field updates, v1->v2 migration.
+    {
+        const auto cases=(path/"incident_cases.sqlite").string();
+        const auto legacy_event=case_event("00000000-0000-4000-8000-000000000011",ks::LiveRule::legacy,1u);
+        const auto ports_event=case_event("00000000-0000-4000-8000-000000000011",ks::LiveRule::tcp_ports,2u);
+        check(ks::append_alert_history(cases,{legacy_event,ports_event},error));
+        auto cases_view=ks::read_alert_history(cases);
+        check(cases_view.error.empty()&&cases_view.rows.size()==2u);
+        const ks::HistoryRow* legacy_row=nullptr;const ks::HistoryRow* ports_row=nullptr;
+        for(const auto& row:cases_view.rows){if(row.alert_id==1u)legacy_row=&row;if(row.alert_id==2u)ports_row=&row;}
+        check(legacy_row&&ports_row);
+        check(legacy_row->severity==ks::IncidentSeverity::low);    // legacy rule level Information -> Low
+        check(ports_row->severity==ks::IncidentSeverity::medium);  // tcp_ports level Review -> Medium
+        check(legacy_row->owner.empty()&&legacy_row->description.empty()&&legacy_row->updated_ms==0);
+        const auto key=ports_row->key;const auto version=ports_row->version;
+        check(ks::update_incident_fields(cases,key,version,ks::IncidentSeverity::critical,"analyst-1","Confirmed port scan",1767225700000LL,error));
+        cases_view=ks::read_alert_history(cases);
+        const ks::HistoryRow* updated=nullptr;for(const auto& row:cases_view.rows)if(row.key==key)updated=&row;
+        check(updated&&updated->severity==ks::IncidentSeverity::critical&&updated->owner=="analyst-1"&&updated->description=="Confirmed port scan"&&updated->updated_ms==1767225700000LL&&updated->version==version+1);
+        check(!ks::update_incident_fields(cases,key,version,ks::IncidentSeverity::high,"analyst-2","stale",1767225701000LL,error));
+        check(!ks::update_incident_fields(cases,key,version+1,ks::IncidentSeverity::high,std::string(65,'a'),"x",1767225701000LL,error));
+        check(!ks::update_incident_fields(cases,key,version+1,ks::IncidentSeverity::high,"analyst","line\nbreak",1767225701000LL,error));
+        check(!ks::update_incident_fields(cases,key,version+1,static_cast<ks::IncidentSeverity>(9),"analyst","x",1767225701000LL,error));
+        check(!ks::update_incident_fields(cases,0,version+1,ks::IncidentSeverity::high,"analyst","x",1767225701000LL,error));
+        check(std::string(ks::incident_severity_title(ks::IncidentSeverity::critical))=="Critical");
+        check(!ks::transition_incident(cases,key,version+1,ks::IncidentState::resolved,1767225702000LL,error));
+        check(ks::transition_incident(cases,key,version+1,ks::IncidentState::open,1767225702000LL,error));
+        // v1 -> v2 migration: build a version-1 database with the original schema.
+        const auto legacy_db=(path/"incident_v1.sqlite").string();
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(legacy_db.c_str(),&raw)==SQLITE_OK);
+            const char* v1_schema="CREATE TABLE alert_history(id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, alert_id INTEGER NOT NULL, started_ms INTEGER NOT NULL, "
+                "rule TEXT NOT NULL, source TEXT NOT NULL, destination TEXT NOT NULL, vlan INTEGER NOT NULL, transport INTEGER NOT NULL, "
+                "threshold_count INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL, evidence TEXT NOT NULL, constituent_a INTEGER NOT NULL, constituent_b INTEGER NOT NULL, "
+                "state INTEGER NOT NULL DEFAULT 0 CHECK(state BETWEEN 0 AND 3), version INTEGER NOT NULL DEFAULT 0, UNIQUE(session,alert_id));"
+                "CREATE TABLE incident_events(alert_key INTEGER NOT NULL REFERENCES alert_history(id) ON DELETE CASCADE, "
+                "sequence INTEGER NOT NULL, at_ms INTEGER NOT NULL, state INTEGER NOT NULL CHECK(state BETWEEN 1 AND 3), PRIMARY KEY(alert_key,sequence));"
+                "INSERT INTO alert_history(session,alert_id,started_ms,rule,source,destination,vlan,transport,threshold_count,elapsed_ms,evidence,constituent_a,constituent_b,state,version) "
+                "VALUES('00000000-0000-4000-8000-000000000012',7,1767225600000,'Legacy service-port traffic','10.77.0.20','10.77.0.50',0,6,1,1000,"
+                "'Accepted packet ordinal 1 at 1000 ms: 10.77.0.20 -> 10.77.0.50, destination port 23',0,0,0,0);"
+                "PRAGMA application_id=1263741000; PRAGMA user_version=1;";
+            char* err=nullptr;check(sqlite3_exec(raw,v1_schema,nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        auto v1_view=ks::read_alert_history(legacy_db); // read-only open must not migrate
+        check(v1_view.error.empty()&&v1_view.rows.size()==1u);
+        check(v1_view.rows.front().severity==ks::IncidentSeverity::medium&&v1_view.rows.front().owner.empty()&&v1_view.rows.front().description.empty()&&v1_view.rows.front().updated_ms==0);
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open_v2(legacy_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
+            sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==1);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        const auto v1_key=v1_view.rows.front().key;
+        check(ks::update_incident_fields(legacy_db,v1_key,0,ks::IncidentSeverity::high,"analyst-7","Migrated case",1767225800000LL,error));
+        auto v2_view=ks::read_alert_history(legacy_db);
+        check(v2_view.error.empty()&&v2_view.rows.size()==1u);
+        check(v2_view.rows.front().rule=="Legacy service-port traffic"&&v2_view.rows.front().source=="10.77.0.20"&&v2_view.rows.front().alert_id==7u);
+        check(v2_view.rows.front().severity==ks::IncidentSeverity::high&&v2_view.rows.front().owner=="analyst-7"&&v2_view.rows.front().description=="Migrated case"&&v2_view.rows.front().updated_ms==1767225800000LL&&v2_view.rows.front().version==1);
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open_v2(legacy_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
+            sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==2);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        check(ks::transition_incident(legacy_db,v1_key,1,ks::IncidentState::open,1767225900000LL,error));
+        check(!ks::audit::no_active_incidents(legacy_db,error)); // open incident holds automatic raw deletion
+        std::cout<<"Incident case fields, severity defaults, validated updates and v1->v2 schema migration: PASS\n";
+    }
     fs::remove_all(path);
     std::cout << "SQLite snapshot persistence, monotonic replacement, retention and write refusal: PASS\n";
 }
