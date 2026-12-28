@@ -13,7 +13,8 @@ enum class Kind : int { launch=1, shutdown, discovery_approved, discovery_stoppe
     incident_open, incident_investigating, incident_resolved, history_deleted, history_pruned,
     settings_changed, fingerprint_added, fingerprint_match, fingerprint_modified, fingerprint_unavailable,
     fingerprint_refused, protection_added, protection_released, fingerprint_forgotten, retention_refused,
-    capture_removed, hash_abandoned, local_log_retained, local_log_refused, local_log_cleared, incident_case_updated, last=incident_case_updated };
+    capture_removed, hash_abandoned, local_log_retained, local_log_refused, local_log_cleared, incident_case_updated,
+    evidence_associated, evidence_disassociated, last=evidence_disassociated };
 const char* title(Kind kind);
 inline constexpr std::int64_t journal_limit=4096, fingerprint_limit=4096, pin_limit=128;
 inline constexpr std::int64_t pin_bytes_limit=512LL*1024*1024, artifact_bytes_limit=16LL*1024*1024;
@@ -32,6 +33,12 @@ bool valid_segment(const std::string& name);
 bool append(const std::string& path,Kind kind,std::int64_t at,std::int64_t detail,std::string& error);
 std::vector<Entry> journal(const std::string& path,std::int64_t before,std::string& error);
 std::vector<Fingerprint> fingerprints(const std::string& path,const std::string& after,std::string& error);
+// Single-segment lookup for association integrity snapshots. False with an empty error
+// means no baseline is retained for the segment; a non-empty error means failure.
+bool fingerprint(const std::string& path,const std::string& segment,Fingerprint& out,std::string& error);
+// True when an active incident's evidence association names this segment, holding it from
+// automatic raw deletion. Unavailable or invalid history fails closed (held).
+bool segment_incident_hold(const std::string& path,const std::string& segment,std::string& error);
 // Never replace an existing baseline. Duplicate observations compare instead.
 Result remember(const std::string& path,const Fingerprint& value,bool allow_new,std::string& error);
 bool mark_unavailable(const std::string& path,const std::string& segment,Check state,std::int64_t at,std::string& error);

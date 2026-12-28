@@ -90,6 +90,7 @@ const char* title(Kind kind) {
     case Kind::fingerprint_forgotten:return "Evidence baseline explicitly forgotten";case Kind::retention_refused:return "Retention blocked by protection or unavailable policy";case Kind::capture_removed:return "Expired capture removed";case Kind::hash_abandoned:return "Fingerprint work abandoned";
     case Kind::local_log_retained:return "Local log retention completed";case Kind::local_log_refused:return "Local log retention refused";case Kind::local_log_cleared:return "Local log summaries cleared";
     case Kind::incident_case_updated:return "Incident case fields updated";
+    case Kind::evidence_associated:return "Incident evidence associated";case Kind::evidence_disassociated:return "Incident evidence association removed";
     }
     return "Unknown operational event";
 }
@@ -117,7 +118,7 @@ bool no_active_incidents(const std::string& path,std::string& error) {
     sqlite3_busy_timeout(raw,0);sqlite3_limit(raw,SQLITE_LIMIT_LENGTH,65536);
     if(!exec(raw,"PRAGMA trusted_schema=OFF;",error)||scalar(raw,"PRAGMA application_id",error)!=1263741000){error="Incident history schema unavailable";return false;}
     const auto history_version=scalar(raw,"PRAGMA user_version",error);
-    if(history_version!=1&&history_version!=2){error="Incident history schema unavailable";return false;}
+    if(history_version!=1&&history_version!=2&&history_version!=3){error="Incident history schema unavailable";return false;}
     const auto count=scalar(raw,"SELECT count(*) FROM alert_history WHERE state IN (1,2)",error);
     if(count<0)return false;
     if(count>0){error="Open or investigating incident: automatic raw deletion held";return false;}
@@ -128,6 +129,34 @@ bool valid_segment(const std::string& name) {
     bool nonzero=false;
     for(std::size_t i=0;i<36;++i) {const auto ch=name[i+8];if(i==8||i==13||i==18||i==23){if(ch!='-')return false;}else {if(!hex(ch))return false;nonzero=nonzero||ch!='0';}}
     return nonzero;
+}
+bool fingerprint(const std::string& path, const std::string& segment, Fingerprint& out, std::string& error) {
+    error.clear();
+    if(!valid_segment(segment)){error="Invalid evidence segment";return false;}
+    auto db=open(path,false,error);if(!db)return false;
+    auto stmt=prepare(db.get(),select_fp,error);
+    if(!stmt||!text(stmt.get(),1,segment)){if(error.empty())error="Fingerprint lookup failed";return false;}
+    if(sqlite3_step(stmt.get())!=SQLITE_ROW)return false; // no baseline retained; not an error
+    Fingerprint row;if(!read_fp(stmt.get(),row)){error="Invalid fingerprint row";return false;}
+    out=std::move(row);return true;
+}
+bool segment_incident_hold(const std::string& path, const std::string& segment, std::string& error) {
+    error.clear();
+    if(!valid_segment(segment)){error="Invalid evidence segment";return true;}
+    sqlite3* raw=nullptr;
+    const int rc=sqlite3_open_v2(path.c_str(),&raw,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOFOLLOW,nullptr);
+    Db db(raw,sqlite3_close);
+    if(rc!=SQLITE_OK){error="Incident history unavailable";return true;}
+    sqlite3_busy_timeout(raw,0);sqlite3_limit(raw,SQLITE_LIMIT_LENGTH,65536);
+    if(!exec(raw,"PRAGMA trusted_schema=OFF;",error)||scalar(raw,"PRAGMA application_id",error)!=1263741000){error="Incident history schema unavailable";return true;}
+    const auto history_version=scalar(raw,"PRAGMA user_version",error);
+    if(history_version!=1&&history_version!=2&&history_version!=3){error="Incident history schema unavailable";return true;}
+    if(history_version<3)return false; // no association table before schema v3
+    auto stmt=prepare(db.get(),"SELECT count(*) FROM incident_evidence e JOIN alert_history h ON h.id=e.incident_key WHERE e.segment=? AND h.state IN (1,2)",error);
+    if(!stmt||!text(stmt.get(),1,segment)||sqlite3_step(stmt.get())!=SQLITE_ROW){if(error.empty())error="Incident evidence hold unavailable";return true;}
+    const auto count=sqlite3_column_int64(stmt.get(),0);
+    if(count<0){error="Incident evidence hold unavailable";return true;}
+    return count>0;
 }
 bool append(const std::string& path,Kind kind,std::int64_t at,std::int64_t detail,std::string& error) {
     auto db=open(path,true,error);return db&&exec(db.get(),"BEGIN IMMEDIATE",error)&&insert(db.get(),kind,at,detail,error)&&exec(db.get(),"COMMIT",error);
