@@ -89,6 +89,7 @@ const char* title(Kind kind) {
     case Kind::fingerprint_unavailable:return "Evidence unavailable";case Kind::fingerprint_refused:return "Evidence fingerprint refused";case Kind::protection_added:return "Evidence protected";case Kind::protection_released:return "Evidence protection released";
     case Kind::fingerprint_forgotten:return "Evidence baseline explicitly forgotten";case Kind::retention_refused:return "Retention blocked by protection or unavailable policy";case Kind::capture_removed:return "Expired capture removed";case Kind::hash_abandoned:return "Fingerprint work abandoned";
     case Kind::local_log_retained:return "Local log retention completed";case Kind::local_log_refused:return "Local log retention refused";case Kind::local_log_cleared:return "Local log summaries cleared";
+    case Kind::incident_case_updated:return "Incident case fields updated";
     }
     return "Unknown operational event";
 }
@@ -114,7 +115,9 @@ bool no_active_incidents(const std::string& path,std::string& error) {
     Db db(raw,sqlite3_close);
     if(rc!=SQLITE_OK){error="Incident history unavailable";return false;}
     sqlite3_busy_timeout(raw,0);sqlite3_limit(raw,SQLITE_LIMIT_LENGTH,65536);
-    if(!exec(raw,"PRAGMA trusted_schema=OFF;",error)||scalar(raw,"PRAGMA application_id",error)!=1263741000||scalar(raw,"PRAGMA user_version",error)!=1){error="Incident history schema unavailable";return false;}
+    if(!exec(raw,"PRAGMA trusted_schema=OFF;",error)||scalar(raw,"PRAGMA application_id",error)!=1263741000){error="Incident history schema unavailable";return false;}
+    const auto history_version=scalar(raw,"PRAGMA user_version",error);
+    if(history_version!=1&&history_version!=2){error="Incident history schema unavailable";return false;}
     const auto count=scalar(raw,"SELECT count(*) FROM alert_history WHERE state IN (1,2)",error);
     if(count<0)return false;
     if(count>0){error="Open or investigating incident: automatic raw deletion held";return false;}
