@@ -68,6 +68,10 @@ inline constexpr std::size_t incident_note_limit=128, incident_activity_limit=25
 // then migrated transactionally on the next write.
 bool append_alert_history(const std::string& path,const std::vector<HistoryEvent>& batch,std::string& error);
 HistoryPage read_alert_history(const std::string& path,std::int64_t before=0);
+// Single-row read of the current retained state for report/export generation. Validation
+// is identical to read_alert_history (fail closed); schema_version receives the store's
+// user_version so generated reports can record the source schema honestly.
+bool read_history_row(const std::string& path,std::int64_t key,HistoryRow& row,unsigned& schema_version,std::string& error);
 std::vector<IncidentEvent> read_incident_events(const std::string& path,std::int64_t key,std::string& error);
 bool transition_incident(const std::string& path,std::int64_t key,std::int64_t expected_version,IncidentState next,std::int64_t now,std::string& error);
 bool update_incident_fields(const std::string& path,std::int64_t key,std::int64_t expected_version,IncidentSeverity severity,const std::string& owner,const std::string& description,std::int64_t now,std::string& error);

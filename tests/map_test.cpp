@@ -6,6 +6,8 @@
 #include "alert_history.hpp"
 #include "playbook_registry.hpp"
 #include "response_actions.hpp"
+#include "incident_report.hpp"
+#include "incident_report_dialog.hpp"
 #include "identity_network.hpp"
 #include "service_dialog.hpp"
 #include "cve_page.hpp"
@@ -257,6 +259,8 @@ struct WindowTest {
         check(response_action->count()==static_cast<int>(ks::response_action_registry.size()));
         check(!response_toggle->isChecked()); // framework disabled by default
         check(!response_request->isEnabled()&&response_log->rowCount()==0);
+        auto* playbook_export=w.findChild<QPushButton*>(QStringLiteral("playbookExportReport"));
+        check(playbook_export&&!playbook_export->isEnabled()); // temporary mode: no retained incidents
         auto* scale=w.findChild<QComboBox*>(QStringLiteral("uiScaleSelector"));
         auto* mode=w.findChild<QCheckBox*>(QStringLiteral("colorblindMode"));
         auto* guide=w.findChild<QGroupBox*>(QStringLiteral("keyboardGuide"));
@@ -917,6 +921,41 @@ struct WindowTest {
                     QFile exported(first_export);check(exported.open(QIODevice::ReadOnly)&&exported.readAll()==QByteArray::fromStdString(events::json(*projected)));exported.close();
                     IndexedPacket temporary_packet;temporary_packet.id=1;temporary_packet.time_us=1000;temporary_packet.protocol=6;
                     const auto temporary_event=events::packet(temporary_packet,"temporary-session",true);check(temporary_event&&!temporary_event->exportable()&&write_normalized_export(*temporary_event,export_dir.path()).isEmpty());
+                    // Exercise the exact incident-report gather + file writer used by the export dialog.
+                    {
+                        auto* export_report=incident_page.findChild<QPushButton*>(QStringLiteral("historyExportReport"));
+                        check(export_report&&export_report->isEnabled());
+                        QTemporaryDir report_dir;check(report_dir.isValid());
+                        ks::report::Input report_input;std::string report_error;
+                        check(ks::report::gather(incident_storage.alert_history_path().toUtf8().toStdString(),retained_page.rows.front().key,report_input,report_error));
+                        check(report_error.empty()&&report_input.row.key==retained_page.rows.front().key&&report_input.schema_version==6u);
+                        check(report_input.transitions.size()==3u&&report_input.evidence.empty()&&report_input.notes.empty());
+                        report_input.generated_ms=1767227200000LL;
+                        const auto report_files=write_incident_report_files(report_input,report_dir.path());
+                        check(!report_files.json_path.isEmpty()&&!report_files.markdown_path.isEmpty());
+                        QFile report_json_file(report_files.json_path);check(report_json_file.open(QIODevice::ReadOnly));
+                        const auto report_json_bytes=report_json_file.readAll();report_json_file.close();
+                        check(report_json_bytes==QByteArray::fromStdString(ks::report::json(report_input)));
+                        QJsonParseError report_parse_error;
+                        const auto report_doc=QJsonDocument::fromJson(report_json_bytes,&report_parse_error);
+                        check(report_parse_error.error==QJsonParseError::NoError&&report_doc.isObject());
+                        const auto report_obj=report_doc.object();
+                        check(report_obj.value(QStringLiteral("format")).toString()==QStringLiteral("knetsentry-incident-report"));
+                        check(report_obj.value(QStringLiteral("format_version")).toInt()==1);
+                        check(report_obj.value(QStringLiteral("incident")).toObject().value(QStringLiteral("key")).toVariant().toLongLong()==static_cast<qlonglong>(retained_page.rows.front().key));
+                        check(report_obj.value(QStringLiteral("incident")).toObject().value(QStringLiteral("state")).toString()==QStringLiteral("Resolved"));
+                        check(report_obj.value(QStringLiteral("transitions")).toArray().size()==3);
+                        check(report_obj.value(QStringLiteral("coverage")).isObject()&&report_obj.value(QStringLiteral("notices")).isArray());
+                        QFile report_md_file(report_files.markdown_path);check(report_md_file.open(QIODevice::ReadOnly));
+                        const auto report_md_bytes=report_md_file.readAll();report_md_file.close();
+                        check(report_md_bytes==QByteArray::fromStdString(ks::report::markdown(report_input)));
+                        check(report_md_bytes.contains("# KnetSentry incident report")&&report_md_bytes.contains("## Coverage"));
+                        // repeat export creates unique new files; invalid directories are refused
+                        const auto second_report_files=write_incident_report_files(report_input,report_dir.path());
+                        check(!second_report_files.json_path.isEmpty()&&second_report_files.json_path!=report_files.json_path&&second_report_files.markdown_path!=report_files.markdown_path);
+                        check(write_incident_report_files(report_input,report_dir.filePath(QStringLiteral("missing-subdir"))).json_path.isEmpty());
+                        std::cout<<"Incident report gather, JSON/Markdown write and structure: PASS\n";
+                    }
                     auto* normalization_button=incident_page.findChild<QPushButton*>(QStringLiteral("normalizeHistoryAlert"));check(normalization_button);
                     QTimer::singleShot(0,&incident_page,[&]{
                         auto* preview=incident_page.findChild<QPlainTextEdit*>(QStringLiteral("normalizedEventPreview"));auto* export_button=incident_page.findChild<QPushButton*>(QStringLiteral("exportNormalizedEvent"));check(preview&&export_button&&export_button->isEnabled());

@@ -33,6 +33,7 @@ private:
     QLabel* progress_{};
     QPushButton* start_button_{};
     QPushButton* remove_button_{};
+    QPushButton* export_button_{};
     QPushButton* done_button_{};
     QPushButton* undone_button_{};
     QComboBox* response_segment_combo_{};
