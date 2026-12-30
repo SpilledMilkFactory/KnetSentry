@@ -4,6 +4,7 @@
 #include "playbook_registry.hpp"
 #include "response_actions.hpp"
 #include "audit_dialog.hpp"
+#include "incident_report_dialog.hpp"
 #include "table_copy_menu.hpp"
 #include <QComboBox>
 #include <QDateTime>
@@ -36,6 +37,7 @@ PlaybooksPage::PlaybooksPage(Storage& storage, QWidget* parent) : QWidget(parent
     incident_row->addWidget(new QLabel(QStringLiteral("Incident"),this));
     incident_combo_=new QComboBox(this);incident_combo_->setObjectName(QStringLiteral("playbookIncidentCombo"));incident_row->addWidget(incident_combo_,1);
     auto* refresh_button=new QPushButton(QStringLiteral("Refresh incidents"),this);refresh_button->setObjectName(QStringLiteral("playbookRefreshIncidents"));incident_row->addWidget(refresh_button);
+    export_button_=new QPushButton(QStringLiteral("Export incident report..."),this);export_button_->setObjectName(QStringLiteral("playbookExportReport"));incident_row->addWidget(export_button_);
     auto* playbook_row=new QHBoxLayout;layout->addLayout(playbook_row);
     playbook_row->addWidget(new QLabel(QStringLiteral("Playbook"),this));
     playbook_combo_=new QComboBox(this);playbook_combo_->setObjectName(QStringLiteral("playbookDefinitionCombo"));playbook_row->addWidget(playbook_combo_,1);
@@ -54,6 +56,11 @@ PlaybooksPage::PlaybooksPage(Storage& storage, QWidget* parent) : QWidget(parent
     for(auto* button:{start_button_,remove_button_,done_button_,undone_button_})buttons->addWidget(button);
     buttons->addStretch(1);
     connect(refresh_button,&QPushButton::clicked,this,[this]{load_incidents();});
+    connect(export_button_,&QPushButton::clicked,this,[this]{
+        const auto key=incident_combo_->currentData().toLongLong();
+        if(key<=0)return;
+        export_incident_report(this,storage_,key,status_);
+    });
     connect(incident_combo_,&QComboBox::currentIndexChanged,this,[this](int){load_steps();});
     connect(playbook_combo_,&QComboBox::currentIndexChanged,this,[this](int){load_steps();});
     connect(step_table_,&QTableWidget::itemSelectionChanged,this,[this]{update_buttons();});
@@ -286,6 +293,7 @@ void PlaybooksPage::update_response_buttons() {
 void PlaybooksPage::update_buttons() {
     const bool incident_selected=incident_combo_->currentData().toLongLong()>0;
     const bool playbook_selected=!playbook_combo_->currentData().toString().isEmpty();
+    export_button_->setEnabled(incident_selected);
     start_button_->setEnabled(incident_selected&&playbook_selected&&!instance_started_);
     remove_button_->setEnabled(instance_started_);
     const int row=step_table_->currentRow();

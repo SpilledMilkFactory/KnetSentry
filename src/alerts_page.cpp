@@ -8,6 +8,7 @@
 #include "normalized_dialog.hpp"
 #include "incident_evidence_dialog.hpp"
 #include "incident_timeline_dialog.hpp"
+#include "incident_report_dialog.hpp"
 #include <QCheckBox>
 #include <QInputDialog>
 #include <QMessageBox>
@@ -166,7 +167,8 @@ void AlertsPage::show_history() {
     auto* edit_case=new QPushButton(QStringLiteral("Edit case fields..."),&dialog);edit_case->setObjectName(QStringLiteral("editHistoryCaseFields"));
     auto* evidence=new QPushButton(QStringLiteral("Evidence..."),&dialog);evidence->setObjectName(QStringLiteral("historyEvidence"));
     auto* timeline=new QPushButton(QStringLiteral("Timeline..."),&dialog);timeline->setObjectName(QStringLiteral("historyTimeline"));
-    for(auto* button:{newest,older,open_button,investigate,resolve,edit_case,evidence,timeline,remove}) controls->addWidget(button);
+    auto* export_report=new QPushButton(QStringLiteral("Export incident report..."),&dialog);export_report->setObjectName(QStringLiteral("historyExportReport"));
+    for(auto* button:{newest,older,open_button,investigate,resolve,edit_case,evidence,timeline,export_report,remove}) controls->addWidget(button);
     layout->addLayout(controls);
     auto* vulnerability=new QPushButton(QStringLiteral("Research local vulnerability context..."),&dialog);vulnerability->setObjectName(QStringLiteral("researchHistoryVulnerability"));layout->addWidget(vulnerability);
     auto* prune=new QPushButton(QStringLiteral("Prune oldest 100 alert-only / resolved rows..."),&dialog);layout->addWidget(prune);
@@ -179,6 +181,7 @@ void AlertsPage::show_history() {
         edit_case->setEnabled(row!=nullptr);
         evidence->setEnabled(row!=nullptr);
         timeline->setEnabled(row!=nullptr);
+        export_report->setEnabled(row!=nullptr);
         open_button->setEnabled(row&&(state==IncidentState::unassigned||state==IncidentState::resolved||state==IncidentState::investigating));
         investigate->setEnabled(row&&state==IncidentState::open);resolve->setEnabled(row&&(state==IncidentState::open||state==IncidentState::investigating));remove->setEnabled(row&&(state==IncidentState::unassigned||state==IncidentState::resolved));
         if(!row){details->clear();return;}
@@ -233,6 +236,7 @@ void AlertsPage::show_history() {
     });
     connect(evidence,&QPushButton::clicked,&dialog,[&]{const auto* row=selected();if(!row)return;const auto retained=*row;show_incident_evidence(&dialog,storage_,retained);select();});
     connect(timeline,&QPushButton::clicked,&dialog,[&]{const auto* row=selected();if(!row)return;const auto retained=*row;show_incident_timeline(&dialog,storage_,retained);select();});
+    connect(export_report,&QPushButton::clicked,&dialog,[&]{const auto* row=selected();if(!row)return;export_incident_report(&dialog,storage_,row->key,status);});
     connect(remove,&QPushButton::clicked,&dialog,[&]{const auto* row=selected();if(!row)return;const auto key=row->key,version=row->version;if(QMessageBox::question(&dialog,QStringLiteral("Delete history"),QStringLiteral("Permanently delete this history row and its incident transitions? Other retained evidence is unchanged."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;std::string error;if(!delete_history_row(storage_.alert_history_path(true).toUtf8().toStdString(),key,version,error)){status_message(status,StatusTone::error,QString::fromStdString(error));return;}storage_.audit_event(audit::Kind::history_deleted,key);refresh(cursor,0);});
     connect(prune,&QPushButton::clicked,&dialog,[&]{if(QMessageBox::question(&dialog,QStringLiteral("Prune history"),QStringLiteral("Permanently delete up to 100 oldest alert-only or resolved rows and their transition histories? Open and investigating incidents are protected."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;std::size_t removed{};std::string error;if(!prune_oldest_history(storage_.alert_history_path(true).toUtf8().toStdString(),removed,error)){status_message(status,StatusTone::error,QString::fromStdString(error));return;}storage_.audit_event(audit::Kind::history_pruned,static_cast<std::int64_t>(removed));refresh(0,0);status_message(status,StatusTone::notice,QStringLiteral("Removed %1 eligible rows. %2").arg(number_text(removed),history_error_));});
     connect(vulnerability,&QPushButton::clicked,&dialog,[&]{

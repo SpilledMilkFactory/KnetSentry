@@ -269,6 +269,26 @@ HistoryPage read_alert_history(const std::string& path,std::int64_t before) {
     }
     if(rc!=SQLITE_DONE) {result.error=sqlite3_errmsg(db.get());result.rows.clear();} return result;
 }
+bool read_history_row(const std::string& path,std::int64_t key,HistoryRow& row,unsigned& schema_version,std::string& error) {
+    error.clear();row=HistoryRow{};schema_version=0;
+    if(key<=0){error="Invalid history row query";return false;}
+    int version=0;auto db=open_db(path,false,error,&version);if(!db)return false;
+    const char* columns=version==1
+        ?"SELECT id,session,alert_id,started_ms,rule,source,destination,vlan,transport,threshold_count,elapsed_ms,evidence,constituent_a,constituent_b,state,version,1 AS severity,'' AS owner,'' AS description,0 AS updated_ms FROM alert_history WHERE id=?"
+        :"SELECT id,session,alert_id,started_ms,rule,source,destination,vlan,transport,threshold_count,elapsed_ms,evidence,constituent_a,constituent_b,state,version,severity,owner,description,updated_ms FROM alert_history WHERE id=?";
+    auto stmt=prepare(db.get(),columns,error);
+    if(!stmt||!num(stmt.get(),1,key)){if(error.empty())error=sqlite3_errmsg(db.get());return false;}
+    if(sqlite3_step(stmt.get())!=SQLITE_ROW){error="Incident not found";return false;}
+    row.key=sqlite3_column_int64(stmt.get(),0); row.session=text_col(stmt.get(),1); row.alert_id=static_cast<std::uint64_t>(sqlite3_column_int64(stmt.get(),2)); row.started_ms=sqlite3_column_int64(stmt.get(),3); row.rule=text_col(stmt.get(),4); row.source=text_col(stmt.get(),5); row.destination=text_col(stmt.get(),6); row.vlan=static_cast<unsigned>(sqlite3_column_int(stmt.get(),7)); row.transport=static_cast<unsigned>(sqlite3_column_int(stmt.get(),8)); row.count=static_cast<unsigned>(sqlite3_column_int(stmt.get(),9)); row.elapsed_ms=static_cast<std::uint64_t>(sqlite3_column_int64(stmt.get(),10)); row.evidence=text_col(stmt.get(),11); row.constituent_a=static_cast<std::uint64_t>(sqlite3_column_int64(stmt.get(),12)); row.constituent_b=static_cast<std::uint64_t>(sqlite3_column_int64(stmt.get(),13)); const int state=sqlite3_column_int(stmt.get(),14); row.version=sqlite3_column_int64(stmt.get(),15);
+    const int severity=sqlite3_column_int(stmt.get(),16); row.severity=static_cast<IncidentSeverity>(severity);
+    row.owner=text_col(stmt.get(),17); row.description=text_col(stmt.get(),18); row.updated_ms=sqlite3_column_int64(stmt.get(),19);
+    const int owner_bytes=sqlite3_column_bytes(stmt.get(),17), description_bytes=sqlite3_column_bytes(stmt.get(),18);
+    if(row.key!=key||row.started_ms<=0||!valid_session(row.session)||row.alert_id==0u||!good_uint(row.alert_id)||row.rule.empty()||!parse_address(row.source)||!parse_address(row.destination)||row.evidence.empty()||row.vlan>4094u||(row.transport!=6u&&row.transport!=17u)||row.count==0u||row.count>12u||!good_uint(row.elapsed_ms)||!good_uint(row.constituent_a)||!good_uint(row.constituent_b)||state<0||state>3||row.version<0||severity<0||severity>3||row.updated_ms<0||owner_bytes>static_cast<int>(incident_owner_limit)||description_bytes>static_cast<int>(incident_description_limit)||!sigma::valid_text(row.owner,incident_owner_limit,true)||!sigma::valid_text(row.description,incident_description_limit,true)){error="Invalid persisted alert row";row=HistoryRow{};return false;}
+    row.state=static_cast<IncidentState>(state);
+    if(sqlite3_step(stmt.get())==SQLITE_ROW){error="Invalid persisted alert row";row=HistoryRow{};return false;}
+    schema_version=static_cast<unsigned>(version);
+    return true;
+}
 std::vector<IncidentEvent> read_incident_events(const std::string& path,std::int64_t key,std::string& error) {
     error.clear(); std::vector<IncidentEvent> rows; auto db=open_db(path,false,error);if(!db)return rows;
     auto stmt=prepare(db.get(),"SELECT sequence,at_ms,state FROM incident_events WHERE alert_key=? ORDER BY sequence DESC LIMIT 64",error); if(!stmt||!num(stmt.get(),1,key))return rows;

@@ -7,6 +7,7 @@
 #include "alert_history.hpp"
 #include "playbook_registry.hpp"
 #include "response_actions.hpp"
+#include "incident_report.hpp"
 #include <filesystem>
 #include <algorithm>
 #include <iostream>
@@ -749,6 +750,171 @@ int main(int argc,char** argv) {
         log=ks::read_response_log(response_db,key,error);
         check(error.empty()&&log.empty());
         std::cout<<"Response action logging, outcome audit, timeline integration and v5->v6 schema migration: PASS\n";
+    }
+    // M11.6 incident reporting and export: single-row read parity, fail-closed gather,
+    // deterministic JSON + Markdown rendering, escaping, chronological ordering, honest
+    // degradation labels, coverage limits and the export journal kind.
+    {
+        const auto report_db=(path/"incident_report.sqlite").string();
+        const auto segment="capture-00000000-0000-4000-8000-000000000071.pcap";
+        const std::string digest(64,'a');
+        check(ks::append_alert_history(report_db,{case_event("00000000-0000-4000-8000-000000000019",ks::LiveRule::tcp_ports,8u)},error));
+        auto view=ks::read_alert_history(report_db);
+        check(view.error.empty()&&view.rows.size()==1u);
+        const auto key=view.rows.front().key;
+        // single-row read: parity with the page read, schema version, refusal cases
+        ks::HistoryRow single;unsigned schema_version=0;
+        check(ks::read_history_row(report_db,key,single,schema_version,error));
+        check(error.empty()&&schema_version==6u);
+        const auto& paged=view.rows.front();
+        check(single.key==paged.key&&single.session==paged.session&&single.alert_id==paged.alert_id&&single.started_ms==paged.started_ms);
+        check(single.rule==paged.rule&&single.source==paged.source&&single.destination==paged.destination&&single.vlan==paged.vlan);
+        check(single.transport==paged.transport&&single.count==paged.count&&single.elapsed_ms==paged.elapsed_ms&&single.evidence==paged.evidence);
+        check(single.constituent_a==paged.constituent_a&&single.constituent_b==paged.constituent_b&&single.state==paged.state);
+        check(single.severity==paged.severity&&single.owner==paged.owner&&single.description==paged.description);
+        check(single.version==paged.version&&single.updated_ms==paged.updated_ms);
+        check(!ks::read_history_row(report_db,9999,single,schema_version,error)&&!error.empty());
+        check(!ks::read_history_row(report_db,0,single,schema_version,error)&&!error.empty());
+        // build a fully populated incident
+        check(ks::transition_incident(report_db,key,0,ks::IncidentState::open,1767226000000LL,error));
+        check(ks::transition_incident(report_db,key,1,ks::IncidentState::investigating,1767226100000LL,error));
+        check(ks::update_incident_fields(report_db,key,2,ks::IncidentSeverity::high,"analyst-1","Confirmed scan \"wave\" — triage",1767226200000LL,error));
+        check(ks::associate_incident_evidence(report_db,key,ks::EvidenceKind::packet_record,segment,7,1767226300000LL,digest,2048,1,true,error));
+        check(ks::associate_incident_evidence(report_db,key,ks::EvidenceKind::segment_artifact,segment,0,1767226400000LL,"",0,0,false,error));
+        check(ks::add_incident_note(report_db,key,"analyst-1","First line\nSecond \"quoted\" line — UTF-8 ✓",1767226500000LL,error));
+        check(ks::add_incident_note(report_db,key,"","Unattributed follow-up",1767226600000LL,error));
+        check(ks::start_incident_playbook(report_db,key,"port-scan-triage",1767226700000LL,error));
+        check(ks::set_incident_playbook_step(report_db,key,"port-scan-triage",0,true,1767226800000LL,error));
+        check(ks::set_incident_playbook_step(report_db,key,"port-scan-triage",2,true,1767226900000LL,error));
+        check(ks::log_response_action(report_db,key,"protect-segment",segment,ks::ResponseOutcome::completed,"Protection enabled.",1767227000000LL,error));
+        check(ks::log_response_action(report_db,key,"verify-segment",segment,ks::ResponseOutcome::refused_cancelled,"Operator cancelled.",1767227100000LL,error));
+        // gather: every section populated, fail closed on unknown incident
+        ks::report::Input input;
+        check(ks::report::gather(report_db,key,input,error));
+        check(error.empty()&&input.row.key==key&&input.schema_version==6u);
+        check(input.transitions.size()==2u&&input.evidence.size()==2u&&input.notes.size()==2u);
+        check(input.playbooks.size()==1u&&input.playbooks.front().progress.size()==2u);
+        check(input.responses.size()==2u);
+        check(input.timeline.size()==2u+2u+2u+1u+1u+2u+2u); // transitions+evidence+notes+case-edit+playbook+steps+responses
+        ks::report::Input missing;
+        check(!ks::report::gather(report_db,9999,missing,error)&&!error.empty()&&missing.row.key==0);
+        check(!ks::report::gather(report_db,0,missing,error)&&!error.empty());
+        check(!ks::report::gather("",key,missing,error)&&!error.empty());
+        // deterministic rendering with a fixed generation clock
+        input.generated_ms=1767227200000LL;
+        const auto json_once=ks::report::json(input);
+        const auto json_twice=ks::report::json(input);
+        check(json_once==json_twice&&!json_once.empty());
+        const auto md_once=ks::report::markdown(input);
+        const auto md_twice=ks::report::markdown(input);
+        check(md_once==md_twice&&!md_once.empty());
+        // UTC rendering: epoch, time-of-day and leap-day handling
+        check(ks::report::json(input).find("2026-01-01T00:00:00.000Z")!=std::string::npos);
+        {
+            ks::report::Input clock;clock.row.key=1;clock.generated_ms=1767225600000LL;
+            check(ks::report::json(clock).find("\"generated_at_utc\":\"2026-01-01T00:00:00.000Z\"")!=std::string::npos);
+            clock.generated_ms=1767225600000LL+3661001LL;
+            check(ks::report::json(clock).find("\"generated_at_utc\":\"2026-01-01T01:01:01.001Z\"")!=std::string::npos);
+            clock.generated_ms=1835395200000LL; // 2028-02-29T00:00:00Z (leap day)
+            check(ks::report::json(clock).find("\"generated_at_utc\":\"2028-02-29T00:00:00.000Z\"")!=std::string::npos);
+            clock.generated_ms=1835481600000LL; // 2028-03-01T00:00:00Z
+            check(ks::report::json(clock).find("\"generated_at_utc\":\"2028-03-01T00:00:00.000Z\"")!=std::string::npos);
+        }
+        // JSON content: format, case fields, escaping, honest labels, ordering
+        check(json_once.find("\"format\":\"knetsentry-incident-report\"")!=std::string::npos);
+        check(json_once.find("\"format_version\":1")!=std::string::npos);
+        check(json_once.find("\"schema_version\":6")!=std::string::npos);
+        check(json_once.find("\"owner\":\"analyst-1\"")!=std::string::npos);
+        check(json_once.find("\"severity\":\"High\"")!=std::string::npos);
+        check(json_once.find("\"state\":\"Investigating\"")!=std::string::npos);
+        // note body escaping: newline -> \u000a, quotes -> \", UTF-8 passes through
+        check(json_once.find("First line\\u000aSecond \\\"quoted\\\" line")!=std::string::npos);
+        check(json_once.find("UTF-8 ✓")!=std::string::npos);
+        // evidence: digest snapshot present; empty digest honestly labeled
+        check(json_once.find("\"sha256\":\""+digest+"\"")!=std::string::npos);
+        check(json_once.find("\"integrity\":\"no_baseline_retained_at_association\"")!=std::string::npos);
+        check(json_once.find("\"integrity\":\"snapshot_at_association\"")!=std::string::npos);
+        // playbook rendering with registry titles and checked steps
+        check(json_once.find("\"title\":\"Port scan triage\"")!=std::string::npos);
+        check(json_once.find("\"definition_current\":true")!=std::string::npos);
+        check(json_once.find("\"checked\":true")!=std::string::npos);
+        check(json_once.find("\"checked\":false")!=std::string::npos);
+        // response history with outcome titles
+        check(json_once.find("\"outcome\":\"Completed\"")!=std::string::npos);
+        check(json_once.find("\"outcome\":\"Refused: operator cancelled\"")!=std::string::npos);
+        // chronological ordering: transition sequence 1 appears before sequence 2
+        const auto first=json_once.find("\"sequence\":1");
+        const auto second=json_once.find("\"sequence\":2");
+        check(first!=std::string::npos&&second!=std::string::npos&&first<second);
+        // coverage section with retained counts and limits
+        check(json_once.find("\"coverage\":")!=std::string::npos);
+        check(json_once.find("\"transitions\":{\"retained\":2,\"limit\":64}")!=std::string::npos);
+        check(json_once.find("\"response_log\":{\"retained\":2,\"limit\":1024}")!=std::string::npos);
+        // Markdown content mirrors the same data
+        check(md_once.find("# KnetSentry incident report")!=std::string::npos);
+        check(md_once.find("## Case")!=std::string::npos);
+        check(md_once.find("## Analyst notes")!=std::string::npos);
+        check(md_once.find("## Response playbooks")!=std::string::npos);
+        check(md_once.find("## Response action history")!=std::string::npos);
+        check(md_once.find("## Unified timeline")!=std::string::npos);
+        check(md_once.find("## Coverage")!=std::string::npos);
+        check(md_once.find("Port scan triage")!=std::string::npos);
+        check(md_once.find("No baseline retained at association")!=std::string::npos);
+        check(md_once.find("2026-01-01T00:00:00.000Z")!=std::string::npos);
+        // honest degradation: playbook key outside the current registry
+        {
+            ks::report::Input degraded=input;
+            degraded.playbooks.front().instance.playbook="retired-playbook";
+            const auto degraded_json=ks::report::json(degraded);
+            check(degraded_json.find("\"definition_current\":false")!=std::string::npos);
+            check(degraded_json.find("Not in current registry")!=std::string::npos);
+            check(ks::report::markdown(degraded).find("definition not in current registry")!=std::string::npos);
+        }
+        // empty sections render honestly
+        {
+            ks::report::Input empty;
+            check(ks::read_history_row(report_db,key,empty.row,empty.schema_version,error));
+            empty.generated_ms=1767227200000LL;
+            const auto empty_json=ks::report::json(empty);
+            check(empty_json.find("\"transitions\":[]")!=std::string::npos);
+            check(empty_json.find("\"notes\":[]")!=std::string::npos);
+            check(ks::report::markdown(empty).find("None retained.")!=std::string::npos);
+        }
+        // gather fails closed on a tampered section and produces no partial report
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(report_db.c_str(),&raw)==SQLITE_OK);
+            std::string sql="UPDATE incident_notes SET at_ms=0 WHERE incident_key=";
+            sql+=std::to_string(key);sql+=" AND sequence=1";
+            char* err=nullptr;check(sqlite3_exec(raw,sql.c_str(),nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        ks::report::Input tampered;
+        check(!ks::report::gather(report_db,key,tampered,error)&&!error.empty()&&tampered.row.key==0);
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(report_db.c_str(),&raw)==SQLITE_OK);
+            std::string sql="UPDATE incident_notes SET at_ms=1767226500000 WHERE incident_key=";
+            sql+=std::to_string(key);sql+=" AND sequence=1";
+            char* err=nullptr;check(sqlite3_exec(raw,sql.c_str(),nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        // single-row read fails closed on a tampered case row
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(report_db.c_str(),&raw)==SQLITE_OK);
+            std::string sql="UPDATE alert_history SET updated_ms=-1 WHERE id=";
+            sql+=std::to_string(key);
+            char* err=nullptr;check(sqlite3_exec(raw,sql.c_str(),nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        check(!ks::read_history_row(report_db,key,single,schema_version,error)&&!error.empty());
+        check(!ks::report::gather(report_db,key,tampered,error)&&!error.empty());
+        // export journal kind: append, read back, title
+        const auto audit_db=(path/"incident_report_audit.sqlite").string();
+        check(ks::audit::append(audit_db,ks::audit::Kind::incident_report_exported,1767227300000LL,key,error));
+        const auto entries=ks::audit::journal(audit_db,0,error);
+        check(error.empty()&&entries.size()==1u);
+        check(entries.front().kind==ks::audit::Kind::incident_report_exported&&entries.front().detail==key);
+        check(std::string(ks::audit::title(ks::audit::Kind::incident_report_exported))=="Incident report exported");
+        std::cout<<"Incident report gathering, deterministic JSON/Markdown rendering, fail-closed reads and export journaling: PASS\n";
     }
     fs::remove_all(path);
     std::cout << "SQLite snapshot persistence, monotonic replacement, retention and write refusal: PASS\n";
