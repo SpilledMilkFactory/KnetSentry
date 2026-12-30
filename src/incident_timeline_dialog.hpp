@@ -5,6 +5,7 @@
 #include "alert_history.hpp"
 #include "audit_dialog.hpp"
 #include "playbook_registry.hpp"
+#include "response_actions.hpp"
 #include "sigma_model.hpp"
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -57,6 +58,8 @@ inline void show_incident_timeline(QWidget* parent,Storage& storage,const Histor
         case TimelineKind::case_fields_updated:return QString::fromStdString(entry.summary);
         case TimelineKind::playbook_started:return QStringLiteral("Started: ")+playbook_title(entry.playbook);
         case TimelineKind::playbook_step:return QStringLiteral("Step %1 checked · %2").arg(QString::number(static_cast<qlonglong>(entry.step+1)),playbook_title(entry.playbook));
+        case TimelineKind::response_action:{const auto* definition=find_response_action(entry.action);
+            return QStringLiteral("%1 · %2 · %3").arg(definition?QString::fromLatin1(definition->title):QString::fromStdString(entry.action),QString::fromStdString(entry.target),QString::fromLatin1(response_outcome_title(entry.outcome)));}
         }
         return QStringLiteral("Unknown");
     };
@@ -85,6 +88,10 @@ inline void show_incident_timeline(QWidget* parent,Storage& storage,const Histor
         case TimelineKind::case_fields_updated:text+=QStringLiteral("\nSequence: ")+QString::number(static_cast<qlonglong>(entry.sequence))+QStringLiteral("\n\n")+QString::fromStdString(entry.summary);break;
         case TimelineKind::playbook_started:text+=QStringLiteral("\nPlaybook: ")+playbook_title(entry.playbook)+QStringLiteral("\nKey: ")+QString::fromStdString(entry.playbook);break;
         case TimelineKind::playbook_step:text+=QStringLiteral("\nPlaybook: ")+playbook_title(entry.playbook)+QStringLiteral("\nStep: ")+QString::number(static_cast<qlonglong>(entry.step+1))+QStringLiteral("\nKey: ")+QString::fromStdString(entry.playbook);break;
+        case TimelineKind::response_action:{const auto* definition=find_response_action(entry.action);
+            text+=QStringLiteral("\nAction: ")+(definition?QString::fromLatin1(definition->title):QString::fromStdString(entry.action))+QStringLiteral("\nTarget: ")+QString::fromStdString(entry.target)+QStringLiteral("\nOutcome: ")+QString::fromLatin1(response_outcome_title(entry.outcome))+QStringLiteral("\nSequence: ")+QString::number(static_cast<qlonglong>(entry.sequence));
+            if(!entry.detail.empty())text+=QStringLiteral("\n\n")+QString::fromStdString(entry.detail);
+            break;}
         }
         details->setPlainText(text);
     };

@@ -27,6 +27,9 @@ constexpr auto playbooks_columns="incident_key INTEGER NOT NULL REFERENCES alert
  "playbook TEXT NOT NULL, started_ms INTEGER NOT NULL, PRIMARY KEY(incident_key,playbook)";
 constexpr auto playbook_progress_columns="incident_key INTEGER NOT NULL REFERENCES alert_history(id) ON DELETE CASCADE, "
  "playbook TEXT NOT NULL, step INTEGER NOT NULL, done_ms INTEGER NOT NULL, PRIMARY KEY(incident_key,playbook,step)";
+constexpr auto responselog_columns="incident_key INTEGER NOT NULL REFERENCES alert_history(id) ON DELETE CASCADE, "
+ "sequence INTEGER NOT NULL, at_ms INTEGER NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, "
+ "outcome INTEGER NOT NULL CHECK(outcome BETWEEN 1 AND 7), detail TEXT NOT NULL DEFAULT '', PRIMARY KEY(incident_key,sequence)";
 // Composed with member appends only: GCC 12 -O3 emits a -Wrestrict false positive on
 // free operator+ string concatenation chains.
 const std::string schema=[]{
@@ -45,9 +48,10 @@ const std::string schema=[]{
     s+="CREATE TABLE IF NOT EXISTS incident_activity(";s+=activity_columns;s+=");";
     s+="CREATE TABLE IF NOT EXISTS incident_playbooks(";s+=playbooks_columns;s+=");";
     s+="CREATE TABLE IF NOT EXISTS incident_playbook_progress(";s+=playbook_progress_columns;s+=");";
+    s+="CREATE TABLE IF NOT EXISTS incident_response_log(";s+=responselog_columns;s+=");";
     return s;
 }();
-// Transactional migrations to v5. The trailing COMMIT closes the BEGIN IMMEDIATE issued by open_db.
+// Transactional migrations to v6. The trailing COMMIT closes the BEGIN IMMEDIATE issued by open_db.
 const std::string migrate_v1=[]{
     std::string s=
         "ALTER TABLE alert_history ADD COLUMN severity INTEGER NOT NULL DEFAULT 1 CHECK(severity BETWEEN 0 AND 3);"
@@ -59,7 +63,8 @@ const std::string migrate_v1=[]{
     s+="CREATE TABLE incident_activity(";s+=activity_columns;s+=");";
     s+="CREATE TABLE incident_playbooks(";s+=playbooks_columns;s+=");";
     s+="CREATE TABLE incident_playbook_progress(";s+=playbook_progress_columns;s+=");";
-    s+="PRAGMA user_version=5; COMMIT";
+    s+="CREATE TABLE incident_response_log(";s+=responselog_columns;s+=");";
+    s+="PRAGMA user_version=6; COMMIT";
     return s;
 }();
 const std::string migrate_v2=[]{
@@ -69,7 +74,8 @@ const std::string migrate_v2=[]{
     s+="CREATE TABLE incident_activity(";s+=activity_columns;s+=");";
     s+="CREATE TABLE incident_playbooks(";s+=playbooks_columns;s+=");";
     s+="CREATE TABLE incident_playbook_progress(";s+=playbook_progress_columns;s+=");";
-    s+="PRAGMA user_version=5; COMMIT";
+    s+="CREATE TABLE incident_response_log(";s+=responselog_columns;s+=");";
+    s+="PRAGMA user_version=6; COMMIT";
     return s;
 }();
 const std::string migrate_v3=[]{
@@ -78,14 +84,22 @@ const std::string migrate_v3=[]{
     s+="CREATE TABLE incident_activity(";s+=activity_columns;s+=");";
     s+="CREATE TABLE incident_playbooks(";s+=playbooks_columns;s+=");";
     s+="CREATE TABLE incident_playbook_progress(";s+=playbook_progress_columns;s+=");";
-    s+="PRAGMA user_version=5; COMMIT";
+    s+="CREATE TABLE incident_response_log(";s+=responselog_columns;s+=");";
+    s+="PRAGMA user_version=6; COMMIT";
     return s;
 }();
 const std::string migrate_v4=[]{
     std::string s;
     s+="CREATE TABLE incident_playbooks(";s+=playbooks_columns;s+=");";
     s+="CREATE TABLE incident_playbook_progress(";s+=playbook_progress_columns;s+=");";
-    s+="PRAGMA user_version=5; COMMIT";
+    s+="CREATE TABLE incident_response_log(";s+=responselog_columns;s+=");";
+    s+="PRAGMA user_version=6; COMMIT";
+    return s;
+}();
+const std::string migrate_v5=[]{
+    std::string s;
+    s+="CREATE TABLE incident_response_log(";s+=responselog_columns;s+=");";
+    s+="PRAGMA user_version=6; COMMIT";
     return s;
 }();
 bool exec(sqlite3* db,const char* sql,std::string& error) {
@@ -119,21 +133,24 @@ Db open_db(const std::string& path,bool write,std::string& error,int* version_ou
         Stmt objects(objects_raw,sqlite3_finalize);
         if(sqlite3_step(objects.get())!=SQLITE_ROW || sqlite3_column_int64(objects.get(),0)!=0) {error="Refusing nonempty unrelated database";return {nullptr,sqlite3_close};}
         objects.reset();
-        if (!exec(raw,schema.c_str(),error) || !exec(raw,"PRAGMA application_id=1263741000; PRAGMA user_version=5; COMMIT",error)) return {nullptr,sqlite3_close};
-        v=5;
+        if (!exec(raw,schema.c_str(),error) || !exec(raw,"PRAGMA application_id=1263741000; PRAGMA user_version=6; COMMIT",error)) return {nullptr,sqlite3_close};
+        v=6;
     } else if (application==1263741000 && v==1 && write) {
         if (!exec(raw,"BEGIN IMMEDIATE",error) || !exec(raw,migrate_v1.c_str(),error)) return {nullptr,sqlite3_close};
-        v=5;
+        v=6;
     } else if (application==1263741000 && v==2 && write) {
         if (!exec(raw,"BEGIN IMMEDIATE",error) || !exec(raw,migrate_v2.c_str(),error)) return {nullptr,sqlite3_close};
-        v=5;
+        v=6;
     } else if (application==1263741000 && v==3 && write) {
         if (!exec(raw,"BEGIN IMMEDIATE",error) || !exec(raw,migrate_v3.c_str(),error)) return {nullptr,sqlite3_close};
-        v=5;
+        v=6;
     } else if (application==1263741000 && v==4 && write) {
         if (!exec(raw,"BEGIN IMMEDIATE",error) || !exec(raw,migrate_v4.c_str(),error)) return {nullptr,sqlite3_close};
-        v=5;
-    } else if (!(application==1263741000 && (v==1 || v==2 || v==3 || v==4 || v==5))) {error="Unsupported alert history schema"; return {nullptr,sqlite3_close};}
+        v=6;
+    } else if (application==1263741000 && v==5 && write) {
+        if (!exec(raw,"BEGIN IMMEDIATE",error) || !exec(raw,migrate_v5.c_str(),error)) return {nullptr,sqlite3_close};
+        v=6;
+    } else if (!(application==1263741000 && (v==1 || v==2 || v==3 || v==4 || v==5 || v==6))) {error="Unsupported alert history schema"; return {nullptr,sqlite3_close};}
     if (version_out) *version_out=v;
     if (write && !exec(raw,"PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA max_page_count=32768;",error)) return {nullptr,sqlite3_close};
     return db;
@@ -204,6 +221,7 @@ const char* incident_timeline_kind_title(TimelineKind kind) {
     case TimelineKind::case_fields_updated:return "Case fields updated";
     case TimelineKind::playbook_started:return "Playbook started";
     case TimelineKind::playbook_step:return "Playbook step checked";
+    case TimelineKind::response_action:return "Response action";
     }
     return "Unknown";
 }
@@ -496,7 +514,23 @@ std::vector<TimelineEntry> read_incident_timeline(const std::string& path,std::i
         }
         if(rc!=SQLITE_DONE){error=sqlite3_errmsg(db.get());return {};}
     }
-    if(entries.size()>incident_event_limit+incident_evidence_limit+incident_note_limit+incident_activity_limit+incident_playbook_limit+incident_playbook_limit*playbook_step_limit){error="Invalid persisted incident timeline";return {};}
+    if(version>=6){
+        auto stmt=prepare(db.get(),"SELECT sequence,at_ms,action,target,outcome,detail FROM incident_response_log WHERE incident_key=? ORDER BY sequence DESC LIMIT 1025",error);
+        if(!stmt||!num(stmt.get(),1,key)){if(error.empty())error=sqlite3_errmsg(db.get());return {};}
+        int rc;std::size_t count=0;
+        while((rc=sqlite3_step(stmt.get()))==SQLITE_ROW){
+            if(++count>incident_response_limit){error="Invalid persisted response log";return {};}
+            const int outcome=sqlite3_column_int(stmt.get(),4);
+            TimelineEntry entry;entry.kind=TimelineKind::response_action;
+            entry.sequence=sqlite3_column_int64(stmt.get(),0);entry.at_ms=sqlite3_column_int64(stmt.get(),1);
+            entry.action=text_col(stmt.get(),2);entry.target=text_col(stmt.get(),3);entry.detail=text_col(stmt.get(),5);
+            if(entry.sequence<=0||entry.at_ms<=0||outcome<1||outcome>7||!valid_response_key(entry.action)||(!entry.target.empty()&&!audit::valid_segment(entry.target))||!sigma::valid_text(entry.detail,response_detail_limit,true)){error="Invalid persisted response log entry";return {};}
+            entry.outcome=static_cast<ResponseOutcome>(outcome);
+            entries.push_back(std::move(entry));
+        }
+        if(rc!=SQLITE_DONE){error=sqlite3_errmsg(db.get());return {};}
+    }
+    if(entries.size()>incident_event_limit+incident_evidence_limit+incident_note_limit+incident_activity_limit+incident_playbook_limit+incident_playbook_limit*playbook_step_limit+incident_response_limit){error="Invalid persisted incident timeline";return {};}
     std::stable_sort(entries.begin(),entries.end(),[](const TimelineEntry& a,const TimelineEntry& b){
         if(a.at_ms!=b.at_ms)return a.at_ms>b.at_ms;
         if(a.sequence!=b.sequence)return a.sequence>b.sequence;
@@ -595,6 +629,45 @@ std::vector<PlaybookProgress> read_incident_playbook_progress(const std::string&
         if(step<0||step>=static_cast<std::int64_t>(playbook_step_limit)||row.done_ms<=0){error="Invalid persisted playbook progress";return {};}
         row.step=static_cast<std::size_t>(step);
         rows.push_back(row);
+    }
+    if(rc!=SQLITE_DONE){error=sqlite3_errmsg(db.get());return {};}
+    return rows;
+}
+bool log_response_action(const std::string& path,std::int64_t key,const std::string& action,const std::string& target,ResponseOutcome outcome,const std::string& detail,std::int64_t now,std::string& error) {
+    error.clear();
+    const int level=static_cast<int>(outcome);
+    if(key<=0||now<=0||level<1||level>7||!valid_response_key(action)||!find_response_action(action)||(!target.empty()&&!audit::valid_segment(target))||!sigma::valid_text(detail,response_detail_limit,true)){error="Invalid response action log entry";return false;}
+    auto db=open_db(path,true,error);if(!db||!exec(db.get(),"BEGIN IMMEDIATE",error))return false;
+    auto exists=prepare(db.get(),"SELECT 1 FROM alert_history WHERE id=?",error);
+    if(!exists||!num(exists.get(),1,key)){if(error.empty())error=sqlite3_errmsg(db.get());return false;}
+    if(sqlite3_step(exists.get())!=SQLITE_ROW){error="Incident not found";return false;}
+    exists.reset();
+    auto next=prepare(db.get(),"SELECT coalesce(max(sequence),0)+1 FROM incident_response_log WHERE incident_key=?",error);
+    if(!next||!num(next.get(),1,key)||sqlite3_step(next.get())!=SQLITE_ROW){if(error.empty())error=sqlite3_errmsg(db.get());return false;}
+    const auto sequence=sqlite3_column_int64(next.get(),0);next.reset();
+    auto insert=prepare(db.get(),"INSERT INTO incident_response_log(incident_key,sequence,at_ms,action,target,outcome,detail) VALUES(?,?,?,?,?,?,?)",error);
+    if(!insert||!num(insert.get(),1,key)||!num(insert.get(),2,sequence)||!num(insert.get(),3,now)||!txt(insert.get(),4,action)||!txt(insert.get(),5,target)||!num(insert.get(),6,level)||!txt(insert.get(),7,detail)||!done(db.get(),insert.get(),error))return false;
+    insert.reset();
+    auto prune=prepare(db.get(),"DELETE FROM incident_response_log WHERE incident_key=? AND sequence<=?",error);
+    if(!prune||!num(prune.get(),1,key)||!num(prune.get(),2,sequence-static_cast<std::int64_t>(incident_response_limit))||!done(db.get(),prune.get(),error))return false;
+    prune.reset();return exec(db.get(),"COMMIT",error);
+}
+std::vector<ResponseLogEntry> read_response_log(const std::string& path,std::int64_t key,std::string& error) {
+    error.clear();std::vector<ResponseLogEntry> rows;
+    if(key<=0){error="Invalid response log query";return rows;}
+    int version=0;auto db=open_db(path,false,error,&version);if(!db)return rows;
+    if(version<6)return rows; // the response log does not exist before schema v6
+    auto stmt=prepare(db.get(),"SELECT sequence,at_ms,action,target,outcome,detail FROM incident_response_log WHERE incident_key=? ORDER BY sequence DESC LIMIT 1025",error);
+    if(!stmt||!num(stmt.get(),1,key)){if(error.empty())error=sqlite3_errmsg(db.get());return {};}
+    int rc;while((rc=sqlite3_step(stmt.get()))==SQLITE_ROW){
+        if(rows.size()>=incident_response_limit){error="Invalid persisted response log";return {};}
+        const int outcome=sqlite3_column_int(stmt.get(),4);
+        ResponseLogEntry row;row.incident_key=key;
+        row.sequence=sqlite3_column_int64(stmt.get(),0);row.at_ms=sqlite3_column_int64(stmt.get(),1);
+        row.action=text_col(stmt.get(),2);row.target=text_col(stmt.get(),3);row.detail=text_col(stmt.get(),5);
+        if(row.sequence<=0||row.at_ms<=0||outcome<1||outcome>7||!valid_response_key(row.action)||(!row.target.empty()&&!audit::valid_segment(row.target))||!sigma::valid_text(row.detail,response_detail_limit,true)){error="Invalid persisted response log entry";return {};}
+        row.outcome=static_cast<ResponseOutcome>(outcome);
+        rows.push_back(std::move(row));
     }
     if(rc!=SQLITE_DONE){error=sqlite3_errmsg(db.get());return {};}
     return rows;

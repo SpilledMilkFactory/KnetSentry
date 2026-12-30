@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "continuous_detection.hpp"
+#include "response_actions.hpp"
 namespace ks {
 enum class IncidentState : int { unassigned, open, investigating, resolved };
 enum class IncidentSeverity : int { low=0, medium=1, high=2, critical=3 };
 enum class EvidenceKind : int { packet_record=1, segment_artifact=2 };
-enum class TimelineKind : int { transition=1, note, evidence_association, case_fields_updated, playbook_started, playbook_step };
+enum class TimelineKind : int { transition=1, note, evidence_association, case_fields_updated, playbook_started, playbook_step, response_action };
 struct HistoryRow {
     std::int64_t key{}, started_ms{}, version{};
     std::string session, rule, source, destination, evidence;
@@ -32,7 +33,13 @@ struct TimelineEntry {
     TimelineKind kind{};
     IncidentState state{};        // transition entries
     EvidenceKind evidence_kind{}; // evidence association entries
-    std::string segment, author, body, summary, playbook; // playbook entries use playbook (+ step for checks)
+    ResponseOutcome outcome{};    // response action entries
+    std::string segment, author, body, summary, playbook, action, target, detail;
+};
+struct ResponseLogEntry {
+    std::int64_t incident_key{}, sequence{}, at_ms{};
+    std::string action, target, detail;
+    ResponseOutcome outcome{};
 };
 struct IncidentPlaybook {
     std::int64_t incident_key{}, started_ms{};
@@ -51,13 +58,14 @@ inline constexpr std::size_t history_row_limit=4096, history_page_limit=200, inc
 inline constexpr std::size_t incident_owner_limit=64, incident_description_limit=200, incident_evidence_limit=64;
 inline constexpr std::size_t incident_note_limit=128, incident_activity_limit=256,
     incident_note_body_limit=2048, incident_note_author_limit=64, incident_activity_summary_limit=512,
-    incident_playbook_limit=8;
+    incident_playbook_limit=8, incident_response_limit=1024, response_detail_limit=256;
 // Mutations are GUI-thread-only and transactional; no payload or DNS names.
 // read_alert_history owns a separate read-only connection and may run in a local worker.
 // Schema user_version 2 adds severity/owner/description/updated_ms; version 3 adds the
 // incident_evidence association table; version 4 adds incident_notes and incident_activity;
-// version 5 adds incident_playbooks and incident_playbook_progress. Older versions are
-// read with defaults and empty newer tables, then migrated transactionally on the next write.
+// version 5 adds incident_playbooks and incident_playbook_progress; version 6 adds
+// incident_response_log. Older versions are read with defaults and empty newer tables,
+// then migrated transactionally on the next write.
 bool append_alert_history(const std::string& path,const std::vector<HistoryEvent>& batch,std::string& error);
 HistoryPage read_alert_history(const std::string& path,std::int64_t before=0);
 std::vector<IncidentEvent> read_incident_events(const std::string& path,std::int64_t key,std::string& error);
@@ -87,6 +95,12 @@ bool remove_incident_playbook(const std::string& path,std::int64_t key,const std
 bool set_incident_playbook_step(const std::string& path,std::int64_t key,const std::string& playbook,std::size_t step,bool checked,std::int64_t now,std::string& error);
 std::vector<IncidentPlaybook> read_incident_playbooks(const std::string& path,std::int64_t key,std::string& error);
 std::vector<PlaybookProgress> read_incident_playbook_progress(const std::string& path,std::int64_t key,const std::string& playbook,std::string& error);
+// Response-action log: every request outcome (completed, failed, refused, deferred) is
+// recorded with action, target and honest detail; the oldest entries prune beyond
+// incident_response_limit like the activity history. Executed actions never modify
+// evidence bytes; the log is audit data, not an action channel.
+bool log_response_action(const std::string& path,std::int64_t key,const std::string& action,const std::string& target,ResponseOutcome outcome,const std::string& detail,std::int64_t now,std::string& error);
+std::vector<ResponseLogEntry> read_response_log(const std::string& path,std::int64_t key,std::string& error);
 bool delete_history_row(const std::string& path,std::int64_t key,std::int64_t expected_version,std::string& error);
 bool prune_oldest_history(const std::string& path,std::size_t& removed,std::string& error);
 const char* incident_state_title(IncidentState state);

@@ -94,7 +94,7 @@ inline ConfigValidation validate_config(QSettings& settings,bool existing) {
     for (const auto& key:{QStringLiteral("raw"),QStringLiteral("indexed")}) {
         if ((existing || !keys.isEmpty()) && (!settings.contains(key) || !config_pool(settings.value(key)))) return bad(key);
     }
-    for (const auto& key:{QStringLiteral("record"),QStringLiteral("fullPackets"),QStringLiteral("autoIndex"),QStringLiteral("repeatDiscovery"),QStringLiteral("cveSyncDaysEnabled"),QStringLiteral("cpeSyncDaysEnabled")}) {
+    for (const auto& key:{QStringLiteral("record"),QStringLiteral("fullPackets"),QStringLiteral("autoIndex"),QStringLiteral("repeatDiscovery"),QStringLiteral("cveSyncDaysEnabled"),QStringLiteral("cpeSyncDaysEnabled"),QStringLiteral("responseActions")}) {
         if (settings.contains(key) && !config_bool(settings.value(key))) return bad(key);
     }
     for (const auto& key:{QStringLiteral("rawDays"),QStringLiteral("indexDays"),QStringLiteral("pressureDays")}) {
