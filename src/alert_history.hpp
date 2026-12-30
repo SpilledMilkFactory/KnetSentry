@@ -6,7 +6,7 @@ namespace ks {
 enum class IncidentState : int { unassigned, open, investigating, resolved };
 enum class IncidentSeverity : int { low=0, medium=1, high=2, critical=3 };
 enum class EvidenceKind : int { packet_record=1, segment_artifact=2 };
-enum class TimelineKind : int { transition=1, note, evidence_association, case_fields_updated };
+enum class TimelineKind : int { transition=1, note, evidence_association, case_fields_updated, playbook_started, playbook_step };
 struct HistoryRow {
     std::int64_t key{}, started_ms{}, version{};
     std::string session, rule, source, destination, evidence;
@@ -28,12 +28,17 @@ struct IncidentActivity {
     std::string summary;
 };
 struct TimelineEntry {
-    std::int64_t at_ms{}, sequence{}, ordinal{};
+    std::int64_t at_ms{}, sequence{}, ordinal{}, step{};
     TimelineKind kind{};
     IncidentState state{};        // transition entries
     EvidenceKind evidence_kind{}; // evidence association entries
-    std::string segment, author, body, summary;
+    std::string segment, author, body, summary, playbook; // playbook entries use playbook (+ step for checks)
 };
+struct IncidentPlaybook {
+    std::int64_t incident_key{}, started_ms{};
+    std::string playbook; // registry key
+};
+struct PlaybookProgress { std::size_t step{}; std::int64_t done_ms{}; };
 struct IncidentEvidence {
     std::int64_t incident_key{}, ordinal{}, added_ms{}, bytes{};
     EvidenceKind kind{};
@@ -45,13 +50,14 @@ struct HistoryPage { std::vector<HistoryRow> rows; bool more{}; std::string erro
 inline constexpr std::size_t history_row_limit=4096, history_page_limit=200, incident_event_limit=64;
 inline constexpr std::size_t incident_owner_limit=64, incident_description_limit=200, incident_evidence_limit=64;
 inline constexpr std::size_t incident_note_limit=128, incident_activity_limit=256,
-    incident_note_body_limit=2048, incident_note_author_limit=64, incident_activity_summary_limit=512;
+    incident_note_body_limit=2048, incident_note_author_limit=64, incident_activity_summary_limit=512,
+    incident_playbook_limit=8;
 // Mutations are GUI-thread-only and transactional; no payload or DNS names.
 // read_alert_history owns a separate read-only connection and may run in a local worker.
 // Schema user_version 2 adds severity/owner/description/updated_ms; version 3 adds the
-// incident_evidence association table; version 4 adds incident_notes and incident_activity.
-// Older versions are read with defaults and empty newer tables, then migrated
-// transactionally on the next write.
+// incident_evidence association table; version 4 adds incident_notes and incident_activity;
+// version 5 adds incident_playbooks and incident_playbook_progress. Older versions are
+// read with defaults and empty newer tables, then migrated transactionally on the next write.
 bool append_alert_history(const std::string& path,const std::vector<HistoryEvent>& batch,std::string& error);
 HistoryPage read_alert_history(const std::string& path,std::int64_t before=0);
 std::vector<IncidentEvent> read_incident_events(const std::string& path,std::int64_t key,std::string& error);
@@ -73,6 +79,14 @@ std::vector<IncidentNote> read_incident_notes(const std::string& path,std::int64
 // notes and case-edit activity (v4+), newest first, fail-closed validation.
 std::vector<TimelineEntry> read_incident_timeline(const std::string& path,std::int64_t key,std::string& error);
 const char* incident_timeline_kind_title(TimelineKind kind);
+// Playbook checklists: starting a playbook or checking a step records analyst progress
+// only and never initiates an action. Step indices are validated against the current
+// registry on write; reads validate format so older definitions degrade honestly.
+bool start_incident_playbook(const std::string& path,std::int64_t key,const std::string& playbook,std::int64_t now,std::string& error);
+bool remove_incident_playbook(const std::string& path,std::int64_t key,const std::string& playbook,std::string& error);
+bool set_incident_playbook_step(const std::string& path,std::int64_t key,const std::string& playbook,std::size_t step,bool checked,std::int64_t now,std::string& error);
+std::vector<IncidentPlaybook> read_incident_playbooks(const std::string& path,std::int64_t key,std::string& error);
+std::vector<PlaybookProgress> read_incident_playbook_progress(const std::string& path,std::int64_t key,const std::string& playbook,std::string& error);
 bool delete_history_row(const std::string& path,std::int64_t key,std::int64_t expected_version,std::string& error);
 bool prune_oldest_history(const std::string& path,std::size_t& removed,std::string& error);
 const char* incident_state_title(IncidentState state);

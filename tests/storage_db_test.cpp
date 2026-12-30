@@ -5,6 +5,7 @@
 #include "asset_db_regressions.hpp"
 #include "software_history.hpp"
 #include "alert_history.hpp"
+#include "playbook_registry.hpp"
 #include <filesystem>
 #include <algorithm>
 #include <iostream>
@@ -236,7 +237,7 @@ int main(int argc,char** argv) {
     check(ks::prune_oldest_history(alerts,removed,error)&&removed==100u&&ks::append_alert_history(alerts,{overflow},error));
     std::cout<<"Persistent alert identity, atomic retries, privacy refusal, incident transitions/reopen, active protection, retention and pagination: PASS\n";
 
-    // M11.1 incident case management: severity defaults, validated case-field updates, v1->v4 migration.
+    // M11.1 incident case management: severity defaults, validated case-field updates, v1->v5 migration.
     {
         const auto cases=(path/"incident_cases.sqlite").string();
         const auto legacy_event=case_event("00000000-0000-4000-8000-000000000011",ks::LiveRule::legacy,1u);
@@ -263,7 +264,7 @@ int main(int argc,char** argv) {
         check(std::string(ks::incident_severity_title(ks::IncidentSeverity::critical))=="Critical");
         check(!ks::transition_incident(cases,key,version+1,ks::IncidentState::resolved,1767225702000LL,error));
         check(ks::transition_incident(cases,key,version+1,ks::IncidentState::open,1767225702000LL,error));
-        // v1 -> v4 migration: build a version-1 database with the original schema.
+        // v1 -> v5 migration: build a version-1 database with the original schema.
         const auto legacy_db=(path/"incident_v1.sqlite").string();
         {
             sqlite3* raw=nullptr;check(sqlite3_open(legacy_db.c_str(),&raw)==SQLITE_OK);
@@ -297,14 +298,14 @@ int main(int argc,char** argv) {
         {
             sqlite3* raw=nullptr;check(sqlite3_open_v2(legacy_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
             sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
-            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==4);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==5);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
         }
         check(ks::transition_incident(legacy_db,v1_key,1,ks::IncidentState::open,1767225900000LL,error));
         check(!ks::audit::no_active_incidents(legacy_db,error)); // open incident holds automatic raw deletion
-        std::cout<<"Incident case fields, severity defaults, validated updates and v1->v4 schema migration: PASS\n";
+        std::cout<<"Incident case fields, severity defaults, validated updates and v1->v5 schema migration: PASS\n";
     }
 
-    // M11.2 evidence association and preservation: provenance + integrity snapshots, custody holds, v2->v4 migration.
+    // M11.2 evidence association and preservation: provenance + integrity snapshots, custody holds, v2->v5 migration.
     {
         const auto evidence_db=(path/"incident_evidence.sqlite").string();
         const auto segment="capture-00000000-0000-4000-8000-000000000021.pcap";
@@ -367,7 +368,7 @@ int main(int argc,char** argv) {
         rows=ks::read_incident_evidence(evidence_db,key,error);
         check(error.empty()&&rows.empty());
         check(!ks::audit::segment_incident_hold(evidence_db,segment,error));
-        // v2 -> v4 migration: build a version-2 database with the case-field schema.
+        // v2 -> v5 migration: build a version-2 database with the case-field schema.
         const auto v2_db=(path/"incident_evidence_v2.sqlite").string();
         {
             sqlite3* raw=nullptr;check(sqlite3_open(v2_db.c_str(),&raw)==SQLITE_OK);
@@ -401,16 +402,16 @@ int main(int argc,char** argv) {
         {
             sqlite3* raw=nullptr;check(sqlite3_open_v2(v2_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
             sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
-            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==4);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==5);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
         }
         auto v3_view=ks::read_alert_history(v2_db);
         check(v3_view.error.empty()&&v3_view.rows.size()==1u&&v3_view.rows.front().rule=="Many TCP destination ports"&&v3_view.rows.front().owner=="analyst-3"&&v3_view.rows.front().description=="Prior case");
         auto v3_rows=ks::read_incident_evidence(v2_db,v2_key,error);
         check(error.empty()&&v3_rows.size()==1u&&v3_rows.front().kind==ks::EvidenceKind::segment_artifact&&v3_rows.front().segment==segment);
-        std::cout<<"Incident evidence associations, integrity snapshots, custody holds and v2->v4 schema migration: PASS\n";
+        std::cout<<"Incident evidence associations, integrity snapshots, custody holds and v2->v5 schema migration: PASS\n";
     }
 
-    // M11.3 incident timelines and analyst notes: multi-line notes, attribution, case-edit history, unified timeline, v3->v4 migration.
+    // M11.3 incident timelines and analyst notes: multi-line notes, attribution, case-edit history, unified timeline, v3->v5 migration.
     {
         const auto timeline_db=(path/"incident_timeline.sqlite").string();
         const auto segment="capture-00000000-0000-4000-8000-000000000051.pcap";
@@ -496,11 +497,11 @@ int main(int argc,char** argv) {
         }
         notes=ks::read_incident_notes(timeline_db,key,error);
         check(error.empty()&&notes.size()==ks::incident_note_limit-1u);
-        // simulate a v3 database: drop the v4 tables and rewind the version
+        // simulate a v3 database: drop the v4+ tables and rewind the version
         {
             sqlite3* raw=nullptr;check(sqlite3_open(timeline_db.c_str(),&raw)==SQLITE_OK);
             char* err=nullptr;
-            check(sqlite3_exec(raw,"DROP TABLE incident_notes; DROP TABLE incident_activity; PRAGMA user_version=3;",nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_exec(raw,"DROP TABLE incident_notes; DROP TABLE incident_activity; DROP TABLE incident_playbooks; DROP TABLE incident_playbook_progress; PRAGMA user_version=3;",nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
             check(sqlite3_close(raw)==SQLITE_OK);
         }
         notes=ks::read_incident_notes(timeline_db,key,error);
@@ -508,16 +509,138 @@ int main(int argc,char** argv) {
         timeline=ks::read_incident_timeline(timeline_db,key,error);
         check(error.empty()&&timeline.size()==2u);
         check(timeline[0].kind==ks::TimelineKind::evidence_association&&timeline[1].kind==ks::TimelineKind::transition);
-        // the next write migrates v3 -> v4 transactionally
+        // the next write migrates v3 -> v5 transactionally
         check(ks::add_incident_note(timeline_db,key,"analyst-9","post-migration note",1767226240000LL,error));
         notes=ks::read_incident_notes(timeline_db,key,error);
         check(error.empty()&&notes.size()==1u&&notes.front().body=="post-migration note");
         {
             sqlite3* raw=nullptr;check(sqlite3_open_v2(timeline_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
             sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
-            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==4);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==5);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
         }
-        std::cout<<"Incident notes, case-edit history, unified timeline and v3->v4 schema migration: PASS\n";
+        std::cout<<"Incident notes, case-edit history, unified timeline and v3->v5 schema migration: PASS\n";
+    }
+
+    // M11.4 response playbooks: registry integrity, trackable checklist instances, step progress, timeline integration, v4->v5 migration.
+    {
+        // registry integrity: keys, lookups, step bounds and phase titles
+        check(ks::playbook_registry.size()==3u);
+        for(const auto& definition:ks::playbook_registry){
+            check(ks::valid_playbook_key(definition.key));
+            check(ks::find_playbook(definition.key)==&definition);
+            check(definition.step_count>0u&&definition.step_count<=ks::playbook_step_limit);
+            for(std::size_t i=0;i<definition.step_count;++i){
+                const auto& step=definition.steps[i];
+                check(step.phase>=ks::PlaybookPhase::investigation&&step.phase<ks::PlaybookPhase::count);
+                const std::string_view text(step.text);
+                check(!text.empty()&&text.size()<=ks::playbook_step_text_limit);
+            }
+        }
+        check(!ks::valid_playbook_key(""));
+        check(!ks::valid_playbook_key("Invalid_Key"));
+        check(!ks::valid_playbook_key(std::string(65,'a')));
+        check(ks::find_playbook("no-such-playbook")==nullptr);
+        check(std::string(ks::playbook_phase_title(ks::PlaybookPhase::containment_planning))=="Containment planning");
+        check(std::string(ks::playbook_phase_title(ks::PlaybookPhase::lessons_learned))=="Lessons learned");
+        const auto playbook_db=(path/"incident_playbooks.sqlite").string();
+        check(ks::append_alert_history(playbook_db,{case_event("00000000-0000-4000-8000-000000000016",ks::LiveRule::tcp_ports,5u)},error));
+        auto view=ks::read_alert_history(playbook_db);
+        check(view.error.empty()&&view.rows.size()==1u);
+        const auto key=view.rows.front().key;
+        const auto* definition=ks::find_playbook("port-scan-triage");
+        check(definition!=nullptr);
+        // start + duplicate + invalid refusals
+        check(ks::start_incident_playbook(playbook_db,key,"port-scan-triage",1767226300000LL,error));
+        check(!ks::start_incident_playbook(playbook_db,key,"port-scan-triage",1767226301000LL,error));
+        check(!ks::start_incident_playbook(playbook_db,key,"no-such-playbook",1767226301000LL,error));
+        check(!ks::start_incident_playbook(playbook_db,key,"Invalid_Key",1767226301000LL,error));
+        check(!ks::start_incident_playbook(playbook_db,0,"port-scan-triage",1767226301000LL,error));
+        check(!ks::start_incident_playbook(playbook_db,9999,"port-scan-triage",1767226301000LL,error));
+        check(!ks::start_incident_playbook(playbook_db,key,"port-scan-triage",0,error));
+        auto instances=ks::read_incident_playbooks(playbook_db,key,error);
+        check(error.empty()&&instances.size()==1u&&instances.front().playbook=="port-scan-triage"&&instances.front().started_ms==1767226300000LL);
+        // step progress: check, duplicate, out-of-range and not-started refusals
+        check(ks::set_incident_playbook_step(playbook_db,key,"port-scan-triage",0,true,1767226310000LL,error));
+        check(ks::set_incident_playbook_step(playbook_db,key,"port-scan-triage",2,true,1767226311000LL,error));
+        check(!ks::set_incident_playbook_step(playbook_db,key,"port-scan-triage",0,true,1767226312000LL,error));
+        check(!ks::set_incident_playbook_step(playbook_db,key,"port-scan-triage",definition->step_count,true,1767226312000LL,error));
+        check(!ks::set_incident_playbook_step(playbook_db,key,"port-scan-triage",999,true,1767226312000LL,error));
+        check(!ks::set_incident_playbook_step(playbook_db,key,"no-such-playbook",0,true,1767226312000LL,error));
+        check(!ks::set_incident_playbook_step(playbook_db,key,"legacy-service-exposure",0,true,1767226312000LL,error));
+        check(!ks::set_incident_playbook_step(playbook_db,0,"port-scan-triage",0,true,1767226312000LL,error));
+        auto progress=ks::read_incident_playbook_progress(playbook_db,key,"port-scan-triage",error);
+        check(error.empty()&&progress.size()==2u&&progress[0].step==0u&&progress[0].done_ms==1767226310000LL&&progress[1].step==2u);
+        // timeline integration: started + checked steps, newest first
+        auto timeline=ks::read_incident_timeline(playbook_db,key,error);
+        check(error.empty()&&timeline.size()==3u);
+        check(timeline[0].kind==ks::TimelineKind::playbook_step&&timeline[0].step==2&&timeline[0].playbook=="port-scan-triage");
+        check(timeline[1].kind==ks::TimelineKind::playbook_step&&timeline[1].step==0);
+        check(timeline[2].kind==ks::TimelineKind::playbook_started&&timeline[2].at_ms==1767226300000LL);
+        check(std::string(ks::incident_timeline_kind_title(ks::TimelineKind::playbook_started))=="Playbook started");
+        check(std::string(ks::incident_timeline_kind_title(ks::TimelineKind::playbook_step))=="Playbook step checked");
+        // unchecking removes the progress row; the timeline shrinks (no tombstone, journal only)
+        check(ks::set_incident_playbook_step(playbook_db,key,"port-scan-triage",0,false,1767226313000LL,error));
+        check(!ks::set_incident_playbook_step(playbook_db,key,"port-scan-triage",0,false,1767226313000LL,error));
+        progress=ks::read_incident_playbook_progress(playbook_db,key,"port-scan-triage",error);
+        check(error.empty()&&progress.size()==1u&&progress[0].step==2u);
+        timeline=ks::read_incident_timeline(playbook_db,key,error);
+        check(error.empty()&&timeline.size()==2u);
+        // playbook bound: 8 per incident
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(playbook_db.c_str(),&raw)==SQLITE_OK);
+            std::string sql="INSERT INTO incident_playbooks(incident_key,playbook,started_ms) VALUES";
+            for(int i=0;i<7;++i){
+                sql+="(";sql+=std::to_string(key);sql+=",'fake-";sql+=std::to_string(i);sql+="',1767226320000";
+                sql+=(i==6?");":"),");
+            }
+            char* err=nullptr;check(sqlite3_exec(raw,sql.c_str(),nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        check(!ks::start_incident_playbook(playbook_db,key,"legacy-service-exposure",1767226330000LL,error));
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(playbook_db.c_str(),&raw)==SQLITE_OK);
+            char* err=nullptr;
+            check(sqlite3_exec(raw,"DELETE FROM incident_playbooks WHERE playbook LIKE 'fake-%'",nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        // removal deletes instance + progress; removing a missing playbook is refused
+        check(ks::remove_incident_playbook(playbook_db,key,"port-scan-triage",error));
+        check(!ks::remove_incident_playbook(playbook_db,key,"port-scan-triage",error));
+        check(!ks::remove_incident_playbook(playbook_db,0,"port-scan-triage",error));
+        instances=ks::read_incident_playbooks(playbook_db,key,error);
+        check(error.empty()&&instances.empty());
+        progress=ks::read_incident_playbook_progress(playbook_db,key,"port-scan-triage",error);
+        check(error.empty()&&progress.empty());
+        // cascade: deleting the incident row removes instances and progress
+        check(ks::start_incident_playbook(playbook_db,key,"auth-failure-review",1767226340000LL,error));
+        check(ks::set_incident_playbook_step(playbook_db,key,"auth-failure-review",1,true,1767226341000LL,error));
+        check(ks::delete_history_row(playbook_db,key,0,error));
+        instances=ks::read_incident_playbooks(playbook_db,key,error);
+        check(error.empty()&&instances.empty());
+        timeline=ks::read_incident_timeline(playbook_db,key,error);
+        check(error.empty()&&timeline.empty());
+        // simulate a v4 database: drop the v5 tables and rewind the version
+        check(ks::append_alert_history(playbook_db,{case_event("00000000-0000-4000-8000-000000000017",ks::LiveRule::legacy,6u)},error));
+        auto view2=ks::read_alert_history(playbook_db);
+        check(view2.error.empty()&&view2.rows.size()==1u);
+        const auto key2=view2.rows.front().key;
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(playbook_db.c_str(),&raw)==SQLITE_OK);
+            char* err=nullptr;
+            check(sqlite3_exec(raw,"DROP TABLE incident_playbooks; DROP TABLE incident_playbook_progress; PRAGMA user_version=4;",nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        instances=ks::read_incident_playbooks(playbook_db,key2,error);
+        check(error.empty()&&instances.empty());
+        check(ks::start_incident_playbook(playbook_db,key2,"port-scan-triage",1767226350000LL,error));
+        instances=ks::read_incident_playbooks(playbook_db,key2,error);
+        check(error.empty()&&instances.size()==1u&&instances.front().playbook=="port-scan-triage");
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open_v2(playbook_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
+            sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==5);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        std::cout<<"Response playbooks, checklist progress, timeline integration and v4->v5 schema migration: PASS\n";
     }
     fs::remove_all(path);
     std::cout << "SQLite snapshot persistence, monotonic replacement, retention and write refusal: PASS\n";

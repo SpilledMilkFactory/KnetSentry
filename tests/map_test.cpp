@@ -4,6 +4,7 @@
 #include "traffic_page.hpp"
 #include "alerts_page.hpp"
 #include "alert_history.hpp"
+#include "playbook_registry.hpp"
 #include "identity_network.hpp"
 #include "service_dialog.hpp"
 #include "cve_page.hpp"
@@ -226,7 +227,7 @@ struct WindowTest {
         check(w.width() <= 1920 && w.height() <= 1080);
         if (w.screen() && w.screen()->availableGeometry().width() >= 1944 && w.screen()->availableGeometry().height() >= 1144) check(w.size() == QSize(1920, 1080));
         auto* tabs = qobject_cast<QTabWidget*>(w.centralWidget());
-        check(tabs && tabs->count() == 6 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Alerts") && tabs->tabText(4) == QStringLiteral("Intelligence") && tabs->tabText(5) == QStringLiteral("Settings"));
+        check(tabs && tabs->count() == 7 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Alerts") && tabs->tabText(4) == QStringLiteral("Intelligence") && tabs->tabText(5) == QStringLiteral("Playbooks") && tabs->tabText(6) == QStringLiteral("Settings"));
         check(w.capture_status_->isHidden() && !w.capture_idle_status_->isHidden());
         check(w.capture_idle_status_->text()==QStringLiteral("Capture stopped · no traffic measured"));
         auto* discovery_interval=w.findChild<QSpinBox*>(QStringLiteral("discoveryRepeatMinutes"));
@@ -238,6 +239,14 @@ struct WindowTest {
         auto* intel_tabs = qobject_cast<QTabWidget*>(tabs->widget(4));
         check(intel_tabs && intel_tabs->count() == 4 && intel_tabs->tabText(1) == QStringLiteral("CPE") && intel_tabs->tabText(2) == QStringLiteral("Match Criteria") && intel_tabs->tabText(3) == QStringLiteral("MITRE ATT&&CK"));
         check(QKeySequence::mnemonic(intel_tabs->tabText(3)).isEmpty());
+        auto* playbook_incident=w.findChild<QComboBox*>(QStringLiteral("playbookIncidentCombo"));
+        auto* playbook_definition=w.findChild<QComboBox*>(QStringLiteral("playbookDefinitionCombo"));
+        auto* playbook_steps=w.findChild<QTableWidget*>(QStringLiteral("playbookStepTable"));
+        auto* playbook_start=w.findChild<QPushButton*>(QStringLiteral("playbookStart"));
+        check(playbook_incident&&playbook_definition&&playbook_steps&&playbook_start);
+        check(playbook_incident->count()==0); // temporary mode: no retained incidents, honest empty state
+        check(playbook_definition->count()==static_cast<int>(ks::playbook_registry.size()));
+        check(playbook_steps->rowCount()>0&&!playbook_start->isEnabled());
         auto* scale=w.findChild<QComboBox*>(QStringLiteral("uiScaleSelector"));
         auto* mode=w.findChild<QCheckBox*>(QStringLiteral("colorblindMode"));
         auto* guide=w.findChild<QGroupBox*>(QStringLiteral("keyboardGuide"));
@@ -247,6 +256,7 @@ struct WindowTest {
         scale->setCurrentIndex(2);check(w.storage_.ui_scale==150&&scale_status->text().contains(QStringLiteral("Close and reopen")));
         scale->setCurrentIndex(0);check(w.storage_.ui_scale==100);
         shortcut(&w,QStringLiteral("Ctrl+6"));check(tabs->currentIndex()==5);
+        shortcut(&w,QStringLiteral("Ctrl+7"));check(tabs->currentIndex()==6);
         shortcut(&w,QStringLiteral("Ctrl+Shift+3"));check(tabs->currentIndex()==4&&intel_tabs->currentIndex()==2);
         shortcut(&w,QStringLiteral("Ctrl+Shift+1"));check(intel_tabs->currentIndex()==0);
         shortcut(&w,QStringLiteral("Ctrl+2"));check(tabs->currentIndex()==1);
@@ -272,7 +282,7 @@ struct WindowTest {
         check(traffic_title&&traffic_description&&traffic_heading&&traffic_heading->indexOf(traffic_title)==0&&traffic_heading->indexOf(traffic_description)==1);
         check(traffic_title->text()==QStringLiteral("Saved Network Traffic:")&&traffic_description->wordWrap());
         const auto main_tables=w.findChildren<QTableWidget*>();
-        check(main_tables.size()==6);
+        check(main_tables.size()==7);
         for(auto* table:main_tables) check(table->contextMenuPolicy()==Qt::CustomContextMenu&&table->selectionBehavior()==QAbstractItemView::SelectRows);
         {
             QTableWidget copy_table(2,4);
