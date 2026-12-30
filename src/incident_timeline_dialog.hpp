@@ -4,6 +4,7 @@
 #include "storage.hpp"
 #include "alert_history.hpp"
 #include "audit_dialog.hpp"
+#include "playbook_registry.hpp"
 #include "sigma_model.hpp"
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -39,6 +40,10 @@ inline void show_incident_timeline(QWidget* parent,Storage& storage,const Histor
     auto* delete_note=new QPushButton(QStringLiteral("Delete selected note..."),&dialog);delete_note->setObjectName(QStringLiteral("incidentNoteDelete"));controls->addWidget(delete_note);controls->addStretch(1);
     auto* close=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);layout->addWidget(close);
     std::vector<TimelineEntry> entries;
+    const auto playbook_title=[&](const std::string& key){
+        if(const auto* definition=find_playbook(key))return QString::fromLatin1(definition->title);
+        return QStringLiteral("%1 (no longer in registry)").arg(QString::fromStdString(key));
+    };
     const auto entry_summary=[&](const TimelineEntry& entry){
         switch(entry.kind){
         case TimelineKind::transition:return QString::fromLatin1(incident_state_title(entry.state));
@@ -50,6 +55,8 @@ inline void show_incident_timeline(QWidget* parent,Storage& storage,const Histor
             if(entry.evidence_kind==EvidenceKind::packet_record)text+=QStringLiteral(" ordinal %1").arg(QString::number(static_cast<qlonglong>(entry.ordinal)));
             return text;}
         case TimelineKind::case_fields_updated:return QString::fromStdString(entry.summary);
+        case TimelineKind::playbook_started:return QStringLiteral("Started: ")+playbook_title(entry.playbook);
+        case TimelineKind::playbook_step:return QStringLiteral("Step %1 checked · %2").arg(QString::number(static_cast<qlonglong>(entry.step+1)),playbook_title(entry.playbook));
         }
         return QStringLiteral("Unknown");
     };
@@ -76,6 +83,8 @@ inline void show_incident_timeline(QWidget* parent,Storage& storage,const Histor
         case TimelineKind::note:text+=QStringLiteral("\nAuthor: ")+(entry.author.empty()?QStringLiteral("unattributed"):QString::fromStdString(entry.author))+QStringLiteral("\nSequence: ")+QString::number(static_cast<qlonglong>(entry.sequence))+QStringLiteral("\n\n")+QString::fromStdString(entry.body);break;
         case TimelineKind::evidence_association:text+=QStringLiteral("\nKind: ")+QString::fromLatin1(incident_evidence_kind_title(entry.evidence_kind))+QStringLiteral("\nSegment: ")+QString::fromStdString(entry.segment)+(entry.evidence_kind==EvidenceKind::packet_record?QStringLiteral("\nOrdinal: ")+QString::number(static_cast<qlonglong>(entry.ordinal)):QString{});break;
         case TimelineKind::case_fields_updated:text+=QStringLiteral("\nSequence: ")+QString::number(static_cast<qlonglong>(entry.sequence))+QStringLiteral("\n\n")+QString::fromStdString(entry.summary);break;
+        case TimelineKind::playbook_started:text+=QStringLiteral("\nPlaybook: ")+playbook_title(entry.playbook)+QStringLiteral("\nKey: ")+QString::fromStdString(entry.playbook);break;
+        case TimelineKind::playbook_step:text+=QStringLiteral("\nPlaybook: ")+playbook_title(entry.playbook)+QStringLiteral("\nStep: ")+QString::number(static_cast<qlonglong>(entry.step+1))+QStringLiteral("\nKey: ")+QString::fromStdString(entry.playbook);break;
         }
         details->setPlainText(text);
     };

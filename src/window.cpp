@@ -15,6 +15,7 @@
 #include "normalized_dialog.hpp"
 #include "traffic_page.hpp"
 #include "alerts_page.hpp"
+#include "playbooks_page.hpp"
 #include <QCloseEvent>
 #include "cve_page.hpp"
 #include "attack_page.hpp"
@@ -538,7 +539,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* guide=new QGroupBox(QStringLiteral("Keyboard navigation and keybindings"),accessibility);
     guide->setObjectName(QStringLiteral("keyboardGuide"));auto* keys=new QGridLayout(guide);
     const std::pair<const char*,const char*> bindings[]={
-        {"Ctrl+1 / 2 / 3 / 4 / 5 / 6","Dashboard / Network / Traffic / Alerts / Intelligence / Settings"},
+        {"Ctrl+1 / 2 / 3 / 4 / 5 / 6 / 7","Dashboard / Network / Traffic / Alerts / Intelligence / Playbooks / Settings"},
         {"Ctrl+Shift+1 / 2 / 3 / 4","CVE / CPE / Match Criteria / MITRE ATT&CK"},
         {"F6 / Shift+F6","Focus current page controls / main tab navigation"},
         {"Tab / Shift+Tab","Next / previous control; focus can also enter dialogs and detail panes"},
@@ -583,12 +584,14 @@ Window::Window(bool temporary) : storage_(temporary) {
     for(auto* page:{cve,cpe,match}){page->operational_event=catalog_audit;page->import_receipt=catalog_receipt;}
     attack->operational_event=catalog_audit;attack->import_receipt=catalog_receipt;
     tabs->insertTab(4, scrollable_page(intel,tabs), QStringLiteral("Intelligence"));
+    playbooks_page_ = new PlaybooksPage(storage_, tabs);
+    tabs->insertTab(5, scrollable_page(playbooks_page_,tabs), QStringLiteral("Playbooks"));
     alerts_page_->inspect_attack = [tabs, intel, attack](const QString& id) { tabs->setCurrentIndex(4); intel->setCurrentWidget(attack); attack->show_technique(id); };
     alerts_page_->summary = [findings_status](const QString& text,StatusTone tone) { status_message(findings_status,tone,QStringLiteral("Saved traffic findings (last analysis): ") + text); };
     alerts_page_->inspect = [this, tabs](const QString& path, Address address, std::int64_t id, unsigned vlan) { tabs->setCurrentIndex(2); traffic_page_->select_evidence(path, address, id, vlan); };
     traffic_page_->index_changed = [this, tabs] { if (alerts_page_ && (capture_.active() || tabs->currentIndex() == 3 || tabs->currentIndex() == 0)) alerts_page_->refresh(); else if (alerts_page_) alerts_page_->invalidate(); };
     connect(go_alerts, &QPushButton::clicked, this, [tabs] { tabs->setCurrentIndex(3); });
-    connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](int) { if (alerts_page_ && (tabs->currentIndex() == 3 || tabs->currentIndex() == 0)) alerts_page_->refresh(); });
+    connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](int) { if (alerts_page_ && (tabs->currentIndex() == 3 || tabs->currentIndex() == 0)) alerts_page_->refresh(); if (playbooks_page_ && tabs->currentIndex() == 5) playbooks_page_->refresh(); });
     open_saved_traffic_ = [this, tabs](Ip address) { tabs->setCurrentIndex(2); traffic_page_->select_address(address); };
     storage_.completed_capture = [this](const QString& path) { save_capture_segment(path); traffic_page_->schedule(path); };
     setCentralWidget(tabs);
@@ -598,7 +601,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     interfaces_->setAccessibleName(QStringLiteral("Network interface"));repeat_minutes->setAccessibleName(QStringLiteral("Discovery repeat interval in minutes"));
     map_layout_->setAccessibleName(QStringLiteral("Network map arrangement"));
     name_input_fields(this);
-    for(int i=0;i<6;++i)keyboard_shortcut(this,QKeySequence(QStringLiteral("Ctrl+%1").arg(i+1)),Qt::WindowShortcut,[tabs,i]{tabs->setCurrentIndex(i);tabs->tabBar()->setFocus(Qt::ShortcutFocusReason);});
+    for(int i=0;i<7;++i)keyboard_shortcut(this,QKeySequence(QStringLiteral("Ctrl+%1").arg(i+1)),Qt::WindowShortcut,[tabs,i]{tabs->setCurrentIndex(i);tabs->tabBar()->setFocus(Qt::ShortcutFocusReason);});
     for(int i=0;i<4;++i)keyboard_shortcut(this,QKeySequence(QStringLiteral("Ctrl+Shift+%1").arg(i+1)),Qt::WindowShortcut,[tabs,intel,i]{tabs->setCurrentIndex(4);intel->setCurrentIndex(i);intel->tabBar()->setFocus(Qt::ShortcutFocusReason);});
     keyboard_shortcut(this,QKeySequence(QStringLiteral("F6")),Qt::WindowShortcut,[tabs,intel]{
         auto* page=tabs->currentIndex()==4?intel->currentWidget():tabs->currentWidget();
