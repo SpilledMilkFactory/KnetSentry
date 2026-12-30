@@ -4,6 +4,7 @@
 #include "storage.hpp"
 #include "alert_history.hpp"
 #include <QWidget>
+#include <string>
 #include <vector>
 class QComboBox;
 class QLabel;
@@ -21,7 +22,9 @@ public:
 private:
     void load_incidents();
     void load_steps();
+    void load_response();
     void update_buttons();
+    void update_response_buttons();
     Storage& storage_;
     QComboBox* incident_combo_{};
     QComboBox* playbook_combo_{};
@@ -32,8 +35,14 @@ private:
     QPushButton* remove_button_{};
     QPushButton* done_button_{};
     QPushButton* undone_button_{};
+    QComboBox* response_segment_combo_{};
+    QComboBox* response_action_combo_{};
+    QTableWidget* response_log_table_{};
+    QLabel* response_status_{};
+    QPushButton* response_request_button_{};
     std::vector<HistoryRow> incidents_;
     std::vector<PlaybookProgress> progress_rows_;
+    std::vector<std::string> response_segments_;
     bool instance_started_{};
 };
 }

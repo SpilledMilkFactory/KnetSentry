@@ -77,6 +77,7 @@ public:
     int discovery_minutes{2};
     bool repeat_discovery{true};
     int raw_days{}, index_days{}, pressure_days{}, reserve_mib{128};
+    bool response_actions_enabled{}; // default disabled; local evidence-preserving actions only, per-action approval
     QString raw_status, index_status;
     StatusTone raw_state{StatusTone::notice}, index_tone{StatusTone::notice};
     StatusTone raw_tone() const {return missed||interrupted?strongest_status(raw_state,StatusTone::warning):raw_state;}

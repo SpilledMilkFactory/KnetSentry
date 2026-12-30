@@ -6,6 +6,7 @@
 #include "software_history.hpp"
 #include "alert_history.hpp"
 #include "playbook_registry.hpp"
+#include "response_actions.hpp"
 #include <filesystem>
 #include <algorithm>
 #include <iostream>
@@ -237,7 +238,7 @@ int main(int argc,char** argv) {
     check(ks::prune_oldest_history(alerts,removed,error)&&removed==100u&&ks::append_alert_history(alerts,{overflow},error));
     std::cout<<"Persistent alert identity, atomic retries, privacy refusal, incident transitions/reopen, active protection, retention and pagination: PASS\n";
 
-    // M11.1 incident case management: severity defaults, validated case-field updates, v1->v5 migration.
+    // M11.1 incident case management: severity defaults, validated case-field updates, v1->v6 migration.
     {
         const auto cases=(path/"incident_cases.sqlite").string();
         const auto legacy_event=case_event("00000000-0000-4000-8000-000000000011",ks::LiveRule::legacy,1u);
@@ -264,7 +265,7 @@ int main(int argc,char** argv) {
         check(std::string(ks::incident_severity_title(ks::IncidentSeverity::critical))=="Critical");
         check(!ks::transition_incident(cases,key,version+1,ks::IncidentState::resolved,1767225702000LL,error));
         check(ks::transition_incident(cases,key,version+1,ks::IncidentState::open,1767225702000LL,error));
-        // v1 -> v5 migration: build a version-1 database with the original schema.
+        // v1 -> v6 migration: build a version-1 database with the original schema.
         const auto legacy_db=(path/"incident_v1.sqlite").string();
         {
             sqlite3* raw=nullptr;check(sqlite3_open(legacy_db.c_str(),&raw)==SQLITE_OK);
@@ -298,14 +299,14 @@ int main(int argc,char** argv) {
         {
             sqlite3* raw=nullptr;check(sqlite3_open_v2(legacy_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
             sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
-            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==5);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==6);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
         }
         check(ks::transition_incident(legacy_db,v1_key,1,ks::IncidentState::open,1767225900000LL,error));
         check(!ks::audit::no_active_incidents(legacy_db,error)); // open incident holds automatic raw deletion
-        std::cout<<"Incident case fields, severity defaults, validated updates and v1->v5 schema migration: PASS\n";
+        std::cout<<"Incident case fields, severity defaults, validated updates and v1->v6 schema migration: PASS\n";
     }
 
-    // M11.2 evidence association and preservation: provenance + integrity snapshots, custody holds, v2->v5 migration.
+    // M11.2 evidence association and preservation: provenance + integrity snapshots, custody holds, v2->v6 migration.
     {
         const auto evidence_db=(path/"incident_evidence.sqlite").string();
         const auto segment="capture-00000000-0000-4000-8000-000000000021.pcap";
@@ -368,7 +369,7 @@ int main(int argc,char** argv) {
         rows=ks::read_incident_evidence(evidence_db,key,error);
         check(error.empty()&&rows.empty());
         check(!ks::audit::segment_incident_hold(evidence_db,segment,error));
-        // v2 -> v5 migration: build a version-2 database with the case-field schema.
+        // v2 -> v6 migration: build a version-2 database with the case-field schema.
         const auto v2_db=(path/"incident_evidence_v2.sqlite").string();
         {
             sqlite3* raw=nullptr;check(sqlite3_open(v2_db.c_str(),&raw)==SQLITE_OK);
@@ -402,16 +403,16 @@ int main(int argc,char** argv) {
         {
             sqlite3* raw=nullptr;check(sqlite3_open_v2(v2_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
             sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
-            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==5);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==6);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
         }
         auto v3_view=ks::read_alert_history(v2_db);
         check(v3_view.error.empty()&&v3_view.rows.size()==1u&&v3_view.rows.front().rule=="Many TCP destination ports"&&v3_view.rows.front().owner=="analyst-3"&&v3_view.rows.front().description=="Prior case");
         auto v3_rows=ks::read_incident_evidence(v2_db,v2_key,error);
         check(error.empty()&&v3_rows.size()==1u&&v3_rows.front().kind==ks::EvidenceKind::segment_artifact&&v3_rows.front().segment==segment);
-        std::cout<<"Incident evidence associations, integrity snapshots, custody holds and v2->v5 schema migration: PASS\n";
+        std::cout<<"Incident evidence associations, integrity snapshots, custody holds and v2->v6 schema migration: PASS\n";
     }
 
-    // M11.3 incident timelines and analyst notes: multi-line notes, attribution, case-edit history, unified timeline, v3->v5 migration.
+    // M11.3 incident timelines and analyst notes: multi-line notes, attribution, case-edit history, unified timeline, v3->v6 migration.
     {
         const auto timeline_db=(path/"incident_timeline.sqlite").string();
         const auto segment="capture-00000000-0000-4000-8000-000000000051.pcap";
@@ -501,7 +502,7 @@ int main(int argc,char** argv) {
         {
             sqlite3* raw=nullptr;check(sqlite3_open(timeline_db.c_str(),&raw)==SQLITE_OK);
             char* err=nullptr;
-            check(sqlite3_exec(raw,"DROP TABLE incident_notes; DROP TABLE incident_activity; DROP TABLE incident_playbooks; DROP TABLE incident_playbook_progress; PRAGMA user_version=3;",nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_exec(raw,"DROP TABLE incident_notes; DROP TABLE incident_activity; DROP TABLE incident_playbooks; DROP TABLE incident_playbook_progress; DROP TABLE incident_response_log; PRAGMA user_version=3;",nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
             check(sqlite3_close(raw)==SQLITE_OK);
         }
         notes=ks::read_incident_notes(timeline_db,key,error);
@@ -509,19 +510,19 @@ int main(int argc,char** argv) {
         timeline=ks::read_incident_timeline(timeline_db,key,error);
         check(error.empty()&&timeline.size()==2u);
         check(timeline[0].kind==ks::TimelineKind::evidence_association&&timeline[1].kind==ks::TimelineKind::transition);
-        // the next write migrates v3 -> v5 transactionally
+        // the next write migrates v3 -> v6 transactionally
         check(ks::add_incident_note(timeline_db,key,"analyst-9","post-migration note",1767226240000LL,error));
         notes=ks::read_incident_notes(timeline_db,key,error);
         check(error.empty()&&notes.size()==1u&&notes.front().body=="post-migration note");
         {
             sqlite3* raw=nullptr;check(sqlite3_open_v2(timeline_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
             sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
-            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==5);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==6);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
         }
-        std::cout<<"Incident notes, case-edit history, unified timeline and v3->v5 schema migration: PASS\n";
+        std::cout<<"Incident notes, case-edit history, unified timeline and v3->v6 schema migration: PASS\n";
     }
 
-    // M11.4 response playbooks: registry integrity, trackable checklist instances, step progress, timeline integration, v4->v5 migration.
+    // M11.4 response playbooks: registry integrity, trackable checklist instances, step progress, timeline integration, v4->v6 migration.
     {
         // registry integrity: keys, lookups, step bounds and phase titles
         check(ks::playbook_registry.size()==3u);
@@ -619,7 +620,7 @@ int main(int argc,char** argv) {
         check(error.empty()&&instances.empty());
         timeline=ks::read_incident_timeline(playbook_db,key,error);
         check(error.empty()&&timeline.empty());
-        // simulate a v4 database: drop the v5 tables and rewind the version
+        // simulate a v4 database: drop the v5+ tables and rewind the version
         check(ks::append_alert_history(playbook_db,{case_event("00000000-0000-4000-8000-000000000017",ks::LiveRule::legacy,6u)},error));
         auto view2=ks::read_alert_history(playbook_db);
         check(view2.error.empty()&&view2.rows.size()==1u);
@@ -627,7 +628,7 @@ int main(int argc,char** argv) {
         {
             sqlite3* raw=nullptr;check(sqlite3_open(playbook_db.c_str(),&raw)==SQLITE_OK);
             char* err=nullptr;
-            check(sqlite3_exec(raw,"DROP TABLE incident_playbooks; DROP TABLE incident_playbook_progress; PRAGMA user_version=4;",nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_exec(raw,"DROP TABLE incident_playbooks; DROP TABLE incident_playbook_progress; DROP TABLE incident_response_log; PRAGMA user_version=4;",nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
             check(sqlite3_close(raw)==SQLITE_OK);
         }
         instances=ks::read_incident_playbooks(playbook_db,key2,error);
@@ -638,9 +639,116 @@ int main(int argc,char** argv) {
         {
             sqlite3* raw=nullptr;check(sqlite3_open_v2(playbook_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
             sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
-            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==5);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==6);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
         }
-        std::cout<<"Response playbooks, checklist progress, timeline integration and v4->v5 schema migration: PASS\n";
+        std::cout<<"Response playbooks, checklist progress, timeline integration and v4->v6 schema migration: PASS\n";
+    }
+
+    // M11.5 approval-gated response actions: registry, outcome logging for every request, timeline integration, failure behavior, v5->v6 migration.
+    {
+        check(ks::response_action_registry.size()==2u);
+        for(const auto& definition:ks::response_action_registry){
+            check(ks::valid_response_key(definition.key));
+            check(ks::find_response_action(definition.key)==&definition);
+            check(!std::string_view(definition.effect).empty());
+            check(!std::string_view(definition.title).empty());
+        }
+        check(!ks::valid_response_key(""));
+        check(!ks::valid_response_key("Protect_Segment"));
+        check(ks::find_response_action("no-such-action")==nullptr);
+        check(std::string(ks::response_outcome_title(ks::ResponseOutcome::refused_disabled))=="Refused: framework disabled");
+        check(std::string(ks::response_outcome_title(ks::ResponseOutcome::refused_unauthorized))=="Refused: target not associated with incident");
+        check(std::string(ks::response_outcome_title(ks::ResponseOutcome::deferred))=="Deferred to evidence pipeline");
+        const auto response_db=(path/"incident_response.sqlite").string();
+        const auto segment="capture-00000000-0000-4000-8000-000000000061.pcap";
+        check(ks::append_alert_history(response_db,{case_event("00000000-0000-4000-8000-000000000018",ks::LiveRule::tcp_ports,7u)},error));
+        auto view=ks::read_alert_history(response_db);
+        check(view.error.empty()&&view.rows.size()==1u);
+        const auto key=view.rows.front().key;
+        // every request outcome is logged with action, target and honest detail
+        check(ks::log_response_action(response_db,key,"protect-segment",segment,ks::ResponseOutcome::completed,"Protection enabled.",1767226400000LL,error));
+        check(ks::log_response_action(response_db,key,"protect-segment",segment,ks::ResponseOutcome::failed,"Protection budget reached",1767226401000LL,error));
+        check(ks::log_response_action(response_db,key,"verify-segment",segment,ks::ResponseOutcome::deferred,"Queued for recheck.",1767226402000LL,error));
+        check(ks::log_response_action(response_db,key,"protect-segment","",ks::ResponseOutcome::refused_disabled,"Framework disabled.",1767226403000LL,error));
+        check(ks::log_response_action(response_db,key,"protect-segment",segment,ks::ResponseOutcome::refused_cancelled,"Operator cancelled.",1767226404000LL,error));
+        check(ks::log_response_action(response_db,key,"protect-segment",segment,ks::ResponseOutcome::refused_unauthorized,"Not associated.",1767226405000LL,error));
+        check(ks::log_response_action(response_db,key,"protect-segment","",ks::ResponseOutcome::refused_invalid,"Invalid target.",1767226406000LL,error));
+        auto log=ks::read_response_log(response_db,key,error);
+        check(error.empty()&&log.size()==7u);
+        check(log.front().sequence==7&&log.front().outcome==ks::ResponseOutcome::refused_invalid&&log.front().at_ms==1767226406000LL);
+        check(log.back().sequence==1&&log.back().outcome==ks::ResponseOutcome::completed&&log.back().target==segment&&log.back().detail=="Protection enabled.");
+        // invalid log entries are refused
+        check(!ks::log_response_action(response_db,key,"no-such-action",segment,ks::ResponseOutcome::completed,"x",1767226407000LL,error));
+        check(!ks::log_response_action(response_db,key,"protect-segment","bad-target",ks::ResponseOutcome::completed,"x",1767226407000LL,error));
+        check(!ks::log_response_action(response_db,key,"protect-segment",segment,static_cast<ks::ResponseOutcome>(99),"x",1767226407000LL,error));
+        check(!ks::log_response_action(response_db,key,"protect-segment",segment,ks::ResponseOutcome::completed,"bad\ndetail",1767226407000LL,error));
+        check(!ks::log_response_action(response_db,key,"protect-segment",segment,ks::ResponseOutcome::completed,std::string(257,'x'),1767226407000LL,error));
+        check(!ks::log_response_action(response_db,0,"protect-segment",segment,ks::ResponseOutcome::completed,"x",1767226407000LL,error));
+        check(!ks::log_response_action(response_db,9999,"protect-segment",segment,ks::ResponseOutcome::completed,"x",1767226407000LL,error));
+        check(!ks::log_response_action(response_db,key,"protect-segment",segment,ks::ResponseOutcome::completed,"x",0,error));
+        // timeline integration: response entries newest first
+        auto timeline=ks::read_incident_timeline(response_db,key,error);
+        check(error.empty()&&timeline.size()==7u);
+        check(timeline.front().kind==ks::TimelineKind::response_action&&timeline.front().outcome==ks::ResponseOutcome::refused_invalid);
+        check(timeline.back().kind==ks::TimelineKind::response_action&&timeline.back().outcome==ks::ResponseOutcome::completed);
+        check(std::string(ks::incident_timeline_kind_title(ks::TimelineKind::response_action))=="Response action");
+        // read-back validation fails closed on tampered rows
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(response_db.c_str(),&raw)==SQLITE_OK);
+            std::string sql="UPDATE incident_response_log SET at_ms=0 WHERE incident_key=";
+            sql+=std::to_string(key);sql+=" AND sequence=1";
+            char* err=nullptr;check(sqlite3_exec(raw,sql.c_str(),nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        auto tampered=ks::read_response_log(response_db,key,error);
+        check(tampered.empty()&&!error.empty());
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(response_db.c_str(),&raw)==SQLITE_OK);
+            std::string sql="UPDATE incident_response_log SET at_ms=1767226400000 WHERE incident_key=";
+            sql+=std::to_string(key);sql+=" AND sequence=1";
+            char* err=nullptr;check(sqlite3_exec(raw,sql.c_str(),nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        // bound: oldest entries prune beyond the limit (bulk raw insert, then one API write triggers prune)
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(response_db.c_str(),&raw)==SQLITE_OK);
+            std::string sql="INSERT INTO incident_response_log(incident_key,sequence,at_ms,action,target,outcome,detail) VALUES";
+            for(int i=8;i<=1030;++i){
+                sql+="(";sql+=std::to_string(key);sql+=",";sql+=std::to_string(i);
+                sql+=",1767226500000,'verify-segment','',7,'bulk')";
+                sql+=(i==1030?"":",");
+            }
+            char* err=nullptr;check(sqlite3_exec(raw,sql.c_str(),nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        check(ks::log_response_action(response_db,key,"verify-segment",segment,ks::ResponseOutcome::deferred,"bulk",1767226600000LL,error));
+        log=ks::read_response_log(response_db,key,error);
+        check(error.empty()&&log.size()==ks::incident_response_limit);
+        check(log.front().sequence==1031&&log.back().sequence==8);
+        // simulate a v5 database: drop the v6 table and rewind the version
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(response_db.c_str(),&raw)==SQLITE_OK);
+            char* err=nullptr;
+            check(sqlite3_exec(raw,"DROP TABLE incident_response_log; PRAGMA user_version=5;",nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        log=ks::read_response_log(response_db,key,error);
+        check(error.empty()&&log.empty());
+        timeline=ks::read_incident_timeline(response_db,key,error);
+        check(error.empty()&&timeline.empty());
+        check(ks::log_response_action(response_db,key,"protect-segment",segment,ks::ResponseOutcome::completed,"post-migration",1767226700000LL,error));
+        log=ks::read_response_log(response_db,key,error);
+        check(error.empty()&&log.size()==1u&&log.front().detail=="post-migration");
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open_v2(response_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
+            sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==6);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        // cascade: deleting the incident row removes its response log
+        check(ks::delete_history_row(response_db,key,0,error));
+        log=ks::read_response_log(response_db,key,error);
+        check(error.empty()&&log.empty());
+        std::cout<<"Response action logging, outcome audit, timeline integration and v5->v6 schema migration: PASS\n";
     }
     fs::remove_all(path);
     std::cout << "SQLite snapshot persistence, monotonic replacement, retention and write refusal: PASS\n";

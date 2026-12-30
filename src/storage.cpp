@@ -116,6 +116,7 @@ Storage::Storage(bool temporary, qint64 segment_limit, const QString& settings_f
     index_days = std::clamp(settings_->value(QStringLiteral("indexDays"), 0).toInt(), 0, 3650);
     pressure_days = std::clamp(settings_->value(QStringLiteral("pressureDays"), 0).toInt(), 0, 3650);
     reserve_mib = std::clamp(settings_->value(QStringLiteral("reserve"), 128).toInt(), 16, 65536);
+    response_actions_enabled = settings_->value(QStringLiteral("responseActions"),false).toBool();
     const auto hunt_text=[this](const QString& key,std::size_t maximum)->std::optional<std::string>{
         if(!settings_->contains(key))return std::string{};
         const auto value=settings_->value(key);
@@ -337,6 +338,7 @@ void Storage::persist() {
     settings_->setValue(QStringLiteral("discoveryMinutes"),discovery_minutes); settings_->setValue(QStringLiteral("repeatDiscovery"),repeat_discovery);
     settings_->setValue(QStringLiteral("autoIndex"), auto_index); settings_->setValue(QStringLiteral("record"), record); settings_->setValue(QStringLiteral("fullPackets"), full_packets); settings_->setValue(QStringLiteral("rawDays"), raw_days);
     settings_->setValue(QStringLiteral("indexDays"), index_days); settings_->setValue(QStringLiteral("reserve"), std::clamp(reserve_mib,16,65536)); settings_->setValue(QStringLiteral("pressureDays"), pressure_days);
+    settings_->setValue(QStringLiteral("responseActions"), response_actions_enabled);
     const auto hunt_search_count=std::min(saved_searches.size(),hunt::max_saved_searches);
     settings_->beginWriteArray(QStringLiteral("huntSearches"),static_cast<int>(hunt_search_count));
     for(std::size_t i=0;i<hunt_search_count;++i){

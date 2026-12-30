@@ -559,6 +559,25 @@ Window::Window(bool temporary) : storage_(temporary) {
     }
     keys->setColumnStretch(1,1);accessibility_layout->addWidget(guide);
     settings_layout->addWidget(accessibility);
+    auto* response_group=new QGroupBox(QStringLiteral("Response actions"),settings_page);
+    auto* response_layout=new QVBoxLayout(response_group);
+    auto* response_note=new QLabel(QStringLiteral("The response-action framework is disabled by default. When enabled, actions remain limited to local, evidence-preserving operations on capture segments already associated with an incident, and every execution requires its own explicit approval. No action performs automated containment, changes configuration, or acts against monitored endpoints. Every request outcome is recorded in the incident response log."),settings_page);
+    response_note->setWordWrap(true);response_note->setTextFormat(Qt::PlainText);response_layout->addWidget(response_note);
+    auto* response_toggle=new QCheckBox(QStringLiteral("Enable response-action framework"),settings_page);
+    response_toggle->setObjectName(QStringLiteral("responseActionsToggle"));
+    response_toggle->setChecked(storage_.response_actions_enabled);
+    response_layout->addWidget(response_toggle);
+    connect(response_toggle,&QCheckBox::toggled,this,[this,response_toggle](bool checked){
+        if(checked==storage_.response_actions_enabled)return;
+        if(checked){
+            if(QMessageBox::question(this,QStringLiteral("Enable response actions"),QStringLiteral("Enable the response-action framework? Actions remain limited to local, evidence-preserving operations on incident-associated segments, and every execution still requires its own explicit approval. No automated containment or endpoint actions are possible."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes){response_toggle->setChecked(false);return;}
+        }
+        storage_.response_actions_enabled=checked;
+        storage_.persist();
+        if(storage_.settings_status.isEmpty())storage_.audit_event(audit::Kind::settings_changed);
+        if(playbooks_page_)playbooks_page_->refresh();
+    });
+    settings_layout->addWidget(response_group);
     settings_layout->addWidget(storage_panel(storage_, settings_page, [this] { if(storage_.settings_status.isEmpty())storage_.audit_event(audit::Kind::settings_changed); storage_.flush(); if (traffic_page_) traffic_page_->locations_changed(); if (alerts_page_) alerts_page_->invalidate(); update_dashboard(); }));
     scroll->setWidget(settings_page);
     connect(theme_selector_, &QComboBox::currentIndexChanged, this, [this](int index) {

@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MIT
 #include "playbooks_page.hpp"
 #include "playbook_registry.hpp"
+#include "response_actions.hpp"
 #include "audit_dialog.hpp"
 #include "table_copy_menu.hpp"
 #include <QComboBox>
 #include <QDateTime>
 #include <QFileInfo>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -14,6 +16,7 @@
 #include <QPushButton>
 #include <QTableWidget>
 #include <QVBoxLayout>
+#include <algorithm>
 namespace ks {
 namespace {
 QString incident_label(const HistoryRow& row) {
@@ -92,6 +95,82 @@ PlaybooksPage::PlaybooksPage(Storage& storage, QWidget* parent) : QWidget(parent
     };
     connect(done_button_,&QPushButton::clicked,this,[set_step]{set_step(true);});
     connect(undone_button_,&QPushButton::clicked,this,[set_step]{set_step(false);});
+    auto* response_group=new QGroupBox(QStringLiteral("Response actions"),this);
+    response_group->setObjectName(QStringLiteral("responseActionsGroup"));
+    auto* response_layout=new QVBoxLayout(response_group);
+    auto* response_note=new QLabel(QStringLiteral("Local, evidence-preserving actions on segments already associated with the selected incident. The framework is disabled by default (Settings); every execution requires its own explicit approval; every request outcome is recorded in the incident response log and timeline. No action performs containment, changes configuration, or acts against monitored endpoints."),this);
+    response_note->setWordWrap(true);response_note->setTextFormat(Qt::PlainText);response_layout->addWidget(response_note);
+    response_status_=new QLabel(this);response_status_->setWordWrap(true);response_status_->setTextFormat(Qt::PlainText);response_status_->setObjectName(QStringLiteral("responseActionsStatus"));response_layout->addWidget(response_status_);
+    auto* response_row=new QHBoxLayout;response_layout->addLayout(response_row);
+    response_row->addWidget(new QLabel(QStringLiteral("Segment"),this));
+    response_segment_combo_=new QComboBox(this);response_segment_combo_->setObjectName(QStringLiteral("responseSegmentCombo"));response_row->addWidget(response_segment_combo_,1);
+    response_row->addWidget(new QLabel(QStringLiteral("Action"),this));
+    response_action_combo_=new QComboBox(this);response_action_combo_->setObjectName(QStringLiteral("responseActionCombo"));
+    for(const auto& definition:response_action_registry)
+        response_action_combo_->addItem(QString::fromLatin1(definition.title),QString::fromLatin1(definition.key));
+    response_row->addWidget(response_action_combo_,1);
+    response_request_button_=new QPushButton(QStringLiteral("Request action..."),this);response_request_button_->setObjectName(QStringLiteral("responseActionRequest"));response_row->addWidget(response_request_button_);
+    response_log_table_=new QTableWidget(0,5,this);response_log_table_->setObjectName(QStringLiteral("responseLogTable"));install_table_copy_menu(response_log_table_);
+    response_log_table_->setHorizontalHeaderLabels({QStringLiteral("UTC"),QStringLiteral("Action"),QStringLiteral("Target"),QStringLiteral("Outcome"),QStringLiteral("Detail")});
+    response_log_table_->setEditTriggers(QAbstractItemView::NoEditTriggers);response_log_table_->setSelectionBehavior(QAbstractItemView::SelectRows);response_log_table_->setSelectionMode(QAbstractItemView::SingleSelection);response_log_table_->setAlternatingRowColors(true);response_log_table_->horizontalHeader()->setStretchLastSection(true);
+    response_layout->addWidget(response_log_table_);
+    layout->addWidget(response_group);
+    connect(response_segment_combo_,&QComboBox::currentIndexChanged,this,[this](int){update_response_buttons();});
+    connect(response_action_combo_,&QComboBox::currentIndexChanged,this,[this](int){update_response_buttons();});
+    connect(response_request_button_,&QPushButton::clicked,this,[this]{
+        const auto key=incident_combo_->currentData().toLongLong();
+        const auto segment=response_segment_combo_->currentData().toString().toStdString();
+        const auto action_key=response_action_combo_->currentData().toString().toStdString();
+        if(key<=0||segment.empty()||action_key.empty())return;
+        const auto now=QDateTime::currentMSecsSinceEpoch();
+        const auto path=storage_.alert_history_path(true).toUtf8().toStdString();
+        const auto log=[&](ResponseOutcome outcome,const std::string& detail){
+            std::string error;
+            if(!log_response_action(path,key,action_key,segment,outcome,detail,now,error))
+                response_status_->setText(QStringLiteral("Response log unavailable: ")+QString::fromStdString(error));
+        };
+        if(!storage_.response_actions_enabled){
+            log(ResponseOutcome::refused_disabled,"Framework disabled; enable it in Settings.");
+            response_status_->setText(QStringLiteral("Refused: the response-action framework is disabled. The refusal was recorded in the incident response log."));
+            load_response();return;
+        }
+        const auto* definition=find_response_action(action_key);
+        if(!definition){
+            log(ResponseOutcome::refused_invalid,"Unknown action.");
+            response_status_->setText(QStringLiteral("Refused: unknown action. The refusal was recorded in the incident response log."));
+            load_response();return;
+        }
+        bool associated=false;
+        {   std::string error;const auto read_path=storage_.alert_history_path();
+            if(!read_path.isEmpty()&&QFileInfo::exists(read_path))
+                for(const auto& entry:read_incident_evidence(read_path.toUtf8().toStdString(),key,error))
+                    if(entry.segment==segment){associated=true;break;}
+        }
+        if(!associated){
+            log(ResponseOutcome::refused_unauthorized,"Target segment is not associated with this incident.");
+            response_status_->setText(QStringLiteral("Refused: the target segment is not associated with this incident. The refusal was recorded in the incident response log."));
+            load_response();return;
+        }
+        const auto prompt=QStringLiteral("Action: %1\nTarget: %2\n\n%3\n\nApprove this action?")
+            .arg(QString::fromLatin1(definition->title),QString::fromStdString(segment),QString::fromLatin1(definition->effect));
+        if(QMessageBox::question(this,QStringLiteral("Approve response action"),prompt,QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes){
+            log(ResponseOutcome::refused_cancelled,"Operator cancelled the approval dialog.");
+            response_status_->setText(QStringLiteral("Cancelled; the refusal was recorded in the incident response log."));
+            load_response();return;
+        }
+        ResponseOutcome outcome=ResponseOutcome::completed;std::string detail;
+        if(definition->id==ResponseAction::protect_segment){
+            if(storage_.change_protection(QString::fromStdString(segment),true))detail="Protection enabled within the existing budget.";
+            else{outcome=ResponseOutcome::failed;detail=storage_.evidence_status().toStdString();}
+        } else {
+            storage_.queue_evidence(QString::fromStdString(segment),false,false);
+            outcome=ResponseOutcome::deferred;
+            detail="Queued for asynchronous fingerprint recheck; the result arrives via the evidence fingerprint journal entries.";
+        }
+        log(outcome,detail);
+        response_status_->setText(QString::fromLatin1(response_outcome_title(outcome))+(detail.empty()?QString{}:QStringLiteral(" · ")+QString::fromStdString(detail)));
+        load_response();
+    });
     load_incidents();
 }
 void PlaybooksPage::refresh() { load_incidents(); }
@@ -129,7 +208,9 @@ void PlaybooksPage::load_steps() {
     }
     if(!definition){
         progress_->setText(playbook.empty()?QStringLiteral("Select a playbook."):QStringLiteral("Playbook '%1' is no longer in the registry; retained progress is preserved.").arg(QString::fromStdString(playbook)));
-        update_buttons();return;
+        update_buttons();
+        load_response();
+        return;
     }
     std::size_t checked=0,outside=0;
     for(const auto& row:progress_rows_){if(row.step<definition->step_count)++checked;else ++outside;}
@@ -154,6 +235,53 @@ void PlaybooksPage::load_steps() {
     else progress_text=QStringLiteral("Not started on the selected incident.");
     progress_->setText(progress_text);
     update_buttons();
+    load_response();
+}
+void PlaybooksPage::load_response() {
+    response_status_->setText(storage_.response_actions_enabled
+        ? QStringLiteral("Framework enabled. Every action requires explicit approval and targets only segments associated with the selected incident.")
+        : QStringLiteral("Framework disabled; enable it in Settings. Requests are refused and recorded in the response log."));
+    const auto key=incident_combo_->currentData().toLongLong();
+    const auto previous=response_segment_combo_->currentData().toString();
+    response_segment_combo_->clear();response_segments_.clear();
+    std::string error;const auto path=storage_.alert_history_path();
+    std::vector<ResponseLogEntry> entries;
+    if(key>0&&!path.isEmpty()&&QFileInfo::exists(path)){
+        for(const auto& entry:read_incident_evidence(path.toUtf8().toStdString(),key,error)){
+            if(std::find(response_segments_.begin(),response_segments_.end(),entry.segment)==response_segments_.end()){
+                response_segments_.push_back(entry.segment);
+                response_segment_combo_->addItem(QString::fromStdString(entry.segment),QString::fromStdString(entry.segment));
+            }
+        }
+        entries=read_response_log(path.toUtf8().toStdString(),key,error);
+    }
+    int restore=-1;
+    for(int i=0;i<response_segment_combo_->count();++i)
+        if(response_segment_combo_->itemData(i).toString()==previous)restore=i;
+    if(restore>=0)response_segment_combo_->setCurrentIndex(restore);
+    response_log_table_->setRowCount(0);
+    const std::size_t shown=std::min<std::size_t>(entries.size(),50);
+    response_log_table_->setRowCount(static_cast<int>(shown));
+    for(std::size_t i=0;i<shown;++i){
+        const auto& entry=entries[i];
+        const auto* definition=find_response_action(entry.action);
+        const QStringList cells{audit_time(entry.at_ms),
+            definition?QString::fromLatin1(definition->title):QString::fromStdString(entry.action),
+            QString::fromStdString(entry.target),
+            QString::fromLatin1(response_outcome_title(entry.outcome)),
+            QString::fromStdString(entry.detail)};
+        for(int c=0;c<cells.size();++c)response_log_table_->setItem(static_cast<int>(i),c,new QTableWidgetItem(cells.at(c)));
+    }
+    response_log_table_->resizeColumnsToContents();
+    if(!error.empty())response_status_->setText(QString::fromStdString(error));
+    else if(entries.size()>shown)response_status_->setText(QStringLiteral("Showing newest %1 of %2 response log entries.").arg(static_cast<qulonglong>(shown)).arg(static_cast<qulonglong>(entries.size())));
+    update_response_buttons();
+}
+void PlaybooksPage::update_response_buttons() {
+    response_request_button_->setEnabled(storage_.response_actions_enabled
+        &&incident_combo_->currentData().toLongLong()>0
+        &&!response_segment_combo_->currentData().toString().isEmpty()
+        &&!response_action_combo_->currentData().toString().isEmpty());
 }
 void PlaybooksPage::update_buttons() {
     const bool incident_selected=incident_combo_->currentData().toLongLong()>0;

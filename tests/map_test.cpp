@@ -5,6 +5,7 @@
 #include "alerts_page.hpp"
 #include "alert_history.hpp"
 #include "playbook_registry.hpp"
+#include "response_actions.hpp"
 #include "identity_network.hpp"
 #include "service_dialog.hpp"
 #include "cve_page.hpp"
@@ -247,6 +248,15 @@ struct WindowTest {
         check(playbook_incident->count()==0); // temporary mode: no retained incidents, honest empty state
         check(playbook_definition->count()==static_cast<int>(ks::playbook_registry.size()));
         check(playbook_steps->rowCount()>0&&!playbook_start->isEnabled());
+        auto* response_segment=w.findChild<QComboBox*>(QStringLiteral("responseSegmentCombo"));
+        auto* response_action=w.findChild<QComboBox*>(QStringLiteral("responseActionCombo"));
+        auto* response_request=w.findChild<QPushButton*>(QStringLiteral("responseActionRequest"));
+        auto* response_log=w.findChild<QTableWidget*>(QStringLiteral("responseLogTable"));
+        auto* response_toggle=w.findChild<QCheckBox*>(QStringLiteral("responseActionsToggle"));
+        check(response_segment&&response_action&&response_request&&response_log&&response_toggle);
+        check(response_action->count()==static_cast<int>(ks::response_action_registry.size()));
+        check(!response_toggle->isChecked()); // framework disabled by default
+        check(!response_request->isEnabled()&&response_log->rowCount()==0);
         auto* scale=w.findChild<QComboBox*>(QStringLiteral("uiScaleSelector"));
         auto* mode=w.findChild<QCheckBox*>(QStringLiteral("colorblindMode"));
         auto* guide=w.findChild<QGroupBox*>(QStringLiteral("keyboardGuide"));
@@ -282,7 +292,7 @@ struct WindowTest {
         check(traffic_title&&traffic_description&&traffic_heading&&traffic_heading->indexOf(traffic_title)==0&&traffic_heading->indexOf(traffic_description)==1);
         check(traffic_title->text()==QStringLiteral("Saved Network Traffic:")&&traffic_description->wordWrap());
         const auto main_tables=w.findChildren<QTableWidget*>();
-        check(main_tables.size()==7);
+        check(main_tables.size()==8);
         for(auto* table:main_tables) check(table->contextMenuPolicy()==Qt::CustomContextMenu&&table->selectionBehavior()==QAbstractItemView::SelectRows);
         {
             QTableWidget copy_table(2,4);
