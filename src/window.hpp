@@ -33,6 +33,7 @@ class TrafficPage;
 class AlertsPage;
 class PlaybooksPage;
 class ReportsPage;
+class EventsPage;
 class CvePage;
 class NoticeCenter;
 class MapView final : public QGraphicsView {
@@ -167,6 +168,7 @@ private:
     AlertsPage* alerts_page_{};
     PlaybooksPage* playbooks_page_{};
     ReportsPage* reports_page_{};
+    EventsPage* events_page_{};
     void update_alert_scope();
     QTimer save_tick_, audit_tick_;
     QLabel* dashboard_audit_{};

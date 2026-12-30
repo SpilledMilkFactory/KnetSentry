@@ -4,7 +4,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 -->
 # Investigative timeline
 
-Dashboard → **Open investigative timeline...** opens a separate local, read-only view of the unified event explorer's bounded sample. Search/refresh uses the existing authorized stores and memory adapters; it neither starts capture nor grants retention. No new database, dependency, service, network request or privilege is introduced.
+The **Events** tab (Ctrl+4) **View** selector → **Investigative timeline** opens a separate local, read-only view of the unified event explorer's bounded sample. Search/refresh uses the existing authorized stores and memory adapters; it neither starts capture nor grants retention. No new database, dependency, service, network request or privilege is introduced.
 
 ## Clocks and lanes
 

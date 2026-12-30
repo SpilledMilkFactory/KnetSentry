@@ -5,7 +5,7 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # SOC dashboard and local wallboard
 
-The Dashboard presents observed network and operational evidence, not a security verdict. The six main tabs, original investigation controls and detailed status remain available; scroll down for the latter. No dashboard action starts discovery, capture, recording, indexing, intelligence downloads or evidence retention. Existing separately authorized operations continue independently.
+The Dashboard presents observed network and operational evidence, not a security verdict. The nine main tabs, original investigation controls and detailed status remain available; scroll down for the latter. No dashboard action starts discovery, capture, recording, indexing, intelligence downloads or evidence retention. Existing separately authorized operations continue independently.
 
 ## Reading the overview
 
