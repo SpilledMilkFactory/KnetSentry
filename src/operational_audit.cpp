@@ -95,6 +95,7 @@ const char* title(Kind kind) {
     case Kind::playbook_started:return "Response playbook started";case Kind::playbook_step_checked:return "Playbook step checked";
     case Kind::playbook_step_unchecked:return "Playbook step unchecked";case Kind::playbook_removed:return "Playbook removed from incident";
     case Kind::incident_report_exported:return "Incident report exported";
+    case Kind::security_report_exported:return "Security report exported";
     }
     return "Unknown operational event";
 }

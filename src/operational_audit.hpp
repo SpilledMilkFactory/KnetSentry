@@ -15,7 +15,7 @@ enum class Kind : int { launch=1, shutdown, discovery_approved, discovery_stoppe
     fingerprint_refused, protection_added, protection_released, fingerprint_forgotten, retention_refused,
     capture_removed, hash_abandoned, local_log_retained, local_log_refused, local_log_cleared, incident_case_updated,
     evidence_associated, evidence_disassociated, incident_note_added, incident_note_deleted,
-    playbook_started, playbook_step_checked, playbook_step_unchecked, playbook_removed, incident_report_exported, last=incident_report_exported };
+    playbook_started, playbook_step_checked, playbook_step_unchecked, playbook_removed, incident_report_exported, security_report_exported, last=security_report_exported };
 const char* title(Kind kind);
 inline constexpr std::int64_t journal_limit=4096, fingerprint_limit=4096, pin_limit=128;
 inline constexpr std::int64_t pin_bytes_limit=512LL*1024*1024, artifact_bytes_limit=16LL*1024*1024;

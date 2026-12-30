@@ -8,6 +8,7 @@
 #include "playbook_registry.hpp"
 #include "response_actions.hpp"
 #include "incident_report.hpp"
+#include "security_report.hpp"
 #include <filesystem>
 #include <algorithm>
 #include <iostream>
@@ -915,6 +916,127 @@ int main(int argc,char** argv) {
         check(entries.front().kind==ks::audit::Kind::incident_report_exported&&entries.front().detail==key);
         check(std::string(ks::audit::title(ks::audit::Kind::incident_report_exported))=="Incident report exported");
         std::cout<<"Incident report gathering, deterministic JSON/Markdown rendering, fail-closed reads and export journaling: PASS\n";
+    }
+    // M11.7 operational security reporting: cross-source gather with honest per-source
+    // availability labels, registry firing counts, day-bucket trends, event volumes,
+    // cross-incident activity aggregates, deterministic renderings and fail-soft behavior.
+    {
+        const auto sec_db=(path/"security_report.sqlite").string();
+        const auto segment="capture-00000000-0000-4000-8000-000000000081.pcap";
+        const std::string digest(64,'b');
+        auto first=case_event("00000000-0000-4000-8000-000000000021",ks::LiveRule::tcp_ports,11u);
+        auto second=case_event("00000000-0000-4000-8000-000000000022",ks::LiveRule::admin,12u);
+        second.started_ms+=86400000LL; // second row on the next UTC day
+        check(ks::append_alert_history(sec_db,{first},error));
+        check(ks::append_alert_history(sec_db,{second},error));
+        auto view=ks::read_alert_history(sec_db);
+        check(view.error.empty()&&view.rows.size()==2u);
+        const auto key_admin=view.rows[0].key,key_ports=view.rows[1].key; // newest first
+        check(ks::transition_incident(sec_db,key_ports,0,ks::IncidentState::open,1767226000000LL,error));
+        check(ks::update_incident_fields(sec_db,key_ports,1,ks::IncidentSeverity::high,"analyst-1","doc",1767226100000LL,error));
+        check(ks::add_incident_note(sec_db,key_ports,"analyst-1","note body",1767226200000LL,error));
+        check(ks::associate_incident_evidence(sec_db,key_ports,ks::EvidenceKind::packet_record,segment,7,1767226300000LL,digest,2048,1,true,error));
+        check(ks::start_incident_playbook(sec_db,key_ports,"port-scan-triage",1767226400000LL,error));
+        check(ks::set_incident_playbook_step(sec_db,key_ports,"port-scan-triage",0,true,1767226500000LL,error));
+        check(ks::log_response_action(sec_db,key_ports,"protect-segment",segment,ks::ResponseOutcome::completed,"ok",1767226600000LL,error));
+        check(ks::log_response_action(sec_db,key_ports,"verify-segment",segment,ks::ResponseOutcome::refused_cancelled,"cancelled",1767226700000LL,error));
+        // scoped asset observations from the shared synthetic fixture
+        const auto asset_db=(path/"security_report_assets.sqlite").string();
+        const auto asset_rows=asset_fixture(1767225600000LL);
+        check(!asset_rows.empty());
+        check(ks::assets::append(asset_db,asset_rows,1767226200000LL,error));
+        ks::secreport::Paths paths;
+        paths.alert_history=sec_db;
+        paths.asset=asset_db;
+        ks::secreport::Report report;
+        check(ks::secreport::gather(paths,1767227200000LL,report,error));
+        check(error.empty()&&report.generated_ms==1767227200000LL);
+        // detection coverage: registry inventory with retained firing counts
+        check(report.history_available&&report.history_examined==2u&&!report.history_partial);
+        check(report.rules.size()==ks::rule_registry.size());
+        std::uint64_t ports_fired=0,admin_fired=0,fired_total=0;
+        for(const auto& rule:report.rules){fired_total+=rule.fired;if(rule.key=="net.tcp.ports")ports_fired=rule.fired;if(rule.key=="net.tcp.admin")admin_fired=rule.fired;}
+        check(ports_fired==1u&&admin_fired==1u&&fired_total==2u&&report.history_unmatched==0u);
+        check(report.catalogs.size()==6u);
+        for(const auto& row:report.catalogs)check(!row.available&&!row.limitation.empty());
+        // trends: one retained alert per UTC day
+        check(report.alert_days.size()==2u);
+        check(report.alert_days[0].first=="2026-01-01"&&report.alert_days[0].second==1u);
+        check(report.alert_days[1].first=="2026-01-02"&&report.alert_days[1].second==1u);
+        // incident activity: cross-incident aggregates over the examined page
+        check(report.incidents_by_state[0]==1u&&report.incidents_by_state[1]==1u&&report.incidents_by_state[2]==0u&&report.incidents_by_state[3]==0u);
+        check(report.incidents_by_severity[1]==1u&&report.incidents_by_severity[2]==1u);
+        check(report.transitions==1u&&report.notes==1u&&report.evidence_associations==1u&&report.case_edits==1u);
+        check(report.playbooks_started==1u&&report.playbook_steps==1u&&report.responses==2u);
+        check(report.timelines_examined==2u&&report.timelines_unreadable==0u);
+        // monitored assets: scoped observations with kind breakdown
+        check(report.asset_available&&report.asset_examined==asset_rows.size()&&!report.asset_partial);
+        check(report.asset_distinct>0u&&report.asset_distinct<=report.asset_examined);
+        std::uint64_t kind_sum=0;for(const auto count:report.asset_kinds)kind_sum+=count;
+        check(kind_sum==report.asset_examined);
+        // unavailable sources are labeled, never rendered as zero-available
+        check(!report.packet_available&&!report.packet_limitation.empty());
+        check(!report.log_available&&!report.log_limitation.empty());
+        check(!report.software_available&&!report.software_limitation.empty());
+        // deterministic renderings with honest labels
+        const auto json_once=ks::secreport::json(report);
+        check(json_once==ks::secreport::json(report));
+        check(json_once.find("\"format\":\"knetsentry-security-report\"")!=std::string::npos);
+        check(json_once.find("\"fired_retained\":1")!=std::string::npos);
+        check(json_once.find("\"day_utc\":\"2026-01-02\"")!=std::string::npos);
+        check(json_once.find("\"open\":1")!=std::string::npos);
+        check(json_once.find("\"unreadable\":0")!=std::string::npos);
+        check(json_once.find("\"available\":false")!=std::string::npos);
+        check(json_once.find("not lifetime totals")!=std::string::npos);
+        const auto md_once=ks::secreport::markdown(report);
+        check(md_once==ks::secreport::markdown(report));
+        check(md_once.find("# KnetSentry operational security report")!=std::string::npos);
+        check(md_once.find("## Detection coverage")!=std::string::npos);
+        check(md_once.find("## Monitored assets")!=std::string::npos);
+        check(md_once.find("## Security trends")!=std::string::npos);
+        check(md_once.find("## Event volumes")!=std::string::npos);
+        check(md_once.find("## Incident activity")!=std::string::npos);
+        check(md_once.find("2026-01-02")!=std::string::npos);
+        // invalid clock refused
+        ks::secreport::Report invalid;
+        check(!ks::secreport::gather(paths,0,invalid,error)&&!error.empty());
+        // fail-soft: a tampered incident timeline excludes that incident's activity but
+        // the report still renders with an honest unreadable count
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(sec_db.c_str(),&raw)==SQLITE_OK);
+            std::string sql="UPDATE incident_notes SET at_ms=0 WHERE incident_key=";
+            sql+=std::to_string(key_ports);
+            char* err=nullptr;check(sqlite3_exec(raw,sql.c_str(),nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        ks::secreport::Report degraded;
+        check(ks::secreport::gather(paths,1767227200000LL,degraded,error));
+        check(error.empty()&&degraded.history_available&&degraded.history_examined==2u);
+        check(degraded.timelines_unreadable==1u&&degraded.timelines_examined==1u);
+        check(degraded.notes==0u&&degraded.transitions==0u&&degraded.responses==0u);
+        check(degraded.incidents_by_state[1]==1u); // history row still counted
+        check(ks::secreport::json(degraded).find("\"unreadable\":1")!=std::string::npos);
+        // fail-soft: an unreadable alert history labels the source unavailable while
+        // the remaining sources still render
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(sec_db.c_str(),&raw)==SQLITE_OK);
+            std::string sql="UPDATE alert_history SET updated_ms=-1 WHERE id=";
+            sql+=std::to_string(key_admin);
+            char* err=nullptr;check(sqlite3_exec(raw,sql.c_str(),nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        ks::secreport::Report broken;
+        check(ks::secreport::gather(paths,1767227200000LL,broken,error));
+        check(error.empty()&&!broken.history_available&&broken.history_examined==0u);
+        check(broken.history_limitation.find("Unavailable")!=std::string::npos);
+        check(broken.asset_available); // unrelated sources still render
+        check(ks::secreport::json(broken).find("\"available\":false")!=std::string::npos);
+        // empty paths: everything honestly unavailable, rendering still succeeds
+        ks::secreport::Report empty_report;
+        check(ks::secreport::gather(ks::secreport::Paths{},1767227200000LL,empty_report,error));
+        check(error.empty()&&!empty_report.history_available&&!empty_report.asset_available&&empty_report.catalogs.size()==6u);
+        check(!ks::secreport::json(empty_report).empty()&&!ks::secreport::markdown(empty_report).empty());
+        std::cout<<"Operational security report gather, honest labels, trends, activity aggregates and fail-soft rendering: PASS\n";
     }
     fs::remove_all(path);
     std::cout << "SQLite snapshot persistence, monotonic replacement, retention and write refusal: PASS\n";
