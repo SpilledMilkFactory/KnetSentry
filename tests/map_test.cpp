@@ -9,6 +9,7 @@
 #include "incident_report.hpp"
 #include "incident_report_dialog.hpp"
 #include "security_report.hpp"
+#include "operational_audit.hpp"
 #include "identity_network.hpp"
 #include "service_dialog.hpp"
 #include "cve_page.hpp"
@@ -1027,6 +1028,22 @@ struct WindowTest {
                         check(sec_obj.value(QStringLiteral("security_trends")).isObject()&&sec_obj.value(QStringLiteral("event_volumes")).isObject()&&sec_obj.value(QStringLiteral("incident_activity")).isObject());
                         check(sec_obj.value(QStringLiteral("incident_activity")).toObject().value(QStringLiteral("by_state")).toObject().value(QStringLiteral("resolved")).toInt()==1);
                         std::cout<<"Operational security report gather, rendering and private write: PASS\n";
+                    }
+                    // GUI audit history: each lifecycle operation produced exactly one
+                    // operational journal entry carrying the incident key as detail.
+                    {
+                        std::string audit_error;
+                        const auto entries=ks::audit::journal(incident_storage.audit_path().toUtf8().toStdString(),0,audit_error);
+                        check(audit_error.empty());
+                        const auto key=static_cast<std::int64_t>(retained_page.rows.front().key);
+                        int opened=0,investigating=0,resolved=0;
+                        for(const auto& entry:entries){
+                            if(entry.kind==ks::audit::Kind::incident_open&&entry.detail==key)++opened;
+                            if(entry.kind==ks::audit::Kind::incident_investigating&&entry.detail==key)++investigating;
+                            if(entry.kind==ks::audit::Kind::incident_resolved&&entry.detail==key)++resolved;
+                        }
+                        check(opened==1&&investigating==1&&resolved==1);
+                        std::cout<<"GUI incident operations produce complete operational journal entries: PASS\n";
                     }
                     auto* normalization_button=incident_page.findChild<QPushButton*>(QStringLiteral("normalizeHistoryAlert"));check(normalization_button);
                     QTimer::singleShot(0,&incident_page,[&]{
