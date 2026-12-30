@@ -6,40 +6,68 @@
 #include <sqlite3.h>
 #include <memory>
 #include <limits>
+#include <algorithm>
 namespace ks {
 namespace {
 using Db=std::unique_ptr<sqlite3,decltype(&sqlite3_close)>;
 using Stmt=std::unique_ptr<sqlite3_stmt,decltype(&sqlite3_finalize)>;
-constexpr auto schema="CREATE TABLE IF NOT EXISTS alert_history("
- "id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, alert_id INTEGER NOT NULL, started_ms INTEGER NOT NULL, "
- "rule TEXT NOT NULL, source TEXT NOT NULL, destination TEXT NOT NULL, vlan INTEGER NOT NULL, transport INTEGER NOT NULL, "
- "threshold_count INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL, evidence TEXT NOT NULL, constituent_a INTEGER NOT NULL, constituent_b INTEGER NOT NULL, "
- "state INTEGER NOT NULL DEFAULT 0 CHECK(state BETWEEN 0 AND 3), version INTEGER NOT NULL DEFAULT 0, "
- "severity INTEGER NOT NULL DEFAULT 1 CHECK(severity BETWEEN 0 AND 3), owner TEXT NOT NULL DEFAULT '', "
- "description TEXT NOT NULL DEFAULT '', updated_ms INTEGER NOT NULL DEFAULT 0, UNIQUE(session,alert_id));"
- "CREATE TABLE IF NOT EXISTS incident_events(alert_key INTEGER NOT NULL REFERENCES alert_history(id) ON DELETE CASCADE, "
- "sequence INTEGER NOT NULL, at_ms INTEGER NOT NULL, state INTEGER NOT NULL CHECK(state BETWEEN 1 AND 3), PRIMARY KEY(alert_key,sequence));"
- "CREATE TABLE IF NOT EXISTS incident_evidence(incident_key INTEGER NOT NULL REFERENCES alert_history(id) ON DELETE CASCADE, "
+// Shared table column definitions so fresh creation and migrations stay identical.
+constexpr auto evidence_columns="incident_key INTEGER NOT NULL REFERENCES alert_history(id) ON DELETE CASCADE, "
  "kind INTEGER NOT NULL CHECK(kind BETWEEN 1 AND 2), segment TEXT NOT NULL, ordinal INTEGER NOT NULL DEFAULT 0, "
  "added_ms INTEGER NOT NULL, digest TEXT NOT NULL DEFAULT '', bytes INTEGER NOT NULL DEFAULT 0, "
- "check_state INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(incident_key,kind,segment,ordinal));";
-// Transactional v1 -> v3 migration: case-management columns plus the evidence association
-// table with safe defaults. The trailing COMMIT closes the BEGIN IMMEDIATE issued by open_db.
-constexpr auto migrate_v1="ALTER TABLE alert_history ADD COLUMN severity INTEGER NOT NULL DEFAULT 1 CHECK(severity BETWEEN 0 AND 3);"
- "ALTER TABLE alert_history ADD COLUMN owner TEXT NOT NULL DEFAULT '';"
- "ALTER TABLE alert_history ADD COLUMN description TEXT NOT NULL DEFAULT '';"
- "ALTER TABLE alert_history ADD COLUMN updated_ms INTEGER NOT NULL DEFAULT 0;"
- "CREATE TABLE incident_evidence(incident_key INTEGER NOT NULL REFERENCES alert_history(id) ON DELETE CASCADE, "
- "kind INTEGER NOT NULL CHECK(kind BETWEEN 1 AND 2), segment TEXT NOT NULL, ordinal INTEGER NOT NULL DEFAULT 0, "
- "added_ms INTEGER NOT NULL, digest TEXT NOT NULL DEFAULT '', bytes INTEGER NOT NULL DEFAULT 0, "
- "check_state INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(incident_key,kind,segment,ordinal));"
- "PRAGMA user_version=3; COMMIT";
-// Transactional v2 -> v3 migration: evidence association table only.
-constexpr auto migrate_v2="CREATE TABLE incident_evidence(incident_key INTEGER NOT NULL REFERENCES alert_history(id) ON DELETE CASCADE, "
- "kind INTEGER NOT NULL CHECK(kind BETWEEN 1 AND 2), segment TEXT NOT NULL, ordinal INTEGER NOT NULL DEFAULT 0, "
- "added_ms INTEGER NOT NULL, digest TEXT NOT NULL DEFAULT '', bytes INTEGER NOT NULL DEFAULT 0, "
- "check_state INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(incident_key,kind,segment,ordinal));"
- "PRAGMA user_version=3; COMMIT";
+ "check_state INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(incident_key,kind,segment,ordinal)";
+constexpr auto notes_columns="incident_key INTEGER NOT NULL REFERENCES alert_history(id) ON DELETE CASCADE, "
+ "sequence INTEGER NOT NULL, at_ms INTEGER NOT NULL, author TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, "
+ "PRIMARY KEY(incident_key,sequence)";
+constexpr auto activity_columns="incident_key INTEGER NOT NULL REFERENCES alert_history(id) ON DELETE CASCADE, "
+ "sequence INTEGER NOT NULL, at_ms INTEGER NOT NULL, kind INTEGER NOT NULL CHECK(kind BETWEEN 1 AND 1), "
+ "summary TEXT NOT NULL, PRIMARY KEY(incident_key,sequence)";
+// Composed with member appends only: GCC 12 -O3 emits a -Wrestrict false positive on
+// free operator+ string concatenation chains.
+const std::string schema=[]{
+    std::string s=
+        "CREATE TABLE IF NOT EXISTS alert_history("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, alert_id INTEGER NOT NULL, started_ms INTEGER NOT NULL, "
+        "rule TEXT NOT NULL, source TEXT NOT NULL, destination TEXT NOT NULL, vlan INTEGER NOT NULL, transport INTEGER NOT NULL, "
+        "threshold_count INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL, evidence TEXT NOT NULL, constituent_a INTEGER NOT NULL, constituent_b INTEGER NOT NULL, "
+        "state INTEGER NOT NULL DEFAULT 0 CHECK(state BETWEEN 0 AND 3), version INTEGER NOT NULL DEFAULT 0, "
+        "severity INTEGER NOT NULL DEFAULT 1 CHECK(severity BETWEEN 0 AND 3), owner TEXT NOT NULL DEFAULT '', "
+        "description TEXT NOT NULL DEFAULT '', updated_ms INTEGER NOT NULL DEFAULT 0, UNIQUE(session,alert_id));"
+        "CREATE TABLE IF NOT EXISTS incident_events(alert_key INTEGER NOT NULL REFERENCES alert_history(id) ON DELETE CASCADE, "
+        "sequence INTEGER NOT NULL, at_ms INTEGER NOT NULL, state INTEGER NOT NULL CHECK(state BETWEEN 1 AND 3), PRIMARY KEY(alert_key,sequence));";
+    s+="CREATE TABLE IF NOT EXISTS incident_evidence(";s+=evidence_columns;s+=");";
+    s+="CREATE TABLE IF NOT EXISTS incident_notes(";s+=notes_columns;s+=");";
+    s+="CREATE TABLE IF NOT EXISTS incident_activity(";s+=activity_columns;s+=");";
+    return s;
+}();
+// Transactional migrations to v4. The trailing COMMIT closes the BEGIN IMMEDIATE issued by open_db.
+const std::string migrate_v1=[]{
+    std::string s=
+        "ALTER TABLE alert_history ADD COLUMN severity INTEGER NOT NULL DEFAULT 1 CHECK(severity BETWEEN 0 AND 3);"
+        "ALTER TABLE alert_history ADD COLUMN owner TEXT NOT NULL DEFAULT '';"
+        "ALTER TABLE alert_history ADD COLUMN description TEXT NOT NULL DEFAULT '';"
+        "ALTER TABLE alert_history ADD COLUMN updated_ms INTEGER NOT NULL DEFAULT 0;";
+    s+="CREATE TABLE incident_evidence(";s+=evidence_columns;s+=");";
+    s+="CREATE TABLE incident_notes(";s+=notes_columns;s+=");";
+    s+="CREATE TABLE incident_activity(";s+=activity_columns;s+=");";
+    s+="PRAGMA user_version=4; COMMIT";
+    return s;
+}();
+const std::string migrate_v2=[]{
+    std::string s;
+    s+="CREATE TABLE incident_evidence(";s+=evidence_columns;s+=");";
+    s+="CREATE TABLE incident_notes(";s+=notes_columns;s+=");";
+    s+="CREATE TABLE incident_activity(";s+=activity_columns;s+=");";
+    s+="PRAGMA user_version=4; COMMIT";
+    return s;
+}();
+const std::string migrate_v3=[]{
+    std::string s;
+    s+="CREATE TABLE incident_notes(";s+=notes_columns;s+=");";
+    s+="CREATE TABLE incident_activity(";s+=activity_columns;s+=");";
+    s+="PRAGMA user_version=4; COMMIT";
+    return s;
+}();
 bool exec(sqlite3* db,const char* sql,std::string& error) {
     if (sqlite3_exec(db,sql,nullptr,nullptr,nullptr)==SQLITE_OK) return true;
     error=sqlite3_errmsg(db); return false;
@@ -71,15 +99,18 @@ Db open_db(const std::string& path,bool write,std::string& error,int* version_ou
         Stmt objects(objects_raw,sqlite3_finalize);
         if(sqlite3_step(objects.get())!=SQLITE_ROW || sqlite3_column_int64(objects.get(),0)!=0) {error="Refusing nonempty unrelated database";return {nullptr,sqlite3_close};}
         objects.reset();
-        if (!exec(raw,schema,error) || !exec(raw,"PRAGMA application_id=1263741000; PRAGMA user_version=3; COMMIT",error)) return {nullptr,sqlite3_close};
-        v=3;
+        if (!exec(raw,schema.c_str(),error) || !exec(raw,"PRAGMA application_id=1263741000; PRAGMA user_version=4; COMMIT",error)) return {nullptr,sqlite3_close};
+        v=4;
     } else if (application==1263741000 && v==1 && write) {
-        if (!exec(raw,"BEGIN IMMEDIATE",error) || !exec(raw,migrate_v1,error)) return {nullptr,sqlite3_close};
-        v=3;
+        if (!exec(raw,"BEGIN IMMEDIATE",error) || !exec(raw,migrate_v1.c_str(),error)) return {nullptr,sqlite3_close};
+        v=4;
     } else if (application==1263741000 && v==2 && write) {
-        if (!exec(raw,"BEGIN IMMEDIATE",error) || !exec(raw,migrate_v2,error)) return {nullptr,sqlite3_close};
-        v=3;
-    } else if (!(application==1263741000 && (v==1 || v==2 || v==3))) {error="Unsupported alert history schema"; return {nullptr,sqlite3_close};}
+        if (!exec(raw,"BEGIN IMMEDIATE",error) || !exec(raw,migrate_v2.c_str(),error)) return {nullptr,sqlite3_close};
+        v=4;
+    } else if (application==1263741000 && v==3 && write) {
+        if (!exec(raw,"BEGIN IMMEDIATE",error) || !exec(raw,migrate_v3.c_str(),error)) return {nullptr,sqlite3_close};
+        v=4;
+    } else if (!(application==1263741000 && (v==1 || v==2 || v==3 || v==4))) {error="Unsupported alert history schema"; return {nullptr,sqlite3_close};}
     if (version_out) *version_out=v;
     if (write && !exec(raw,"PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA max_page_count=32768;",error)) return {nullptr,sqlite3_close};
     return db;
@@ -140,6 +171,15 @@ const char* incident_severity_title(IncidentSeverity severity) {
 }
 const char* incident_evidence_kind_title(EvidenceKind kind) {
     switch(kind) {case EvidenceKind::packet_record:return "Packet record";case EvidenceKind::segment_artifact:return "Segment artifact";}
+    return "Unknown";
+}
+const char* incident_timeline_kind_title(TimelineKind kind) {
+    switch(kind) {
+    case TimelineKind::transition:return "Lifecycle transition";
+    case TimelineKind::note:return "Analyst note";
+    case TimelineKind::evidence_association:return "Evidence association";
+    case TimelineKind::case_fields_updated:return "Case fields updated";
+    }
     return "Unknown";
 }
 bool append_alert_history(const std::string& path,const std::vector<HistoryEvent>& batch,std::string& error) {
@@ -208,10 +248,35 @@ bool update_incident_fields(const std::string& path,std::int64_t key,std::int64_
     error.clear();const int level=static_cast<int>(severity);
     if(key<=0||expected_version<0||expected_version==std::numeric_limits<std::int64_t>::max()||now<=0||level<0||level>3||!sigma::valid_text(owner,incident_owner_limit,true)||!sigma::valid_text(description,incident_description_limit,true)){error="Invalid incident case fields";return false;}
     auto db=open_db(path,true,error);if(!db||!exec(db.get(),"BEGIN IMMEDIATE",error))return false;
+    auto prior=prepare(db.get(),"SELECT severity,owner,description FROM alert_history WHERE id=? AND version=?",error);
+    if(!prior||!num(prior.get(),1,key)||!num(prior.get(),2,expected_version)){if(error.empty())error=sqlite3_errmsg(db.get());return false;}
+    if(sqlite3_step(prior.get())!=SQLITE_ROW){error="Stale selection or invalid incident case fields";return false;}
+    const int old_severity=sqlite3_column_int(prior.get(),0);
+    const auto old_owner=text_col(prior.get(),1),old_description=text_col(prior.get(),2);
+    prior.reset();
+    if(old_severity<0||old_severity>3){error="Invalid persisted alert row";return false;}
     auto update=prepare(db.get(),"UPDATE alert_history SET severity=?,owner=?,description=?,updated_ms=?,version=version+1 WHERE id=? AND version=?",error);
     if(!update||!num(update.get(),1,level)||!txt(update.get(),2,owner)||!txt(update.get(),3,description)||!num(update.get(),4,now)||!num(update.get(),5,key)||!num(update.get(),6,expected_version)||!done(db.get(),update.get(),error))return false;
     if(sqlite3_changes(db.get())!=1){error="Stale selection or invalid incident case fields";return false;}
-    update.reset();return exec(db.get(),"COMMIT",error);
+    update.reset();
+    // Record the case-edit event in the investigation history (schema v4+), keeping the
+    // most recent incident_activity_limit events like the transition history does.
+    std::string summary;
+    const auto append_part=[&](const std::string& part){if(!summary.empty())summary+=" · ";summary+=part;};
+    if(old_severity!=level){std::string part="severity ";part+=incident_severity_title(static_cast<IncidentSeverity>(old_severity));part+="->";part+=incident_severity_title(severity);append_part(part);}
+    if(old_owner!=owner){std::string part="owner ";part+=old_owner.empty()?"unassigned":old_owner;part+="->";part+=owner.empty()?"unassigned":owner;append_part(part);}
+    if(old_description!=description)append_part("description updated");
+    if(summary.empty())summary="no field changes";
+    if(!sigma::valid_text(summary,incident_activity_summary_limit)){error="Invalid incident case fields";return false;}
+    auto next=prepare(db.get(),"SELECT coalesce(max(sequence),0)+1 FROM incident_activity WHERE incident_key=?",error);
+    if(!next||!num(next.get(),1,key)||sqlite3_step(next.get())!=SQLITE_ROW){if(error.empty())error=sqlite3_errmsg(db.get());return false;}
+    const auto sequence=sqlite3_column_int64(next.get(),0);next.reset();
+    auto insert=prepare(db.get(),"INSERT INTO incident_activity(incident_key,sequence,at_ms,kind,summary) VALUES(?,?,?,1,?)",error);
+    if(!insert||!num(insert.get(),1,key)||!num(insert.get(),2,sequence)||!num(insert.get(),3,now)||!txt(insert.get(),4,summary)||!done(db.get(),insert.get(),error))return false;
+    insert.reset();
+    auto prune=prepare(db.get(),"DELETE FROM incident_activity WHERE incident_key=? AND sequence<=?",error);
+    if(!prune||!num(prune.get(),1,key)||!num(prune.get(),2,sequence-static_cast<std::int64_t>(incident_activity_limit))||!done(db.get(),prune.get(),error))return false;
+    prune.reset();return exec(db.get(),"COMMIT",error);
 }
 bool associate_incident_evidence(const std::string& path,std::int64_t key,EvidenceKind kind,const std::string& segment,std::int64_t ordinal,std::int64_t now,const std::string& digest,std::int64_t bytes,int check_state,bool pinned,std::string& error) {
     error.clear();
@@ -268,6 +333,126 @@ std::vector<IncidentEvidence> read_incident_evidence(const std::string& path,std
     }
     if(rc!=SQLITE_DONE){error=sqlite3_errmsg(db.get());return {};}
     return rows;
+}
+bool add_incident_note(const std::string& path,std::int64_t key,const std::string& author,const std::string& body,std::int64_t now,std::string& error) {
+    error.clear();
+    if(key<=0||now<=0||!sigma::valid_text(author,incident_note_author_limit,true)||!sigma::valid_multiline_text(body,incident_note_body_limit)){error="Invalid incident note";return false;}
+    auto db=open_db(path,true,error);if(!db||!exec(db.get(),"BEGIN IMMEDIATE",error))return false;
+    auto exists=prepare(db.get(),"SELECT 1 FROM alert_history WHERE id=?",error);
+    if(!exists||!num(exists.get(),1,key)){if(error.empty())error=sqlite3_errmsg(db.get());return false;}
+    if(sqlite3_step(exists.get())!=SQLITE_ROW){error="Incident not found";return false;}
+    exists.reset();
+    auto count=prepare(db.get(),"SELECT count(*) FROM incident_notes WHERE incident_key=?",error);
+    if(!count||!num(count.get(),1,key)||sqlite3_step(count.get())!=SQLITE_ROW){if(error.empty())error=sqlite3_errmsg(db.get());return false;}
+    const auto total=sqlite3_column_int64(count.get(),0);count.reset();
+    if(total<0||total>=static_cast<std::int64_t>(incident_note_limit)){error="Incident note limit reached; delete a note explicitly to add another";return false;}
+    auto next=prepare(db.get(),"SELECT coalesce(max(sequence),0)+1 FROM incident_notes WHERE incident_key=?",error);
+    if(!next||!num(next.get(),1,key)||sqlite3_step(next.get())!=SQLITE_ROW){if(error.empty())error=sqlite3_errmsg(db.get());return false;}
+    const auto sequence=sqlite3_column_int64(next.get(),0);next.reset();
+    auto insert=prepare(db.get(),"INSERT INTO incident_notes(incident_key,sequence,at_ms,author,body) VALUES(?,?,?,?,?)",error);
+    if(!insert||!num(insert.get(),1,key)||!num(insert.get(),2,sequence)||!num(insert.get(),3,now)||!txt(insert.get(),4,author)||!txt(insert.get(),5,body)||!done(db.get(),insert.get(),error))return false;
+    insert.reset();return exec(db.get(),"COMMIT",error);
+}
+bool delete_incident_note(const std::string& path,std::int64_t key,std::int64_t sequence,std::string& error) {
+    error.clear();
+    if(key<=0||sequence<=0){error="Invalid incident note reference";return false;}
+    auto db=open_db(path,true,error);if(!db||!exec(db.get(),"BEGIN IMMEDIATE",error))return false;
+    auto stmt=prepare(db.get(),"DELETE FROM incident_notes WHERE incident_key=? AND sequence=?",error);
+    if(!stmt||!num(stmt.get(),1,key)||!num(stmt.get(),2,sequence)||!done(db.get(),stmt.get(),error))return false;
+    if(sqlite3_changes(db.get())!=1){error="Incident note not found";return false;}
+    stmt.reset();return exec(db.get(),"COMMIT",error);
+}
+std::vector<IncidentNote> read_incident_notes(const std::string& path,std::int64_t key,std::string& error) {
+    error.clear();std::vector<IncidentNote> rows;
+    if(key<=0){error="Invalid incident note query";return rows;}
+    int version=0;auto db=open_db(path,false,error,&version);if(!db)return rows;
+    if(version<4)return rows; // the notes table does not exist before schema v4
+    auto stmt=prepare(db.get(),"SELECT sequence,at_ms,author,body FROM incident_notes WHERE incident_key=? ORDER BY sequence DESC LIMIT 129",error);
+    if(!stmt||!num(stmt.get(),1,key)){if(error.empty())error=sqlite3_errmsg(db.get());return {};}
+    int rc;while((rc=sqlite3_step(stmt.get()))==SQLITE_ROW){
+        if(rows.size()>=incident_note_limit){error="Invalid persisted incident notes";return {};}
+        IncidentNote row;
+        row.incident_key=key;
+        row.sequence=sqlite3_column_int64(stmt.get(),0);
+        row.at_ms=sqlite3_column_int64(stmt.get(),1);
+        row.author=text_col(stmt.get(),2);
+        row.body=text_col(stmt.get(),3);
+        if(row.sequence<=0||row.at_ms<=0||!sigma::valid_text(row.author,incident_note_author_limit,true)||!sigma::valid_multiline_text(row.body,incident_note_body_limit)){error="Invalid persisted incident note";return {};}
+        rows.push_back(std::move(row));
+    }
+    if(rc!=SQLITE_DONE){error=sqlite3_errmsg(db.get());return {};}
+    return rows;
+}
+std::vector<TimelineEntry> read_incident_timeline(const std::string& path,std::int64_t key,std::string& error) {
+    error.clear();std::vector<TimelineEntry> entries;
+    if(key<=0){error="Invalid incident timeline query";return entries;}
+    int version=0;auto db=open_db(path,false,error,&version);if(!db)return entries;
+    // Lifecycle transitions exist in every schema version.
+    {
+        auto stmt=prepare(db.get(),"SELECT sequence,at_ms,state FROM incident_events WHERE alert_key=? ORDER BY sequence DESC LIMIT 65",error);
+        if(!stmt||!num(stmt.get(),1,key)){if(error.empty())error=sqlite3_errmsg(db.get());return {};}
+        int rc;std::size_t count=0;
+        while((rc=sqlite3_step(stmt.get()))==SQLITE_ROW){
+            if(++count>incident_event_limit){error="Invalid persisted incident transitions";return {};}
+            const int state=sqlite3_column_int(stmt.get(),2);
+            TimelineEntry entry;entry.kind=TimelineKind::transition;
+            entry.sequence=sqlite3_column_int64(stmt.get(),0);entry.at_ms=sqlite3_column_int64(stmt.get(),1);
+            if(entry.sequence<=0||entry.at_ms<=0||state<1||state>3){error="Invalid persisted incident transition";return {};}
+            entry.state=static_cast<IncidentState>(state);
+            entries.push_back(std::move(entry));
+        }
+        if(rc!=SQLITE_DONE){error=sqlite3_errmsg(db.get());return {};}
+    }
+    if(version>=3){
+        auto stmt=prepare(db.get(),"SELECT kind,segment,ordinal,added_ms FROM incident_evidence WHERE incident_key=? ORDER BY added_ms DESC LIMIT 65",error);
+        if(!stmt||!num(stmt.get(),1,key)){if(error.empty())error=sqlite3_errmsg(db.get());return {};}
+        int rc;std::size_t count=0;
+        while((rc=sqlite3_step(stmt.get()))==SQLITE_ROW){
+            if(++count>incident_evidence_limit){error="Invalid persisted evidence associations";return {};}
+            TimelineEntry entry;entry.kind=TimelineKind::evidence_association;
+            entry.evidence_kind=static_cast<EvidenceKind>(sqlite3_column_int(stmt.get(),0));
+            entry.segment=text_col(stmt.get(),1);
+            entry.ordinal=sqlite3_column_int64(stmt.get(),2);
+            entry.at_ms=sqlite3_column_int64(stmt.get(),3);
+            if(entry.at_ms<=0||!valid_association(entry.evidence_kind,entry.segment,entry.ordinal)){error="Invalid persisted evidence association";return {};}
+            entries.push_back(std::move(entry));
+        }
+        if(rc!=SQLITE_DONE){error=sqlite3_errmsg(db.get());return {};}
+    }
+    if(version>=4){
+        auto stmt=prepare(db.get(),"SELECT sequence,at_ms,author,body FROM incident_notes WHERE incident_key=? ORDER BY sequence DESC LIMIT 129",error);
+        if(!stmt||!num(stmt.get(),1,key)){if(error.empty())error=sqlite3_errmsg(db.get());return {};}
+        int rc;std::size_t count=0;
+        while((rc=sqlite3_step(stmt.get()))==SQLITE_ROW){
+            if(++count>incident_note_limit){error="Invalid persisted incident notes";return {};}
+            TimelineEntry entry;entry.kind=TimelineKind::note;
+            entry.sequence=sqlite3_column_int64(stmt.get(),0);entry.at_ms=sqlite3_column_int64(stmt.get(),1);
+            entry.author=text_col(stmt.get(),2);entry.body=text_col(stmt.get(),3);
+            if(entry.sequence<=0||entry.at_ms<=0||!sigma::valid_text(entry.author,incident_note_author_limit,true)||!sigma::valid_multiline_text(entry.body,incident_note_body_limit)){error="Invalid persisted incident note";return {};}
+            entries.push_back(std::move(entry));
+        }
+        if(rc!=SQLITE_DONE){error=sqlite3_errmsg(db.get());return {};}
+        stmt=prepare(db.get(),"SELECT sequence,at_ms,kind,summary FROM incident_activity WHERE incident_key=? ORDER BY sequence DESC LIMIT 257",error);
+        if(!stmt||!num(stmt.get(),1,key)){if(error.empty())error=sqlite3_errmsg(db.get());return {};}
+        count=0;
+        while((rc=sqlite3_step(stmt.get()))==SQLITE_ROW){
+            if(++count>incident_activity_limit){error="Invalid persisted incident activity";return {};}
+            const int kind=sqlite3_column_int(stmt.get(),2);
+            TimelineEntry entry;entry.kind=TimelineKind::case_fields_updated;
+            entry.sequence=sqlite3_column_int64(stmt.get(),0);entry.at_ms=sqlite3_column_int64(stmt.get(),1);
+            entry.summary=text_col(stmt.get(),3);
+            if(entry.sequence<=0||entry.at_ms<=0||kind!=1||!sigma::valid_text(entry.summary,incident_activity_summary_limit)){error="Invalid persisted incident activity";return {};}
+            entries.push_back(std::move(entry));
+        }
+        if(rc!=SQLITE_DONE){error=sqlite3_errmsg(db.get());return {};}
+    }
+    if(entries.size()>incident_event_limit+incident_evidence_limit+incident_note_limit+incident_activity_limit){error="Invalid persisted incident timeline";return {};}
+    std::stable_sort(entries.begin(),entries.end(),[](const TimelineEntry& a,const TimelineEntry& b){
+        if(a.at_ms!=b.at_ms)return a.at_ms>b.at_ms;
+        if(a.sequence!=b.sequence)return a.sequence>b.sequence;
+        return static_cast<int>(a.kind)<static_cast<int>(b.kind);
+    });
+    return entries;
 }
 bool delete_history_row(const std::string& path,std::int64_t key,std::int64_t expected_version,std::string& error) {
     error.clear();auto db=open_db(path,true,error);if(!db||!exec(db.get(),"BEGIN IMMEDIATE",error))return false;
