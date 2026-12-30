@@ -8,6 +8,7 @@
 #include "response_actions.hpp"
 #include "incident_report.hpp"
 #include "incident_report_dialog.hpp"
+#include "security_report.hpp"
 #include "identity_network.hpp"
 #include "service_dialog.hpp"
 #include "cve_page.hpp"
@@ -230,7 +231,7 @@ struct WindowTest {
         check(w.width() <= 1920 && w.height() <= 1080);
         if (w.screen() && w.screen()->availableGeometry().width() >= 1944 && w.screen()->availableGeometry().height() >= 1144) check(w.size() == QSize(1920, 1080));
         auto* tabs = qobject_cast<QTabWidget*>(w.centralWidget());
-        check(tabs && tabs->count() == 7 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Alerts") && tabs->tabText(4) == QStringLiteral("Intelligence") && tabs->tabText(5) == QStringLiteral("Playbooks") && tabs->tabText(6) == QStringLiteral("Settings"));
+        check(tabs && tabs->count() == 8 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Alerts") && tabs->tabText(4) == QStringLiteral("Intelligence") && tabs->tabText(5) == QStringLiteral("Playbooks") && tabs->tabText(6) == QStringLiteral("Reports") && tabs->tabText(7) == QStringLiteral("Settings"));
         check(w.capture_status_->isHidden() && !w.capture_idle_status_->isHidden());
         check(w.capture_idle_status_->text()==QStringLiteral("Capture stopped · no traffic measured"));
         auto* discovery_interval=w.findChild<QSpinBox*>(QStringLiteral("discoveryRepeatMinutes"));
@@ -261,6 +262,30 @@ struct WindowTest {
         check(!response_request->isEnabled()&&response_log->rowCount()==0);
         auto* playbook_export=w.findChild<QPushButton*>(QStringLiteral("playbookExportReport"));
         check(playbook_export&&!playbook_export->isEnabled()); // temporary mode: no retained incidents
+        auto* report_refresh=w.findChild<QPushButton*>(QStringLiteral("securityReportRefresh"));
+        auto* report_export=w.findChild<QPushButton*>(QStringLiteral("securityReportExport"));
+        auto* report_rules=w.findChild<QTableWidget*>(QStringLiteral("securityReportRulesTable"));
+        auto* report_catalog=w.findChild<QTableWidget*>(QStringLiteral("securityReportCatalogTable"));
+        auto* report_assets=w.findChild<QTableWidget*>(QStringLiteral("securityReportAssetsTable"));
+        auto* report_trends=w.findChild<QTableWidget*>(QStringLiteral("securityReportTrendsTable"));
+        auto* report_volumes=w.findChild<QTableWidget*>(QStringLiteral("securityReportVolumesTable"));
+        auto* report_activity=w.findChild<QTableWidget*>(QStringLiteral("securityReportActivityTable"));
+        auto* report_status=w.findChild<QLabel*>(QStringLiteral("securityReportStatus"));
+        auto* report_session=w.findChild<QLabel*>(QStringLiteral("securityReportSessionNote"));
+        check(report_refresh&&report_export&&report_rules&&report_catalog&&report_assets&&report_trends&&report_volumes&&report_activity&&report_status&&report_session);
+        // Await the initial async gather (temporary mode: no stores, all honestly labeled unavailable).
+        {
+            QElapsedTimer budget;budget.start();
+            while(!report_export->isEnabled()&&budget.elapsed()<5000){QCoreApplication::processEvents(QEventLoop::AllEvents,10);QThread::msleep(5);}
+            check(report_export->isEnabled());
+        }
+        check(report_status->text().contains(QStringLiteral("Metrics gathered")));
+        check(report_rules->rowCount()==static_cast<int>(ks::rule_registry.size())); // registry inventory renders without stores
+        check(report_catalog->rowCount()==6); // CVE, CPE, match criteria + three ATT&CK domains
+        check(report_volumes->rowCount()==3);
+        check(report_activity->rowCount()==17);
+        check(report_assets->rowCount()>=2);
+        check(report_session->text().contains(QStringLiteral("never persisted")));
         auto* scale=w.findChild<QComboBox*>(QStringLiteral("uiScaleSelector"));
         auto* mode=w.findChild<QCheckBox*>(QStringLiteral("colorblindMode"));
         auto* guide=w.findChild<QGroupBox*>(QStringLiteral("keyboardGuide"));
@@ -271,6 +296,7 @@ struct WindowTest {
         scale->setCurrentIndex(0);check(w.storage_.ui_scale==100);
         shortcut(&w,QStringLiteral("Ctrl+6"));check(tabs->currentIndex()==5);
         shortcut(&w,QStringLiteral("Ctrl+7"));check(tabs->currentIndex()==6);
+        shortcut(&w,QStringLiteral("Ctrl+8"));check(tabs->currentIndex()==7);
         shortcut(&w,QStringLiteral("Ctrl+Shift+3"));check(tabs->currentIndex()==4&&intel_tabs->currentIndex()==2);
         shortcut(&w,QStringLiteral("Ctrl+Shift+1"));check(intel_tabs->currentIndex()==0);
         shortcut(&w,QStringLiteral("Ctrl+2"));check(tabs->currentIndex()==1);
@@ -296,7 +322,7 @@ struct WindowTest {
         check(traffic_title&&traffic_description&&traffic_heading&&traffic_heading->indexOf(traffic_title)==0&&traffic_heading->indexOf(traffic_description)==1);
         check(traffic_title->text()==QStringLiteral("Saved Network Traffic:")&&traffic_description->wordWrap());
         const auto main_tables=w.findChildren<QTableWidget*>();
-        check(main_tables.size()==8);
+        check(main_tables.size()==14);
         for(auto* table:main_tables) check(table->contextMenuPolicy()==Qt::CustomContextMenu&&table->selectionBehavior()==QAbstractItemView::SelectRows);
         {
             QTableWidget copy_table(2,4);
@@ -955,6 +981,52 @@ struct WindowTest {
                         check(!second_report_files.json_path.isEmpty()&&second_report_files.json_path!=report_files.json_path&&second_report_files.markdown_path!=report_files.markdown_path);
                         check(write_incident_report_files(report_input,report_dir.filePath(QStringLiteral("missing-subdir"))).json_path.isEmpty());
                         std::cout<<"Incident report gather, JSON/Markdown write and structure: PASS\n";
+                    }
+                    // Operational security report: gather across the fixture stores and exercise the exact writer.
+                    {
+                        ks::secreport::Paths paths;
+                        const auto existing=[&](const QString& p){return!p.isEmpty()&&QFileInfo::exists(p)&&!QFileInfo(p).isSymLink();};
+                        const auto sec_history=incident_storage.alert_history_path();
+                        if(existing(sec_history))paths.alert_history=sec_history.toUtf8().toStdString();
+                        const auto sec_audit=incident_storage.audit_path();
+                        if(existing(sec_audit))paths.audit=sec_audit.toUtf8().toStdString();
+                        ks::secreport::Report sec_report;std::string sec_error;
+                        check(ks::secreport::gather(paths,1767227200000LL,sec_report,sec_error));
+                        check(sec_error.empty()&&sec_report.generated_ms==1767227200000LL);
+                        check(sec_report.history_available&&sec_report.history_examined==1u&&!sec_report.history_partial);
+                        check(sec_report.incidents_by_state[static_cast<std::size_t>(ks::IncidentState::resolved)]==1u);
+                        check(sec_report.transitions==3u&&sec_report.timelines_examined==1u&&sec_report.timelines_unreadable==0u);
+                        check(sec_report.rules.size()==ks::rule_registry.size());
+                        std::uint64_t fired_total=0;for(const auto& rule:sec_report.rules)fired_total+=rule.fired;
+                        check(fired_total==1u&&sec_report.history_unmatched==0u);
+                        check(sec_report.alert_days.size()==1u&&sec_report.alert_days.front().second==1u);
+                        check(!sec_report.packet_available&&!sec_report.asset_available&&!sec_report.log_available&&!sec_report.software_available);
+                        check(sec_report.catalogs.size()==6u);
+                        for(const auto& row:sec_report.catalogs)check(!row.available&&!row.limitation.empty());
+                        const auto sec_json_once=ks::secreport::json(sec_report);
+                        check(sec_json_once==ks::secreport::json(sec_report));
+                        check(sec_json_once.find("\"format\":\"knetsentry-security-report\"")!=std::string::npos);
+                        check(sec_json_once.find("\"fired_retained\":1")!=std::string::npos);
+                        check(sec_json_once.find("\"available\":false")!=std::string::npos);
+                        const auto sec_md_once=ks::secreport::markdown(sec_report);
+                        check(sec_md_once==ks::secreport::markdown(sec_report));
+                        check(sec_md_once.find("# KnetSentry operational security report")!=std::string::npos);
+                        check(sec_md_once.find("## Incident activity")!=std::string::npos);
+                        QTemporaryDir sec_dir;check(sec_dir.isValid());
+                        const auto sec_files=write_private_pair(sec_dir.path(),QStringLiteral("knetsentry-security-report-XXXXXX.json"),sec_json_once,QStringLiteral("knetsentry-security-report-XXXXXX.md"),sec_md_once);
+                        check(!sec_files.first.isEmpty()&&!sec_files.second.isEmpty()&&sec_files.first!=sec_files.second);
+                        QFile sec_json_file(sec_files.first);check(sec_json_file.open(QIODevice::ReadOnly));
+                        const auto sec_json_bytes=sec_json_file.readAll();sec_json_file.close();
+                        check(sec_json_bytes==QByteArray::fromStdString(sec_json_once));
+                        QJsonParseError sec_parse;
+                        const auto sec_doc=QJsonDocument::fromJson(sec_json_bytes,&sec_parse);
+                        check(sec_parse.error==QJsonParseError::NoError&&sec_doc.isObject());
+                        const auto sec_obj=sec_doc.object();
+                        check(sec_obj.value(QStringLiteral("format")).toString()==QStringLiteral("knetsentry-security-report"));
+                        check(sec_obj.value(QStringLiteral("detection_coverage")).isObject()&&sec_obj.value(QStringLiteral("monitored_assets")).isObject());
+                        check(sec_obj.value(QStringLiteral("security_trends")).isObject()&&sec_obj.value(QStringLiteral("event_volumes")).isObject()&&sec_obj.value(QStringLiteral("incident_activity")).isObject());
+                        check(sec_obj.value(QStringLiteral("incident_activity")).toObject().value(QStringLiteral("by_state")).toObject().value(QStringLiteral("resolved")).toInt()==1);
+                        std::cout<<"Operational security report gather, rendering and private write: PASS\n";
                     }
                     auto* normalization_button=incident_page.findChild<QPushButton*>(QStringLiteral("normalizeHistoryAlert"));check(normalization_button);
                     QTimer::singleShot(0,&incident_page,[&]{

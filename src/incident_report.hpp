@@ -54,9 +54,9 @@ inline bool gather(const std::string& path,std::int64_t key,Input& out,std::stri
     }
     return true;
 }
-namespace {
 // UTC rendering of a validated positive epoch-ms clock. civil_from_days algorithm
 // (Howard Hinnant, public domain). Empty for non-positive input; callers omit the field.
+// Shared with the operational security report (security_report.hpp).
 inline std::string utc_text(std::int64_t ms) {
     if(ms<=0)return {};
     const std::int64_t days=ms/86400000;
@@ -79,7 +79,7 @@ inline std::string utc_text(std::int64_t ms) {
     std::snprintf(buffer,sizeof buffer,"%04d-%02d-%02uT%02d:%02d:%02d.%03dZ",year,month,day,hour,minute,second,millis);
     return buffer;
 }
-// Same escaping conventions as the normalized event projection.
+// Same escaping conventions as the normalized event projection. Shared with security_report.hpp.
 inline std::string quote(std::string_view s){std::string out="\"";constexpr char hex[]="0123456789abcdef";for(unsigned char c:s){if(c=='"'||c=='\\'){out+='\\';out+=static_cast<char>(c);}else if(c<32u){out+="\\u00";out+=hex[c>>4];out+=hex[c&15u];}else out+=static_cast<char>(c);}out+='"';return out;}
 struct Object {
     std::string value="{";
@@ -95,6 +95,7 @@ struct Array {
     void text(std::string_view val){field(quote(val));}
     std::string finish(){return value+']';}
 };
+namespace {
 inline const char* check_state_name(audit::Check check) {
     switch(check) {
     case audit::Check::baseline:return "baseline";

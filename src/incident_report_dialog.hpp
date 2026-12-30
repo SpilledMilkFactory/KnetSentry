@@ -3,15 +3,13 @@
 #pragma once
 #include "storage.hpp"
 #include "incident_report.hpp"
+#include "private_export.hpp"
 #include "status_message.hpp"
 #include <QDateTime>
-#include <QDir>
-#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QLabel>
 #include <QMessageBox>
-#include <QTemporaryFile>
 namespace ks {
 // Incident report export: explicit per-export operator consent, an explicitly chosen
 // private directory, two new unique files (JSON + Markdown) with owner-only permissions,
@@ -24,25 +22,9 @@ struct ReportFiles { QString json_path, markdown_path; };
 // writer used by the interactive flow.
 inline ReportFiles write_incident_report_files(const report::Input& input,const QString& directory) {
     ReportFiles result;
-    const QFileInfo info(directory);
-    if(!info.isDir()||info.isSymLink()||input.row.key<=0||input.generated_ms<=0)return result;
-    const auto write_one=[&](const QString& pattern,const std::string& text,QString& path){
-        QTemporaryFile file(QDir(directory).filePath(pattern));
-        if(!file.open())return false;
-        path=file.fileName();
-        if(path.isEmpty()||!file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner))return false;
-        const QByteArray bytes(text.data(),static_cast<qsizetype>(text.size()));
-        if(file.write(bytes)!=bytes.size()||!file.flush())return false;
-        file.close();
-        if(file.error()!=QFileDevice::NoError)return false;
-        file.setAutoRemove(false);
-        return true;
-    };
-    if(!write_one(QStringLiteral("knetsentry-incident-report-XXXXXX.json"),report::json(input),result.json_path))return {};
-    if(!write_one(QStringLiteral("knetsentry-incident-report-XXXXXX.md"),report::markdown(input),result.markdown_path)){
-        QFile::remove(result.json_path);
-        return {};
-    }
+    if(input.row.key<=0||input.generated_ms<=0)return result;
+    const auto files=write_private_pair(directory,QStringLiteral("knetsentry-incident-report-XXXXXX.json"),report::json(input),QStringLiteral("knetsentry-incident-report-XXXXXX.md"),report::markdown(input));
+    result.json_path=files.first;result.markdown_path=files.second;
     return result;
 }
 inline void export_incident_report(QWidget* parent,Storage& storage,std::int64_t key,QLabel* status) {
