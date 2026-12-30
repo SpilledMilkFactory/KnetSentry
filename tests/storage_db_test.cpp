@@ -236,7 +236,7 @@ int main(int argc,char** argv) {
     check(ks::prune_oldest_history(alerts,removed,error)&&removed==100u&&ks::append_alert_history(alerts,{overflow},error));
     std::cout<<"Persistent alert identity, atomic retries, privacy refusal, incident transitions/reopen, active protection, retention and pagination: PASS\n";
 
-    // M11.1 incident case management: severity defaults, validated case-field updates, v1->v3 migration.
+    // M11.1 incident case management: severity defaults, validated case-field updates, v1->v4 migration.
     {
         const auto cases=(path/"incident_cases.sqlite").string();
         const auto legacy_event=case_event("00000000-0000-4000-8000-000000000011",ks::LiveRule::legacy,1u);
@@ -263,7 +263,7 @@ int main(int argc,char** argv) {
         check(std::string(ks::incident_severity_title(ks::IncidentSeverity::critical))=="Critical");
         check(!ks::transition_incident(cases,key,version+1,ks::IncidentState::resolved,1767225702000LL,error));
         check(ks::transition_incident(cases,key,version+1,ks::IncidentState::open,1767225702000LL,error));
-        // v1 -> v3 migration: build a version-1 database with the original schema.
+        // v1 -> v4 migration: build a version-1 database with the original schema.
         const auto legacy_db=(path/"incident_v1.sqlite").string();
         {
             sqlite3* raw=nullptr;check(sqlite3_open(legacy_db.c_str(),&raw)==SQLITE_OK);
@@ -297,14 +297,14 @@ int main(int argc,char** argv) {
         {
             sqlite3* raw=nullptr;check(sqlite3_open_v2(legacy_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
             sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
-            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==3);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==4);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
         }
         check(ks::transition_incident(legacy_db,v1_key,1,ks::IncidentState::open,1767225900000LL,error));
         check(!ks::audit::no_active_incidents(legacy_db,error)); // open incident holds automatic raw deletion
-        std::cout<<"Incident case fields, severity defaults, validated updates and v1->v3 schema migration: PASS\n";
+        std::cout<<"Incident case fields, severity defaults, validated updates and v1->v4 schema migration: PASS\n";
     }
 
-    // M11.2 evidence association and preservation: provenance + integrity snapshots, custody holds, v2->v3 migration.
+    // M11.2 evidence association and preservation: provenance + integrity snapshots, custody holds, v2->v4 migration.
     {
         const auto evidence_db=(path/"incident_evidence.sqlite").string();
         const auto segment="capture-00000000-0000-4000-8000-000000000021.pcap";
@@ -367,7 +367,7 @@ int main(int argc,char** argv) {
         rows=ks::read_incident_evidence(evidence_db,key,error);
         check(error.empty()&&rows.empty());
         check(!ks::audit::segment_incident_hold(evidence_db,segment,error));
-        // v2 -> v3 migration: build a version-2 database with the case-field schema.
+        // v2 -> v4 migration: build a version-2 database with the case-field schema.
         const auto v2_db=(path/"incident_evidence_v2.sqlite").string();
         {
             sqlite3* raw=nullptr;check(sqlite3_open(v2_db.c_str(),&raw)==SQLITE_OK);
@@ -401,13 +401,123 @@ int main(int argc,char** argv) {
         {
             sqlite3* raw=nullptr;check(sqlite3_open_v2(v2_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
             sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
-            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==3);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==4);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
         }
         auto v3_view=ks::read_alert_history(v2_db);
         check(v3_view.error.empty()&&v3_view.rows.size()==1u&&v3_view.rows.front().rule=="Many TCP destination ports"&&v3_view.rows.front().owner=="analyst-3"&&v3_view.rows.front().description=="Prior case");
         auto v3_rows=ks::read_incident_evidence(v2_db,v2_key,error);
         check(error.empty()&&v3_rows.size()==1u&&v3_rows.front().kind==ks::EvidenceKind::segment_artifact&&v3_rows.front().segment==segment);
-        std::cout<<"Incident evidence associations, integrity snapshots, custody holds and v2->v3 schema migration: PASS\n";
+        std::cout<<"Incident evidence associations, integrity snapshots, custody holds and v2->v4 schema migration: PASS\n";
+    }
+
+    // M11.3 incident timelines and analyst notes: multi-line notes, attribution, case-edit history, unified timeline, v3->v4 migration.
+    {
+        const auto timeline_db=(path/"incident_timeline.sqlite").string();
+        const auto segment="capture-00000000-0000-4000-8000-000000000051.pcap";
+        check(ks::append_alert_history(timeline_db,{case_event("00000000-0000-4000-8000-000000000015",ks::LiveRule::tcp_ports,4u)},error));
+        auto view=ks::read_alert_history(timeline_db);
+        check(view.error.empty()&&view.rows.size()==1u);
+        const auto key=view.rows.front().key;
+        // notes: multi-line body, author claim, sequence allocation
+        check(ks::add_incident_note(timeline_db,key,"analyst-1","First line\nSecond line",1767226200000LL,error));
+        check(ks::add_incident_note(timeline_db,key,"","Unattributed note",1767226201000LL,error));
+        auto notes=ks::read_incident_notes(timeline_db,key,error);
+        check(error.empty()&&notes.size()==2u);
+        check(notes[0].sequence==2&&notes[0].author.empty()&&notes[0].body=="Unattributed note"&&notes[0].at_ms==1767226201000LL);
+        check(notes[1].sequence==1&&notes[1].author=="analyst-1"&&notes[1].body=="First line\nSecond line");
+        // invalid notes are refused
+        check(!ks::add_incident_note(timeline_db,key,"analyst-1","",1767226202000LL,error));
+        check(!ks::add_incident_note(timeline_db,key,"analyst-1",std::string(2049,'x'),1767226202000LL,error));
+        check(!ks::add_incident_note(timeline_db,key,"analyst-1","line\rbreak",1767226202000LL,error));
+        check(!ks::add_incident_note(timeline_db,key,"analyst-1","tab\there",1767226202000LL,error));
+        check(!ks::add_incident_note(timeline_db,key,std::string(65,'a'),"body",1767226202000LL,error));
+        check(!ks::add_incident_note(timeline_db,key,"ane\nalyst","body",1767226202000LL,error));
+        check(!ks::add_incident_note(timeline_db,0,"analyst-1","body",1767226202000LL,error));
+        check(!ks::add_incident_note(timeline_db,9999,"analyst-1","body",1767226202000LL,error));
+        check(!ks::add_incident_note(timeline_db,key,"analyst-1","body",0,error));
+        // note bound: 128 per incident, no automatic pruning of analyst content
+        for(int i=0;i<126;++i)check(ks::add_incident_note(timeline_db,key,"analyst-1","bound note",1767226203000LL+i,error));
+        notes=ks::read_incident_notes(timeline_db,key,error);
+        check(error.empty()&&notes.size()==ks::incident_note_limit);
+        check(!ks::add_incident_note(timeline_db,key,"analyst-1","one too many",1767226204000LL,error));
+        // deletion is explicit; deleting a missing note is refused
+        check(ks::delete_incident_note(timeline_db,key,1,error));
+        check(!ks::delete_incident_note(timeline_db,key,1,error));
+        check(!ks::delete_incident_note(timeline_db,key,999,error));
+        check(!ks::delete_incident_note(timeline_db,0,1,error));
+        notes=ks::read_incident_notes(timeline_db,key,error);
+        check(error.empty()&&notes.size()==ks::incident_note_limit-1u);
+        // case-edit history: previous and new values recorded from v4 forward
+        check(ks::update_incident_fields(timeline_db,key,0,ks::IncidentSeverity::critical,"analyst-1","Confirmed port scan",1767226210000LL,error));
+        check(ks::update_incident_fields(timeline_db,key,1,ks::IncidentSeverity::critical,"analyst-2","Confirmed port scan",1767226211000LL,error));
+        check(ks::update_incident_fields(timeline_db,key,2,ks::IncidentSeverity::critical,"analyst-2","Confirmed port scan",1767226212000LL,error));
+        check(!ks::update_incident_fields(timeline_db,key,1,ks::IncidentSeverity::low,"x","y",1767226213000LL,error));
+        auto timeline=ks::read_incident_timeline(timeline_db,key,error);
+        check(error.empty());
+        std::size_t activity_count=0;bool saw_severity=false,saw_owner=false,saw_noop=false;
+        for(const auto& e:timeline)if(e.kind==ks::TimelineKind::case_fields_updated){++activity_count;
+            if(e.summary.find("severity Medium->Critical")!=std::string::npos)saw_severity=true;
+            if(e.summary.find("owner unassigned->analyst-1")!=std::string::npos)saw_owner=true;
+            if(e.summary=="no field changes")saw_noop=true;}
+        check(activity_count==3u&&saw_severity&&saw_owner&&saw_noop);
+        // transition + association join the unified timeline
+        check(ks::transition_incident(timeline_db,key,3,ks::IncidentState::open,1767226220000LL,error));
+        check(ks::associate_incident_evidence(timeline_db,key,ks::EvidenceKind::segment_artifact,segment,0,1767226230000LL,"",0,0,false,error));
+        timeline=ks::read_incident_timeline(timeline_db,key,error);
+        check(error.empty()&&timeline.size()==132u);
+        check(timeline.front().kind==ks::TimelineKind::evidence_association&&timeline.front().at_ms==1767226230000LL);
+        check(timeline.back().kind==ks::TimelineKind::note&&timeline.back().at_ms==1767226201000LL);
+        std::size_t transitions=0,note_entries=0,associations=0;
+        for(const auto& e:timeline){
+            if(e.kind==ks::TimelineKind::transition){++transitions;check(e.state==ks::IncidentState::open);}
+            else if(e.kind==ks::TimelineKind::note)++note_entries;
+            else if(e.kind==ks::TimelineKind::evidence_association){++associations;check(e.segment==segment&&e.evidence_kind==ks::EvidenceKind::segment_artifact);}
+        }
+        check(transitions==1u&&note_entries==127u&&associations==1u);
+        for(std::size_t i=1;i<timeline.size();++i)check(timeline[i-1].at_ms>=timeline[i].at_ms);
+        check(std::string(ks::incident_timeline_kind_title(ks::TimelineKind::note))=="Analyst note");
+        check(std::string(ks::incident_timeline_kind_title(ks::TimelineKind::case_fields_updated))=="Case fields updated");
+        // read-back validation fails closed on tampered rows
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(timeline_db.c_str(),&raw)==SQLITE_OK);
+            std::string sql="UPDATE incident_notes SET body='' WHERE incident_key=";
+            sql+=std::to_string(key);sql+=" AND sequence=2";
+            char* err=nullptr;check(sqlite3_exec(raw,sql.c_str(),nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        auto tampered=ks::read_incident_notes(timeline_db,key,error);
+        check(tampered.empty()&&!error.empty());
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(timeline_db.c_str(),&raw)==SQLITE_OK);
+            std::string sql="UPDATE incident_notes SET body='Unattributed note' WHERE incident_key=";
+            sql+=std::to_string(key);sql+=" AND sequence=2";
+            char* err=nullptr;check(sqlite3_exec(raw,sql.c_str(),nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        notes=ks::read_incident_notes(timeline_db,key,error);
+        check(error.empty()&&notes.size()==ks::incident_note_limit-1u);
+        // simulate a v3 database: drop the v4 tables and rewind the version
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open(timeline_db.c_str(),&raw)==SQLITE_OK);
+            char* err=nullptr;
+            check(sqlite3_exec(raw,"DROP TABLE incident_notes; DROP TABLE incident_activity; PRAGMA user_version=3;",nullptr,nullptr,&err)==SQLITE_OK);sqlite3_free(err);
+            check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        notes=ks::read_incident_notes(timeline_db,key,error);
+        check(error.empty()&&notes.empty());
+        timeline=ks::read_incident_timeline(timeline_db,key,error);
+        check(error.empty()&&timeline.size()==2u);
+        check(timeline[0].kind==ks::TimelineKind::evidence_association&&timeline[1].kind==ks::TimelineKind::transition);
+        // the next write migrates v3 -> v4 transactionally
+        check(ks::add_incident_note(timeline_db,key,"analyst-9","post-migration note",1767226240000LL,error));
+        notes=ks::read_incident_notes(timeline_db,key,error);
+        check(error.empty()&&notes.size()==1u&&notes.front().body=="post-migration note");
+        {
+            sqlite3* raw=nullptr;check(sqlite3_open_v2(timeline_db.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
+            sqlite3_stmt* stmt=nullptr;check(sqlite3_prepare_v2(raw,"PRAGMA user_version",-1,&stmt,nullptr)==SQLITE_OK);
+            check(sqlite3_step(stmt)==SQLITE_ROW&&sqlite3_column_int(stmt,0)==4);sqlite3_finalize(stmt);check(sqlite3_close(raw)==SQLITE_OK);
+        }
+        std::cout<<"Incident notes, case-edit history, unified timeline and v3->v4 schema migration: PASS\n";
     }
     fs::remove_all(path);
     std::cout << "SQLite snapshot persistence, monotonic replacement, retention and write refusal: PASS\n";

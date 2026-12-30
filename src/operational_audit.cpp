@@ -91,6 +91,7 @@ const char* title(Kind kind) {
     case Kind::local_log_retained:return "Local log retention completed";case Kind::local_log_refused:return "Local log retention refused";case Kind::local_log_cleared:return "Local log summaries cleared";
     case Kind::incident_case_updated:return "Incident case fields updated";
     case Kind::evidence_associated:return "Incident evidence associated";case Kind::evidence_disassociated:return "Incident evidence association removed";
+    case Kind::incident_note_added:return "Incident note added";case Kind::incident_note_deleted:return "Incident note deleted";
     }
     return "Unknown operational event";
 }
@@ -118,7 +119,7 @@ bool no_active_incidents(const std::string& path,std::string& error) {
     sqlite3_busy_timeout(raw,0);sqlite3_limit(raw,SQLITE_LIMIT_LENGTH,65536);
     if(!exec(raw,"PRAGMA trusted_schema=OFF;",error)||scalar(raw,"PRAGMA application_id",error)!=1263741000){error="Incident history schema unavailable";return false;}
     const auto history_version=scalar(raw,"PRAGMA user_version",error);
-    if(history_version!=1&&history_version!=2&&history_version!=3){error="Incident history schema unavailable";return false;}
+    if(history_version!=1&&history_version!=2&&history_version!=3&&history_version!=4){error="Incident history schema unavailable";return false;}
     const auto count=scalar(raw,"SELECT count(*) FROM alert_history WHERE state IN (1,2)",error);
     if(count<0)return false;
     if(count>0){error="Open or investigating incident: automatic raw deletion held";return false;}
@@ -150,7 +151,7 @@ bool segment_incident_hold(const std::string& path, const std::string& segment, 
     sqlite3_busy_timeout(raw,0);sqlite3_limit(raw,SQLITE_LIMIT_LENGTH,65536);
     if(!exec(raw,"PRAGMA trusted_schema=OFF;",error)||scalar(raw,"PRAGMA application_id",error)!=1263741000){error="Incident history schema unavailable";return true;}
     const auto history_version=scalar(raw,"PRAGMA user_version",error);
-    if(history_version!=1&&history_version!=2&&history_version!=3){error="Incident history schema unavailable";return true;}
+    if(history_version!=1&&history_version!=2&&history_version!=3&&history_version!=4){error="Incident history schema unavailable";return true;}
     if(history_version<3)return false; // no association table before schema v3
     auto stmt=prepare(db.get(),"SELECT count(*) FROM incident_evidence e JOIN alert_history h ON h.id=e.incident_key WHERE e.segment=? AND h.state IN (1,2)",error);
     if(!stmt||!text(stmt.get(),1,segment)||sqlite3_step(stmt.get())!=SQLITE_ROW){if(error.empty())error="Incident evidence hold unavailable";return true;}

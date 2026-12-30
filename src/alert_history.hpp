@@ -6,6 +6,7 @@ namespace ks {
 enum class IncidentState : int { unassigned, open, investigating, resolved };
 enum class IncidentSeverity : int { low=0, medium=1, high=2, critical=3 };
 enum class EvidenceKind : int { packet_record=1, segment_artifact=2 };
+enum class TimelineKind : int { transition=1, note, evidence_association, case_fields_updated };
 struct HistoryRow {
     std::int64_t key{}, started_ms{}, version{};
     std::string session, rule, source, destination, evidence;
@@ -17,6 +18,22 @@ struct HistoryRow {
     std::int64_t updated_ms{};
 };
 struct IncidentEvent { std::int64_t sequence{}, at{}; IncidentState state{}; };
+struct IncidentNote {
+    std::int64_t incident_key{}, sequence{}, at_ms{};
+    std::string author, body; // body is multi-line UTF-8; author is a single-line analyst claim
+};
+struct IncidentActivity {
+    std::int64_t incident_key{}, sequence{}, at_ms{};
+    int kind{}; // 1 = case fields updated
+    std::string summary;
+};
+struct TimelineEntry {
+    std::int64_t at_ms{}, sequence{}, ordinal{};
+    TimelineKind kind{};
+    IncidentState state{};        // transition entries
+    EvidenceKind evidence_kind{}; // evidence association entries
+    std::string segment, author, body, summary;
+};
 struct IncidentEvidence {
     std::int64_t incident_key{}, ordinal{}, added_ms{}, bytes{};
     EvidenceKind kind{};
@@ -27,11 +44,14 @@ struct IncidentEvidence {
 struct HistoryPage { std::vector<HistoryRow> rows; bool more{}; std::string error; };
 inline constexpr std::size_t history_row_limit=4096, history_page_limit=200, incident_event_limit=64;
 inline constexpr std::size_t incident_owner_limit=64, incident_description_limit=200, incident_evidence_limit=64;
+inline constexpr std::size_t incident_note_limit=128, incident_activity_limit=256,
+    incident_note_body_limit=2048, incident_note_author_limit=64, incident_activity_summary_limit=512;
 // Mutations are GUI-thread-only and transactional; no payload or DNS names.
 // read_alert_history owns a separate read-only connection and may run in a local worker.
 // Schema user_version 2 adds severity/owner/description/updated_ms; version 3 adds the
-// incident_evidence association table. Older versions are read with defaults and empty
-// associations, then migrated transactionally on the next write.
+// incident_evidence association table; version 4 adds incident_notes and incident_activity.
+// Older versions are read with defaults and empty newer tables, then migrated
+// transactionally on the next write.
 bool append_alert_history(const std::string& path,const std::vector<HistoryEvent>& batch,std::string& error);
 HistoryPage read_alert_history(const std::string& path,std::int64_t before=0);
 std::vector<IncidentEvent> read_incident_events(const std::string& path,std::int64_t key,std::string& error);
@@ -43,6 +63,16 @@ bool update_incident_fields(const std::string& path,std::int64_t key,std::int64_
 bool associate_incident_evidence(const std::string& path,std::int64_t key,EvidenceKind kind,const std::string& segment,std::int64_t ordinal,std::int64_t now,const std::string& digest,std::int64_t bytes,int check_state,bool pinned,std::string& error);
 bool remove_incident_evidence(const std::string& path,std::int64_t key,EvidenceKind kind,const std::string& segment,std::int64_t ordinal,std::string& error);
 std::vector<IncidentEvidence> read_incident_evidence(const std::string& path,std::int64_t key,std::string& error);
+// Analyst notes are append + confirmed delete (never edited); automatic events are
+// attributed by UTC and journal kind, note authors are analyst claims. Case-field edits
+// record previous and new values in incident_activity from schema v4 forward.
+bool add_incident_note(const std::string& path,std::int64_t key,const std::string& author,const std::string& body,std::int64_t now,std::string& error);
+bool delete_incident_note(const std::string& path,std::int64_t key,std::int64_t sequence,std::string& error);
+std::vector<IncidentNote> read_incident_notes(const std::string& path,std::int64_t key,std::string& error);
+// Unified chronological feed: transitions (all versions), evidence associations (v3+),
+// notes and case-edit activity (v4+), newest first, fail-closed validation.
+std::vector<TimelineEntry> read_incident_timeline(const std::string& path,std::int64_t key,std::string& error);
+const char* incident_timeline_kind_title(TimelineKind kind);
 bool delete_history_row(const std::string& path,std::int64_t key,std::int64_t expected_version,std::string& error);
 bool prune_oldest_history(const std::string& path,std::size_t& removed,std::string& error);
 const char* incident_state_title(IncidentState state);

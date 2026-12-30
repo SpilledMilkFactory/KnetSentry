@@ -71,6 +71,26 @@ inline bool valid_text(const std::string& text,std::size_t maximum,bool allow_em
     }
     return true;
 }
+// Multi-line bounded UTF-8 text: newlines allowed, every other control character
+// rejected (carriage returns included; callers normalize line endings first).
+inline bool valid_multiline_text(const std::string& text,std::size_t maximum,bool allow_empty=false){
+    if(text.size()>maximum||(!allow_empty&&text.empty()))return false;
+    for(std::size_t i=0;i<text.size();){
+        const auto c=static_cast<unsigned char>(text[i++]);
+        if(c==0x0a)continue;
+        if(c<0x20||c==0x7f)return false;
+        if(c<0x80)continue;
+        unsigned n=0,cp=0,min=0;
+        if(c>=0xc2&&c<=0xdf){n=1;cp=c&31u;min=0x80;}
+        else if(c>=0xe0&&c<=0xef){n=2;cp=c&15u;min=0x800;}
+        else if(c>=0xf0&&c<=0xf4){n=3;cp=c&7u;min=0x10000;}
+        else return false;
+        if(n>text.size()-i)return false;
+        for(unsigned j=0;j<n;++j){const auto b=static_cast<unsigned char>(text[i++]);if((b&0xc0u)!=0x80u)return false;cp=(cp<<6)|(b&63u);}
+        if(cp<min||cp>0x10ffffu||(cp>=0xd800u&&cp<=0xdfffu))return false;
+    }
+    return true;
+}
 // UTF-8 validity for whole files (newlines allowed).
 inline bool valid_utf8(std::string_view text){
     for(std::size_t i=0;i<text.size();){
