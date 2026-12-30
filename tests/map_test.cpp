@@ -19,6 +19,7 @@
 #include "normalized_dialog.hpp"
 #include "asset_scope.hpp"
 #include "timeline_plot.hpp"
+#include "event_dialog.hpp"
 #include <QSplitter>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -36,6 +37,8 @@
 #include <QPalette>
 #include <QStyle>
 #include <QTabWidget>
+#include <QStackedWidget>
+#include <QComboBox>
 #include <QKeySequence>
 #include <QSpinBox>
 #include <QLabel>
@@ -161,7 +164,9 @@ struct WindowTest {
         check(!Window::additional_monitor_scope_dialog(&w));
         std::cout<<"Compact additional monitoring scope dialog, exact input and cancel: PASS\n";
         check(w.findChild<QPushButton*>(QStringLiteral("captureSessionsButton")) != nullptr);
-        check(w.findChild<QPushButton*>(QStringLiteral("eventExplorerButton")) != nullptr);
+        check(w.findChild<QPushButton*>(QStringLiteral("eventExplorerButton")) == nullptr);
+        check(w.findChild<QPushButton*>(QStringLiteral("investigativeTimelineButton")) == nullptr);
+        check(w.findChild<QComboBox*>(QStringLiteral("eventsModeCombo")) != nullptr);
         auto* notice_button=w.findChild<QPushButton*>(QStringLiteral("notificationCenterButton"));
         check(notice_button&&notice_button->text().contains(QStringLiteral("0 unread")));
         w.storage_.audit_event(audit::Kind::catalog_completed);
@@ -224,15 +229,36 @@ struct WindowTest {
         QTimer::singleShot(0,&w,[&]{auto* dialog=w.findChild<QDialog*>(QStringLiteral("communicationGraphDialog"));check(dialog);auto* edges=dialog->findChild<QTableWidget*>(QStringLiteral("communicationEdges"));check(edges&&edges->rowCount()==0);check(dialog->findChild<QPushButton*>(QStringLiteral("communicationRefresh")));check(!w.capture_.active()&&!w.approved_);dialog->reject();});
         communication_button->click();check(!w.capture_.active()&&!w.approved_);
         std::cout<<"Communication graph opens independently without acquisition: PASS\n";
-        auto* timeline_button=w.findChild<QPushButton*>(QStringLiteral("investigativeTimelineButton"));check(timeline_button);
-        QTimer::singleShot(0,&w,[&]{auto* dialog=w.findChild<QDialog*>(QStringLiteral("investigativeTimelineDialog"));check(dialog);auto* clock=dialog->findChild<QComboBox*>(QStringLiteral("timelineClock"));check(clock&&clock->count()==3);auto* plot=dialog->findChild<QWidget*>(QStringLiteral("investigativeTimelinePlot"));auto* result_split=dialog->findChild<QSplitter*>(QStringLiteral("investigationResultsSplit"));check(plot&&result_split&&dialog->findChild<QScrollArea*>());check(plot->height()>=plot->minimumHeight());check(result_split->count()==2&&!result_split->childrenCollapsible());clock->setCurrentIndex(1);clock->setCurrentIndex(2);check(!w.capture_.active()&&!w.approved_);dialog->reject();});
-        timeline_button->click();check(!w.capture_.active()&&!w.approved_);
-        std::cout<<"Investigative timeline separate clocks and no implicit acquisition: PASS\n";
+        {
+            auto* events_mode=w.findChild<QComboBox*>(QStringLiteral("eventsModeCombo"));check(events_mode&&events_mode->count()==2);
+            auto* events_stack=w.findChild<QStackedWidget*>(QStringLiteral("eventsModeStack"));check(events_stack&&events_stack->count()==2);
+            auto* unified=events_stack->widget(0);auto* timeline_view=events_stack->widget(1);
+            check(unified&&timeline_view&&unified!=timeline_view);
+            check(unified->findChild<QTableWidget*>(QStringLiteral("eventExplorerResults"))&&unified->findChild<QTableWidget*>(QStringLiteral("eventCorrelationResults"))&&unified->findChild<QTableWidget*>(QStringLiteral("eventAssetAssociations")));
+            check(unified->findChild<QPushButton*>(QStringLiteral("eventSearchButton"))&&unified->findChild<QPushButton*>(QStringLiteral("eventHuntButton"))&&unified->findChild<QPushButton*>(QStringLiteral("eventRiskReviewButton")));
+            auto* embedded_close=unified->findChild<QPushButton*>(QStringLiteral("eventCloseButton"));check(embedded_close&&embedded_close->isHidden());
+            events_mode->setCurrentIndex(1);
+            check(events_stack->currentWidget()==timeline_view);
+            auto* clock=timeline_view->findChild<QComboBox*>(QStringLiteral("timelineClock"));check(clock&&clock->count()==3);
+            auto* plot=timeline_view->findChild<QWidget*>(QStringLiteral("investigativeTimelinePlot"));
+            auto* result_split=timeline_view->findChild<QSplitter*>(QStringLiteral("investigationResultsSplit"));
+            check(plot&&result_split&&result_split->count()==2&&!result_split->childrenCollapsible());
+            auto* hidden_corr=timeline_view->findChild<QTableWidget*>(QStringLiteral("eventCorrelationResults"));check(hidden_corr&&hidden_corr->isHidden());
+            clock->setCurrentIndex(1);clock->setCurrentIndex(2);
+            events_mode->setCurrentIndex(0);
+            check(events_stack->currentWidget()==unified);
+            check(!w.capture_.active()&&!w.approved_);
+        }
+        std::cout<<"Events tab hosts unified explorer and investigative timeline without implicit acquisition: PASS\n";
+        QTimer::singleShot(0,&w,[&]{auto* dialog=w.findChild<QDialog*>(QStringLiteral("eventExplorerDialog"));check(dialog);check(dialog->findChild<QTableWidget*>(QStringLiteral("eventExplorerResults")));check(dialog->findChild<QScrollArea*>());auto* close_button=dialog->findChild<QPushButton*>(QStringLiteral("eventCloseButton"));check(close_button&&!close_button->isHidden());dialog->reject();});
+        show_event_explorer(&w,w.storage_,*w.traffic_page_,*w.alerts_page_,{});
+        check(!w.capture_.active()&&!w.approved_);
+        std::cout<<"Communication-graph event explorer dialog form preserved: PASS\n";
         check(w.capture_session_id_.isEmpty() && w.capture_provenance_status().isEmpty());
         check(w.width() <= 1920 && w.height() <= 1080);
         if (w.screen() && w.screen()->availableGeometry().width() >= 1944 && w.screen()->availableGeometry().height() >= 1144) check(w.size() == QSize(1920, 1080));
         auto* tabs = qobject_cast<QTabWidget*>(w.centralWidget());
-        check(tabs && tabs->count() == 8 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Alerts") && tabs->tabText(4) == QStringLiteral("Intelligence") && tabs->tabText(5) == QStringLiteral("Playbooks") && tabs->tabText(6) == QStringLiteral("Reports") && tabs->tabText(7) == QStringLiteral("Settings"));
+        check(tabs && tabs->count() == 9 && tabs->tabText(0) == QStringLiteral("Dashboard") && tabs->tabText(1) == QStringLiteral("Network") && tabs->tabText(2) == QStringLiteral("Traffic") && tabs->tabText(3) == QStringLiteral("Events") && tabs->tabText(4) == QStringLiteral("Alerts") && tabs->tabText(5) == QStringLiteral("Intelligence") && tabs->tabText(6) == QStringLiteral("Playbooks") && tabs->tabText(7) == QStringLiteral("Reports") && tabs->tabText(8) == QStringLiteral("Settings"));
         check(w.capture_status_->isHidden() && !w.capture_idle_status_->isHidden());
         check(w.capture_idle_status_->text()==QStringLiteral("Capture stopped · no traffic measured"));
         auto* discovery_interval=w.findChild<QSpinBox*>(QStringLiteral("discoveryRepeatMinutes"));
@@ -241,7 +267,7 @@ struct WindowTest {
         w.auto_scan_->setChecked(false);check(!w.repeat_.isActive());w.auto_scan_->setChecked(true);
         check(!w.repeat_.isActive());discovery_interval->setValue(2);
         std::cout<<"Configurable LAN discovery interval without implicit approval: PASS\n";
-        auto* intel_tabs = qobject_cast<QTabWidget*>(tabs->widget(4));
+        auto* intel_tabs = qobject_cast<QTabWidget*>(tabs->widget(5));
         check(intel_tabs && intel_tabs->count() == 4 && intel_tabs->tabText(1) == QStringLiteral("CPE") && intel_tabs->tabText(2) == QStringLiteral("Match Criteria") && intel_tabs->tabText(3) == QStringLiteral("MITRE ATT&&CK"));
         check(QKeySequence::mnemonic(intel_tabs->tabText(3)).isEmpty());
         auto* playbook_incident=w.findChild<QComboBox*>(QStringLiteral("playbookIncidentCombo"));
@@ -295,10 +321,13 @@ struct WindowTest {
         check(scale->itemData(1).toInt()==125&&scale->itemData(2).toInt()==150);
         scale->setCurrentIndex(2);check(w.storage_.ui_scale==150&&scale_status->text().contains(QStringLiteral("Close and reopen")));
         scale->setCurrentIndex(0);check(w.storage_.ui_scale==100);
+        shortcut(&w,QStringLiteral("Ctrl+4"));check(tabs->currentIndex()==3);
+        shortcut(&w,QStringLiteral("Ctrl+5"));check(tabs->currentIndex()==4);
         shortcut(&w,QStringLiteral("Ctrl+6"));check(tabs->currentIndex()==5);
         shortcut(&w,QStringLiteral("Ctrl+7"));check(tabs->currentIndex()==6);
         shortcut(&w,QStringLiteral("Ctrl+8"));check(tabs->currentIndex()==7);
-        shortcut(&w,QStringLiteral("Ctrl+Shift+3"));check(tabs->currentIndex()==4&&intel_tabs->currentIndex()==2);
+        shortcut(&w,QStringLiteral("Ctrl+9"));check(tabs->currentIndex()==8);
+        shortcut(&w,QStringLiteral("Ctrl+Shift+3"));check(tabs->currentIndex()==5&&intel_tabs->currentIndex()==2);
         shortcut(&w,QStringLiteral("Ctrl+Shift+1"));check(intel_tabs->currentIndex()==0);
         shortcut(&w,QStringLiteral("Ctrl+2"));check(tabs->currentIndex()==1);
         shortcut(&w,QStringLiteral("Shift+F6"));shortcut(&w,QStringLiteral("F6"));
@@ -323,7 +352,7 @@ struct WindowTest {
         check(traffic_title&&traffic_description&&traffic_heading&&traffic_heading->indexOf(traffic_title)==0&&traffic_heading->indexOf(traffic_description)==1);
         check(traffic_title->text()==QStringLiteral("Saved Network Traffic:")&&traffic_description->wordWrap());
         const auto main_tables=w.findChildren<QTableWidget*>();
-        check(main_tables.size()==14);
+        check(main_tables.size()==20);
         for(auto* table:main_tables) check(table->contextMenuPolicy()==Qt::CustomContextMenu&&table->selectionBehavior()==QAbstractItemView::SelectRows);
         {
             QTableWidget copy_table(2,4);
@@ -460,7 +489,7 @@ struct WindowTest {
         check(w.links_.size() == 1);
         const Link key{a, passive_address};
         // Theme controls repaint the existing map and edges without altering selection or layout.
-        tabs->setCurrentIndex(4);
+        tabs->setCurrentIndex(8); // Settings: theme controls live there
         auto* theme = w.findChild<QComboBox*>(QStringLiteral("themeSelector"));
         check(theme && theme->count() == 3 && theme->currentText() == QStringLiteral("System Default"));
         const auto saved_position = w.nodes_.at(a)->pos();
@@ -1111,7 +1140,7 @@ struct WindowTest {
         check(analysis_scope && analyze && findings && inspect && finding_status);
         check(findings->rowCount() == 0);
         analysis_scope->setText(QStringLiteral("192.168.1.35/24"));
-        tabs->setCurrentIndex(3); // starts background analysis
+        tabs->setCurrentIndex(4); // starts background analysis
         QElapsedTimer analysis_timeout; analysis_timeout.start();
         while (!analyze->isEnabled() && analysis_timeout.elapsed() < 5000) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 25); QThread::msleep(10);
@@ -1147,7 +1176,7 @@ struct WindowTest {
         }
         w.storage_.stop_recording(); run_index();
         const auto select_correlation=[&] {
-            analysis_scope->setText(QStringLiteral("192.168.1.35/24")); tabs->setCurrentIndex(3);
+            analysis_scope->setText(QStringLiteral("192.168.1.35/24")); tabs->setCurrentIndex(4);
             QElapsedTimer wait; wait.start();
             while (!analyze->isEnabled() && wait.elapsed()<5000) { QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10); }
             check(analyze->isEnabled() && findings->rowCount()==4);
@@ -1173,7 +1202,7 @@ struct WindowTest {
         for (std::size_t i=0;i<peer6.size();++i) {six[22+static_cast<qsizetype>(i)]=static_cast<char>(peer6[i]); six[38+static_cast<qsizetype>(i)]=static_cast<char>(remote6[i]);}
         six[54]=0x04; six[55]=static_cast<char>(0xd2); six[56]=1; six[57]=static_cast<char>(0xbd);
         w.storage_.start_recording(); w.storage_.packet(six,74,106,1); w.storage_.stop_recording(); run_index();
-        analysis_scope->setText(QStringLiteral("192.168.1.35/24")); analysis_scope6->setText(QStringLiteral("fd77::2/64")); tabs->setCurrentIndex(3);
+        analysis_scope->setText(QStringLiteral("192.168.1.35/24")); analysis_scope6->setText(QStringLiteral("fd77::2/64")); tabs->setCurrentIndex(4);
         analysis_timeout.restart(); while (!analyze->isEnabled() && analysis_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
         check(analyze->isEnabled()); int ipv6_row=-1;
         for (int row=0;row<findings->rowCount();++row) if (findings->item(row,2)->text()==QString::fromStdString(ipv6(peer6))) ipv6_row=row;
@@ -1189,7 +1218,7 @@ struct WindowTest {
         check(vlan_filter&&extra_scope&&findings->columnCount()==8);
         auto tagged=legacy; tagged.insert(12,QByteArray::fromHex("8100001e"));
         w.storage_.start_recording(); w.storage_.packet(tagged,58,107,1); w.storage_.stop_recording(); run_index();
-        analysis_scope->setText(QStringLiteral("192.168.1.35/24")); extra_scope->setText(QStringLiteral("30@192.168.1.0/24")); tabs->setCurrentIndex(3);
+        analysis_scope->setText(QStringLiteral("192.168.1.35/24")); extra_scope->setText(QStringLiteral("30@192.168.1.0/24")); tabs->setCurrentIndex(4);
         analysis_timeout.restart(); while (!analyze->isEnabled() && analysis_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
         check(analyze->isEnabled()); int tagged_row=-1;
         for(int row=0;row<findings->rowCount();++row) if(findings->item(row,7)->text()==QStringLiteral("30")) tagged_row=row;
@@ -1202,7 +1231,7 @@ struct WindowTest {
         auto admin_packet=legacy; admin_packet.replace(26,4,QByteArray::fromHex("c000020a"));
         admin_packet[36]=static_cast<char>(3389>>8); admin_packet[37]=static_cast<char>(3389&255);
         w.storage_.start_recording(); w.storage_.packet(admin_packet,54,108,1); w.storage_.stop_recording(); run_index();
-        analysis_scope->setText(QStringLiteral("192.168.1.35/24")); tabs->setCurrentIndex(3);
+        analysis_scope->setText(QStringLiteral("192.168.1.35/24")); tabs->setCurrentIndex(4);
         analysis_timeout.restart(); while (!analyze->isEnabled() && analysis_timeout.elapsed()<5000) {QCoreApplication::processEvents(QEventLoop::AllEvents,25); QThread::msleep(10);}
         check(analyze->isEnabled() && findings->horizontalHeaderItem(4)->text()==QStringLiteral("Dst port"));
         int admin_row=-1;

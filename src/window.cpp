@@ -17,6 +17,7 @@
 #include "alerts_page.hpp"
 #include "playbooks_page.hpp"
 #include "reports_page.hpp"
+#include "events_page.hpp"
 #include <QCloseEvent>
 #include "cve_page.hpp"
 #include "attack_page.hpp"
@@ -440,7 +441,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     connect(wallboard_open,&QPushButton::clicked,this,[this]{show_soc_wallboard();});
     layout_apply();
     soc_panel_->navigate=[tabs](int index){tabs->setCurrentIndex(index);};
-    soc_panel_->inspect_rules=[this,tabs](int source){tabs->setCurrentIndex(3);alerts_page_->dashboard_review(source);};
+    soc_panel_->inspect_rules=[this,tabs](int source){tabs->setCurrentIndex(4);alerts_page_->dashboard_review(source);};
     soc_panel_->wallboard=[this]{show_soc_wallboard();};
     soc_panel_->refresh=[this]{refresh_soc(true);};
     auto* heading=new QLabel(QStringLiteral("Detailed operational status and investigation"),dashboard);operational_layout->addWidget(heading);
@@ -486,10 +487,6 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* log_button=new QPushButton(QStringLiteral("Import and review authorized local logs..."),dashboard);
     log_button->setObjectName(QStringLiteral("localLogButton"));operational_layout->addWidget(log_button);
     connect(log_button,&QPushButton::clicked,this,[this]{show_local_logs(this,storage_);});
-    auto* events_button=new QPushButton(QStringLiteral("Open unified event explorer..."),dashboard);events_button->setObjectName(QStringLiteral("eventExplorerButton"));operational_layout->addWidget(events_button);
-    connect(events_button,&QPushButton::clicked,this,[this,tabs]{show_event_explorer(this,storage_,*traffic_page_,*alerts_page_,[this,tabs](const QString& path,Address address,std::int64_t id,unsigned vlan){tabs->setCurrentIndex(2);traffic_page_->select_evidence(path,address,id,vlan);});});
-    auto* timeline_button=new QPushButton(QStringLiteral("Open investigative timeline..."),dashboard);timeline_button->setObjectName(QStringLiteral("investigativeTimelineButton"));operational_layout->addWidget(timeline_button);
-    connect(timeline_button,&QPushButton::clicked,this,[this,tabs]{show_event_explorer(this,storage_,*traffic_page_,*alerts_page_,[this,tabs](const QString& path,Address address,std::int64_t id,unsigned vlan){tabs->setCurrentIndex(2);traffic_page_->select_evidence(path,address,id,vlan);},{},true);});
     connect(communication_button,&QPushButton::clicked,this,[this,tabs]{show_communication_graph(this,storage_,*traffic_page_,*alerts_page_,[this,tabs](const QString& path,Address address,std::int64_t id,unsigned vlan){tabs->setCurrentIndex(2);traffic_page_->select_evidence(path,address,id,vlan);});});
     connect(asset_consent,&QCheckBox::toggled,this,[this](bool enabled){storage_.asset_history_requested=enabled;if(!enabled){asset_discovery_=asset_capture_=false;if(!asset_pending_.empty())storage_.asset_gap();asset_pending_.clear();asset_seen_.clear();}update_dashboard();});dash->addStretch();
     auto* dash_scroll=new QScrollArea(tabs);dash_scroll->setWidgetResizable(true);dash_scroll->setWidget(dashboard);dash_scroll->setFocusPolicy(Qt::StrongFocus);
@@ -540,7 +537,7 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* guide=new QGroupBox(QStringLiteral("Keyboard navigation and keybindings"),accessibility);
     guide->setObjectName(QStringLiteral("keyboardGuide"));auto* keys=new QGridLayout(guide);
     const std::pair<const char*,const char*> bindings[]={
-        {"Ctrl+1 / 2 / 3 / 4 / 5 / 6 / 7 / 8","Dashboard / Network / Traffic / Alerts / Intelligence / Playbooks / Reports / Settings"},
+        {"Ctrl+1 / 2 / 3 / 4 / 5 / 6 / 7 / 8 / 9","Dashboard / Network / Traffic / Events / Alerts / Intelligence / Playbooks / Reports / Settings"},
         {"Ctrl+Shift+1 / 2 / 3 / 4","CVE / CPE / Match Criteria / MITRE ATT&CK"},
         {"F6 / Shift+F6","Focus current page controls / main tab navigation"},
         {"Tab / Shift+Tab","Next / previous control; focus can also enter dialogs and detail panes"},
@@ -589,11 +586,13 @@ Window::Window(bool temporary) : storage_(temporary) {
     traffic_page_ = new TrafficPage(storage_, temporary, tabs);
     tabs->insertTab(2, scrollable_page(traffic_page_,tabs), QStringLiteral("Traffic"));
     alerts_page_ = new AlertsPage(storage_, tabs);
-    tabs->insertTab(3, scrollable_page(alerts_page_,tabs), QStringLiteral("Alerts"));
+    events_page_ = new EventsPage(storage_, *traffic_page_, *alerts_page_, tabs, [this,tabs](const QString& path,Address address,std::int64_t id,unsigned vlan){tabs->setCurrentIndex(2);traffic_page_->select_evidence(path,address,id,vlan);});
+    tabs->insertTab(3, scrollable_page(events_page_,tabs), QStringLiteral("Events"));
+    tabs->insertTab(4, scrollable_page(alerts_page_,tabs), QStringLiteral("Alerts"));
     auto* intel = new QTabWidget(tabs);
     auto* cve = new CvePage(storage_.intelligence_path(), intel,CvePage::Catalog::cve,{},temporary?QString{}:storage_.settings_path());
     intel->addTab(cve, QStringLiteral("CVE"));
-    open_cve_ = [this,tabs,intel,cve](const QString& id) { tabs->setCurrentIndex(4); intel->setCurrentWidget(cve); if(!cve->show_cve(id)) status_box(this,StatusTone::warning,QStringLiteral("Local CVE research"),QStringLiteral("Catalog busy or unavailable. Search locally for %1 when available.").arg(id)); };
+    open_cve_ = [this,tabs,intel,cve](const QString& id) { tabs->setCurrentIndex(5); intel->setCurrentWidget(cve); if(!cve->show_cve(id)) status_box(this,StatusTone::warning,QStringLiteral("Local CVE research"),QStringLiteral("Catalog busy or unavailable. Search locally for %1 when available.").arg(id)); };
     auto* attack = new AttackPage(storage_.attack_path(), intel);
     intel->addTab(attack, QStringLiteral("MITRE ATT&&CK")); // Escape Qt tab mnemonics.
     auto* cpe=new CvePage(storage_.cpe_path(),intel,CvePage::Catalog::cpe,{},temporary?QString{}:storage_.settings_path());
@@ -603,20 +602,20 @@ Window::Window(bool temporary) : storage_(temporary) {
     const auto catalog_receipt=[this](const audit::Receipt& receipt){storage_.audit_import(receipt);};
     for(auto* page:{cve,cpe,match}){page->operational_event=catalog_audit;page->import_receipt=catalog_receipt;}
     attack->operational_event=catalog_audit;attack->import_receipt=catalog_receipt;
-    tabs->insertTab(4, scrollable_page(intel,tabs), QStringLiteral("Intelligence"));
+    tabs->insertTab(5, scrollable_page(intel,tabs), QStringLiteral("Intelligence"));
     playbooks_page_ = new PlaybooksPage(storage_, tabs);
-    tabs->insertTab(5, scrollable_page(playbooks_page_,tabs), QStringLiteral("Playbooks"));
+    tabs->insertTab(6, scrollable_page(playbooks_page_,tabs), QStringLiteral("Playbooks"));
     reports_page_ = new ReportsPage(storage_, tabs);
     reports_page_->index_path=[this]{return traffic_page_->dashboard_index_path();};
     reports_page_->session_rules=[this]{return storage_.imported_rules.size();};
-    tabs->insertTab(6, scrollable_page(reports_page_,tabs), QStringLiteral("Reports"));
+    tabs->insertTab(7, scrollable_page(reports_page_,tabs), QStringLiteral("Reports"));
     reports_page_->refresh();
-    alerts_page_->inspect_attack = [tabs, intel, attack](const QString& id) { tabs->setCurrentIndex(4); intel->setCurrentWidget(attack); attack->show_technique(id); };
+    alerts_page_->inspect_attack = [tabs, intel, attack](const QString& id) { tabs->setCurrentIndex(5); intel->setCurrentWidget(attack); attack->show_technique(id); };
     alerts_page_->summary = [findings_status](const QString& text,StatusTone tone) { status_message(findings_status,tone,QStringLiteral("Saved traffic findings (last analysis): ") + text); };
     alerts_page_->inspect = [this, tabs](const QString& path, Address address, std::int64_t id, unsigned vlan) { tabs->setCurrentIndex(2); traffic_page_->select_evidence(path, address, id, vlan); };
-    traffic_page_->index_changed = [this, tabs] { if (alerts_page_ && (capture_.active() || tabs->currentIndex() == 3 || tabs->currentIndex() == 0)) alerts_page_->refresh(); else if (alerts_page_) alerts_page_->invalidate(); };
-    connect(go_alerts, &QPushButton::clicked, this, [tabs] { tabs->setCurrentIndex(3); });
-    connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](int) { if (alerts_page_ && (tabs->currentIndex() == 3 || tabs->currentIndex() == 0)) alerts_page_->refresh(); if (playbooks_page_ && tabs->currentIndex() == 5) playbooks_page_->refresh(); if (reports_page_ && tabs->currentIndex() == 6) reports_page_->refresh(); });
+    traffic_page_->index_changed = [this, tabs] { if (alerts_page_ && (capture_.active() || tabs->currentIndex() == 4 || tabs->currentIndex() == 0)) alerts_page_->refresh(); else if (alerts_page_) alerts_page_->invalidate(); };
+    connect(go_alerts, &QPushButton::clicked, this, [tabs] { tabs->setCurrentIndex(4); });
+    connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](int) { if (alerts_page_ && (tabs->currentIndex() == 4 || tabs->currentIndex() == 0)) alerts_page_->refresh(); if (events_page_ && tabs->currentIndex() == 3) events_page_->apply_share(); if (playbooks_page_ && tabs->currentIndex() == 6) playbooks_page_->refresh(); if (reports_page_ && tabs->currentIndex() == 7) reports_page_->refresh(); });
     open_saved_traffic_ = [this, tabs](Ip address) { tabs->setCurrentIndex(2); traffic_page_->select_address(address); };
     storage_.completed_capture = [this](const QString& path) { save_capture_segment(path); traffic_page_->schedule(path); };
     setCentralWidget(tabs);
@@ -626,10 +625,10 @@ Window::Window(bool temporary) : storage_(temporary) {
     interfaces_->setAccessibleName(QStringLiteral("Network interface"));repeat_minutes->setAccessibleName(QStringLiteral("Discovery repeat interval in minutes"));
     map_layout_->setAccessibleName(QStringLiteral("Network map arrangement"));
     name_input_fields(this);
-    for(int i=0;i<8;++i)keyboard_shortcut(this,QKeySequence(QStringLiteral("Ctrl+%1").arg(i+1)),Qt::WindowShortcut,[tabs,i]{tabs->setCurrentIndex(i);tabs->tabBar()->setFocus(Qt::ShortcutFocusReason);});
-    for(int i=0;i<4;++i)keyboard_shortcut(this,QKeySequence(QStringLiteral("Ctrl+Shift+%1").arg(i+1)),Qt::WindowShortcut,[tabs,intel,i]{tabs->setCurrentIndex(4);intel->setCurrentIndex(i);intel->tabBar()->setFocus(Qt::ShortcutFocusReason);});
+    for(int i=0;i<9;++i)keyboard_shortcut(this,QKeySequence(QStringLiteral("Ctrl+%1").arg(i+1)),Qt::WindowShortcut,[tabs,i]{tabs->setCurrentIndex(i);tabs->tabBar()->setFocus(Qt::ShortcutFocusReason);});
+    for(int i=0;i<4;++i)keyboard_shortcut(this,QKeySequence(QStringLiteral("Ctrl+Shift+%1").arg(i+1)),Qt::WindowShortcut,[tabs,intel,i]{tabs->setCurrentIndex(5);intel->setCurrentIndex(i);intel->tabBar()->setFocus(Qt::ShortcutFocusReason);});
     keyboard_shortcut(this,QKeySequence(QStringLiteral("F6")),Qt::WindowShortcut,[tabs,intel]{
-        auto* page=tabs->currentIndex()==4?intel->currentWidget():tabs->currentWidget();
+        auto* page=tabs->currentIndex()==5?intel->currentWidget():tabs->currentWidget();
         if(!page)return;
         for(auto* child:page->findChildren<QWidget*>())if(child->isEnabled()&&child->isVisibleTo(page)&&!qobject_cast<QScrollArea*>(child)&&!qobject_cast<QScrollBar*>(child)&&(child->focusPolicy()&Qt::TabFocus)){
             child->setFocus(Qt::ShortcutFocusReason);return;
