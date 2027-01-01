@@ -619,15 +619,13 @@ Window::Window(bool temporary) : storage_(temporary) {
     open_saved_traffic_ = [this, tabs](Ip address) { tabs->setCurrentIndex(2); traffic_page_->select_address(address); };
     storage_.completed_capture = [this](const QString& path) { save_capture_segment(path); traffic_page_->schedule(path); };
     setCentralWidget(tabs);
-    notice_center_=new NoticeCenter(this,storage_,temporary);
-    storage_.notice=[this](notices::Kind kind,std::int64_t count){notice_center_->publish(kind,count);};
     // Global UI mode toggle in the status bar, permanently visible on every page.
-    // insertPermanentWidget(0, ...) places this as the leftmost permanent widget,
-    // keeping the Notifications button rightmost.
+    // Added BEFORE NoticeCenter so it is the leftmost permanent widget;
+    // Notifications (added by NoticeCenter) stays rightmost.
     mode_button_=new QPushButton(statusBar());
     mode_button_->setObjectName(QStringLiteral("uiModeToggleButton"));
     mode_button_->setAccessibleName(QStringLiteral("Interface mode toggle"));
-    statusBar()->insertPermanentWidget(0,mode_button_);
+    statusBar()->addPermanentWidget(mode_button_);
     connect(mode_button_,&QPushButton::clicked,this,[this]{
         storage_.ui_mode=storage_.ui_mode==UiMode::simple?UiMode::advanced:UiMode::simple;
         storage_.persist();
@@ -636,6 +634,8 @@ Window::Window(bool temporary) : storage_(temporary) {
         update_dashboard();
     });
     update_mode_button();
+    notice_center_=new NoticeCenter(this,storage_,temporary);
+    storage_.notice=[this](notices::Kind kind,std::int64_t count){notice_center_->publish(kind,count);};
     tabs->setAccessibleName(QStringLiteral("Main navigation"));intel->setAccessibleName(QStringLiteral("Intelligence catalogs"));
     interfaces_->setAccessibleName(QStringLiteral("Network interface"));repeat_minutes->setAccessibleName(QStringLiteral("Discovery repeat interval in minutes"));
     map_layout_->setAccessibleName(QStringLiteral("Network map arrangement"));
