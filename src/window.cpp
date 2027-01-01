@@ -411,24 +411,6 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* wallboard_open=new QPushButton(QStringLiteral("Open aggregate wallboard"),dashboard);workspace_controls->addWidget(wallboard_open,0,2);
     auto* workspace_reset=new QPushButton(QStringLiteral("Reset layout"),dashboard);workspace_reset->setObjectName(QStringLiteral("workspaceReset"));workspace_controls->addWidget(workspace_reset,0,3);workspace_controls->setColumnStretch(4,1);
     dash->addLayout(workspace_controls);
-    mode_link_=new QPushButton(dashboard);
-    mode_link_->setObjectName(QStringLiteral("uiModeDashboardLink"));
-    mode_link_->setFlat(true);
-    mode_link_->setCursor(Qt::PointingHandCursor);
-    mode_link_->setSizePolicy(QSizePolicy::Maximum,QSizePolicy::Fixed);
-    dash->addWidget(mode_link_);
-    connect(mode_link_,&QPushButton::clicked,this,[this]{
-        storage_.ui_mode=storage_.ui_mode==UiMode::simple?UiMode::advanced:UiMode::simple;
-        storage_.persist();
-        if(storage_.settings_status.isEmpty())storage_.audit_event(audit::Kind::settings_changed);
-        if(auto* selector=findChild<QComboBox*>(QStringLiteral("uiModeSelector"))){
-            const QSignalBlocker blocker(selector);
-            selector->setCurrentIndex(selector->findData(static_cast<int>(storage_.ui_mode)));
-        }
-        update_mode_link();
-        update_dashboard();
-    });
-    update_mode_link();
     auto* workspace_status=new QLabel(dashboard);workspace_status->setWordWrap(true);dash->addWidget(workspace_status);
     soc_panel_=new dashboard::Panel(dashboard);dash->addWidget(soc_panel_);
     auto* operational=new QWidget(dashboard);operational->setObjectName(QStringLiteral("workspaceOperationalPanel"));
@@ -514,29 +496,6 @@ Window::Window(bool temporary) : storage_(temporary) {
     auto* settings_layout = new QVBoxLayout(settings_page);
     auto* policy=new QLabel(QStringLiteral("Portable configuration schema v1. Capture, discovery, live metadata and history require session approval; prior explicitly approved NVD schedules may resume. Linux: ordinary host, authorized external receiver or validated existing two-port inline bridge. Windows/macOS: ordinary-host capture candidates; native desktop qualification pending. No automatic bridge, firewall or route changes. Coverage is never inferred from platform support."),settings_page);
     policy->setTextFormat(Qt::PlainText);policy->setWordWrap(true);policy->setObjectName(QStringLiteral("portablePolicySummary"));settings_layout->addWidget(policy);
-    auto* mode_group=new QGroupBox(QStringLiteral("Interface mode"),settings_page);
-    auto* mode_layout=new QVBoxLayout(mode_group);
-    auto* mode_note=new QLabel(QStringLiteral("Simple mode presents task-oriented, plain-language screens for everyday use. Advanced mode shows the full technical interface. Both modes use the same security approvals and backend; no protection is reduced in either mode."),mode_group);
-    mode_note->setWordWrap(true);mode_note->setTextFormat(Qt::PlainText);
-    mode_layout->addWidget(mode_note);
-    auto* mode_selector=new QComboBox(mode_group);
-    mode_selector->setObjectName(QStringLiteral("uiModeSelector"));
-    mode_selector->addItem(QStringLiteral("Simple — guided, plain language"),static_cast<int>(UiMode::simple));
-    mode_selector->addItem(QStringLiteral("Advanced — full technical detail"),static_cast<int>(UiMode::advanced));
-    mode_selector->setCurrentIndex(mode_selector->findData(static_cast<int>(storage_.ui_mode)));
-    mode_selector->setAccessibleName(QStringLiteral("Interface mode"));
-    mode_layout->addWidget(mode_selector);
-    connect(mode_selector,&QComboBox::currentIndexChanged,this,[this,mode_selector](int index){
-        if(index<0)return;
-        const auto selected=static_cast<UiMode>(mode_selector->itemData(index).toInt());
-        if(selected==storage_.ui_mode)return;
-        storage_.ui_mode=selected;
-        storage_.persist();
-        if(storage_.settings_status.isEmpty())storage_.audit_event(audit::Kind::settings_changed);
-        update_mode_link();
-        update_dashboard();
-    });
-    settings_layout->addWidget(mode_group);
     auto* accessibility = new QGroupBox(QStringLiteral("Accessibility"), settings_page);
     auto* accessibility_layout = new QVBoxLayout(accessibility);
     auto* appearance = new QHBoxLayout; accessibility_layout->addLayout(appearance);
@@ -662,6 +621,21 @@ Window::Window(bool temporary) : storage_(temporary) {
     setCentralWidget(tabs);
     notice_center_=new NoticeCenter(this,storage_,temporary);
     storage_.notice=[this](notices::Kind kind,std::int64_t count){notice_center_->publish(kind,count);};
+    // Global UI mode toggle in the status bar, permanently visible on every page.
+    // insertPermanentWidget(0, ...) places this as the leftmost permanent widget,
+    // keeping the Notifications button rightmost.
+    mode_button_=new QPushButton(statusBar());
+    mode_button_->setObjectName(QStringLiteral("uiModeToggleButton"));
+    mode_button_->setAccessibleName(QStringLiteral("Interface mode toggle"));
+    statusBar()->insertPermanentWidget(0,mode_button_);
+    connect(mode_button_,&QPushButton::clicked,this,[this]{
+        storage_.ui_mode=storage_.ui_mode==UiMode::simple?UiMode::advanced:UiMode::simple;
+        storage_.persist();
+        if(storage_.settings_status.isEmpty())storage_.audit_event(audit::Kind::settings_changed);
+        update_mode_button();
+        update_dashboard();
+    });
+    update_mode_button();
     tabs->setAccessibleName(QStringLiteral("Main navigation"));intel->setAccessibleName(QStringLiteral("Intelligence catalogs"));
     interfaces_->setAccessibleName(QStringLiteral("Network interface"));repeat_minutes->setAccessibleName(QStringLiteral("Discovery repeat interval in minutes"));
     map_layout_->setAccessibleName(QStringLiteral("Network map arrangement"));
@@ -1679,14 +1653,14 @@ QString inventory_key(const Lan& lan) {
     return lan.name + QLatin1Char('|') + lan.mac + QLatin1Char('|') + ip_text(lan.scope.local) + QLatin1Char('/') + QString::number(lan.scope.prefix);
 }
 }
-void Window::update_mode_link() {
-    if(!mode_link_)return;
-    mode_link_->setText(storage_.ui_mode==UiMode::simple
-        ?QStringLiteral("Simple mode active · Switch to Advanced")
-        :QStringLiteral("Advanced mode · Switch to Simple"));
-    mode_link_->setToolTip(storage_.ui_mode==UiMode::simple
-        ?QStringLiteral("Simple mode shows guided, plain-language screens. Switch to Advanced for the full technical interface. Same security approvals in both modes.")
-        :QStringLiteral("Advanced mode shows the full technical interface. Switch to Simple for guided, plain-language screens. Same security approvals in both modes."));
+void Window::update_mode_button() {
+    if(!mode_button_)return;
+    mode_button_->setText(storage_.ui_mode==UiMode::simple
+        ?QStringLiteral("Simplified")
+        :QStringLiteral("Advanced"));
+    mode_button_->setToolTip(storage_.ui_mode==UiMode::simple
+        ?QStringLiteral("Simplified mode is active. Click to switch to Advanced mode (full technical interface). Same security approvals in both modes.")
+        :QStringLiteral("Advanced mode is active. Click to switch to Simplified mode (guided, plain-language screens). Same security approvals in both modes."));
 }
 void Window::update_dashboard() {
     if (!dashboard_summary_) return;

@@ -144,8 +144,8 @@ private:
     void save_inventory();
     void restore_inventory();
     void update_dashboard();
-    void update_mode_link();
-    QPushButton* mode_link_{};
+    void update_mode_button();
+    QPushButton* mode_button_{};
     void refresh_soc(bool force=false);
     void show_soc_wallboard();
     dashboard::Panel* soc_panel_{};

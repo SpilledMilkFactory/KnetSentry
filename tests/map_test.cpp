@@ -343,32 +343,32 @@ struct WindowTest {
         }
         std::cout<<"Accessibility scale controls, keyboard navigation shortcuts and enlarged scrolling containers: PASS\n";
 
-        // UI mode foundation: default Advanced, Settings toggle, Dashboard link, persistence.
+        // UI mode foundation: default Advanced, global status-bar toggle, persistence.
         {
             check(w.storage_.ui_mode==UiMode::advanced&&!w.simple_mode());
-            auto* mode_selector=w.findChild<QComboBox*>(QStringLiteral("uiModeSelector"));
-            auto* mode_link=w.findChild<QPushButton*>(QStringLiteral("uiModeDashboardLink"));
-            check(mode_selector&&mode_link&&mode_selector->count()==2);
-            check(mode_selector->currentData().toInt()==static_cast<int>(UiMode::advanced));
-            check(mode_link->text().contains(QStringLiteral("Advanced")));
-            // Settings toggle: switch to Simple.
-            mode_selector->setCurrentIndex(mode_selector->findData(static_cast<int>(UiMode::simple)));
+            auto* mode_button=w.findChild<QPushButton*>(QStringLiteral("uiModeToggleButton"));
+            check(mode_button);
+            check(mode_button->text()==QStringLiteral("Advanced"));
+            check(mode_button->toolTip().contains(QStringLiteral("Click to switch")));
+            // Global toggle: switch to Simplified.
+            mode_button->click();
             check(w.storage_.ui_mode==UiMode::simple&&w.simple_mode());
-            check(mode_link->text().contains(QStringLiteral("Simple")));
-            // Dashboard link: toggle back to Advanced.
-            mode_link->click();
+            check(mode_button->text()==QStringLiteral("Simplified"));
+            // Toggle back to Advanced.
+            mode_button->click();
             check(w.storage_.ui_mode==UiMode::advanced&&!w.simple_mode());
-            check(mode_selector->currentData().toInt()==static_cast<int>(UiMode::advanced));
-            check(mode_link->text().contains(QStringLiteral("Advanced")));
-            // Dashboard link: toggle to Simple again.
-            mode_link->click();
+            check(mode_button->text()==QStringLiteral("Advanced"));
+            // Toggle to Simplified again, then reset to Advanced for subsequent tests.
+            mode_button->click();
             check(w.storage_.ui_mode==UiMode::simple&&w.simple_mode());
-            check(mode_selector->currentData().toInt()==static_cast<int>(UiMode::simple));
-            // Reset to Advanced for subsequent tests.
-            mode_selector->setCurrentIndex(mode_selector->findData(static_cast<int>(UiMode::advanced)));
+            check(mode_button->text()==QStringLiteral("Simplified"));
+            mode_button->click();
             check(w.storage_.ui_mode==UiMode::advanced);
+            // Verify no leftover Settings/Dashboard mode controls exist.
+            check(!w.findChild<QComboBox*>(QStringLiteral("uiModeSelector")));
+            check(!w.findChild<QPushButton*>(QStringLiteral("uiModeDashboardLink")));
         }
-        std::cout<<"UI mode foundation: default Advanced, Settings toggle and Dashboard link: PASS\n";
+        std::cout<<"UI mode foundation: default Advanced, global status-bar toggle: PASS\n";
 
         // UI mode persistence across restart (Storage-level, explicit settings file).
         {
