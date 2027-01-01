@@ -26,6 +26,7 @@ class QWidget;
 class QFileInfo;
 namespace ks {
 enum class Theme { system, light, dark };
+enum class UiMode { advanced, simple };
 struct Volume { QString path, root; QByteArray device; bool portable_default{}; };
 class Storage {
 public:
@@ -44,6 +45,7 @@ public:
     Theme theme{Theme::system};
     int ui_scale{100};
     bool colorblind{};
+    UiMode ui_mode{UiMode::advanced};
     workspace::Layout workspace_layout;
     QString settings_status;
     bool configuration_ok() const { return configuration_ok_; }

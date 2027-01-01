@@ -79,6 +79,7 @@ public:
     ~Window() override;
     bool empty_on_start() const;
     QString configuration_error() const { return storage_.configuration_ok()?QString{}:storage_.settings_status; }
+    bool simple_mode() const { return storage_.ui_mode==UiMode::simple; }
 protected:
     void changeEvent(QEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
@@ -143,6 +144,8 @@ private:
     void save_inventory();
     void restore_inventory();
     void update_dashboard();
+    void update_mode_button();
+    QPushButton* mode_button_{};
     void refresh_soc(bool force=false);
     void show_soc_wallboard();
     dashboard::Panel* soc_panel_{};

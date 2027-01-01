@@ -102,6 +102,7 @@ inline ConfigValidation validate_config(QSettings& settings,bool existing) {
     }
     if (settings.contains(QStringLiteral("reserve")) && !config_int(settings.value(QStringLiteral("reserve")),legacy?0:16,65536)) return bad(QStringLiteral("reserve"));
     if (settings.contains(QStringLiteral("discoveryMinutes")) && !config_int(settings.value(QStringLiteral("discoveryMinutes")),1,1440)) return bad(QStringLiteral("discoveryMinutes"));
+    if (settings.contains(QStringLiteral("uiMode")) && !config_int(settings.value(QStringLiteral("uiMode")),0,1)) return bad(QStringLiteral("uiMode"));
     for (const auto& key:{QStringLiteral("cveSyncDays"),QStringLiteral("cpeSyncDays")}) {
         if (settings.contains(key) && !config_int(settings.value(key),1,365)) return bad(key);
     }

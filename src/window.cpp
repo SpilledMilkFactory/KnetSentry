@@ -619,6 +619,21 @@ Window::Window(bool temporary) : storage_(temporary) {
     open_saved_traffic_ = [this, tabs](Ip address) { tabs->setCurrentIndex(2); traffic_page_->select_address(address); };
     storage_.completed_capture = [this](const QString& path) { save_capture_segment(path); traffic_page_->schedule(path); };
     setCentralWidget(tabs);
+    // Global UI mode toggle in the status bar, permanently visible on every page.
+    // Added BEFORE NoticeCenter so it is the leftmost permanent widget;
+    // Notifications (added by NoticeCenter) stays rightmost.
+    mode_button_=new QPushButton(statusBar());
+    mode_button_->setObjectName(QStringLiteral("uiModeToggleButton"));
+    mode_button_->setAccessibleName(QStringLiteral("Interface mode toggle"));
+    statusBar()->addPermanentWidget(mode_button_);
+    connect(mode_button_,&QPushButton::clicked,this,[this]{
+        storage_.ui_mode=storage_.ui_mode==UiMode::simple?UiMode::advanced:UiMode::simple;
+        storage_.persist();
+        if(storage_.settings_status.isEmpty())storage_.audit_event(audit::Kind::settings_changed);
+        update_mode_button();
+        update_dashboard();
+    });
+    update_mode_button();
     notice_center_=new NoticeCenter(this,storage_,temporary);
     storage_.notice=[this](notices::Kind kind,std::int64_t count){notice_center_->publish(kind,count);};
     tabs->setAccessibleName(QStringLiteral("Main navigation"));intel->setAccessibleName(QStringLiteral("Intelligence catalogs"));
@@ -1637,6 +1652,15 @@ namespace {
 QString inventory_key(const Lan& lan) {
     return lan.name + QLatin1Char('|') + lan.mac + QLatin1Char('|') + ip_text(lan.scope.local) + QLatin1Char('/') + QString::number(lan.scope.prefix);
 }
+}
+void Window::update_mode_button() {
+    if(!mode_button_)return;
+    mode_button_->setText(storage_.ui_mode==UiMode::simple
+        ?QStringLiteral("Simplified")
+        :QStringLiteral("Advanced"));
+    mode_button_->setToolTip(storage_.ui_mode==UiMode::simple
+        ?QStringLiteral("Simplified mode is active. Click to switch to Advanced mode (full technical interface). Same security approvals in both modes.")
+        :QStringLiteral("Advanced mode is active. Click to switch to Simplified mode (guided, plain-language screens). Same security approvals in both modes."));
 }
 void Window::update_dashboard() {
     if (!dashboard_summary_) return;
