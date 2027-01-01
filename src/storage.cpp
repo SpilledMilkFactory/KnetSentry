@@ -101,6 +101,7 @@ Storage::Storage(bool temporary, qint64 segment_limit, const QString& settings_f
     theme = stored_theme == QStringLiteral("light") ? Theme::light : stored_theme == QStringLiteral("dark") ? Theme::dark : Theme::system;
     ui_scale=validated_ui_scale(settings_->value(QStringLiteral("uiScalePercent"),100).toInt());
     colorblind=settings_->value(QStringLiteral("colorblindMode"),false).toBool();
+    ui_mode=settings_->value(QStringLiteral("uiMode"),0).toInt()==1?UiMode::simple:UiMode::advanced;
     const auto profile_value=settings_->value(QStringLiteral("workspaceProfile"),0);
     workspace_layout=workspace::preset(workspace::profile(config_int(profile_value,0,2)?profile_value.toInt():0));
     const auto overview=settings_->value(QStringLiteral("workspaceOverview"),workspace_layout.overview);
@@ -331,6 +332,7 @@ void Storage::persist() {
     settings_->setValue(QStringLiteral("theme"), theme == Theme::light ? QStringLiteral("light") : theme == Theme::dark ? QStringLiteral("dark") : QStringLiteral("system"));
     settings_->setValue(QStringLiteral("uiScalePercent"),validated_ui_scale(ui_scale));
     settings_->setValue(QStringLiteral("colorblindMode"),colorblind);
+    settings_->setValue(QStringLiteral("uiMode"),ui_mode==UiMode::simple?1:0);
     settings_->setValue(QStringLiteral("workspaceProfile"),static_cast<int>(workspace_layout.profile));
     settings_->setValue(QStringLiteral("workspaceOverview"),workspace_layout.overview);
     settings_->setValue(QStringLiteral("workspaceDetails"),workspace_layout.details);
@@ -340,6 +342,7 @@ void Storage::persist() {
     settings_->setValue(QStringLiteral("indexDays"), index_days); settings_->setValue(QStringLiteral("reserve"), std::clamp(reserve_mib,16,65536)); settings_->setValue(QStringLiteral("pressureDays"), pressure_days);
     settings_->setValue(QStringLiteral("responseActions"), response_actions_enabled);
     const auto hunt_search_count=std::min(saved_searches.size(),hunt::max_saved_searches);
+    settings_->remove(QStringLiteral("huntSearches")); // Clear orphaned entries from prior larger arrays
     settings_->beginWriteArray(QStringLiteral("huntSearches"),static_cast<int>(hunt_search_count));
     for(std::size_t i=0;i<hunt_search_count;++i){
         settings_->setArrayIndex(static_cast<int>(i));
@@ -350,6 +353,7 @@ void Storage::persist() {
     }
     settings_->endArray();
     const auto hunt_annotation_count=std::min(hunt_annotations.size(),hunt::max_annotations);
+    settings_->remove(QStringLiteral("huntAnnotations")); // Clear orphaned entries from prior larger arrays
     settings_->beginWriteArray(QStringLiteral("huntAnnotations"),static_cast<int>(hunt_annotation_count));
     for(std::size_t i=0;i<hunt_annotation_count;++i){
         settings_->setArrayIndex(static_cast<int>(i));

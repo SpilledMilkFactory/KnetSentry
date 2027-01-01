@@ -183,6 +183,9 @@ int main(int argc, char** argv) try {
     refuse(QStringLiteral("reserve"),0);
     refuse(QStringLiteral("cveSyncDaysEnabled"),QStringLiteral("enabled"));
     refuse(QStringLiteral("cpeSyncDays"),0);
+    refuse(QStringLiteral("uiMode"),2);
+    refuse(QStringLiteral("uiMode"),QStringLiteral("simple"));
+    refuse(QStringLiteral("uiMode"),-1);
     refuse(QStringLiteral("raw"),QStringLiteral("relative/path"));
     refuse(QStringLiteral("indexed"),QVariantList{QVariantMap{{QStringLiteral("portableDefault"),false}}});
     refuse(QStringLiteral("raw"),QVariantList{QVariantMap{{QStringLiteral("portableDefault"),true}},QVariantMap{{QStringLiteral("portableDefault"),true}}});
@@ -220,8 +223,79 @@ int main(int argc, char** argv) try {
         CHECK(QFile::link(config_ini,redirected)); CHECK(!ks::inspect_config(redirected).error.isEmpty());
     }
 #endif
+    // uiMode=1 (Simple) is a valid value; uiMode=0 (Advanced) is written by persist().
+    {
+        const auto simple_mode_ini=new_invalid_fixture();
+        {QSettings ini(simple_mode_ini,QSettings::IniFormat);ini.setValue(QStringLiteral("uiMode"),1);ini.sync();CHECK(ini.status()==QSettings::NoError);}
+        CHECK(ks::inspect_config(simple_mode_ini).error.isEmpty());
+        ks::Storage simple_store(false,128,simple_mode_ini,true);
+        CHECK(simple_store.configuration_ok()&&simple_store.ui_mode==ks::UiMode::simple);
+    }
     CHECK(ks::inspect_config(config_ini).error.isEmpty() && bytes_of(config_ini)==valid_bytes);
     std::cout<<"Versioned portable configuration, legacy preservation and malformed settings refusal: PASS\n";
+
+    // Regression: persist() must clear orphaned array entries when the array shrinks.
+    // QSettings beginWriteArray with a smaller size does not remove old indexed keys.
+    {
+        const auto shrink_ini=root.filePath(QStringLiteral("shrink-fixture/settings.ini"));
+        CHECK(QDir().mkpath(QFileInfo(shrink_ini).absolutePath()));
+        {
+            ks::Storage store(false,128,shrink_ini,true);
+            CHECK(store.configuration_ok());
+            // Add two saved searches, persist.
+            ks::hunt::SavedSearch s1{"first",{}};
+            ks::hunt::SavedSearch s2{"second",{}};
+            store.saved_searches={s1,s2};
+            store.persist();
+            CHECK(store.settings_status.isEmpty());
+        }
+        // Verify both entries were written.
+        {
+            QSettings ini(shrink_ini,QSettings::IniFormat);
+            CHECK(ini.value(QStringLiteral("huntSearches/size")).toInt()==2);
+        }
+        // Now clear all searches and persist again -- old entries must be removed.
+        {
+            ks::Storage store(false,128,shrink_ini,true);
+            CHECK(store.configuration_ok());
+            CHECK(store.saved_searches.size()==2);
+            store.saved_searches.clear();
+            store.persist();
+            CHECK(store.settings_status.isEmpty());
+        }
+        // The INI must not contain orphaned indexed keys; validation must pass.
+        {
+            QSettings ini(shrink_ini,QSettings::IniFormat);
+            CHECK(ini.value(QStringLiteral("huntSearches/size")).toInt()==0);
+            CHECK(!ini.contains(QStringLiteral("huntSearches/1/name")));
+            CHECK(!ini.contains(QStringLiteral("huntSearches/2/name")));
+            CHECK(ks::inspect_config(shrink_ini).error.isEmpty());
+        }
+        // Same for annotations.
+        {
+            ks::Storage store(false,128,shrink_ini,true);
+            CHECK(store.configuration_ok());
+            ks::hunt::Annotation a1; a1.source="src"; a1.scope="sc"; a1.record="rec"; a1.text="note";
+            store.hunt_annotations={a1};
+            store.persist();
+            CHECK(store.settings_status.isEmpty());
+        }
+        {
+            ks::Storage store(false,128,shrink_ini,true);
+            CHECK(store.configuration_ok());
+            CHECK(store.hunt_annotations.size()==1);
+            store.hunt_annotations.clear();
+            store.persist();
+            CHECK(store.settings_status.isEmpty());
+        }
+        {
+            QSettings ini(shrink_ini,QSettings::IniFormat);
+            CHECK(ini.value(QStringLiteral("huntAnnotations/size")).toInt()==0);
+            CHECK(!ini.contains(QStringLiteral("huntAnnotations/1/text")));
+            CHECK(ks::inspect_config(shrink_ini).error.isEmpty());
+        }
+    }
+    std::cout<<"Array shrink cleanup: orphaned hunt search/annotation entries removed on persist: PASS\n";
     const auto alias_ini=root.filePath(QStringLiteral("alias-fixture.ini"));
     {
         ks::Storage aliases(false,128,alias_ini);

@@ -343,6 +343,64 @@ struct WindowTest {
         }
         std::cout<<"Accessibility scale controls, keyboard navigation shortcuts and enlarged scrolling containers: PASS\n";
 
+        // UI mode foundation: default Advanced, Settings toggle, Dashboard link, persistence.
+        {
+            check(w.storage_.ui_mode==UiMode::advanced&&!w.simple_mode());
+            auto* mode_selector=w.findChild<QComboBox*>(QStringLiteral("uiModeSelector"));
+            auto* mode_link=w.findChild<QPushButton*>(QStringLiteral("uiModeDashboardLink"));
+            check(mode_selector&&mode_link&&mode_selector->count()==2);
+            check(mode_selector->currentData().toInt()==static_cast<int>(UiMode::advanced));
+            check(mode_link->text().contains(QStringLiteral("Advanced")));
+            // Settings toggle: switch to Simple.
+            mode_selector->setCurrentIndex(mode_selector->findData(static_cast<int>(UiMode::simple)));
+            check(w.storage_.ui_mode==UiMode::simple&&w.simple_mode());
+            check(mode_link->text().contains(QStringLiteral("Simple")));
+            // Dashboard link: toggle back to Advanced.
+            mode_link->click();
+            check(w.storage_.ui_mode==UiMode::advanced&&!w.simple_mode());
+            check(mode_selector->currentData().toInt()==static_cast<int>(UiMode::advanced));
+            check(mode_link->text().contains(QStringLiteral("Advanced")));
+            // Dashboard link: toggle to Simple again.
+            mode_link->click();
+            check(w.storage_.ui_mode==UiMode::simple&&w.simple_mode());
+            check(mode_selector->currentData().toInt()==static_cast<int>(UiMode::simple));
+            // Reset to Advanced for subsequent tests.
+            mode_selector->setCurrentIndex(mode_selector->findData(static_cast<int>(UiMode::advanced)));
+            check(w.storage_.ui_mode==UiMode::advanced);
+        }
+        std::cout<<"UI mode foundation: default Advanced, Settings toggle and Dashboard link: PASS\n";
+
+        // UI mode persistence across restart (Storage-level, explicit settings file).
+        {
+            QTemporaryDir mode_fixture;check(mode_fixture.isValid());
+            const auto mode_settings=QDir(mode_fixture.path()).filePath(QStringLiteral("settings.ini"));
+            {
+                Storage mode_storage(false,128,mode_settings,true);
+                check(mode_storage.configuration_ok());
+                check(mode_storage.ui_mode==UiMode::advanced); // default
+                mode_storage.ui_mode=UiMode::simple;
+                mode_storage.persist();
+                check(mode_storage.settings_status.isEmpty());
+            }
+            {
+                Storage restored_mode(false,128,mode_settings,true);
+                check(restored_mode.configuration_ok());
+                check(restored_mode.ui_mode==UiMode::simple); // persisted
+            }
+            // Old settings file without uiMode key still loads (backward compatibility).
+            {
+                QSettings ini(mode_settings,QSettings::IniFormat);
+                ini.remove(QStringLiteral("uiMode"));
+                ini.sync();
+            }
+            {
+                Storage legacy_mode(false,128,mode_settings,true);
+                check(legacy_mode.configuration_ok());
+                check(legacy_mode.ui_mode==UiMode::advanced); // defaults to Advanced
+            }
+        }
+        std::cout<<"UI mode persistence across restart and old-settings backward compatibility: PASS\n";
+
         auto* history = w.findChild<QTableWidget*>(QStringLiteral("packetHistory"));
         check(history && history->rowCount() == 0 && history->columnCount() == 11);
         auto* traffic_title=w.findChild<QLabel*>(QStringLiteral("trafficTitle"));
