@@ -145,7 +145,14 @@ private:
     void restore_inventory();
     void update_dashboard();
     void update_mode_button();
+    void update_simple_dashboard(const dashboard::Snapshot& s);
     QPushButton* mode_button_{};
+    QWidget* simple_dashboard_{};
+    QLabel* simple_now_{};
+    QLabel* simple_devices_status_{};
+    QLabel* simple_problems_status_{};
+    QLabel* simple_investigate_status_{};
+    QLabel* simple_storage_status_{};
     void refresh_soc(bool force=false);
     void show_soc_wallboard();
     dashboard::Panel* soc_panel_{};

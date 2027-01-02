@@ -370,6 +370,39 @@ struct WindowTest {
         }
         std::cout<<"UI mode foundation: default Advanced, global status-bar toggle: PASS\n";
 
+        // Phase 2: Simple-mode dashboard front door visibility and navigation.
+        {
+            auto* simple_dash=w.findChild<QWidget*>(QStringLiteral("simpleDashboard"));
+            auto* mode_button=w.findChild<QPushButton*>(QStringLiteral("uiModeToggleButton"));
+            check(simple_dash&&mode_button);
+            // Advanced mode (current): simple dashboard explicitly hidden.
+            check(simple_dash->isHidden());
+            // Switch to Simple mode.
+            mode_button->click();
+            check(w.simple_mode());
+            check(!simple_dash->isHidden());
+            // Task card status labels exist.
+            auto* now_status=w.findChild<QLabel*>(QStringLiteral("simpleNowStatus"));
+            check(now_status&&!now_status->text().isEmpty());
+            // Task card buttons navigate to correct tabs.
+            const std::pair<const char*,int> nav[]={
+                {"Open Network",1},{"Open Alerts",4},{"Open Events",3},{"Open Reports",7}};
+            for(const auto& [label,index]:nav){
+                QPushButton* target=nullptr;
+                for(auto* b:simple_dash->findChildren<QPushButton*>())if(b->text()==QString::fromLatin1(label)){target=b;break;}
+                check(target);
+                if(!target)continue;
+                target->click();
+                check(tabs->currentIndex()==index);
+                tabs->setCurrentIndex(0); // back to Dashboard
+            }
+            // Switch back to Advanced: simple dashboard hidden again.
+            mode_button->click();
+            check(!w.simple_mode());
+            check(simple_dash->isHidden());
+        }
+        std::cout<<"Simple-mode dashboard: visibility toggle, task card navigation, status labels: PASS\n";
+
         // UI mode persistence across restart (Storage-level, explicit settings file).
         {
             QTemporaryDir mode_fixture;check(mode_fixture.isValid());

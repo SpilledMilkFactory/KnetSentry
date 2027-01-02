@@ -399,31 +399,35 @@ Window::Window(bool temporary) : storage_(temporary) {
     split->setSizes({1450, 420}); layout->addWidget(split, 1);
     auto* tabs = new QTabWidget(this);
     auto* dashboard = new QWidget(tabs); auto* dash = new QVBoxLayout(dashboard);
-    auto* workspace_controls=new QGridLayout;
-    auto* profile_label=new QLabel(QStringLiteral("Workspace"),dashboard);
-    auto* profile=new QComboBox(dashboard);profile->setObjectName(QStringLiteral("workspaceProfile"));
+    auto* workspace_bar=new QWidget(dashboard);
+    auto* workspace_controls=new QGridLayout(workspace_bar);
+    auto* profile_label=new QLabel(QStringLiteral("Workspace"),workspace_bar);
+    auto* profile=new QComboBox(workspace_bar);profile->setObjectName(QStringLiteral("workspaceProfile"));
     profile->addItems({QStringLiteral("Dashboard"),QStringLiteral("Investigation"),QStringLiteral("Wallboard-ready")});
     profile_label->setBuddy(profile);profile->setAccessibleName(QStringLiteral("Workspace profile"));
     workspace_controls->addWidget(profile_label,0,0);workspace_controls->addWidget(profile,0,1);
-    auto* overview_toggle=new QCheckBox(QStringLiteral("SOC overview"),dashboard);overview_toggle->setObjectName(QStringLiteral("workspaceOverview"));
-    auto* details_toggle=new QCheckBox(QStringLiteral("Operational details and investigation"),dashboard);details_toggle->setObjectName(QStringLiteral("workspaceDetails"));
+    auto* overview_toggle=new QCheckBox(QStringLiteral("SOC overview"),workspace_bar);overview_toggle->setObjectName(QStringLiteral("workspaceOverview"));
+    auto* details_toggle=new QCheckBox(QStringLiteral("Operational details and investigation"),workspace_bar);details_toggle->setObjectName(QStringLiteral("workspaceDetails"));
     workspace_controls->addWidget(overview_toggle,1,0,1,2);workspace_controls->addWidget(details_toggle,1,2,1,2);
-    auto* wallboard_open=new QPushButton(QStringLiteral("Open aggregate wallboard"),dashboard);workspace_controls->addWidget(wallboard_open,0,2);
-    auto* workspace_reset=new QPushButton(QStringLiteral("Reset layout"),dashboard);workspace_reset->setObjectName(QStringLiteral("workspaceReset"));workspace_controls->addWidget(workspace_reset,0,3);workspace_controls->setColumnStretch(4,1);
-    dash->addLayout(workspace_controls);
+    auto* wallboard_open=new QPushButton(QStringLiteral("Open aggregate wallboard"),workspace_bar);workspace_controls->addWidget(wallboard_open,0,2);
+    auto* workspace_reset=new QPushButton(QStringLiteral("Reset layout"),workspace_bar);workspace_reset->setObjectName(QStringLiteral("workspaceReset"));workspace_controls->addWidget(workspace_reset,0,3);workspace_controls->setColumnStretch(4,1);
+    dash->addWidget(workspace_bar);
     auto* workspace_status=new QLabel(dashboard);workspace_status->setWordWrap(true);dash->addWidget(workspace_status);
     soc_panel_=new dashboard::Panel(dashboard);dash->addWidget(soc_panel_);
     auto* operational=new QWidget(dashboard);operational->setObjectName(QStringLiteral("workspaceOperationalPanel"));
     auto* operational_layout=new QVBoxLayout(operational);operational_layout->setContentsMargins(0,0,0,0);dash->addWidget(operational);
-    const auto layout_apply=[this,profile,overview_toggle,details_toggle,operational,workspace_status]{
+    const auto layout_apply=[this,profile,overview_toggle,details_toggle,operational,workspace_status,workspace_bar]{
         const QSignalBlocker p(profile),o(overview_toggle),d(details_toggle);
         const auto& selected=storage_.workspace_layout;
         profile->setCurrentIndex(static_cast<int>(selected.profile));overview_toggle->setChecked(selected.overview);details_toggle->setChecked(selected.details);
-        soc_panel_->setVisible(selected.overview);operational->setVisible(selected.details);
+        const bool simple=simple_mode();
+        workspace_bar->setVisible(!simple);
+        soc_panel_->setVisible(!simple&&selected.overview);operational->setVisible(!simple&&selected.details);
         status_message(workspace_status,!storage_.settings_status.isEmpty()?StatusTone::error:StatusTone::neutral,!storage_.settings_status.isEmpty()?storage_.settings_status:
             !selected.overview&&!selected.details?QStringLiteral("Both panels hidden. Re-enable either above or reset layout."):
             selected.profile==workspace::Profile::wallboard?QStringLiteral("Dashboard may contain private details. Open aggregate wallboard for redacted display."):QString{});
-        workspace_status->setVisible(!workspace_status->text().isEmpty());
+        workspace_status->setVisible(!simple&&!workspace_status->text().isEmpty());
+        if(simple_dashboard_)simple_dashboard_->setVisible(simple);
     };
     connect(profile,&QComboBox::currentIndexChanged,this,[this,layout_apply](int index){
         if(index<0)return;
@@ -488,7 +492,43 @@ Window::Window(bool temporary) : storage_(temporary) {
     log_button->setObjectName(QStringLiteral("localLogButton"));operational_layout->addWidget(log_button);
     connect(log_button,&QPushButton::clicked,this,[this]{show_local_logs(this,storage_);});
     connect(communication_button,&QPushButton::clicked,this,[this,tabs]{show_communication_graph(this,storage_,*traffic_page_,*alerts_page_,[this,tabs](const QString& path,Address address,std::int64_t id,unsigned vlan){tabs->setCurrentIndex(2);traffic_page_->select_evidence(path,address,id,vlan);});});
-    connect(asset_consent,&QCheckBox::toggled,this,[this](bool enabled){storage_.asset_history_requested=enabled;if(!enabled){asset_discovery_=asset_capture_=false;if(!asset_pending_.empty())storage_.asset_gap();asset_pending_.clear();asset_seen_.clear();}update_dashboard();});dash->addStretch();
+    connect(asset_consent,&QCheckBox::toggled,this,[this](bool enabled){storage_.asset_history_requested=enabled;if(!enabled){asset_discovery_=asset_capture_=false;if(!asset_pending_.empty())storage_.asset_gap();asset_pending_.clear();asset_seen_.clear();}update_dashboard();});
+    // Simple-mode front door: plain-language task cards. Hidden in Advanced mode.
+    simple_dashboard_=new QWidget(dashboard);
+    simple_dashboard_->setObjectName(QStringLiteral("simpleDashboard"));
+    auto* simple_layout=new QVBoxLayout(simple_dashboard_);
+    auto* simple_heading=new QLabel(QStringLiteral("What would you like to do?"),simple_dashboard_);
+    auto simple_font=simple_heading->font();simple_font.setPointSize(simple_font.pointSize()+4);simple_font.setBold(true);simple_heading->setFont(simple_font);
+    simple_layout->addWidget(simple_heading);
+    simple_now_=new QLabel(simple_dashboard_);
+    simple_now_->setObjectName(QStringLiteral("simpleNowStatus"));
+    simple_now_->setTextFormat(Qt::PlainText);simple_now_->setWordWrap(true);
+    simple_layout->addWidget(simple_now_);
+    auto* cards_grid=new QGridLayout;
+    auto* simple_dash=simple_dashboard_;
+    const auto make_card=[simple_dash,cards_grid](int row,int col,const QString& title,const QString& button_text,QLabel** status_out){
+        auto* card=new QGroupBox(title,simple_dash);
+        auto* card_layout=new QVBoxLayout(card);
+        auto* status=new QLabel(card);status->setTextFormat(Qt::PlainText);status->setWordWrap(true);
+        status->setObjectName(QStringLiteral("simpleCardStatus%1").arg(row*2+col));
+        card_layout->addWidget(status);
+        auto* button=new QPushButton(button_text,card);
+        card_layout->addWidget(button);
+        cards_grid->addWidget(card,row,col);
+        *status_out=status;
+        return button;
+    };
+    auto* devices_button=make_card(0,0,QStringLiteral("See my devices"),QStringLiteral("Open Network"),&simple_devices_status_);
+    auto* problems_button=make_card(0,1,QStringLiteral("Check for problems"),QStringLiteral("Open Alerts"),&simple_problems_status_);
+    auto* investigate_button=make_card(1,0,QStringLiteral("Investigate something"),QStringLiteral("Open Events"),&simple_investigate_status_);
+    auto* storage_button=make_card(1,1,QStringLiteral("See what's stored"),QStringLiteral("Open Reports"),&simple_storage_status_);
+    for(const auto& entry:{std::pair{devices_button,1},std::pair{problems_button,4},std::pair{investigate_button,3},std::pair{storage_button,7}})
+        connect(entry.first,&QPushButton::clicked,this,[tabs,index=entry.second]{tabs->setCurrentIndex(index);});
+    simple_layout->addLayout(cards_grid);
+    simple_layout->addStretch();
+    dash->addWidget(simple_dashboard_);
+    layout_apply(); // Set initial mode-dependent visibility now that simple_dashboard_ exists
+    dash->addStretch();
     auto* dash_scroll=new QScrollArea(tabs);dash_scroll->setWidgetResizable(true);dash_scroll->setWidget(dashboard);dash_scroll->setFocusPolicy(Qt::StrongFocus);
     tabs->addTab(dash_scroll, QStringLiteral("Dashboard")); tabs->addTab(scrollable_page(root,tabs), QStringLiteral("Network"));
     auto* scroll = new QScrollArea(tabs); scroll->setWidgetResizable(true);
@@ -626,12 +666,14 @@ Window::Window(bool temporary) : storage_(temporary) {
     mode_button_->setObjectName(QStringLiteral("uiModeToggleButton"));
     mode_button_->setAccessibleName(QStringLiteral("Interface mode toggle"));
     statusBar()->addPermanentWidget(mode_button_);
-    connect(mode_button_,&QPushButton::clicked,this,[this]{
+    connect(mode_button_,&QPushButton::clicked,this,[this,layout_apply]{
         storage_.ui_mode=storage_.ui_mode==UiMode::simple?UiMode::advanced:UiMode::simple;
         storage_.persist();
         if(storage_.settings_status.isEmpty())storage_.audit_event(audit::Kind::settings_changed);
         update_mode_button();
+        layout_apply();
         update_dashboard();
+        refresh_soc(true);
     });
     update_mode_button();
     notice_center_=new NoticeCenter(this,storage_,temporary);
@@ -1662,6 +1704,19 @@ void Window::update_mode_button() {
         ?QStringLiteral("Simplified mode is active. Click to switch to Advanced mode (full technical interface). Same security approvals in both modes.")
         :QStringLiteral("Advanced mode is active. Click to switch to Simplified mode (guided, plain-language screens). Same security approvals in both modes."));
 }
+void Window::update_simple_dashboard(const dashboard::Snapshot& s) {
+    if(!simple_dashboard_)return;
+    // Slow-changing cards fed by the retained-store snapshot.
+    if(s.stored.history_available){
+        const auto open=s.stored.incidents[1],investigating=s.stored.incidents[2];
+        simple_problems_status_->setText(open||investigating
+            ?QStringLiteral("%1 open · %2 being investigated in retained history").arg(open).arg(investigating)
+            :QStringLiteral("No open incidents in retained alert history"));
+    }else simple_problems_status_->setText(s.stored.history_state);
+    simple_investigate_status_->setText(s.saved_available
+        ?QStringLiteral("%1 saved findings to review").arg(dashboard::number(s.saved_rules.total))
+        :QStringLiteral("No saved traffic analyzed yet"));
+}
 void Window::update_dashboard() {
     if (!dashboard_summary_) return;
     if(dashboard_audit_)dashboard_audit_->setText(storage_.audit_status());
@@ -1671,6 +1726,18 @@ void Window::update_dashboard() {
     status_message(dashboard_storage_,storage_.combined_tone(),QStringLiteral("Raw: %1\nSQLite: %2").arg(storage_.recording_summary(), storage_.index_status.isEmpty() ? QStringLiteral("No saved inventory yet") : storage_.index_status));
     if (!storage_.settings_status.isEmpty()) status_message(dashboard_storage_,storage_.combined_tone(),status_plain_text(dashboard_storage_) + QStringLiteral("\n") + storage_.settings_status);
     if (!capture_.active() && last_traffic_.size() == 4) status_message(dashboard_capture_,status_tone(capture_status_),status_plain_text(dashboard_capture_) + QStringLiteral("\nLast saved capture totals (not live): In %1 B | Out %2 B | LAN %3 B · %4").arg(last_traffic_[0].toString(), last_traffic_[1].toString(), last_traffic_[2].toString(), last_traffic_[3].toString()));
+    if(simple_dashboard_&&!simple_dashboard_->isHidden()){
+        QStringList now;
+        now<< (capture_.active()?QStringLiteral("Currently capturing network traffic"):QStringLiteral("Not capturing network traffic right now"));
+        now<< (storage_.recording()?QStringLiteral("Saving captured traffic to this computer"):QStringLiteral("Not saving captured traffic"));
+        const auto tone=storage_.combined_tone();
+        if(tone>=StatusTone::warning)now<<QStringLiteral("Storage needs attention — open Settings to review");
+        status_message(simple_now_,tone>=StatusTone::warning?StatusTone::warning:StatusTone::neutral,now.join(QStringLiteral(" · ")));
+        simple_devices_status_->setText(QStringLiteral("%1 known addresses on your network").arg(dashboard::number(devices_.size())));
+        simple_storage_status_->setText(QStringLiteral("Recording %1 · %2 completed capture files").arg(
+            storage_.recording()?QStringLiteral("on"):QStringLiteral("off"),
+            dashboard::number(storage_.completed_segments)));
+    }
 }
 void Window::show_soc_wallboard() {
     if(soc_wallboard_){soc_wallboard_->raise();soc_wallboard_->activateWindow();return;}
@@ -1680,9 +1747,10 @@ void Window::show_soc_wallboard() {
 }
 void Window::refresh_soc(bool force) {
     if(!soc_panel_||!traffic_page_||!alerts_page_||!notice_center_)return;
-    const bool visible=soc_panel_->isVisible()||soc_wall_panel_;
+    const bool simple_visible=simple_dashboard_&&!simple_dashboard_->isHidden();
+    const bool visible=soc_panel_->isVisible()||soc_wall_panel_||simple_visible;
     if(!visible&&!force)return;
-    const bool presenting=((force||soc_panel_->isVisible())&&!soc_panel_->paused())||(soc_wall_panel_&&!soc_wall_panel_->paused());
+    const bool presenting=simple_visible||((force||soc_panel_->isVisible())&&!soc_panel_->paused())||(soc_wall_panel_&&!soc_wall_panel_->paused());
     if(!presenting)return;
     // At most one aggregate read in flight, at 15-second intervals or explicit
     // refresh. No read while neither view is visible; acquisition is independent.
@@ -1737,6 +1805,7 @@ void Window::refresh_soc(bool force) {
     s.stored=soc_stored_;s.packet_scope=std::get<1>(soc_key_);s.notices=notice_center_->dashboard_summary();
     if(force||soc_panel_->isVisible())soc_panel_->present(s);
     if(soc_wall_panel_){s.source.clear();s.scope.clear();s.packet_scope.clear();soc_wall_panel_->present(s);}
+    if(simple_visible)update_simple_dashboard(s);
 }
 void Window::observe_asset(Ip address,assets::Kind kind,const QString& mac) {
     if(!asset_discovery_||!storage_.asset_history_requested||!approved_||!approved_->scope.contains(address))return;
